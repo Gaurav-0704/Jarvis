@@ -35,20 +35,25 @@ def _emit(msg: str, *args: object, **extra: object) -> dict[str, object]:
     return out
 
 
+# Fake credential shapes are assembled at runtime so the source never holds a
+# secret-shaped literal (keeps the gitleaks history scan meaningful).
+_FAKE_ANTHROPIC = "sk-" + "ant-api03-" + "A" * 22
+_FAKE_GITHUB = "ghp" + "_" + "abcdefghijklmnopqrstuvwxyz0123"
+_FAKE_AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+_FAKE_API_KEY = "abc" + "def123456"
+
+
 @pytest.mark.parametrize(
     ("text", "leak"),
     [
         ("Authorization: Bearer abc.def.ghijklmnop", "abc.def.ghijklmnop"),
-        (
-            "key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAA",
-            "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAA",
-        ),
-        ("ghp_abcdefghijklmnopqrstuvwxyz0123", "ghp_abcdefghijklmnopqrstuvwxyz0123"),
+        (f"key {_FAKE_ANTHROPIC}", _FAKE_ANTHROPIC),
+        (_FAKE_GITHUB, _FAKE_GITHUB),
         ("password=hunter2hunter2", "hunter2hunter2"),
         ('{"token": "tok_123456789"}', "tok_123456789"),
-        ("api_key: 'abcdef123456'", "abcdef123456"),
+        (f"api_key: '{_FAKE_API_KEY}'", _FAKE_API_KEY),
         ("postgresql://jarvis:s3cretpw@db:5432/jarvis", "s3cretpw"),
-        ("AKIAABCDEFGHIJKLMNOP", "AKIAABCDEFGHIJKLMNOP"),
+        (_FAKE_AWS, _FAKE_AWS),
     ],
 )
 def test_redacts_credential_shapes(text: str, leak: str) -> None:
