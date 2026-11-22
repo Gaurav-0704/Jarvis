@@ -17,6 +17,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from jarvis_core import __version__, settings_routes
+from jarvis_core.api import approvals as approvals_api
+from jarvis_core.api import records as records_api
+from jarvis_core.api import tasks as tasks_api
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
@@ -111,6 +114,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)
     app.include_router(settings_routes.router)
+    app.include_router(tasks_api.router)
+    app.include_router(approvals_api.router)
+    app.include_router(records_api.router)
 
     logger.info("core started", extra={"environment": settings.environment.value})
     return app

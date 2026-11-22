@@ -197,3 +197,133 @@ class AuditLogEntry(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+
+
+# --- Phase 1: app shell (issue #28) -----------------------------------------
+# Every table carries owner_id (rule 10). Rows are created by services code;
+# nothing here executes anything (approvals are records until the executor
+# exists, Phase 3).
+
+TASK_STATUSES = ("open", "done", "cancelled")
+MESSAGE_ROLES = ("user", "assistant", "system")
+RISK_LEVELS = ("low", "medium", "high")
+APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
+EVENT_STATUSES = ("proposed", "confirmed", "cancelled")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class Task(Base):
+    """A unit of work with its own message thread."""
+
+    __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint(_in("status", TASK_STATUSES), name="status_valid"),
+        Index("ix_tasks_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class Message(Base):
+    """A chat message. ``task_id`` NULL means the main chat thread."""
+
+    __tablename__ = "messages"
+    __table_args__ = (
+        CheckConstraint(_in("role", MESSAGE_ROLES), name="role_valid"),
+        Index("ix_messages_owner_task_created", "owner_id", "task_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE")
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Approval(Base):
+    """A proposed outbound action waiting for the owner's decision.
+
+    A record only: there is no execute path until the executor (Phase 3),
+    which verifies a signed approval before acting (rule 1).
+    """
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        CheckConstraint(_in("status", APPROVAL_STATUSES), name="status_valid"),
+        CheckConstraint(_in("risk", RISK_LEVELS), name="risk_valid"),
+        Index("ix_approvals_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    action: Mapped[str] = mapped_column(String(200), nullable=False)
+    target: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    risk: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Decision(Base):
+    """A decision with its reasoning and provenance (rule 6)."""
+
+    __tablename__ = "decisions"
+    __table_args__ = (Index("ix_decisions_owner_created", "owner_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    reasoning: Mapped[str] = mapped_column(Text, nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
+class CalendarEvent(Base):
+    """An event on the assistant's calendar (synced from Phase 3)."""
+
+    __tablename__ = "calendar_events"
+    __table_args__ = (
+        CheckConstraint(_in("status", EVENT_STATUSES), name="status_valid"),
+        CheckConstraint("ends_at >= starts_at", name="ends_after_start"),
+        Index("ix_calendar_events_owner_starts", "owner_id", "starts_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    location: Mapped[str | None] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="proposed", server_default="proposed"
+    )
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
