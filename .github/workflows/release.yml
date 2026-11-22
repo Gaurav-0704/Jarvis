@@ -1,8 +1,15 @@
 # Production deploys only from a release tag (v*), never from main.
-# Staging deploys from main through Railway's GitHub integration (see
-# docs/deploy.md). Requires the RAILWAY_PRODUCTION_TOKEN repository secret:
-# a Railway *project token* scoped to the production environment
-# (docs/OWNER_ACTIONS.md #2). Tags are created by the owner only.
+#
+# NOT ACTIVE YET: the Railway production environment, its database and the
+# RAILWAY_PRODUCTION_TOKEN secret are deferred to a later phase (owner
+# decision, 2026-11-22; docs/OWNER_ACTIONS.md #2, docs/deploy.md). Until then
+# a tag push fails at the token check below and deploys nothing.
+#
+# Guards before any deploy:
+#   1. the tagged commit is on main (reviewed and merged),
+#   2. the CI workflow succeeded for that exact commit,
+#   3. the job runs in the "production" GitHub environment (secrets scoped to
+#      it; add required reviewers there when the repo plan allows).
 name: Release
 
 on:
@@ -11,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: release-production
@@ -21,10 +29,30 @@ jobs:
     name: Deploy core to Railway production
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Tagged commit must be on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main."
+            exit 1
+          fi
+      - name: CI must have passed for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&status=completed" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          if [ "${conclusion:-0}" -lt 1 ]; then
+            echo "::error::No successful CI run for ${GITHUB_SHA}."
+            exit 1
+          fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -33,7 +61,7 @@ jobs:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_PRODUCTION_TOKEN }}
         run: |
           if [ -z "${RAILWAY_TOKEN}" ]; then
-            echo "::error::RAILWAY_PRODUCTION_TOKEN secret is not set (OWNER_ACTIONS #2)."
+            echo "::error::Production is not set up yet (RAILWAY_PRODUCTION_TOKEN missing). See docs/deploy.md."
             exit 1
           fi
           npx --yes @railway/cli@5.75.0 up --ci --service Jarvis --environment production

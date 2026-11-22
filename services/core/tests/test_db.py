@@ -20,6 +20,7 @@ from jarvis_core.db.models import (
     UserSettings,
 )
 from jarvis_core.migrate import downgrade, upgrade
+from jarvis_core.migrate import main as migrate_main
 from jarvis_core.settings import Settings, normalise_database_url
 
 BASE_TABLES = {"users", "devices", "settings", "audit_log"}
@@ -163,3 +164,13 @@ def test_migration_down_and_up(db_url: str, migrated_engine: Engine) -> None:
     upgrade(db_url)
     names = set(inspect(create_engine(db_url)).get_table_names())
     assert names >= BASE_TABLES
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_cli_refuses_downgrade_when_deployed(
+    env: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JARVIS_ENVIRONMENT", env)
+    monkeypatch.setenv("JARVIS_DATABASE_URL", "postgresql://u:p@nowhere.invalid/d")
+    with pytest.raises(SystemExit, match="refusing to downgrade"):
+        migrate_main(["downgrade", "base"])

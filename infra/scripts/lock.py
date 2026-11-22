@@ -29,6 +29,11 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
         "Dependency audit tool, kept apart from dev.txt.",
         AUDIT_TOOLS,
     ),
+    ROOT / "infra/requirements/build.txt": (
+        "Build backend for first-party packages (installed before them, then "
+        "they are built with --no-build-isolation so nothing unpinned resolves).",
+        ["hatchling==1.33.0", "editables==0.6"],
+    ),
     ROOT / "services/core/requirements.txt": (
         "Runtime lock for services/core (includes packages/guardian deps).",
         ["./packages/guardian", "./services/core"],

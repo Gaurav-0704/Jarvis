@@ -10,18 +10,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Locked third-party dependencies first (better layer caching).
+# Locked third-party dependencies and the locked build backend first.
 COPY services/core/requirements.txt /app/requirements.txt
-RUN pip install --no-deps -r /app/requirements.txt
+COPY infra/requirements/build.txt /app/build-requirements.txt
+RUN pip install --no-deps -r /app/requirements.txt -r /app/build-requirements.txt
 
-# First-party packages, installed without pulling anything unpinned.
+# First-party packages: no dependency resolution and no build isolation, so
+# nothing unpinned is fetched during the build.
 COPY packages/ /app/packages/
 COPY services/core/ /app/services/core/
 RUN set -eu; \
     for pkg in /app/packages/*/; do \
-      if [ -f "$pkg/pyproject.toml" ]; then pip install --no-deps "$pkg"; fi; \
+      if [ -f "$pkg/pyproject.toml" ]; then \
+        pip install --no-deps --no-build-isolation "$pkg"; \
+      fi; \
     done; \
-    pip install --no-deps /app/services/core
+    pip install --no-deps --no-build-isolation /app/services/core
 
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarvis
 USER 10001

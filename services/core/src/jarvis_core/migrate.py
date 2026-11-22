@@ -15,9 +15,10 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 
-from jarvis_core.settings import Settings
+from jarvis_core.settings import Environment, Settings
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
+DEPLOYED = frozenset({Environment.STAGING, Environment.PRODUCTION})
 
 
 def alembic_config(url: str) -> Config:
@@ -40,8 +41,12 @@ def downgrade(url: str, revision: str) -> None:
 
 
 def main(argv: list[str]) -> None:
-    """CLI entry point."""
-    url = Settings().sqlalchemy_url()
+    """CLI entry point. Downgrades are refused in staging and production: the
+    0001 downgrade drops the audit log and its append-only triggers."""
+    settings = Settings()
+    if argv[:1] == ["downgrade"] and settings.environment in DEPLOYED:
+        sys.exit(f"refusing to downgrade in {settings.environment.value}")
+    url = settings.sqlalchemy_url()
     match argv:
         case [] | ["upgrade"]:
             upgrade(url)
