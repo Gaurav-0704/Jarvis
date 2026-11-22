@@ -58,15 +58,15 @@ Agents and LLM calls (Phase 2). Executing approvals (Phase 3). Gmail and Calenda
 - Every new endpoint returns 401 without auth, and every new table has `owner_id` (tests).
 - `docs/phases/phase-01.md` updated with results, test counts and known gaps.
 
-## Decisions needed (owner)
+## Decisions (owner, 2026-11-22)
 1. **Web app origin** (task 9). Passkeys are bound to the page's domain (`rp_id`). Options:
-   - **A, recommended for now:** the core service also serves the static web export at `/`, so app and API share one origin. No CORS and no extra Railway service. The static files are a public exception to rule 13: they contain no data, and every `/api`-style route still needs auth.
+   - **A, chosen:** the core service also serves the static web export at `/`, so app and API share one origin. No CORS and no extra Railway service. The static files are a public exception to rule 13: they contain no data, and every `/api`-style route still needs auth.
    - **B:** a separate Railway static service on its own `*.up.railway.app` host, with `rp_id` set to that host and CORS on the core for that exact origin. This adds one more service.
    - **C:** a custom domain for both. It costs a domain and needs DNS.
-2. **Native push** (task 8). Web Push covers desktop browsers, Android Chrome, and iOS when the web app is installed to the home screen (iOS 16.4+). Native push needs Expo (EAS project), Firebase (FCM for Android) and an Apple Developer account. Recommendation: Phase 1 ships Web Push, and native push moves to Phase 9 (Native apps).
+2. **Native push** (task 8). Web Push covers desktop browsers, Android Chrome, and iOS when the web app is installed to the home screen (iOS 16.4+). Native push needs Expo (EAS project), Firebase (FCM for Android) and an Apple Developer account. **Decided:** Phase 1 ships Web Push only. Native push moves to Phase 9 (Native apps). **On iPhone, web push works only after Add to Home Screen** (iOS 16.4+, Safari); the app explains this in Settings.
+3. **Conditions on option A** (owner): the static bundle contains no secrets and no environment values; every API path still requires auth; CORS stays limited to local dev origins plus `JARVIS_ALLOWED_ORIGINS`.
 
 ## Owner actions (Gaurav)
-- Pick the options for decisions 1 and 2.
-- Expo account (free plan); steps are in `docs/OWNER_ACTIONS.md`. It's only needed for native builds and native push. Web-first work doesn't wait on it.
+- Expo account: done (OWNER_ACTIONS #6).
 - VAPID keys for Web Push. Claude Code gives you the command; you set the values in Railway yourself.
 - Review and merge each PR.

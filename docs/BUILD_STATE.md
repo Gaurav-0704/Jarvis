@@ -66,3 +66,7 @@ Next step: Phase 1 #27 (navigation shell, seven tabs). Pending owner: phase-01.m
   - App tests: 34 jest. Core: 311 pytest.
   - Browser check against a local Compose core: sign-in screen renders; cross-origin `login/options` gets 200 with the expected option shape; invalid token gets 401.
   - Not automated: the platform passkey prompt itself.
+- 2026-11-22: PR #24 merged.
+  - Owner decisions: web hosting **option A** (same origin, with conditions in phase-01.md), **native push moves to Phase 9** (iPhone web push needs Add to Home Screen), and migrate Railway to IaC now.
+  - #23: PR #36 (`.railway/railway.ts`). The `railway config plan` output is in the PR; **not applied** until Gaurav approves. The local Railway CLI is now linked to `staging`.
+  - Dependabot #21 is **not safe**: its digest is Python 3.15.2. Superseded by #37 / PR #38 (tag+digest pin).

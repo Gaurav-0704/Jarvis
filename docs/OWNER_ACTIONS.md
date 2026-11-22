@@ -33,9 +33,10 @@ Status values: `pending`, `deferred`, `done`.
 - Also decide **#23**: `railway.json` is deprecated after 2026-12-01. The recommendation is to migrate to `.railway/railway.ts`.
 
 ### 5. Phase 1 decisions (docs/phases/phase-01.md, "Decisions needed")
-- Status: **pending**. Work continues on the tasks that don't depend on them.
-- **Decision 1, web app origin** (#33). A: the core serves the web export at the same origin (recommended; no extra service). B: a separate static service plus CORS. C: a custom domain.
-- **Decision 2, native push** (#32). Recommended: Web Push in Phase 1, and native push (FCM/APNs) moves to Phase 9.
+- Status: **done** (2026-11-22).
+- **Decision 1, web app origin** (#33): **option A.** The core serves the web app at the same origin. Conditions: no secrets or env values in the static bundle, every API path still requires auth, and CORS is limited to local dev origins plus `JARVIS_ALLOWED_ORIGINS`.
+- **Decision 2, native push** (#32): it **moves to Phase 9.** Phase 1 ships Web Push only. iPhone web push needs Add to Home Screen.
+- **#23:** migrate to `.railway/railway.ts` now, staging only. The plan is shown in PR #36; apply only after owner approval.
 
 ### 6. Expo account (Phase 1; needed only for native builds and native push)
 - Status: **done** (2026-11-22).
