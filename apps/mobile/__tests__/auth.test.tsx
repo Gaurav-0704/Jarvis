@@ -78,6 +78,14 @@ describe('AuthProvider', () => {
     expect(store.value).toBeNull();
   });
 
+  it('keeps the session when the server is unreachable at startup', async () => {
+    const store = memoryStore('jvs_saved');
+    const api = fakeApi({ me: jest.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) });
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('unreachable'));
+    expect(store.value).toBe('jvs_saved');
+  });
+
   it('signs in with a passkey and stores the token', async () => {
     const store = memoryStore();
     const api = fakeApi();

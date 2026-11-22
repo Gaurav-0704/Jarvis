@@ -57,6 +57,7 @@ from jarvis_core.db.models import (
     AuthChallenge,
     AuthSession,
     Device,
+    PushSubscription,
     User,
     UserSettings,
 )
@@ -664,6 +665,8 @@ def revoke_device(
         .where(AuthSession.device_id == device.id, AuthSession.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+    # A revoked device must stop receiving notifications (#32).
+    db.execute(delete(PushSubscription).where(PushSubscription.device_id == device.id))
     audit.append(
         db,
         owner_id=principal.user_id,

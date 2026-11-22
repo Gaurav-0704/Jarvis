@@ -199,6 +199,23 @@ export class ApiClient {
     });
   }
 
+  // Web push for this device (#32)
+  pushConfig() {
+    return this.request<PushConfig>('GET', '/push/config');
+  }
+
+  putPushSubscription(sub: { endpoint: string; keys: { p256dh: string; auth: string } }) {
+    return this.request<void>('PUT', '/push/subscription', sub);
+  }
+
+  deletePushSubscription() {
+    return this.request<void>('DELETE', '/push/subscription');
+  }
+
+  pushTest() {
+    return this.request<{ sent: number; failed: number; removed: number }>('POST', '/push/test');
+  }
+
   // Chat (main thread) and task threads
   chatMessages(cursor?: string | null) {
     return this.request<Page<Message>>('GET', `/chat/messages${qs({ cursor })}`);
@@ -365,4 +382,10 @@ export async function withStepUp<T>(
     await stepUp();
     return action();
   }
+}
+
+export interface PushConfig {
+  /** VAPID public key; null when push isn't configured on the server. */
+  public_key: string | null;
+  subscribed: boolean;
 }

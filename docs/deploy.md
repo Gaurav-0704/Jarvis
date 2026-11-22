@@ -38,6 +38,8 @@ If the migration or the health check fails, the old version keeps serving. As a 
 | `JARVIS_RP_ID` | no | `jarvis-staging.up.railway.app` | The app's domain. Passkeys are bound to it |
 | `JARVIS_ALLOWED_ORIGINS` | no | `["https://jarvis-staging.up.railway.app"]` | A JSON list of exact origins the app is served from |
 | `JARVIS_BOOTSTRAP_TOKEN` | **yes** | A long random string | Only needed to register the first owner. **Delete it after bootstrap** |
+| `JARVIS_VAPID_PRIVATE_KEY` | **yes** | base64url, 32 bytes | Web Push signing key. Generate with `python -m jarvis_core.push generate-vapid` on your own machine. Push is off when unset (#32) |
+| `JARVIS_VAPID_SUBJECT` | no | `https://<staging-domain>` | Contact URI sent to the browser push services. `mailto:` or `https://` |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy |

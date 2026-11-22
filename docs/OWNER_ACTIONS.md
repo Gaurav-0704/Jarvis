@@ -54,6 +54,17 @@ Status values: `pending`, `deferred`, `done`.
 - Don't sign in to `eas-cli` for Claude Code. If a command ever needs an Expo login, you run `npx eas-cli login` in your own terminal and type the credentials yourself.
 - Later, with native push: a Firebase project (FCM credentials for Android) and the Apple Developer account (Phase 9).
 
+### 7. Web Push key for staging (Phase 1, #32)
+- Status: **pending**. Do it when the Phase 1 PR is merged (or earlier, to test push on staging).
+- Generate a key **on your own machine** (it's a secret: don't paste it into chat or commit it). From the repo root, in PowerShell:
+  1. `docker build -f services/core/Dockerfile -t jarvis-core .`
+  2. `docker run --rm --entrypoint python jarvis-core -m jarvis_core.push generate-vapid`
+- In Railway, **staging → `faithful-truth` → Variables**:
+  - `JARVIS_VAPID_PRIVATE_KEY` = the printed value
+  - `JARVIS_VAPID_SUBJECT` = `https://faithful-truth-staging.up.railway.app`
+- Then, in the app on staging: **Settings → Notifications → Turn on notifications**, then **Send test notification**.
+- iPhone: open the staging URL in Safari, tap **Share → Add to Home Screen**, open the app from the Home Screen and turn notifications on there (iOS 16.4+).
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
 - Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).

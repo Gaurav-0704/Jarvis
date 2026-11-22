@@ -1,0 +1,312 @@
+"""Store subscriptions and send Web Push notifications (issue #32).
+
+Security properties:
+- **Fixed payloads only.** Callers pick a :class:`Kind`. There's no
+  free-text parameter, so no message content, names or data can leak into a
+  push (which passes through third-party push services).
+- **Known push services only.** The server POSTs only to https endpoints on
+  the browser vendors' push hosts, and never follows redirects. Otherwise a
+  stored subscription would be a server-side request forgery primitive.
+- **Encrypted at rest.** Endpoint and keys are envelope-encrypted, bound to
+  the owner and device. Subscriptions are deleted when their device is
+  revoked, or when the push service reports them gone (404/410).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+from urllib.parse import urlsplit
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from jarvis_core.db.models import Approval, PushSubscription
+from jarvis_core.push.webpush import Vapid, b64u_decode, encrypt
+from jarvis_core.settings import Settings
+from jarvis_guardian import crypto
+
+logger = logging.getLogger(__name__)
+
+# Push services of the major browsers. Exact hosts or a dot-prefixed suffix.
+ALLOWED_PUSH_HOSTS = (
+    "fcm.googleapis.com",  # Chrome, Edge (Chromium), Android
+    "updates.push.services.mozilla.com",  # Firefox
+    ".push.apple.com",  # Safari (web.push.apple.com)
+    ".notify.windows.com",  # legacy Edge / Windows
+)
+
+REMINDER_INTERVAL = timedelta(hours=2)
+REMINDER_CAP = 5
+TTL_SECONDS = 12 * 3600
+
+
+class Kind(StrEnum):
+    """The only notifications the system can send."""
+
+    APPROVAL_WAITING = "approval_waiting"
+    TEST = "test"
+
+
+_PAYLOADS: dict[Kind, dict[str, str]] = {
+    Kind.APPROVAL_WAITING: {
+        "title": "Approval waiting",
+        "body": "Open the app to review it.",
+        "url": "/approvals",
+    },
+    Kind.TEST: {
+        "title": "Test notification",
+        "body": "Push notifications are working.",
+        "url": "/settings",
+    },
+}
+
+
+def payload(kind: Kind) -> bytes:
+    """The fixed JSON payload for ``kind``."""
+    return json.dumps(_PAYLOADS[kind], separators=(",", ":")).encode()
+
+
+class PushNotConfiguredError(RuntimeError):
+    """VAPID settings are missing."""
+
+
+class InvalidSubscriptionError(ValueError):
+    """The endpoint or keys are unacceptable."""
+
+
+@dataclass(frozen=True)
+class SubscriptionData:
+    """Decrypted subscription."""
+
+    endpoint: str
+    p256dh: str
+    auth: str
+
+
+def vapid_from(settings: Settings) -> Vapid:
+    """The configured VAPID identity, or :class:`PushNotConfiguredError`."""
+    if settings.vapid_private_key is None or not settings.vapid_subject:
+        raise PushNotConfiguredError
+    return Vapid(settings.vapid_private_key.get_secret_value(), settings.vapid_subject)
+
+
+def check_endpoint(endpoint: str) -> None:
+    """Reject anything but https on a known push service host."""
+    parts = urlsplit(endpoint)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username:
+        raise InvalidSubscriptionError("endpoint must be https on the default port")
+    if not any(
+        host == h or (h.startswith(".") and host.endswith(h))
+        for h in ALLOWED_PUSH_HOSTS
+    ):
+        raise InvalidSubscriptionError("endpoint is not a known push service")
+
+
+def _aad(owner_id: uuid.UUID, device_id: uuid.UUID) -> bytes:
+    return f"push_subscription:{owner_id}:{device_id}".encode()
+
+
+def _hash(endpoint: str) -> bytes:
+    return hashlib.sha256(endpoint.encode()).digest()
+
+
+def subscribe(
+    db: Session,
+    settings: Settings,
+    *,
+    owner_id: uuid.UUID,
+    device_id: uuid.UUID,
+    data: SubscriptionData,
+) -> PushSubscription:
+    """Store (or replace) the device's subscription."""
+    check_endpoint(data.endpoint)
+    if len(b64u_decode(data.p256dh)) != 65 or len(b64u_decode(data.auth)) != 16:
+        raise InvalidSubscriptionError("invalid subscription keys")
+    db.execute(
+        delete(PushSubscription).where(
+            (PushSubscription.device_id == device_id)
+            | (PushSubscription.endpoint_hash == _hash(data.endpoint))
+        )
+    )
+    blob = json.dumps(data.__dict__).encode()
+    row = PushSubscription(
+        owner_id=owner_id,
+        device_id=device_id,
+        endpoint_hash=_hash(data.endpoint),
+        data_enc=crypto.encrypt(blob, settings.keyring(), _aad(owner_id, device_id)),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def unsubscribe(db: Session, *, owner_id: uuid.UUID, device_id: uuid.UUID) -> None:
+    """Remove the device's subscription, if any."""
+    db.execute(
+        delete(PushSubscription).where(
+            PushSubscription.owner_id == owner_id,
+            PushSubscription.device_id == device_id,
+        )
+    )
+
+
+def has_subscription(db: Session, *, owner_id: uuid.UUID, device_id: uuid.UUID) -> bool:
+    """Whether this device has a stored subscription."""
+    return (
+        db.scalar(
+            select(PushSubscription.id).where(
+                PushSubscription.owner_id == owner_id,
+                PushSubscription.device_id == device_id,
+            )
+        )
+        is not None
+    )
+
+
+def _decrypt(row: PushSubscription, settings: Settings) -> SubscriptionData:
+    raw = crypto.decrypt(
+        row.data_enc, settings.keyring(), _aad(row.owner_id, row.device_id)
+    )
+    return SubscriptionData(**json.loads(raw))
+
+
+# A transport takes (endpoint, headers, body) and returns the HTTP status.
+Transport = Callable[[str, dict[str, str], bytes], int]
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def http_transport(endpoint: str, headers: dict[str, str], body: bytes) -> int:
+    """POST to the push service (10 s timeout, no redirects)."""
+    # S310: the scheme is always https; check_endpoint() runs before any send.
+    request = urllib.request.Request(  # noqa: S310
+        endpoint, data=body, headers=headers, method="POST"
+    )
+    try:
+        with _OPENER.open(request, timeout=10) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as err:
+        return int(err.code)
+    except (urllib.error.URLError, TimeoutError):
+        return 0
+
+
+@dataclass
+class SendResult:
+    """Outcome of one send to an owner's devices."""
+
+    sent: int = 0
+    failed: int = 0
+    removed: int = 0
+
+
+def send(
+    db: Session,
+    settings: Settings,
+    *,
+    owner_id: uuid.UUID,
+    kind: Kind,
+    now: datetime,
+    transport: Transport | None = None,
+) -> SendResult:
+    """Send ``kind`` to every subscription of ``owner_id``."""
+    vapid = vapid_from(settings)
+    post = transport or http_transport
+    body = payload(kind)
+    result = SendResult()
+    rows = db.scalars(
+        select(PushSubscription).where(PushSubscription.owner_id == owner_id)
+    ).all()
+    for row in rows:
+        sub = _decrypt(row, settings)
+        try:
+            check_endpoint(sub.endpoint)  # defence in depth: re-check stored data
+        except InvalidSubscriptionError:
+            db.delete(row)
+            result.removed += 1
+            continue
+        encrypted = encrypt(body, b64u_decode(sub.p256dh), b64u_decode(sub.auth))
+        status = post(
+            sub.endpoint,
+            {
+                "Authorization": vapid.authorization(sub.endpoint),
+                "Content-Encoding": "aes128gcm",
+                "Content-Type": "application/octet-stream",
+                "TTL": str(TTL_SECONDS),
+                "Urgency": "normal",
+            },
+            encrypted,
+        )
+        if 200 <= status < 300:
+            row.last_success_at = now
+            row.failure_count = 0
+            result.sent += 1
+        elif status in (404, 410):
+            db.delete(row)  # the browser unsubscribed
+            result.removed += 1
+        else:
+            row.failure_count += 1
+            result.failed += 1
+            logger.warning("push delivery failed", extra={"status": status})
+    db.flush()
+    return result
+
+
+def remind_pending_approvals(
+    db: Session,
+    settings: Settings,
+    *,
+    now: datetime,
+    transport: Transport | None = None,
+) -> int:
+    """Nudge owners about pending approvals they haven't opened yet.
+
+    At most every :data:`REMINDER_INTERVAL`, :data:`REMINDER_CAP` times per
+    approval, and never for approvals that are seen, decided or expired.
+    Returns the number of approvals nudged. Run it on a schedule:
+    ``python -m jarvis_core.push remind``.
+    """
+    due = db.scalars(
+        select(Approval)
+        .where(
+            Approval.status == "pending",
+            Approval.seen_at.is_(None),
+            Approval.notified_count < REMINDER_CAP,
+            (Approval.expires_at.is_(None)) | (Approval.expires_at > now),
+            (Approval.last_notified_at.is_(None))
+            | (Approval.last_notified_at <= now - REMINDER_INTERVAL),
+        )
+        .with_for_update(skip_locked=True)
+    ).all()
+    owners = {a.owner_id for a in due}
+    for owner in owners:
+        # One push per owner per run, however many approvals are waiting.
+        send(
+            db,
+            settings,
+            owner_id=owner,
+            kind=Kind.APPROVAL_WAITING,
+            now=now,
+            transport=transport,
+        )
+    for approval in due:
+        approval.notified_count += 1
+        approval.last_notified_at = now
+    db.flush()
+    return len(due)

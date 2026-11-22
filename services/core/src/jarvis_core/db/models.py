@@ -19,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Identity,
     Index,
+    Integer,
     LargeBinary,
     MetaData,
     String,
@@ -287,6 +288,12 @@ class Approval(Base):
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Push reminders (#32): repeated until seen, decided or expired, capped.
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notified_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Decision(Base):
@@ -327,3 +334,33 @@ class CalendarEvent(Base):
     )
     source_ref: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
+
+
+class PushSubscription(Base):
+    """A device's Web Push subscription (#32).
+
+    The endpoint URL and keys are a capability to message the device, so
+    they're stored encrypted (envelope encryption, AAD-bound to the row's
+    owner and device). endpoint_hash (SHA-256) de-duplicates without
+    decrypting. Deleted when the device is revoked.
+    """
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    device_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("devices.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    endpoint_hash: Mapped[bytes] = mapped_column(
+        LargeBinary, nullable=False, unique=True
+    )
+    data_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )

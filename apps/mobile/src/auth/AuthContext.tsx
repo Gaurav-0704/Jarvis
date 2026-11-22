@@ -20,6 +20,8 @@ import type { TokenStore } from './tokenStore';
 export type AuthState =
   | { status: 'loading' }
   | { status: 'signedOut' }
+  /** A saved session exists but the server couldn't be reached (not a 401). */
+  | { status: 'unreachable' }
   | { status: 'signedIn'; me: Me };
 
 export interface Passkeys {
@@ -90,7 +92,8 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       if (!active) return;
       if (!saved) return setState({ status: 'signedOut' });
       api.setToken(saved);
-      await loadMe().catch(() => setState({ status: 'signedOut' }));
+      // Only a 401 (handled in loadMe) signs out; a network blip must not.
+      await loadMe().catch(() => setState({ status: 'unreachable' }));
     })();
     return () => {
       active = false;

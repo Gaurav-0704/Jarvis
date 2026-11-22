@@ -26,6 +26,7 @@ from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
+from jarvis_core.push import routes as push_routes
 from jarvis_core.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,7 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
         CORSMiddleware,
         allow_origins=list(settings.allowed_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "X-Bootstrap-Token"],
         max_age=600,
     )
@@ -119,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(chat_api.router)
     app.include_router(approvals_api.router)
     app.include_router(records_api.router)
+    app.include_router(push_routes.router)
 
     logger.info("core started", extra={"environment": settings.environment.value})
     return app

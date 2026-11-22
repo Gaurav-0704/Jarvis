@@ -9,7 +9,7 @@ records the owner can read.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -66,7 +66,8 @@ def list_approvals(
 def get_approval(
     approval_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
 ) -> ApprovalOut:
-    """One approval."""
+    """One approval. Opening it marks it seen, which stops push reminders
+    (#32); that is the only thing a read changes."""
     row = db.scalar(
         select(Approval).where(
             Approval.id == approval_id, Approval.owner_id == principal.user_id
@@ -74,4 +75,7 @@ def get_approval(
     )
     if row is None:
         raise not_found()
+    if row.seen_at is None:
+        row.seen_at = datetime.now(UTC)
+        db.flush()
     return ApprovalOut.model_validate(row)
