@@ -58,3 +58,4 @@ Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the
   - Branch: a single `phase-01/build`, stacked on `phase-00/22-schema-guard` because both edit BUILD_STATE. Retarget the PR to `main` once #24 merges.
   - Expo SDK 58 (58.0.26, the latest on 2026-11-22).
   - Owner decisions pending: web origin (#33) and native push (#32). Neither blocks #25-#31.
+- #25 done (9a78cf6). CI run 45071026480 is green, with all 6 jobs including the TypeScript job (lint, tsc, jest, web export). npm audit: 0 high or critical; 22 moderate, all transitive glob/minimatch from the tooling, documented. TS 6 needs an explicit `types: ["jest"]`. **Next: #26** (API client and passkey sign-in, plus the token-storage ADR).
