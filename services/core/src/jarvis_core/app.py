@@ -32,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.secret_values())
+    settings.validate_for_environment()
 
     app = FastAPI(
         title="core",

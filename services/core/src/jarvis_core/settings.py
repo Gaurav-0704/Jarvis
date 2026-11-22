@@ -12,6 +12,8 @@ from functools import lru_cache
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from jarvis_guardian.crypto import Keyring
+
 
 class Environment(StrEnum):
     """Deployment environment."""
@@ -32,6 +34,30 @@ class Settings(BaseSettings):
     # postgres:// or postgresql:// URLs (as Railway provides) are accepted and
     # normalised to the psycopg 3 driver by ``sqlalchemy_url``.
     database_url: SecretStr | None = None
+    # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
+    # primary. Generate a key with: python -m jarvis_guardian.crypto generate
+    encryption_keys: SecretStr | None = None
+
+    def validate_for_environment(self) -> None:
+        """Fail fast when a deployed environment is missing required config."""
+        if self.environment in (Environment.STAGING, Environment.PRODUCTION):
+            missing = [
+                f"JARVIS_{name.upper()}"
+                for name in ("database_url", "encryption_keys")
+                if getattr(self, name) is None
+            ]
+            if missing:
+                msg = f"missing required settings: {', '.join(missing)}"
+                raise RuntimeError(msg)
+        if self.encryption_keys is not None:
+            self.keyring()  # raises CryptoError if malformed
+
+    def keyring(self) -> Keyring:
+        """Return the parsed encryption keyring."""
+        if self.encryption_keys is None:
+            msg = "JARVIS_ENCRYPTION_KEYS is not set"
+            raise RuntimeError(msg)
+        return Keyring.from_env_value(self.encryption_keys.get_secret_value())
 
     def sqlalchemy_url(self) -> str:
         """Return the database URL with the psycopg driver selected."""
@@ -55,6 +81,10 @@ class Settings(BaseSettings):
                     for v in value.values()
                     if isinstance(v, SecretStr)
                 )
+        if self.encryption_keys is not None:
+            # Also mask each individual key, not just the whole env value.
+            for item in self.encryption_keys.get_secret_value().split(","):
+                values.append(item.strip().partition(":")[2])
         return values
 
 

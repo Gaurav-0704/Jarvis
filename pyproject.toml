@@ -32,8 +32,14 @@ known-first-party = ["jarvis_core", "jarvis_guardian", "jarvis_evals"]
 python_version = "3.13"
 strict = true
 warn_unreachable = true
-files = ["tests", "services/core/src", "services/core/tests"]
+files = [
+  "tests",
+  "services/core/src",
+  "services/core/tests",
+  "packages/guardian/src",
+  "packages/guardian/tests",
+]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "services/core/tests"]
+testpaths = ["tests", "services/core/tests", "packages/guardian/tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"

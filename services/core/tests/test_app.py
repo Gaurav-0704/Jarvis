@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from jarvis_core.app import create_app
 from jarvis_core.settings import Environment, Settings
+from jarvis_guardian.crypto import CryptoError, generate_key
 
 
 @pytest.fixture
@@ -31,6 +33,28 @@ def test_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings()
     assert settings.environment is Environment.STAGING
     assert settings.log_level == "DEBUG"
+
+
+@pytest.mark.parametrize("env", [Environment.STAGING, Environment.PRODUCTION])
+def test_deployed_env_requires_db_and_keys(env: Environment) -> None:
+    with pytest.raises(RuntimeError, match=r"JARVIS_DATABASE_URL.*ENCRYPTION_KEYS"):
+        create_app(Settings(environment=env))
+
+
+def test_malformed_keyring_rejected_at_startup() -> None:
+    settings = Settings(
+        environment=Environment.TEST,
+        encryption_keys=SecretStr("k1:tooshort"),
+    )
+    with pytest.raises(CryptoError):
+        create_app(settings)
+
+
+def test_individual_keys_registered_as_secrets() -> None:
+    k1, k2 = generate_key(), generate_key()
+    settings = Settings(encryption_keys=SecretStr(f"a:{k1},b:{k2}"))
+    assert {k1, k2} <= set(settings.secret_values())
+    assert k1 not in repr(settings)
 
 
 def test_invalid_environment_rejected(monkeypatch: pytest.MonkeyPatch) -> None:

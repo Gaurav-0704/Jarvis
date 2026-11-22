@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-guardian"
+version = "0.0.1"
+description = "Guardian: policy gate, data-loss filter, encryption, audit log."
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = [
+  "cryptography==50.0.2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_guardian"]
