@@ -79,7 +79,7 @@ jobs:
         run: bash infra/scripts/probe-core.sh jarvis-core:ci
 
   typescript:
-    name: TypeScript (eslint, tsc)
+    name: TypeScript (eslint, tsc, jest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -101,13 +101,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
-      - name: Install, lint, type check
+      - name: Install, lint, type check, test, web build
         if: steps.app.outputs.present == 'true'
         working-directory: apps/mobile
         run: |
           npm ci --ignore-scripts
           npm run lint
           npx --no-install tsc --noEmit
+          npm test
+          npx --no-install expo export --platform web --output-dir "$RUNNER_TEMP/web"
 
   secret-scan:
     name: Secret scan (gitleaks)
