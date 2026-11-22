@@ -2,13 +2,13 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-22 (Phase 0 gate: re-run after review fixes)
+Last updated: 2026-11-22 (Phase 0 PR opened)
 Current phase: 0
-Next step: finish the gate re-run (second independent review), write the Results section in phase-00.md, then open the Phase 0 PR. **Don't start Phase 1 until Gaurav replies** (owner instruction, 2026-11-22).
+Next step: wait for Gaurav. Phase 0 PR https://github.com/Gaurav-0704/Jarvis/pull/20 is awaiting review and merge. **Don't start Phase 1 until Gaurav replies.** After the merge and his Railway staging setup (OWNER_ACTIONS 2b-2d), run the staging checks in deploy.md (`/health` 200, `/auth/me` 401, `/docs` 404) and record them in phase-00.md.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
-| 0 | Foundation | verifying | `phase-00/build` | #2-#14 (follow-ups #15-#19) | | CI green, run 45029544066 | Branch protection deferred until public (OWNER_ACTIONS #1); Railway **staging only**, steps 2b-2d (2a done) |
+| 0 | Foundation | awaiting_merge | `phase-00/build` | #2-#14 (follow-ups #15-#19) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds | Branch protection deferred until public (OWNER_ACTIONS #1); Railway **staging only**, steps 2b-2d (2a done) |
 | 1 | App Shell | not_started | | | | | Expo account |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
@@ -44,3 +44,4 @@ Next step: finish the gate re-run (second independent review), write the Results
 - Windows Smart App Control blocks the native `cbor2` DLL that `webauthn` needs. All Python checks run in the `jarvis-dev` Linux container (`python:3.13-slim` by digest, venv at `/venv2`, repo mounted at `/src`, on network `jarvis-dev-net` with `jarvis-testdb`). We don't change OS security settings.
 - Gate, first pass: the independent reviewer reported 11 findings. Fixed: 1-3 (policy gate, c8d8027); 5, 6, 8 and the minor items (auth step-up, challenge cap, fail-closed settings read, 78b8866); 4, 9 and part of 7 (release guards, build lock, Dependabot, downgrade refusal, a5ae248). Deferred to issues: the rest of 7 (#18) and hash-pinning (#19). Not changed: 10 (MIT is an accepted decision in ADR 0001). 11 is the Results section.
 - Owner decisions (2026-11-22): Railway **staging only**; production environment, database and token deferred (`release.yml` kept but inactive). Production's branch trigger is disconnected (owner verified). #15-#18 must be done before Phase 3 handles real Gmail data. Don't start Phase 1 until Gaurav replies after the Phase 0 PR.
+- Gate passed after 2 review rounds. Round 2's findings B1-B8 were fixed in 24baf0a. Phase 0 PR #20 opened; it closes #2-#14.
