@@ -7,3 +7,7 @@
 4599ac3cd683e4f317c36aba029acb8cb9603e8d:services/core/tests/test_logging.py:aws-access-token:51
 4599ac3cd683e4f317c36aba029acb8cb9603e8d:services/core/tests/test_logging.py:generic-api-key:48
 4599ac3cd683e4f317c36aba029acb8cb9603e8d:services/core/tests/test_logging.py:generic-api-key:49
+
+# Public RFC 8291 Appendix A test vector (Web Push encryption) in commit
+# a11dbef, flagged as a generic API key. Published test values, not a secret.
+a11dbefa2091b5bd44dc4b6aa4815979eff277fa:services/core/tests/test_push.py:generic-api-key:43
