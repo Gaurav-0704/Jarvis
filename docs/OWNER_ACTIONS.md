@@ -27,12 +27,10 @@ Status values: `pending`, `deferred`, `done`.
 - The Railway project already exists (named "Jarvis") and is linked locally. Nothing to create.
 - Claude Code will list the exact variable names in `docs/deploy.md`. Enter the values in the Railway dashboard yourself, never in chat or code.
 
+
+## Done
+
 ### 3. Install Docker Desktop on this laptop (needed in Phase 0)
-- Status: pending
-- Phase: 0 (issue #5 database via Docker Compose, and the phase gate smoke test). It was planned for Phase 4, but Phase 0 needs it now.
-- Found on 2026-11-21: Docker isn't installed on Windows or in the WSL Ubuntu distro.
-- Steps:
-  1. Download Docker Desktop for Windows from docker.com and install it with the **WSL 2 backend** option.
-  2. In Docker Desktop **Settings → Resources → WSL integration**, turn on integration for **Ubuntu**.
-  3. Open a new terminal and confirm with `docker --version` and `docker compose version`.
-- Until this is done, Claude Code builds and unit-tests everything that doesn't need a running Postgres. Database tests and the smoke test wait.
+- Status: done (2026-11-21)
+- Phase: 0 (issue #5 database via Docker Compose, and the phase gate smoke test).
+- Gaurav installed Docker Desktop with the WSL 2 backend. Claude Code checked `docker --version` (29.9.3) on Windows and in WSL Ubuntu, and `docker compose version` (v5.7.0). Gaurav ran hello-world successfully.

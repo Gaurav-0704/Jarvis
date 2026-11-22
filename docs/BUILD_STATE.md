@@ -12,7 +12,7 @@ Next step: Phase 0 Step B, issue #3 (CI pipeline) on `phase-00/build`. Set up th
 | 1 | App Shell | not_started | | | | | Expo account |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | | | | Google Cloud project + OAuth client |
-| 4 | Laptop Worker | not_started | | | | | WSL2 + Docker Desktop on laptop |
+| 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
 | 6 | Guardian Monitor | not_started | | | | | |
 | 7 | Self-Upgrade | not_started | | | | | Sentry + Langfuse accounts |
@@ -27,4 +27,5 @@ Next step: Phase 0 Step B, issue #3 (CI pipeline) on `phase-00/build`. Set up th
 - Branch strategy for Phase 0: a single branch `phase-00/build` with one commit (or more) per issue, opened as one phase PR. Chosen because the build prompt asks for one phase PR and the issues build on each other.
 - Branch protection can't be enforced on the private repo; deferred to going public (docs/OWNER_ACTIONS.md #1).
 - Local toolchain (2026-11-21): Python 3.13 and 3.14 via `py`, no 3.12 (CLAUDE.md requires 3.12+, so 3.13 is the target). Node 24. No `uv`. No Docker on Windows or in WSL Ubuntu, so OWNER_ACTIONS #3 asks for Docker Desktop. DB tests and the smoke test wait on it.
+- Docker installed (OWNER_ACTIONS #3 done): Docker 29.9.3 and Compose v5.7.0 on Windows and in WSL. #5 and the smoke test are unblocked.
 - #2 done: layout dirs with README stubs, `.editorconfig`, CODEOWNERS covering all protected paths, `tests/repo/test_repo_layout.py` (27 passing). The MIT LICENSE was already in the initial commit.
