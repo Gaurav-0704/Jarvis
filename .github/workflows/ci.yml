@@ -1,0 +1,150 @@
+# CI gate for every PR and phase branch (issue #3).
+# Third-party actions are pinned to full commit SHAs; the tag is in the comment.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, "phase-*/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+  NODE_VERSION: "24"
+  GITLEAKS_VERSION: "8.30.1"
+  # sha256 of gitleaks_8.30.1_linux_x64.tar.gz from the release checksums file.
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  python:
+    name: Python (ruff, mypy, pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: infra/requirements/dev.txt
+      - name: Install dev tools
+        run: python -m pip install -r infra/requirements/dev.txt
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+      - name: Ruff format
+        run: ruff format --check .
+      - name: Mypy (strict)
+        run: mypy
+      - name: Pytest
+        run: pytest
+
+  typescript:
+    name: TypeScript (eslint, tsc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check for app package
+        id: app
+        run: |
+          if [ -f apps/mobile/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::apps/mobile has no package.json yet (Phase 1). TypeScript checks skipped."
+          fi
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.app.outputs.present == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - name: Install, lint, type check
+        if: steps.app.outputs.present == 'true'
+        working-directory: apps/mobile
+        run: |
+          npm ci --ignore-scripts
+          npm run lint
+          npx --no-install tsc --noEmit
+
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (checksum verified)
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  ${tarball}" | sha256sum --check --strict
+          tar -xzf "$tarball" gitleaks
+      - name: Scan full git history
+        run: ./gitleaks git --redact --no-banner --exit-code 1 .
+
+  dependency-audit:
+    name: Dependency audit (pip-audit, npm audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install pip-audit
+        run: python -m pip install -r infra/requirements/audit.txt
+      - name: Audit Python requirements
+        # pip-audit reports no severity, so any known vulnerability fails the job.
+        run: |
+          shopt -s globstar nullglob
+          files=(infra/requirements/*.txt services/**/requirements*.txt packages/**/requirements*.txt)
+          args=()
+          for f in "${files[@]}"; do args+=(-r "$f"); done
+          pip-audit --strict --progress-spinner off "${args[@]}"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: hashFiles('apps/mobile/package-lock.json') != ''
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Audit npm dependencies (high and critical)
+        if: hashFiles('apps/mobile/package-lock.json') != ''
+        working-directory: apps/mobile
+        run: npm audit --audit-level=high
+
+  security-evals:
+    name: Security evals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: infra/requirements/dev.txt
+      - name: Install dev tools
+        run: python -m pip install -r infra/requirements/dev.txt
+      - name: Run security evals
+        run: |
+          if [ -d evals/security ]; then
+            pytest evals/security
+          else
+            echo "::notice::evals/security not created yet (issue #12). Nothing to run."
+          fi

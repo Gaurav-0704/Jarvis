@@ -1,0 +1,17 @@
+# Dependabot (issue #3). npm for apps/mobile is added in Phase 1 when the app
+# has a package.json; Dependabot errors on a directory with no manifest.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /infra/requirements
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies]

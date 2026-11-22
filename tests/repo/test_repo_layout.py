@@ -63,7 +63,8 @@ def test_protected_path_has_codeowner(pattern: str) -> None:
 
 
 def test_codeowners_default_owner_is_first() -> None:
-    # Later rules win in CODEOWNERS; `*` must come first so it can't override protected paths.
+    # Later rules win in CODEOWNERS; `*` must come first so it can't
+    # override protected paths.
     assert next(iter(_codeowners_patterns())) == "*"
 
 
