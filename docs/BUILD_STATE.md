@@ -2,9 +2,9 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-21 (initial)
+Last updated: 2026-11-21 (first run done)
 Current phase: 0
-Next step: First run (see BUILD_PROMPT.md section 7)
+Next step: Phase 0 Step A (milestone + issues from docs/phases/phase-00.md). Base on `phase-00/setup-docs` if PR #1 is not merged yet.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -22,3 +22,4 @@ Next step: First run (see BUILD_PROMPT.md section 7)
 | 11 | Public Release | not_started | | | | | License/README/privacy review |
 
 ## Notes
+- 2026-11-21: First run complete. Starter docs committed on `phase-00/setup-docs`, PR https://github.com/Gaurav-0704/Jarvis/pull/1 (awaiting Gaurav's review/merge).
