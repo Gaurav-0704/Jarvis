@@ -249,3 +249,77 @@ def test_activity_is_newest_first_and_pages(client: TestClient, owners: Any) -> 
     assert {"seq", "ts", "actor", "action", "target", "details"} <= set(
         page["items"][0]
     )
+
+
+# --- chat (#29) ----------------------------------------------------------------
+
+
+def test_chat_stores_message_and_not_connected_reply(
+    client: TestClient, owners: Any
+) -> None:
+    (_, a), _ = owners
+    r = client.post(
+        "/chat/messages", json={"body": "Remind me about Mum's birthday"}, headers=a
+    )
+    assert r.status_code == 201, r.text
+    posted = r.json()["messages"]
+    assert [m["role"] for m in posted] == ["user", "system"]
+    assert "isn't connected yet" in posted[1]["body"]
+    listed = client.get("/chat/messages", headers=a).json()["items"]
+    assert [m["id"] for m in listed] == [
+        posted[1]["id"],
+        posted[0]["id"],
+    ]  # newest first
+    assert all(m["task_id"] is None for m in listed)
+
+
+def test_task_thread_is_separate_from_main(client: TestClient, owners: Any) -> None:
+    (_, a), (_, b) = owners
+    tid = client.post("/tasks", json={"title": "t"}, headers=a).json()["id"]
+    r = client.post(f"/tasks/{tid}/messages", json={"body": "on task"}, headers=a)
+    assert r.status_code == 201
+    assert len(client.get(f"/tasks/{tid}/messages", headers=a).json()["items"]) == 2
+    assert client.get("/chat/messages", headers=a).json()["items"] == []
+    assert (
+        client.post(f"/tasks/{tid}/messages", json={"body": "x"}, headers=b).status_code
+        == 404
+    )
+
+
+@pytest.mark.parametrize("body", ["", "x" * 8001, "nul\x00", "esc\x1b[31m"])
+def test_chat_body_validated(client: TestClient, owners: Any, body: str) -> None:
+    (_, a), _ = owners
+    assert (
+        client.post("/chat/messages", json={"body": body}, headers=a).status_code == 422
+    )
+
+
+def test_chat_allows_multiline(client: TestClient, owners: Any) -> None:
+    (_, a), _ = owners
+    r = client.post("/chat/messages", json={"body": "line 1\nline 2\tend"}, headers=a)
+    assert r.status_code == 201
+
+
+def test_chat_text_never_logged_or_audited(
+    client: TestClient,
+    owners: Any,
+    migrated_engine: Engine,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Rule 9: message text (here a card number and an OTP) stays out of logs
+    and the audit log; the audit entry carries only the message id."""
+    (uid, a), _ = owners
+    sensitive = "card 4111 1111 1111 1111 and code 492817"
+    with caplog.at_level("DEBUG"):
+        client.post("/chat/messages", json={"body": sensitive}, headers=a)
+    assert "4111" not in caplog.text and "492817" not in caplog.text
+    with Session(migrated_engine) as db:
+        entry = db.scalars(
+            select(AuditLogEntry)
+            .where(
+                AuditLogEntry.owner_id == uid, AuditLogEntry.action == "chat.message"
+            )
+            .order_by(AuditLogEntry.seq.desc())
+        ).first()
+    assert entry is not None and entry.target.startswith("message:")
+    assert "4111" not in str(entry.details) and "4111" not in entry.target

@@ -21,7 +21,11 @@ const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', 
 
 function signedInProvider() {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const api = { me: jest.fn(async () => ME), setToken: jest.fn() } as unknown as ApiClient;
+  const api = {
+    me: jest.fn(async () => ME),
+    setToken: jest.fn(),
+    chatMessages: jest.fn(async () => ({ items: [], next_cursor: null })),
+  } as unknown as ApiClient;
   return function Wrapper({ children }: { children: React.ReactNode }) {
     return (
       <AuthProvider store={store} makeClient={() => api}>

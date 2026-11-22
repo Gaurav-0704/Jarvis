@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from jarvis_core import __version__, settings_routes
 from jarvis_core.api import approvals as approvals_api
+from jarvis_core.api import chat as chat_api
 from jarvis_core.api import records as records_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.auth import routes as auth_routes
@@ -115,6 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.protected_router)
     app.include_router(settings_routes.router)
     app.include_router(tasks_api.router)
+    app.include_router(chat_api.router)
     app.include_router(approvals_api.router)
     app.include_router(records_api.router)
 

@@ -174,6 +174,156 @@ export class ApiClient {
   settings() {
     return this.request<UserSettings>('GET', '/settings');
   }
+
+  // Chat (main thread) and task threads
+  chatMessages(cursor?: string | null) {
+    return this.request<Page<Message>>('GET', `/chat/messages${qs({ cursor })}`);
+  }
+
+  sendChat(body: string) {
+    return this.request<Posted>('POST', '/chat/messages', { body });
+  }
+
+  // Tasks
+  tasks(opts: { status?: TaskStatus; cursor?: string | null } = {}) {
+    return this.request<Page<Task>>('GET', `/tasks${qs(opts)}`);
+  }
+
+  createTask(title: string) {
+    return this.request<Task>('POST', '/tasks', { title });
+  }
+
+  task(id: string) {
+    return this.request<Task>('GET', `/tasks/${encodeURIComponent(id)}`);
+  }
+
+  updateTask(id: string, status: TaskStatus) {
+    return this.request<Task>('PATCH', `/tasks/${encodeURIComponent(id)}`, { status });
+  }
+
+  taskMessages(id: string, cursor?: string | null) {
+    return this.request<Page<Message>>(
+      'GET',
+      `/tasks/${encodeURIComponent(id)}/messages${qs({ cursor })}`,
+    );
+  }
+
+  sendTaskMessage(id: string, body: string) {
+    return this.request<Posted>('POST', `/tasks/${encodeURIComponent(id)}/messages`, { body });
+  }
+
+  // Approvals (read-only until the executor exists), decisions, calendar, activity
+  approvals(opts: { status?: ApprovalStatus; cursor?: string | null } = {}) {
+    return this.request<Page<Approval>>('GET', `/approvals${qs(opts)}`);
+  }
+
+  approval(id: string) {
+    return this.request<Approval>('GET', `/approvals/${encodeURIComponent(id)}`);
+  }
+
+  decisions(cursor?: string | null) {
+    return this.request<Page<Decision>>('GET', `/decisions${qs({ cursor })}`);
+  }
+
+  decision(id: string) {
+    return this.request<Decision>('GET', `/decisions/${encodeURIComponent(id)}`);
+  }
+
+  calendarEvents(start: Date, end: Date) {
+    return this.request<CalendarEvent[]>(
+      'GET',
+      `/calendar/events${qs({ start: start.toISOString(), end: end.toISOString() })}`,
+    );
+  }
+
+  activity(beforeSeq?: number | null) {
+    return this.request<ActivityPage>(
+      'GET',
+      `/activity${qs({ before_seq: beforeSeq == null ? null : String(beforeSeq) })}`,
+    );
+  }
+}
+
+/** Build a query string from defined, non-empty values. */
+export function qs(params: Record<string, string | null | undefined>): string {
+  const parts = Object.entries(params)
+    .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== '')
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export type TaskStatus = 'open' | 'done' | 'cancelled';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface Task {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Message {
+  id: string;
+  task_id: string | null;
+  role: 'user' | 'assistant' | 'system';
+  body: string;
+  created_at: string;
+}
+
+export interface Posted {
+  messages: Message[];
+}
+
+export interface Approval {
+  id: string;
+  task_id: string | null;
+  action: string;
+  target: string;
+  summary: string;
+  risk: 'low' | 'medium' | 'high';
+  status: ApprovalStatus;
+  created_at: string;
+  expires_at: string | null;
+  decided_at: string | null;
+}
+
+export interface Decision {
+  id: string;
+  title: string;
+  reasoning: string;
+  source_ref: string | null;
+  approval_id: string | null;
+  created_at: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  location: string | null;
+  status: 'proposed' | 'confirmed' | 'cancelled';
+  source_ref: string | null;
+}
+
+export interface ActivityEntry {
+  seq: number;
+  ts: string;
+  actor: string;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+}
+
+export interface ActivityPage {
+  items: ActivityEntry[];
+  next_cursor: number | null;
 }
 
 /**
