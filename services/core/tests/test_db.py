@@ -9,10 +9,12 @@ from pathlib import Path
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from jarvis_core.app import create_app
 from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
     AuditLogEntry,
@@ -20,9 +22,17 @@ from jarvis_core.db.models import (
     User,
     UserSettings,
 )
-from jarvis_core.migrate import downgrade, upgrade
+from jarvis_core.migrate import (
+    SchemaNotAtHeadError,
+    current_revisions,
+    downgrade,
+    head_revisions,
+    require_schema_at_head,
+    upgrade,
+)
 from jarvis_core.migrate import main as migrate_main
-from jarvis_core.settings import Settings, normalise_database_url
+from jarvis_core.settings import Environment, Settings, normalise_database_url
+from jarvis_guardian.crypto import generate_key
 
 BASE_TABLES = {"users", "devices", "settings", "audit_log"}
 
@@ -183,6 +193,53 @@ def test_cli_refuses_downgrade_on_railway(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("JARVIS_DATABASE_URL", "postgresql://u:p@nowhere.invalid/d")
     with pytest.raises(SystemExit, match="refusing to downgrade"):
         migrate_main(["downgrade", "base"])
+
+
+def test_schema_guard_passes_at_head(migrated_engine: Engine) -> None:
+    require_schema_at_head(migrated_engine)
+    assert current_revisions(migrated_engine) == head_revisions()
+
+
+def test_schema_guard_rejects_behind_and_empty(
+    db_url: str, migrated_engine: Engine
+) -> None:
+    """Issue #22: a skipped pre-deploy migration must fail startup."""
+    try:
+        downgrade(db_url, "-1")
+        with pytest.raises(SchemaNotAtHeadError, match=r"jarvis_core\.migrate"):
+            require_schema_at_head(migrated_engine)
+        downgrade(db_url, "base")
+        with pytest.raises(SchemaNotAtHeadError, match="unmigrated"):
+            require_schema_at_head(migrated_engine)
+    finally:
+        upgrade(db_url)
+    require_schema_at_head(migrated_engine)
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_deployed_app_refuses_unmigrated_db(
+    env: str, db_url: str, migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployed = Settings(
+        environment=Environment(env),
+        database_url=SecretStr(db_url),
+        encryption_keys=SecretStr(_keyring_env()),
+        rp_id="jarvis.test",
+        allowed_origins=["https://jarvis.test"],
+    )
+    try:
+        downgrade(db_url, "base")
+        with pytest.raises(SchemaNotAtHeadError):
+            create_app(deployed)
+        # Not deployed: no check (tests and local dev migrate on their own).
+        create_app(deployed.model_copy(update={"environment": Environment.TEST}))
+    finally:
+        upgrade(db_url)
+    create_app(deployed)  # at head: starts
+
+
+def _keyring_env() -> str:
+    return "k1:" + generate_key()
 
 
 def test_step_up_backfill_uses_created_at(migrated_engine: Engine) -> None:
