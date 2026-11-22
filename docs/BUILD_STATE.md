@@ -4,12 +4,12 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-22 (Phase 0 complete; Phase 1 started)
 Current phase: 1
-Next step: Phase 1 #27 (navigation shell, seven tabs). Pending owner: phase-01.md decisions 1-2 (OWNER_ACTIONS #5), merge of PR #24, decision #23 (due 2026-12-01). Manual check pending: a real passkey ceremony in a browser (Windows Hello), first on staging once the web app is hosted (#33).
+Next step: Phase 1 gate. Independent review is running; then fix findings, re-run CI, record Results in phase-01.md and open the Phase 1 PR.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | in_progress | `phase-01/build` (stacked on `phase-00/22-schema-guard`) | #25-#35 | | | Decisions 1-2 (OWNER_ACTIONS #5); Expo account done (#6); VAPID keys (later, #32) |
+| 1 | App Shell | verifying | `phase-01/build` (stacked on `phase-00/22-schema-guard`) | #25-#35 | | | Decisions 1-2 (OWNER_ACTIONS #5); Expo account done (#6); VAPID keys (later, #32) |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
@@ -70,3 +70,8 @@ Next step: Phase 1 #27 (navigation shell, seven tabs). Pending owner: phase-01.m
   - Owner decisions: web hosting **option A** (same origin, with conditions in phase-01.md), **native push moves to Phase 9** (iPhone web push needs Add to Home Screen), and migrate Railway to IaC now.
   - #23: PR #36 (`.railway/railway.ts`). The `railway config plan` output is in the PR; **not applied** until Gaurav approves. The local Railway CLI is now linked to `staging`.
   - Dependabot #21 is **not safe**: its digest is Python 3.15.2. Superseded by #37 / PR #38 (tag+digest pin).
+- #27-#35 done on `phase-01/build`.
+  - Tests: 403 pytest, 111 jest, 78 security evals. Smoke 34/34 on a staging-config Compose stack, with no tokens or message text in the logs.
+  - Process miss: a gitleaks false positive (the public RFC 8291 test vector) reached CI because the local scan was skipped for one push. Allowlisted in `.gitleaksignore`; the full-history scan is clean.
+  - Owner decisions applied: web app at `/app/` on the core (ADR 0005); web push only (ADR 0006).
+  - PR #36 (`railway.ts`) is waiting for the owner's plan approval. PR #38 replaces Dependabot #21.
