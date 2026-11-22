@@ -2,7 +2,42 @@
 
 All notable changes are recorded here, one section per phase release.
 
-## [Unreleased] (proposed tag: `v0.0.1`, Phase 0: Foundation)
+## [Unreleased] (proposed tag: `v0.1.0`, Phase 1: App Shell)
+
+### Added
+- **Expo app** (`apps/mobile`, SDK 58, web first) (#25):
+  - TypeScript strict, expo-router, jest.
+  - CI runs lint, types, tests, a web export and a bundle check. Dependabot covers npm.
+- **Passkey sign-in in the app** (#26):
+  - Web WebAuthn bridge and a typed API client.
+  - Session in per-tab `sessionStorage` (never `localStorage`); a passkey step-up with one retry.
+  - First-owner setup.
+  - Core CORS limited to `JARVIS_ALLOWED_ORIGINS` (ADR 0004).
+- **Seven-tab shell** (Chat, Tasks, Approvals, Decision Log, Activity, Calendar, Settings):
+  - Phone and desktop layouts, light and dark themes.
+  - The assistant name always comes from the server (#27).
+- **Core tables and APIs** (migration 0004) (#28):
+  - Tasks with threads, approvals (read-only), decisions with provenance, calendar events, and an activity view of the audit log.
+  - `owner_id` everywhere and keyset paging.
+- **Chat** (#29): messages are stored, with a "not connected yet" reply. No LLM calls. Message text never reaches logs or the audit log.
+- **Tab views** (#30): tasks, approval cards (Approve/Reject disabled until the executor exists), decisions, activity and a two-week agenda.
+- **Settings** (#31):
+  - Assistant rename, with a restricted character set against injection.
+  - Kill switch (turning it off needs step-up).
+  - Devices: add a passkey, revoke.
+  - Sign out.
+- **Web push** (#32, ADR 0006):
+  - RFC 8291/8292 on `cryptography`; no new dependencies.
+  - Fixed payloads; push-host allowlist against SSRF.
+  - Subscriptions encrypted at rest, plus approval reminders.
+  - On iPhone, it needs Add to Home Screen.
+- **Same-origin web app** (#33, ADR 0005): the core serves the app at `/app/`, with a strict CSP and security headers on every response. The bundle is checked for secrets and env values at build time.
+- **Security evals** (#34): a new `app_surface` suite and six more policy cases (78 cases in total).
+
+### Fixed
+- The app shows "can't reach the server" with a retry, instead of signing out, when the core is briefly unavailable.
+
+## [0.0.1] (Phase 0: Foundation)
 
 ### Added
 - **Monorepo layout** from CLAUDE.md, `.editorconfig`, and CODEOWNERS covering every protected path (#2).
