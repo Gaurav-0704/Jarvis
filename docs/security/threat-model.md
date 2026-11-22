@@ -24,7 +24,7 @@ Email contents and tokens, calendar, memory (people, commitments, decisions), AP
 | Self-upgrade abuse | The Engineering agent weakens security | Protected paths plus CODEOWNERS; human review | CODEOWNERS covers every protected path, plus `evals/security` and `.claude/`. Branch protection is deferred until the repo is public (OWNER_ACTIONS #1) |
 | Retained data after disconnect | Data kept after revoking access | Disconnect = delete, with a receipt | Phase 3 |
 | Cross-user data mix-up | Showing another user's document | `owner_id` on every row; row-level checks; provenance on claims | `owner_id` on every table (a test checks both models and the migrated DB). Per-owner audit chains and kill switch. Device revoke is scoped to the owner (404 for other owners' devices) |
-| Unintended production deploy | Merging to `main` deploys production | Production deploys only from release tags | `release.yml` is tag-only. **The Railway production auto-deploy must be disconnected by the owner** (OWNER_ACTIONS #2a) |
+| Unintended production deploy | Merging to `main` deploys production | Production deploys only from release tags on `main` commits with green CI | Production's Railway branch trigger is disconnected (owner verified, 2026-11-22). `release.yml` checks the tag is on `main` and CI passed. Production itself is deferred, so only staging exists |
 
 ## Accepted risks (Phase 0)
 - No rate limiting on the public auth endpoints yet. Must land before the first public deploy.

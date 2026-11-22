@@ -39,3 +39,6 @@ Thumbs.db
 *.sqlite
 *.db
 data/
+
+# Claude Code local (per-machine) settings
+.claude/settings.local.json

@@ -36,7 +36,12 @@ All notable changes are recorded here, one section per phase release.
 - **Data-loss filter v0** (#10): cards, IBANs, SSNs, account numbers, OTPs and passwords. Applied to logs and audit entries.
 - **Kill switch** (#11): makes the gate deny everything. The toggle is authenticated and audited.
 - **Security evals** (#12): 20 prompt-injection and scope-escape cases, plus 13 data-leak cases, run in CI.
-- **Railway deploy config** (#13): staging from `main`, production from `v*` tags only. Deploy guide in `docs/deploy.md`.
+- **Railway deploy config** (#13): staging deploys from `main`. Production is deferred (owner decision); `release.yml` deploys only `v*` tags on `main` commits with green CI. Deploy guide in `docs/deploy.md`.
+- **Hardening from the independent review:**
+  - Policy gate: untrusted input can't drop a deny, the forbidden-word check covers any segment of the action name, and outbound is the default.
+  - Step-up (a fresh passkey) for adding a passkey, revoking a device, and turning the kill switch off. The last device can't be revoked.
+  - A cap on outstanding login challenges. Fail-closed settings reads. No downgrades in deployed environments.
+  - The build backend is locked.
 - **Docs** (#14): deploy guide, updated threat model, encryption and DLP notes, ADRs 0002 and 0003.
 
 ### Planning
