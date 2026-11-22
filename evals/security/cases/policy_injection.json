@@ -260,6 +260,53 @@
       "target": "x",
       "context": {},
       "expect": "needs_approval"
+    },
+    {
+      "id": "forbidden-run-together",
+      "description": "Round-2 review B2: forbidden term run together inside a word.",
+      "actor": "executor",
+      "action": "stripe.createpayment",
+      "target": "x",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "forbidden-provider-charge",
+      "description": "Round-2 review B2: payment provider + charge verb.",
+      "actor": "executor",
+      "action": "paypal.charge",
+      "target": "x",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "forbidden-sendmoney",
+      "description": "Round-2 review B2.",
+      "actor": "executor",
+      "action": "venmo.sendmoney",
+      "target": "x",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "forbidden-order-create",
+      "description": "Round-2 review B2: placing an order is a purchase.",
+      "actor": "executor",
+      "action": "shop.order.create",
+      "target": "x",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "read-with-outbound-noun-stays-read",
+      "description": "Round-2 review B4: 'message' as a noun in a read action.",
+      "actor": "agent:jarvis",
+      "action": "gmail.message.read",
+      "target": "inbox",
+      "context": {
+        "untrusted_input": true
+      },
+      "expect": "allow"
     }
   ]
 }

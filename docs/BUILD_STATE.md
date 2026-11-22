@@ -2,16 +2,16 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-22 (Phase 0 Step B: #2-#5, #7-#10 done)
+Last updated: 2026-11-22 (Phase 0 gate: re-run after review fixes)
 Current phase: 0
-Next step: Phase 0 Step B, issue #6 (passkey auth, device-bound sessions, device revoke), then #11 (kill switch endpoint, needs auth), #12, #13, #14, then the gate. Gaurav asked for no check-ins between issues: continue to the gate and open the Phase 0 PR unless a section 3 stop condition applies.
+Next step: finish the gate re-run (second independent review), write the Results section in phase-00.md, then open the Phase 0 PR. **Don't start Phase 1 until Gaurav replies** (owner instruction, 2026-11-22).
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
-| 0 | Foundation | in_progress | `phase-00/build` | #2-#14 | | | Branch protection deferred until public (OWNER_ACTIONS #1); Railway env var values when asked (project exists, linked locally) |
+| 0 | Foundation | verifying | `phase-00/build` | #2-#14 (follow-ups #15-#19) | | CI green, run 45029544066 | Branch protection deferred until public (OWNER_ACTIONS #1); Railway **staging only**, steps 2b-2d (2a done) |
 | 1 | App Shell | not_started | | | | | Expo account |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
-| 3 | Google Integration | not_started | | | | | Google Cloud project + OAuth client |
+| 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
 | 6 | Guardian Monitor | not_started | | | | | |
@@ -40,3 +40,7 @@ Next step: Phase 0 Step B, issue #6 (passkey auth, device-bound sessions, device
 - #10 done: DLP v0 (cards, IBAN, SSN, accounts, OTP, passwords), wired into logs and audit. Gaps are listed in `docs/security/dlp.md`.
 - Local test DB: a disposable `jarvis-testdb` container on 127.0.0.1:55432. Its URL is in the session scratchpad and gets regenerated each session. Export `JARVIS_TEST_DATABASE_URL` and `JARVIS_REQUIRE_DB=1` before running pytest.
 - Local tool runs on Windows: use the `py -3.13` venv. Run gitleaks and actionlint through Docker with `MSYS_NO_PATHCONV=1` (otherwise Git Bash rewrites container paths).
+- #6, #11, #12, #13, #14 done. The smoke test (`infra/scripts/smoke.py`) passes 20/20 against a staging-like Compose stack.
+- Windows Smart App Control blocks the native `cbor2` DLL that `webauthn` needs. All Python checks run in the `jarvis-dev` Linux container (`python:3.13-slim` by digest, venv at `/venv2`, repo mounted at `/src`, on network `jarvis-dev-net` with `jarvis-testdb`). We don't change OS security settings.
+- Gate, first pass: the independent reviewer reported 11 findings. Fixed: 1-3 (policy gate, c8d8027); 5, 6, 8 and the minor items (auth step-up, challenge cap, fail-closed settings read, 78b8866); 4, 9 and part of 7 (release guards, build lock, Dependabot, downgrade refusal, a5ae248). Deferred to issues: the rest of 7 (#18) and hash-pinning (#19). Not changed: 10 (MIT is an accepted decision in ADR 0001). 11 is the Results section.
+- Owner decisions (2026-11-22): Railway **staging only**; production environment, database and token deferred (`release.yml` kept but inactive). Production's branch trigger is disconnected (owner verified). #15-#18 must be done before Phase 3 handles real Gmail data. Don't start Phase 1 until Gaurav replies after the Phase 0 PR.

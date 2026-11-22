@@ -58,12 +58,8 @@ def _register_error_handlers(app: FastAPI) -> None:
     async def last_device(_: Request, __: Exception) -> JSONResponse:
         return _json(status.HTTP_409_CONFLICT, "cannot_revoke_last_device")
 
-    async def challenge_limit(_: Request, __: Exception) -> JSONResponse:
-        return _json(status.HTTP_429_TOO_MANY_REQUESTS, "try_again_later")
-
     app.add_exception_handler(auth_service.StepUpRequiredError, step_up)
     app.add_exception_handler(auth_service.LastDeviceError, last_device)
-    app.add_exception_handler(auth_service.ChallengeLimitError, challenge_limit)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

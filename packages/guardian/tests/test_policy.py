@@ -292,3 +292,48 @@ def test_unlisted_actions_are_outbound(action: str) -> None:
 )
 def test_internal_actions_not_outbound(action: str) -> None:
     assert not is_outbound(action)
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["stripe.createpayment", "paypal.charge", "venmo.sendmoney", "shop.order.create"],
+)
+def test_forbidden_run_together_and_providers(action: str) -> None:
+    assert decide(load_policy(ALLOW_ALL), "executor", action, "x", CTX).decision is (
+        Decision.DENY
+    )
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["gmail.message.read", "drive.share.list", "blog.post.get", "display.read"],
+)
+def test_outbound_nouns_in_read_actions_stay_internal(action: str) -> None:
+    assert not is_outbound(action)
+    assert decide(load_policy(ALLOW_ALL), "user:1", action, "x", CTX).decision is not (
+        Decision.DENY
+    )
+
+
+def test_untrusted_needs_every_matching_rule_flagged() -> None:
+    policy = load_policy(
+        """
+version = 1
+[[rules]]
+id = "broad-read-untrusted-ok"
+actor = "agent:*"
+action = "*.read"
+effect = "allow"
+reason = "broad"
+untrusted_ok = true
+[[rules]]
+id = "secrets-read-needs-approval"
+actor = "agent:*"
+action = "vault.read"
+effect = "needs_approval"
+reason = "narrow, not untrusted_ok"
+"""
+    )
+    ctx = Context(owner_id="o", untrusted_input=True)
+    assert decide(policy, "agent:a", "vault.read", "x", ctx).decision is Decision.DENY
+    assert decide(policy, "agent:a", "email.read", "x", ctx).decision is Decision.ALLOW

@@ -86,10 +86,6 @@ class StepUpRequiredError(Exception):
     """A sensitive action needs a fresh passkey assertion (403)."""
 
 
-class ChallengeLimitError(Exception):
-    """Too many outstanding login challenges (429)."""
-
-
 class LastDeviceError(Exception):
     """Refused: revoking the owner's last active device would lock them out."""
 
@@ -144,20 +140,25 @@ def _store_challenge(
     now = _now()
     _purge_expired_challenges(db, now)
     if owner_id is None:
-        # Unauthenticated (login) challenges: cap how many can be outstanding,
-        # so a flood of /auth/login/options can't grow the table unbounded.
-        # Per-IP rate limiting is issue #15.
-        open_count = db.scalar(
-            select(func.count())
-            .select_from(AuthChallenge)
-            .where(
+        # Unauthenticated (login) challenges are bounded: at the cap, the
+        # oldest unused ones are evicted instead of refusing new ones, so a
+        # flood can't grow the table or lock the owner out with 429s. (A very
+        # fast flood can still evict a pending challenge; per-IP rate limiting
+        # is issue #15, required before Phase 3.)
+        keep = settings.max_open_login_challenges - 1
+        newest_kept = (
+            select(AuthChallenge.id)
+            .where(AuthChallenge.owner_id.is_(None), AuthChallenge.used_at.is_(None))
+            .order_by(AuthChallenge.created_at.desc(), AuthChallenge.id.desc())
+            .limit(keep)
+        )
+        db.execute(
+            delete(AuthChallenge).where(
                 AuthChallenge.owner_id.is_(None),
                 AuthChallenge.used_at.is_(None),
-                AuthChallenge.expires_at > now,
+                AuthChallenge.id.not_in(newest_kept),
             )
         )
-        if (open_count or 0) >= settings.max_open_login_challenges:
-            raise ChallengeLimitError
     row = AuthChallenge(
         owner_id=owner_id,
         purpose=purpose,
@@ -646,12 +647,14 @@ def revoke_device(
     if device is None:
         return False
     if device.revoked_at is None:
-        active = db.scalar(
-            select(func.count())
-            .select_from(Device)
+        # Lock every active device of this owner before counting, so two
+        # concurrent revokes can't both see "2 active" and remove the last one.
+        active = db.scalars(
+            select(Device.id)
             .where(Device.owner_id == principal.user_id, Device.revoked_at.is_(None))
-        )
-        if (active or 0) <= 1:
+            .with_for_update()
+        ).all()
+        if len(active) <= 1:
             raise LastDeviceError
     now = _now()
     if device.revoked_at is None:

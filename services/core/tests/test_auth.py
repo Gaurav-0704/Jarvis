@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import pytest
@@ -410,16 +411,56 @@ def test_step_up_rejects_another_owners_or_bad_assertion(
     assert r.status_code == 403
 
 
-def test_login_challenge_cap(
+def test_login_challenge_cap_evicts_instead_of_locking_out(
     app_settings: Settings, clean_accounts: None, migrated_engine: Engine
 ) -> None:
+    """Round-2 review B1: a flood must not lock the owner out with 429s."""
     capped = app_settings.model_copy(update={"max_open_login_challenges": 10})
     app = create_app(capped)
+    auth = SoftAuthenticator()
     with TestClient(app) as c:
-        codes = [c.post("/auth/login/options").status_code for _ in range(12)]
+        _bootstrap(c, auth)
+        codes = [c.post("/auth/login/options").status_code for _ in range(25)]
+        login = _login(c, auth)  # the owner can still log in after the flood
     app.state.engine.dispose()
-    assert codes[:10] == [200] * 10
-    assert codes[10:] == [429, 429]
+    assert codes == [200] * 25
+    assert login.status_code == 200
+    with migrated_engine.connect() as conn:
+        open_rows = conn.execute(
+            text(
+                "SELECT count(*) FROM auth_challenges "
+                "WHERE owner_id IS NULL AND used_at IS NULL"
+            )
+        ).scalar()
+    assert open_rows is not None and open_rows <= 10
+
+
+def test_concurrent_revokes_cannot_remove_last_device(
+    app_settings: Settings, clean_accounts: None
+) -> None:
+    """Round-2 review B6: two parallel revokes of a 2-device owner."""
+    app = create_app(app_settings)
+    with TestClient(app) as c:
+        session = _bootstrap(c, SoftAuthenticator())
+        token = session["token"]
+        phone_id = _add_device(c, token, SoftAuthenticator()).json()["id"]
+        targets = [session["device_id"], phone_id]
+        results: list[int] = []
+        barrier = threading.Barrier(2)
+
+        def revoke(device_id: str) -> None:
+            barrier.wait()
+            r = c.delete(f"/auth/devices/{device_id}", headers=_bearer(token))
+            results.append(r.status_code)
+
+        threads = [threading.Thread(target=revoke, args=(d,)) for d in targets]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    app.state.engine.dispose()
+    assert sorted(results) in ([204, 409], [401, 409], [204, 401])
+    assert results.count(204) <= 1
 
 
 def test_revoke_unknown_device_404(client: TestClient) -> None:

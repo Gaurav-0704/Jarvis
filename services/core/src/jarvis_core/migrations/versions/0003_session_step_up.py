@@ -28,6 +28,10 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
+    # Existing sessions last proved a passkey when they were created, not at
+    # migration time; otherwise every pre-existing session would pass step-up
+    # for the first few minutes after deploy.
+    op.execute("UPDATE sessions SET authenticated_at = created_at")
 
 
 def downgrade() -> None:

@@ -6,6 +6,7 @@ secret value is also registered with the log redactor at startup.
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
 from functools import lru_cache
 
@@ -67,9 +68,18 @@ class Settings(BaseSettings):
             return None
         return value
 
+    def is_deployed(self) -> bool:
+        """Staging/production, or running on Railway whatever the setting says."""
+        return self.environment in DEPLOYED_ENVIRONMENTS or running_on_railway()
+
     def validate_for_environment(self) -> None:
         """Fail fast when a deployed environment is missing required config."""
-        if self.environment in (Environment.STAGING, Environment.PRODUCTION):
+        if running_on_railway() and self.environment not in DEPLOYED_ENVIRONMENTS:
+            # A missing JARVIS_ENVIRONMENT would otherwise default to "local"
+            # and skip every check below (fail open).
+            msg = "JARVIS_ENVIRONMENT must be staging or production on Railway"
+            raise RuntimeError(msg)
+        if self.environment in DEPLOYED_ENVIRONMENTS:
             missing = [
                 f"JARVIS_{name.upper()}"
                 for name in ("database_url", "encryption_keys")
@@ -121,6 +131,19 @@ class Settings(BaseSettings):
             for item in self.encryption_keys.get_secret_value().split(","):
                 values.append(item.strip().partition(":")[2])
         return values
+
+
+DEPLOYED_ENVIRONMENTS = frozenset({Environment.STAGING, Environment.PRODUCTION})
+_RAILWAY_MARKERS = (
+    "RAILWAY_ENVIRONMENT_NAME",
+    "RAILWAY_ENVIRONMENT",
+    "RAILWAY_PROJECT_ID",
+)
+
+
+def running_on_railway() -> bool:
+    """Whether Railway injected its runtime variables (it always does)."""
+    return any(os.environ.get(name) for name in _RAILWAY_MARKERS)
 
 
 def normalise_database_url(url: str) -> str:

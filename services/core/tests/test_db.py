@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from alembic.autogenerate import compare_metadata
@@ -174,3 +175,20 @@ def test_cli_refuses_downgrade_when_deployed(
     monkeypatch.setenv("JARVIS_DATABASE_URL", "postgresql://u:p@nowhere.invalid/d")
     with pytest.raises(SystemExit, match="refusing to downgrade"):
         migrate_main(["downgrade", "base"])
+
+
+def test_cli_refuses_downgrade_on_railway(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JARVIS_ENVIRONMENT", raising=False)
+    monkeypatch.setenv("RAILWAY_PROJECT_ID", "p")
+    monkeypatch.setenv("JARVIS_DATABASE_URL", "postgresql://u:p@nowhere.invalid/d")
+    with pytest.raises(SystemExit, match="refusing to downgrade"):
+        migrate_main(["downgrade", "base"])
+
+
+def test_step_up_backfill_uses_created_at(migrated_engine: Engine) -> None:
+    """Round-2 review B7: migration 0003 must not mark old sessions as fresh."""
+    text_0003 = (
+        Path(__file__).resolve().parents[1]
+        / "src/jarvis_core/migrations/versions/0003_session_step_up.py"
+    ).read_text(encoding="utf-8")
+    assert "SET authenticated_at = created_at" in text_0003

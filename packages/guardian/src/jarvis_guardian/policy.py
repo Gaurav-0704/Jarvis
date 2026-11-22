@@ -8,14 +8,15 @@
    lowercase-ASCII dotted, actor not ``kind[:id]``) -> deny, which blocks
    homoglyph and case tricks.
 3. **Forbidden domains** (payments, purchases, banking, trading; CLAUDE.md
-   rule 2) -> deny if *any* dot-separated segment of the action is a forbidden
-   word (``payment``, ``stripe.payment.create``, ``shop.purchase``...). A
+   rule 2) -> deny if any word of the action is a forbidden word, or any
+   distinctive money term or provider appears anywhere in it
+   (``stripe.createpayment``, ``shop.purchase``, ``paypal.charge``...). A
    policy file can't override this.
 4. **Rules**: every rule that matches (actor, action, target globs) is
    collected; the strictest effect wins (deny > needs_approval > allow), so a
    broad allow can never override a narrower deny. No match -> deny.
 5. **Untrusted input** in context (email, web, documents, other assistants;
-   rule 7) can only make the outcome stricter: unless at least one matching
+   rule 7) can only make the outcome stricter: unless every matching
    rule is marked ``untrusted_ok``, the answer is deny. A deny is never lost.
 6. **Outbound floor** (rule 1): every action is treated as leaving the system
    unless it is on the explicit internal list (reads, proposals, own settings
@@ -44,26 +45,44 @@ _ACTOR = re.compile(r"[a-z][a-z0-9_-]*(?::[A-Za-z0-9_.@-]+)?", re.ASCII)
 _RULE_KEYS = {"id", "actor", "action", "target", "effect", "reason", "untrusted_ok"}
 _REQUIRED_RULE_KEYS = {"id", "actor", "action", "effect", "reason"}
 
-# Never permitted, whatever the policy says (CLAUDE.md rule 2). Matched against
-# every dot-separated segment of the action name.
+# Never permitted, whatever the policy says (CLAUDE.md rule 2).
+# Whole words: matched against every word of the action name (split on
+# ".", "_" and "-"). Short or ambiguous words live here only.
 FORBIDDEN_SEGMENTS = frozenset(
     {
         "pay",
-        "payment",
-        "payments",
         "payout",
-        "purchase",
-        "purchases",
         "buy",
-        "checkout",
         "bank",
-        "banking",
         "trade",
         "trading",
-        "transfer",
-        "crypto",
-        "wallet",
+        "order",
+        "charge",
+        "sell",
+        "subscribe",
+        "checkout",
     }
+)
+# Substrings: distinctive enough to deny wherever they appear inside a word,
+# so run-together names (``stripe.createpayment``, ``venmo.sendmoney``) and
+# payment providers are caught too.
+FORBIDDEN_SUBSTRINGS = (
+    "payment",
+    "purchase",
+    "checkout",
+    "banking",
+    "transfer",
+    "wallet",
+    "crypto",
+    "refund",
+    "deposit",
+    "withdraw",
+    "money",
+    "stripe",
+    "paypal",
+    "venmo",
+    "zelle",
+    "plaid",
 )
 
 # Actions that stay inside the system. Everything else is outbound (rule 1):
@@ -81,7 +100,9 @@ INTERNAL_ACTIONS = (
     "device.*",
 )
 
-# Verbs that always leave the system, even inside an "internal" namespace.
+# Verbs that always leave the system. Checked in the action's final segment
+# (the verb), so ``gmail.message.read`` stays a read while
+# ``email.read.forward`` or ``settings.share`` are outbound.
 OUTBOUND_SEGMENTS = frozenset(
     {
         "send",
@@ -257,18 +278,21 @@ def _segments(action: str) -> set[str]:
 
 
 def is_forbidden(action: str) -> bool:
-    """Return whether any part of ``action`` names a never-permitted domain."""
-    return bool(_segments(action) & FORBIDDEN_SEGMENTS)
+    """Return whether ``action`` names a never-permitted (money) domain."""
+    lowered = action.lower()
+    if _segments(lowered) & FORBIDDEN_SEGMENTS:
+        return True
+    return any(word in lowered for word in FORBIDDEN_SUBSTRINGS)
 
 
 def is_outbound(action: str) -> bool:
     """Whether ``action`` may leave the system (needs approval at minimum).
 
-    Default is outbound: only actions on :data:`INTERNAL_ACTIONS` that contain
-    no outbound verb are internal.
+    Default is outbound: only actions on :data:`INTERNAL_ACTIONS` whose final
+    segment (the verb) contains no outbound word are internal.
     """
     lowered = action.lower()
-    if _segments(lowered) & OUTBOUND_SEGMENTS:
+    if _segments(lowered.rsplit(".", 1)[-1]) & OUTBOUND_SEGMENTS:
         return True
     return not _matches_any(lowered, INTERNAL_ACTIONS)
 
@@ -306,7 +330,9 @@ def decide(
     if strictest.effect is Decision.DENY:
         return Verdict(Decision.DENY, strictest.reason, strictest.id)
     # Untrusted input can only tighten the outcome, never loosen it.
-    if context.untrusted_input and not any(r.untrusted_ok for r in matched):
+    # Every matching rule must allow untrusted input, so a broad untrusted_ok
+    # rule can't carry a request past a narrower rule that lacks the flag.
+    if context.untrusted_input and not all(r.untrusted_ok for r in matched):
         return Verdict(Decision.DENY, "untrusted input: no untrusted_ok rule")
     decision = strictest.effect
     reason = strictest.reason

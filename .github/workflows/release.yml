@@ -36,8 +36,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Tagged commit must be on main
+        # fetch-depth: 0 already provides origin/main; no extra fetch (which
+        # would need credentials on a private repo).
         run: |
-          git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main."
             exit 1

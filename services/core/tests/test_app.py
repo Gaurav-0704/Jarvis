@@ -92,3 +92,15 @@ def test_deployed_env_requires_real_passkey_domain(
     )
     with pytest.raises(RuntimeError, match="JARVIS_"):
         settings.validate_for_environment()
+
+
+def test_railway_without_environment_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round-2 review B5: missing JARVIS_ENVIRONMENT on Railway must not fail open."""
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "staging")
+    settings = Settings()
+    assert settings.environment is Environment.LOCAL
+    assert settings.is_deployed()
+    with pytest.raises(RuntimeError, match="JARVIS_ENVIRONMENT"):
+        settings.validate_for_environment()
