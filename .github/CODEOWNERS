@@ -28,6 +28,7 @@
 # Repo control: CI, templates, agent settings, rules
 /.github/               @Gaurav-0704
 /.claude/               @Gaurav-0704
+/.railway/              @Gaurav-0704
 /CLAUDE.md              @Gaurav-0704
 /SECURITY.md            @Gaurav-0704
 /docs/security/         @Gaurav-0704

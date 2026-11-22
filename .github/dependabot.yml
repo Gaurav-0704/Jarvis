@@ -25,6 +25,14 @@ updates:
     open-pull-requests-limit: 2
     labels: [dependencies]
 
+  # Railway IaC SDK (issue #23): types and evaluator for .railway/railway.ts.
+  - package-ecosystem: npm
+    directory: /.railway
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
