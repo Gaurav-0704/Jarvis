@@ -2,14 +2,14 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-22 (Phase 0 PR opened)
-Current phase: 0
-Next step: wait for Gaurav. Phase 0 PR https://github.com/Gaurav-0704/Jarvis/pull/20 is awaiting review and merge. **Don't start Phase 1 until Gaurav replies.** After the merge and his Railway staging setup (OWNER_ACTIONS 2b-2d), run the staging checks in deploy.md (`/health` 200, `/auth/me` 401, `/docs` 404) and record them in phase-00.md.
+Last updated: 2026-11-22 (Phase 0 complete; Phase 1 started)
+Current phase: 1
+Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the #22 fix PR (staging schema guard), OWNER_ACTIONS item 4 (Railway deploy settings plus redeploy, then re-run the staging checks), and decision #23 (Railway config deprecation, due 2026-12-01).
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
-| 0 | Foundation | awaiting_merge | `phase-00/build` | #2-#14 (follow-ups #15-#19) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds | Branch protection deferred until public (OWNER_ACTIONS #1); Railway **staging only**, steps 2b-2d (2a done) |
-| 1 | App Shell | not_started | | | | | Expo account |
+| 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
+| 1 | App Shell | in_progress | | | | | Expo account (when EAS is reached) |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
@@ -45,3 +45,10 @@ Next step: wait for Gaurav. Phase 0 PR https://github.com/Gaurav-0704/Jarvis/pul
 - Gate, first pass: the independent reviewer reported 11 findings. Fixed: 1-3 (policy gate, c8d8027); 5, 6, 8 and the minor items (auth step-up, challenge cap, fail-closed settings read, 78b8866); 4, 9 and part of 7 (release guards, build lock, Dependabot, downgrade refusal, a5ae248). Deferred to issues: the rest of 7 (#18) and hash-pinning (#19). Not changed: 10 (MIT is an accepted decision in ADR 0001). 11 is the Results section.
 - Owner decisions (2026-11-22): Railway **staging only**; production environment, database and token deferred (`release.yml` kept but inactive). Production's branch trigger is disconnected (owner verified). #15-#18 must be done before Phase 3 handles real Gmail data. Don't start Phase 1 until Gaurav replies after the Phase 0 PR.
 - Gate passed after 2 review rounds. Round 2's findings B1-B8 were fixed in 24baf0a. Phase 0 PR #20 opened; it closes #2-#14.
+- 2026-11-22: PR #20 merged (`4ece1cf`). Gaurav set up Railway staging: core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) plus `pgvector`.
+  - Staging checks pass, and the build uses the Dockerfile.
+  - Defect: Railway didn't apply the `deploy` section of `railway.json`, so the migration never ran. The DB has no tables, and requests that reach the DB return 500.
+  - Fix: #22 (startup schema guard, branch `phase-00/22-schema-guard`) plus OWNER_ACTIONS item 4.
+  - `railway.json` is deprecated after 2026-12-01: #23 (owner decision).
+  - The local Railway CLI link points at the `production` environment. Use `-e staging -s faithful-truth` explicitly.
+  - Phase 0 is **complete**.

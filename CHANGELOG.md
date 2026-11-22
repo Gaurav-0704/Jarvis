@@ -44,5 +44,8 @@ All notable changes are recorded here, one section per phase release.
   - The build backend is locked.
 - **Docs** (#14): deploy guide, updated threat model, encryption and DLP notes, ADRs 0002 and 0003.
 
+### Fixed
+- In staging and production, the core refuses to start unless the database schema is at the migration head. A skipped pre-deploy migration now fails the deploy instead of serving 500s behind a healthy `/health` (#22).
+
 ### Planning
 - Phase 0 planning docs: CLAUDE.md, master brief, Phase 0 brief, ADR 0001, threat model, GitHub templates.

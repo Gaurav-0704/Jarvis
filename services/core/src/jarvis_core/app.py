@@ -20,6 +20,7 @@ from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
+from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _register_error_handlers(app)
     if settings.database_url is not None:
         engine = make_engine(settings.sqlalchemy_url())
+        if settings.is_deployed():
+            # Fail the deploy rather than serve 500s on a missing schema (#22).
+            require_schema_at_head(engine)
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
 

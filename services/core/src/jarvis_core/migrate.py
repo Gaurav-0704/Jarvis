@@ -14,10 +14,47 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import Engine
 
 from jarvis_core.settings import Settings
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
+
+
+class SchemaNotAtHeadError(RuntimeError):
+    """The database schema doesn't match the migrations shipped in this build."""
+
+
+def head_revisions() -> set[str]:
+    """Return the head revision id(s) of the packaged migrations."""
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS))
+    return set(ScriptDirectory.from_config(cfg).get_heads())
+
+
+def current_revisions(engine: Engine) -> set[str]:
+    """Return the revision id(s) the database is at (empty if unmigrated)."""
+    with engine.connect() as conn:
+        return set(MigrationContext.configure(conn).get_current_heads())
+
+
+def require_schema_at_head(engine: Engine) -> None:
+    """Raise :class:`SchemaNotAtHeadError` unless the database is at head.
+
+    Called at startup in deployed environments, so a skipped or failed
+    pre-deploy migration fails the deploy (the old version keeps serving)
+    instead of serving 500s behind a healthy ``/health`` (issue #22).
+    """
+    current, heads = current_revisions(engine), head_revisions()
+    if current != heads:
+        found = ", ".join(sorted(current)) or "none (unmigrated)"
+        msg = (
+            f"database schema is at {found}, expected {', '.join(sorted(heads))}; "
+            "run `python -m jarvis_core.migrate` (the pre-deploy command)"
+        )
+        raise SchemaNotAtHeadError(msg)
 
 
 def alembic_config(url: str) -> Config:
