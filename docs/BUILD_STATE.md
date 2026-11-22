@@ -9,7 +9,7 @@ Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | awaiting_merge | `phase-01/build` (stacked on `phase-00/22-schema-guard`) | #25-#35 | | | Decisions 1-2 (OWNER_ACTIONS #5); Expo account done (#6); VAPID keys (later, #32) |
+| 1 | App Shell | awaiting_merge | `phase-01/build` | #25-#35 | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed | Decisions 1-2 (OWNER_ACTIONS #5); Expo account done (#6); VAPID keys (later, #32) |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
