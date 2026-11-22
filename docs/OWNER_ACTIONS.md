@@ -38,7 +38,11 @@ Status values: `pending`, `deferred`, `done`.
 - **Decision 2, native push** (#32). Recommended: Web Push in Phase 1, and native push (FCM/APNs) moves to Phase 9.
 
 ### 6. Expo account (Phase 1; needed only for native builds and native push)
-- Status: **pending, not blocking**. Web-first work (#25-#31, #33-#35) doesn't need it.
+- Status: **done** (2026-11-22).
+  - Username `gaurav0704`, account (owner) `gaurav0704s-team`, project slug `jarvis`, project ID `21eff98c-ca2f-4617-b66c-bde53414a0ce`.
+  - 2FA is on. GitHub is **not** connected to Expo, deliberately.
+  - Recorded in `apps/mobile/app.json` (`owner`, `extra.eas.projectId`).
+  - The steps below are kept for reference.
 - It's needed for: a native development build on your phone, and native push tokens. Expo Go no longer delivers push notifications, so native push needs a dev build tied to an EAS project.
 - Steps (free plan; no payment method):
   1. Sign up at https://expo.dev/signup. Pick a username; it becomes the project owner in URLs.

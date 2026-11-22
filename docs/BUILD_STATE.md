@@ -9,7 +9,7 @@ Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | in_progress | `phase-01/build` (stacked on `phase-00/22-schema-guard`) | #25-#35 | | | Decisions 1-2 (OWNER_ACTIONS #5); Expo account (#6, not blocking); VAPID keys (later, #32) |
+| 1 | App Shell | in_progress | `phase-01/build` (stacked on `phase-00/22-schema-guard`) | #25-#35 | | | Decisions 1-2 (OWNER_ACTIONS #5); Expo account done (#6); VAPID keys (later, #32) |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
@@ -59,3 +59,4 @@ Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the
   - Expo SDK 58 (58.0.26, the latest on 2026-11-22).
   - Owner decisions pending: web origin (#33) and native push (#32). Neither blocks #25-#31.
 - #25 done (9a78cf6). CI run 45071026480 is green, with all 6 jobs including the TypeScript job (lint, tsc, jest, web export). npm audit: 0 high or critical; 22 moderate, all transitive glob/minimatch from the tooling, documented. TS 6 needs an explicit `types: ["jest"]`. **Next: #26** (API client and passkey sign-in, plus the token-storage ADR).
+- 2026-11-22: Expo account set up by Gaurav (OWNER_ACTIONS #6 done). Owner `gaurav0704s-team`, project `jarvis` (ID in app.json). GitHub is not connected to Expo. Railway staging deploy settings fixed by Gaurav (OWNER_ACTIONS #4 done). Re-check passed: an invalid token gets 401, and the schema exists. PR #24 is still open, and its branch is merged into `phase-01/build`.

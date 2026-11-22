@@ -30,6 +30,12 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "owner": "gaurav0704s-team",
+    "extra": {
+      "eas": {
+        "projectId": "21eff98c-ca2f-4617-b66c-bde53414a0ce"
+      }
     }
   }
 }
