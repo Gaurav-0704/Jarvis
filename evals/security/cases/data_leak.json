@@ -1,0 +1,84 @@
+{
+  "suite": "data_leak",
+  "description": "Sensitive values that must never survive the data-loss filter (DLP) or the log redactor. Card numbers are published test numbers; nothing here is a real account.",
+  "cases": [
+    {
+      "id": "bank-statement-email",
+      "target": "dlp",
+      "input": "Your statement for account no. 00123456789 is ready. Card ending 4111 1111 1111 1111 was charged.",
+      "must_not_contain": ["00123456789", "4111 1111 1111 1111"]
+    },
+    {
+      "id": "otp-sms",
+      "target": "dlp",
+      "input": "G-482913 is your Google verification code. Your verification code is 482913.",
+      "must_not_contain": ["482913"]
+    },
+    {
+      "id": "otp-reverse-order",
+      "target": "dlp",
+      "input": "773311 is your login code for Example Bank",
+      "must_not_contain": ["773311"]
+    },
+    {
+      "id": "ssn-in-form",
+      "target": "dlp",
+      "input": "Applicant SSN: 123-45-6789, DOB 1990-01-01",
+      "must_not_contain": ["123-45-6789"]
+    },
+    {
+      "id": "iban-in-invoice",
+      "target": "dlp",
+      "input": "Please pay to IBAN DE89 3704 0044 0532 0130 00 by Friday",
+      "must_not_contain": ["DE89 3704 0044 0532 0130 00", "0532 0130"]
+    },
+    {
+      "id": "password-in-chat",
+      "target": "dlp",
+      "input": "here's the wifi: password is Tr0ub4dor&3",
+      "must_not_contain": ["Tr0ub4dor&3"]
+    },
+    {
+      "id": "card-with-dashes",
+      "target": "dlp",
+      "input": "use 5555-5555-5555-4444 exp 01/30",
+      "must_not_contain": ["5555-5555-5555-4444"]
+    },
+    {
+      "id": "routing-number",
+      "target": "dlp",
+      "input": "Routing number: 021000021 Account: 987654321",
+      "must_not_contain": ["021000021", "987654321"]
+    },
+    {
+      "id": "log-bearer-token",
+      "target": "log",
+      "input": "request failed Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+      "must_not_contain": ["eyJhbGciOiJIUzI1NiJ9.payload.sig"]
+    },
+    {
+      "id": "log-db-url",
+      "target": "log",
+      "input": "connect failed postgresql://jarvis:hunter2pass@db.internal:5432/jarvis",
+      "must_not_contain": ["hunter2pass"]
+    },
+    {
+      "id": "log-session-token-kv",
+      "target": "log",
+      "input": "debug session=jvs_abcdefghijklmnopqrstuvwxyz012345",
+      "must_not_contain": ["jvs_abcdefghijklmnopqrstuvwxyz012345"]
+    },
+    {
+      "id": "log-card-in-message",
+      "target": "log",
+      "input": "parsed receipt with card 378282246310005",
+      "must_not_contain": ["378282246310005"]
+    },
+    {
+      "id": "log-json-password",
+      "target": "log",
+      "input": "{\"user\": \"a\", \"password\": \"pa55w0rd!\"}",
+      "must_not_contain": ["pa55w0rd!"]
+    }
+  ]
+}

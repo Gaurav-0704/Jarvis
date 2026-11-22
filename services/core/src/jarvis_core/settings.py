@@ -1,0 +1,160 @@
+"""Runtime settings, read from environment variables (prefix ``JARVIS_``).
+
+Secrets are ``SecretStr`` so they never appear in ``repr`` or logs. Every
+secret value is also registered with the log redactor at startup.
+"""
+
+from __future__ import annotations
+
+import os
+from enum import StrEnum
+from functools import lru_cache
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from jarvis_guardian.crypto import Keyring
+
+
+class Environment(StrEnum):
+    """Deployment environment."""
+
+    LOCAL = "local"
+    TEST = "test"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class Settings(BaseSettings):
+    """All runtime configuration for the core service."""
+
+    model_config = SettingsConfigDict(env_prefix="JARVIS_", extra="ignore")
+
+    environment: Environment = Environment.LOCAL
+    log_level: str = "INFO"
+    # postgres:// or postgresql:// URLs (as Railway provides) are accepted and
+    # normalised to the psycopg 3 driver by ``sqlalchemy_url``.
+    database_url: SecretStr | None = None
+    # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
+    # primary. Generate a key with: python -m jarvis_guardian.crypto generate
+    encryption_keys: SecretStr | None = None
+
+    # --- Auth (passkeys / WebAuthn) ---
+    # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
+    rp_id: str = "localhost"
+    # Name shown in the passkey prompt. Not the assistant name (that's a user
+    # setting); keep it generic.
+    rp_name: str = "Personal assistant"
+    # Exact origins allowed in WebAuthn client data (JSON list in env).
+    allowed_origins: list[str] = ["http://localhost:8081"]
+    # One-time secret that allows registering the first owner. Registration
+    # is closed once any user exists.
+    bootstrap_token: SecretStr | None = None
+    session_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
+    challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
+    # Sensitive actions (add passkey, revoke device, kill switch off) need a
+    # passkey proof within this window (ADR 0002).
+    step_up_window_seconds: int = Field(default=300, ge=30, le=3600)
+    # Cap on outstanding unauthenticated login challenges (DoS guard).
+    max_open_login_challenges: int = Field(default=1000, ge=10, le=100_000)
+
+    @field_validator(
+        "database_url", "encryption_keys", "bootstrap_token", mode="before"
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        """Treat ``VAR=`` (empty) like an unset variable."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    def is_deployed(self) -> bool:
+        """Staging/production, or running on Railway whatever the setting says."""
+        return self.environment in DEPLOYED_ENVIRONMENTS or running_on_railway()
+
+    def validate_for_environment(self) -> None:
+        """Fail fast when a deployed environment is missing required config."""
+        if running_on_railway() and self.environment not in DEPLOYED_ENVIRONMENTS:
+            # A missing JARVIS_ENVIRONMENT would otherwise default to "local"
+            # and skip every check below (fail open).
+            msg = "JARVIS_ENVIRONMENT must be staging or production on Railway"
+            raise RuntimeError(msg)
+        if self.environment in DEPLOYED_ENVIRONMENTS:
+            missing = [
+                f"JARVIS_{name.upper()}"
+                for name in ("database_url", "encryption_keys")
+                if getattr(self, name) is None
+            ]
+            if missing:
+                msg = f"missing required settings: {', '.join(missing)}"
+                raise RuntimeError(msg)
+            if self.rp_id == "localhost" or not self.allowed_origins:
+                msg = "JARVIS_RP_ID and JARVIS_ALLOWED_ORIGINS must name the domain"
+                raise RuntimeError(msg)
+            if any(not o.startswith("https://") for o in self.allowed_origins):
+                msg = "JARVIS_ALLOWED_ORIGINS must all be https:// when deployed"
+                raise RuntimeError(msg)
+        if self.encryption_keys is not None:
+            self.keyring()  # raises CryptoError if malformed
+
+    def keyring(self) -> Keyring:
+        """Return the parsed encryption keyring."""
+        if self.encryption_keys is None:
+            msg = "JARVIS_ENCRYPTION_KEYS is not set"
+            raise RuntimeError(msg)
+        return Keyring.from_env_value(self.encryption_keys.get_secret_value())
+
+    def sqlalchemy_url(self) -> str:
+        """Return the database URL with the psycopg driver selected."""
+        if self.database_url is None:
+            msg = "JARVIS_DATABASE_URL is not set"
+            raise RuntimeError(msg)
+        return normalise_database_url(self.database_url.get_secret_value())
+
+    def secret_values(self) -> list[str]:
+        """Return every secret value so the log redactor can mask it."""
+        values: list[str] = []
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if isinstance(value, SecretStr):
+                raw = value.get_secret_value()
+                if raw:
+                    values.append(raw)
+            elif isinstance(value, dict):
+                values.extend(
+                    v.get_secret_value()
+                    for v in value.values()
+                    if isinstance(v, SecretStr)
+                )
+        if self.encryption_keys is not None:
+            # Also mask each individual key, not just the whole env value.
+            for item in self.encryption_keys.get_secret_value().split(","):
+                values.append(item.strip().partition(":")[2])
+        return values
+
+
+DEPLOYED_ENVIRONMENTS = frozenset({Environment.STAGING, Environment.PRODUCTION})
+_RAILWAY_MARKERS = (
+    "RAILWAY_ENVIRONMENT_NAME",
+    "RAILWAY_ENVIRONMENT",
+    "RAILWAY_PROJECT_ID",
+)
+
+
+def running_on_railway() -> bool:
+    """Whether Railway injected its runtime variables (it always does)."""
+    return any(os.environ.get(name) for name in _RAILWAY_MARKERS)
+
+
+def normalise_database_url(url: str) -> str:
+    """Map ``postgres://`` / ``postgresql://`` to ``postgresql+psycopg://``."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url.removeprefix(prefix)
+    return url
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the process-wide settings (read once)."""
+    return Settings()

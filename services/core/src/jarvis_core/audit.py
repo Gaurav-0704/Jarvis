@@ -1,0 +1,107 @@
+"""Audit log writer and verifier (Postgres-backed).
+
+Only services code calls :func:`append` (core endpoints, and later the
+executor). Agents get no handle to it. Appends for one owner are serialised
+with a transaction-scoped advisory lock, so concurrent writers can't fork the
+chain. The ``(owner_id, seq)`` unique constraint backs this up.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from jarvis_core.db.models import AuditLogEntry
+from jarvis_guardian.audit import AuditRecord, VerifyResult, next_record, verify_chain
+from jarvis_guardian.dlp import redact_obj, redact_text
+
+# Namespace for advisory lock keys, so audit locks can't collide with others.
+_LOCK_NAMESPACE = 0x4A41  # "JA"
+
+
+def _to_record(row: AuditLogEntry) -> AuditRecord:
+    return AuditRecord(
+        owner_id=str(row.owner_id),
+        seq=row.seq,
+        ts=row.ts,
+        actor=row.actor,
+        action=row.action,
+        target=row.target,
+        details=row.details,
+        prev_hash=row.prev_hash,
+        hash=row.hash,
+    )
+
+
+def _lock_owner(session: Session, owner_id: uuid.UUID) -> None:
+    session.execute(
+        select(
+            func.pg_advisory_xact_lock(_LOCK_NAMESPACE, func.hashtext(str(owner_id)))
+        )
+    )
+
+
+def append(
+    session: Session,
+    *,
+    owner_id: uuid.UUID,
+    actor: str,
+    action: str,
+    target: str,
+    details: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+) -> AuditLogEntry:
+    """Append one entry to ``owner_id``'s chain (in the caller's transaction).
+
+    ``target`` and ``details`` pass through the data-loss filter first, so the
+    permanent record never holds card numbers, OTPs, passwords, etc.
+    """
+    target = redact_text(target)
+    details = redact_obj(dict(details or {}))
+    _lock_owner(session, owner_id)
+    last = session.scalars(
+        select(AuditLogEntry)
+        .where(AuditLogEntry.owner_id == owner_id)
+        .order_by(AuditLogEntry.seq.desc())
+        .limit(1)
+    ).first()
+    record = next_record(
+        _to_record(last) if last else None,
+        owner_id=str(owner_id),
+        ts=now or datetime.now(UTC),
+        actor=actor,
+        action=action,
+        target=target,
+        details=details,
+    )
+    row = AuditLogEntry(
+        owner_id=owner_id,
+        seq=record.seq,
+        ts=record.ts,
+        actor=record.actor,
+        action=record.action,
+        target=record.target,
+        details=dict(record.details),
+        prev_hash=record.prev_hash,
+        hash=record.hash,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def verify(
+    session: Session, owner_id: uuid.UUID, *, expected_head: str | None = None
+) -> VerifyResult:
+    """Verify ``owner_id``'s full chain as stored."""
+    rows = session.scalars(
+        select(AuditLogEntry)
+        .where(AuditLogEntry.owner_id == owner_id)
+        .order_by(AuditLogEntry.seq)
+    ).all()
+    return verify_chain([_to_record(r) for r in rows], expected_head=expected_head)

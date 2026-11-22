@@ -1,0 +1,54 @@
+# Repo-wide tool configuration. Each Python package (services/core,
+# packages/guardian, ...) gets its own pyproject.toml for its dependencies;
+# lint, type-check and test settings live here so every package shares them.
+
+[tool.ruff]
+target-version = "py313"
+line-length = 88
+extend-exclude = ["apps/mobile"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",   # pycodestyle
+  "F",        # pyflakes
+  "I",        # isort
+  "B",        # bugbear
+  "UP",       # pyupgrade
+  "N",        # pep8-naming
+  "S",        # bandit (security)
+  "SIM",      # simplify
+  "RUF",      # ruff-specific
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["jarvis_core", "jarvis_guardian", "jarvis_evals"]
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest works
+"**/tests/**" = ["S101"]
+"evals/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+files = [
+  "tests",
+  "services/core/src",
+  "services/core/tests",
+  "packages/guardian/src",
+  "packages/guardian/tests",
+  "evals/security",
+  "infra/scripts",
+]
+mypy_path = ["services/core/tests/support"]
+
+[[tool.mypy.overrides]]
+# webauthn 3.0.1 ships no py.typed marker.
+module = ["webauthn", "webauthn.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "services/core/tests", "packages/guardian/tests"]
+pythonpath = ["services/core/tests/support"]
+addopts = "-ra --strict-markers --import-mode=importlib"

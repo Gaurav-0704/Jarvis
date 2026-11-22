@@ -1,0 +1,93 @@
+"""FastAPI application factory.
+
+Routing rule (CLAUDE.md rule 13): every endpoint requires auth. The only
+exceptions are listed in :data:`PUBLIC_ROUTES`: the health probe and the
+passkey ceremony endpoints, which can't require a session because they
+create one. Every other router is mounted behind ``require_principal``.
+A test enumerates all routes and checks both directions. FastAPI's docs and
+OpenAPI routes are disabled because they'd be served without auth.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import APIRouter, FastAPI, Request, status
+from fastapi.responses import JSONResponse
+
+from jarvis_core import __version__, settings_routes
+from jarvis_core.auth import routes as auth_routes
+from jarvis_core.auth import service as auth_service
+from jarvis_core.db.engine import make_engine, make_session_factory
+from jarvis_core.logging import configure_logging
+from jarvis_core.settings import Settings, get_settings
+
+logger = logging.getLogger(__name__)
+
+# (method, path) pairs reachable without a session. Keep this list short.
+PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/health"),
+        ("POST", "/auth/register/options"),
+        ("POST", "/auth/register/verify"),
+        ("POST", "/auth/login/options"),
+        ("POST", "/auth/login/verify"),
+    }
+)
+
+health_router = APIRouter()
+
+
+# Every route stays in the (never served) OpenAPI schema: the auth test walks
+# app.openapi() to find all routes. Never set include_in_schema=False.
+@health_router.get("/health")
+def health() -> dict[str, str]:
+    """Liveness probe. Unauthenticated by design; reveals nothing but status."""
+    return {"status": "ok"}
+
+
+def _register_error_handlers(app: FastAPI) -> None:
+    """Map auth policy exceptions to stable status codes and error codes."""
+
+    def _json(code: int, detail: str) -> JSONResponse:
+        return JSONResponse(status_code=code, content={"detail": detail})
+
+    async def step_up(_: Request, __: Exception) -> JSONResponse:
+        return _json(status.HTTP_403_FORBIDDEN, "step_up_required")
+
+    async def last_device(_: Request, __: Exception) -> JSONResponse:
+        return _json(status.HTTP_409_CONFLICT, "cannot_revoke_last_device")
+
+    app.add_exception_handler(auth_service.StepUpRequiredError, step_up)
+    app.add_exception_handler(auth_service.LastDeviceError, last_device)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, settings.secret_values())
+    settings.validate_for_environment()
+
+    app = FastAPI(
+        title="core",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = settings
+    _register_error_handlers(app)
+    if settings.database_url is not None:
+        engine = make_engine(settings.sqlalchemy_url())
+        app.state.engine = engine
+        app.state.session_factory = make_session_factory(engine)
+
+    # Public: health + passkey ceremonies only.
+    app.include_router(health_router)
+    app.include_router(auth_routes.public_router)
+    # Everything else: session required (router-level dependency).
+    app.include_router(auth_routes.protected_router)
+    app.include_router(settings_routes.router)
+
+    logger.info("core started", extra={"environment": settings.environment.value})
+    return app

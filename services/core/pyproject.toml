@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-core"
+version = "0.0.1"
+description = "Cloud core API for the self-hosted assistant."
+requires-python = ">=3.13"
+license = "MIT"
+# Direct dependencies, pinned. The full lock is services/core/requirements.txt.
+dependencies = [
+  "jarvis-guardian==0.0.1",
+  "fastapi==0.165.0",
+  "uvicorn==0.54.0",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.3",
+  "sqlalchemy==2.1.9",
+  "psycopg[binary]==3.3.9",
+  "alembic==1.20.1",
+  "webauthn==3.0.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_core"]

@@ -1,0 +1,9 @@
+# Reviewed gitleaks findings that are NOT secrets. One fingerprint per line
+# (commit:path:rule:line). Add entries only for reviewed false positives in
+# already-pushed history; never for a real credential (rotate it instead).
+
+# Fake credential shapes used as log-redaction test inputs in commit 4599ac3.
+# The test now builds them at runtime; history is pushed and not rewritten.
+4599ac3cd683e4f317c36aba029acb8cb9603e8d:services/core/tests/test_logging.py:aws-access-token:51
+4599ac3cd683e4f317c36aba029acb8cb9603e8d:services/core/tests/test_logging.py:generic-api-key:48
+4599ac3cd683e4f317c36aba029acb8cb9603e8d:services/core/tests/test_logging.py:generic-api-key:49

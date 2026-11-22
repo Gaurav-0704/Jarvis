@@ -1,0 +1,206 @@
+"""Data-loss filter v0 (CLAUDE.md rule 9).
+
+Redacts sensitive values before any LLM call, log line, audit entry or
+outbound message:
+
+* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed), Luhn-checked
+* ``IBAN``: IBANs, mod-97 checked
+* ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
+  SSN keyword), excluding invalid ranges
+* ``ACCOUNT``: account / routing / sort-code numbers after a keyword
+* ``OTP``: one-time codes near an OTP keyword (either order)
+* ``PASSWORD``: values after ``password``/``passcode``/``PIN`` keywords
+
+Only the sensitive value is replaced (``[REDACTED:KIND]``); the keyword stays
+so the text remains readable. Findings record kind and position, never the
+value. Regex-based: it errs toward redacting. Known gaps are in
+docs/security/dlp.md.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One redaction: what kind and where (in the original text)."""
+
+    kind: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class RedactionResult:
+    """Redacted text plus what was found."""
+
+    text: str
+    findings: tuple[Finding, ...]
+
+    @property
+    def redacted(self) -> bool:
+        """Whether anything was redacted."""
+        return bool(self.findings)
+
+
+def marker(kind: str) -> str:
+    """Return the replacement token for ``kind``."""
+    return f"[REDACTED:{kind}]"
+
+
+def luhn_valid(digits: str) -> bool:
+    """Luhn checksum over a string of digits."""
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = ord(ch) - 48
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+def iban_valid(raw: str) -> bool:
+    """ISO 13616 mod-97 check."""
+    iban = raw.replace(" ", "").upper()
+    if not 15 <= len(iban) <= 34:
+        return False
+    rearranged = iban[4:] + iban[:4]
+    numeric = "".join(str(int(c, 36)) for c in rearranged)
+    return int(numeric) % 97 == 1
+
+
+def _ssn_valid(area: str, group: str, serial: str) -> bool:
+    return (
+        area not in {"000", "666"}
+        and not area.startswith("9")
+        and group != "00"
+        and serial != "0000"
+    )
+
+
+# (kind, pattern, group-to-redact, validator(match) -> bool)
+_Validator = Callable[[re.Match[str]], bool]
+
+
+def _digits(m: re.Match[str], group: int = 0) -> str:
+    return re.sub(r"\D", "", m.group(group))
+
+
+_KW_SEP = r"[\s:#=.-]{0,4}"
+
+_RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
+    (
+        "IBAN",
+        re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"),
+        0,
+        lambda m: iban_valid(m.group(0)),
+    ),
+    (
+        "CARD",
+        re.compile(r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])"),
+        0,
+        lambda m: 13 <= len(_digits(m)) <= 19 and luhn_valid(_digits(m)),
+    ),
+    (
+        "SSN",
+        re.compile(r"(?<![\d-])(\d{3})-(\d{2})-(\d{4})(?![\d-])"),
+        0,
+        lambda m: _ssn_valid(m.group(1), m.group(2), m.group(3)),
+    ),
+    (
+        "SSN",
+        re.compile(
+            r"(?i)\b(?:ssn|social security(?: number| no\.?)?)" + _KW_SEP + r"(\d{9})\b"
+        ),
+        1,
+        lambda m: _ssn_valid(m.group(1)[:3], m.group(1)[3:5], m.group(1)[5:]),
+    ),
+    (
+        "ACCOUNT",
+        re.compile(
+            r"(?i)\b(?:account|acct|a/c|routing|aba|sort code|iban)"
+            r"(?:\s*(?:number|num|no\.?|#))?" + _KW_SEP + r"(\d[\d -]{2,22}\d)\b"
+        ),
+        1,
+        lambda m: len(_digits(m, 1)) >= 4,
+    ),
+    (
+        "OTP",
+        re.compile(
+            r"(?i)\b(?:otp|one[- ]time (?:password|passcode|code|pin)|verification code"
+            r"|security code|confirmation code|login code|sign[- ]in code|2fa code"
+            r"|auth(?:entication)? code|access code|your code(?: is)?|code is)"
+            r"[^\d\n]{0,20}?(\d{4,8})\b"
+        ),
+        1,
+        None,
+    ),
+    (
+        "OTP",
+        re.compile(
+            r"(?i)\b(\d{4,8})\b(?=[^\n]{0,15}\b(?:is|as) your\b[^\n]{0,25}"
+            r"\b(?:code|otp|passcode|pin)\b)"
+        ),
+        1,
+        None,
+    ),
+    (
+        "PASSWORD",
+        re.compile(
+            r"(?i)\b(?:password|passwd|pwd|passcode|pin|passphrase)\b"
+            r"[\"']?(?:\s+is)?\s*[:=]?\s*[\"']?([^\s\"',;]{3,})"
+        ),
+        1,
+        lambda m: not m.group(1).startswith("[REDACTED"),
+    ),
+]
+
+
+def redact(text: str) -> RedactionResult:
+    """Return ``text`` with sensitive values replaced by markers."""
+    findings: list[Finding] = []
+    # Work on (start, end, kind) spans in the original text, then rebuild once,
+    # so positions in findings refer to the input.
+    spans: list[tuple[int, int, str]] = []
+    for kind, pattern, group, validate in _RULES:
+        for m in pattern.finditer(text):
+            if validate is not None and not validate(m):
+                continue
+            start, end = m.span(group)
+            if any(start < e and s < end for s, e, _ in spans):
+                continue  # already covered by an earlier (stronger) rule
+            spans.append((start, end, kind))
+    if not spans:
+        return RedactionResult(text=text, findings=())
+    spans.sort()
+    out: list[str] = []
+    pos = 0
+    for start, end, kind in spans:
+        out.append(text[pos:start])
+        out.append(marker(kind))
+        findings.append(Finding(kind=kind, start=start, end=end))
+        pos = end
+    out.append(text[pos:])
+    return RedactionResult(text="".join(out), findings=tuple(findings))
+
+
+def redact_text(text: str) -> str:
+    """Shorthand for ``redact(text).text``."""
+    return redact(text).text
+
+
+def redact_obj(value: Any) -> Any:
+    """Recursively redact strings in dicts/lists/tuples (e.g. audit details)."""
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, Mapping):
+        return {k: redact_obj(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [redact_obj(v) for v in value]
+    return value
