@@ -2,9 +2,9 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-21 (Phase 0 Step B: #2 done)
+Last updated: 2026-11-21 (Phase 0 Step B: #3 done)
 Current phase: 0
-Next step: Phase 0 Step B, issue #3 (CI pipeline) on `phase-00/build`. Set up the root Python toolchain (pyproject, pinned dev deps, Python 3.13) and move `tests/repo` under it.
+Next step: Phase 0 Step B, issue #4 (cloud core skeleton in `services/core`) on `phase-00/build`. Add `services/core` to mypy `files`, pytest `testpaths`, and the pip-audit inputs.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -29,3 +29,5 @@ Next step: Phase 0 Step B, issue #3 (CI pipeline) on `phase-00/build`. Set up th
 - Local toolchain (2026-11-21): Python 3.13 and 3.14 via `py`, no 3.12 (CLAUDE.md requires 3.12+, so 3.13 is the target). Node 24. No `uv`. No Docker on Windows or in WSL Ubuntu, so OWNER_ACTIONS #3 asks for Docker Desktop. DB tests and the smoke test wait on it.
 - Docker installed (OWNER_ACTIONS #3 done): Docker 29.9.3 and Compose v5.7.0 on Windows and in WSL. #5 and the smoke test are unblocked.
 - #2 done: layout dirs with README stubs, `.editorconfig`, CODEOWNERS covering all protected paths, `tests/repo/test_repo_layout.py` (27 passing). The MIT LICENSE was already in the initial commit.
+- #3 done (906dabf): CI green, https://github.com/Gaurav-0704/Jarvis/actions/runs/44986708647. Jobs: Python (ruff, mypy strict, pytest), TypeScript (skips until Phase 1), gitleaks (checksum-pinned binary), dependency audit, security evals (notice until #12). Tooling is locked in `infra/requirements/{dev,audit}.txt`; shared config is in root `pyproject.toml`. Deviations: Dependabot npm deferred to Phase 1, and pip-audit fails on any vuln since it reports no severity. 34 tests passing.
+- Local tool runs on Windows: use the `py -3.13` venv. Run gitleaks and actionlint through Docker with `MSYS_NO_PATHCONV=1` (otherwise Git Bash rewrites container paths).
