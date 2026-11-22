@@ -23,7 +23,7 @@ Status values: `pending`, `deferred`, `done`.
 - Alternative: tell Claude Code to apply the same settings with `gh api` once the repo is public.
 
 ### 4. Railway staging: apply the deploy settings, then redeploy (issue #22)
-- Status: **pending**. Needed for login on staging.
+- Status: **done** (2026-11-22). The owner set the pre-deploy command and healthcheck. Re-check passed: invalid token gets 401, and the schema exists.
 - Why: on the first staging deploy, Railway used the Dockerfile from `railway.json` but **not** its deploy settings. The migration never ran, so the database has no tables. `/health` is 200 and unauthenticated requests get 401, but any request that reaches the database gets 500.
 - Steps, in Railway **staging → service `faithful-truth` → Settings → Deploy**:
   1. **Pre-deploy command:** `python -m jarvis_core.migrate`

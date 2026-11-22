@@ -125,6 +125,14 @@ Run against https://faithful-truth-staging.up.railway.app, deployment `27980651`
 
 Fix: the code half is #22 (the core refuses to start in deployed environments unless the schema is at head). The owner half is OWNER_ACTIONS item 4 (set the pre-deploy command and healthcheck in the Railway UI, then redeploy). Railway also warns that `railway.json` stops working after 2026-12-01 (#23).
 
+**Re-check after the owner's fix (2026-11-22, deployment `3e76a5ce`, still `4ece1cf`):**
+- The manifest now has `preDeployCommand: ["python -m jarvis_core.migrate"]` and `healthcheckPath: /health`.
+- An invalid bearer token on `GET /auth/me` gets **401** `{"detail":"unauthorized"}`. Before the fix it got 500.
+- `POST /auth/login/options` gets **200**. That route writes to `auth_challenges`, so the schema exists.
+- `/health` is 200. Every route without a token gets 401, and the docs routes get 404.
+
+The startup guard from #22 takes effect once this PR deploys.
+
 ### Known gaps and follow-ups
 - **Required before Phase 3** (label `before-phase-3`): #15 rate limiting, #16 account recovery, #17 cryptographic session binding and idle timeout, #18 keyed audit hashes, least-privilege DB role, external head anchor.
 - #19: hash-pinned locks (`--require-hashes`).
