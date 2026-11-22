@@ -31,6 +31,7 @@ REDACTED = "[REDACTED]"
 _CREDENTIAL_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bjvs_[A-Za-z0-9_-]{16,}"),  # our own session tokens
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bxox[abpr]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),

@@ -65,6 +65,7 @@ from jarvis_core.settings import Settings
 PURPOSE_BOOTSTRAP = "register.bootstrap"
 PURPOSE_ADD_DEVICE = "register.device"
 PURPOSE_LOGIN = "login"
+PURPOSE_STEP_UP = "step_up"
 _BOOTSTRAP_LOCK = 0x4A42  # advisory lock key for first-owner registration
 _WEBAUTHN_ERRORS = (
     InvalidRegistrationResponse,
@@ -81,13 +82,31 @@ class AuthError(Exception):
     """Authentication failed. The message is never shown to the client."""
 
 
+class StepUpRequiredError(Exception):
+    """A sensitive action needs a fresh passkey assertion (403)."""
+
+
+class ChallengeLimitError(Exception):
+    """Too many outstanding login challenges (429)."""
+
+
+class LastDeviceError(Exception):
+    """Refused: revoking the owner's last active device would lock them out."""
+
+
 @dataclass(frozen=True)
 class Principal:
-    """The authenticated caller."""
+    """The authenticated caller.
+
+    ``authenticated_at`` is when this session last proved possession of a
+    passkey (login, bootstrap, or step-up). Sensitive actions require it to
+    be recent (:func:`require_recent_auth`).
+    """
 
     user_id: uuid.UUID
     device_id: uuid.UUID
     session_id: uuid.UUID
+    authenticated_at: datetime
 
     @property
     def actor(self) -> str:
@@ -124,6 +143,21 @@ def _store_challenge(
 ) -> uuid.UUID:
     now = _now()
     _purge_expired_challenges(db, now)
+    if owner_id is None:
+        # Unauthenticated (login) challenges: cap how many can be outstanding,
+        # so a flood of /auth/login/options can't grow the table unbounded.
+        # Per-IP rate limiting is issue #15.
+        open_count = db.scalar(
+            select(func.count())
+            .select_from(AuthChallenge)
+            .where(
+                AuthChallenge.owner_id.is_(None),
+                AuthChallenge.used_at.is_(None),
+                AuthChallenge.expires_at > now,
+            )
+        )
+        if (open_count or 0) >= settings.max_open_login_challenges:
+            raise ChallengeLimitError
     row = AuthChallenge(
         owner_id=owner_id,
         purpose=purpose,
@@ -162,11 +196,13 @@ def _consume_challenge(
 
 def _issue_session(db: Session, settings: Settings, device: Device) -> IssuedSession:
     token = new_session_token()
-    expires = _now() + timedelta(hours=settings.session_ttl_hours)
+    now = _now()
+    expires = now + timedelta(hours=settings.session_ttl_hours)
     db.add(
         AuthSession(
             owner_id=device.owner_id,
             device_id=device.id,
+            authenticated_at=now,
             token_hash=hash_token(token),
             expires_at=expires,
         )
@@ -281,7 +317,8 @@ def bootstrap_verify(
 def add_device_options(
     db: Session, settings: Settings, principal: Principal, *, device_name: str
 ) -> tuple[uuid.UUID, str]:
-    """Start registering another passkey for the signed-in owner."""
+    """Start registering another passkey for the signed-in owner (step-up)."""
+    require_recent_auth(settings, principal)
     user = db.get(User, principal.user_id)
     if user is None:
         raise AuthError("unknown user")
@@ -314,7 +351,8 @@ def add_device_verify(
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
 ) -> Device:
-    """Finish registering another passkey for the signed-in owner."""
+    """Finish registering another passkey for the signed-in owner (step-up)."""
+    require_recent_auth(settings, principal)
     row = _consume_challenge(db, challenge_id, PURPOSE_ADD_DEVICE)
     if row.owner_id != principal.user_id:
         raise AuthError("challenge belongs to another owner")
@@ -395,6 +433,33 @@ def login_verify(
 ) -> IssuedSession:
     """Verify a passkey assertion and start a device-bound session."""
     row = _consume_challenge(db, challenge_id, PURPOSE_LOGIN)
+    device = _verify_assertion(
+        db, settings, row, credential, owner_id=None, failed_action="auth.login.failed"
+    )
+    session = _issue_session(db, settings, device)
+    audit.append(
+        db,
+        owner_id=device.owner_id,
+        actor=f"user:{device.owner_id}",
+        action="auth.login",
+        target=f"device:{device.id}",
+    )
+    return session
+
+
+def _verify_assertion(
+    db: Session,
+    settings: Settings,
+    row: AuthChallenge,
+    credential: dict[str, Any],
+    *,
+    owner_id: uuid.UUID | None,
+    failed_action: str,
+) -> Device:
+    """Check a passkey assertion against a non-revoked device; bump its counter.
+
+    With ``owner_id`` set, the device must belong to that owner (step-up).
+    """
     try:
         parsed = parse_authentication_credential_json(json.dumps(credential))
     except _WEBAUTHN_ERRORS as exc:
@@ -404,6 +469,8 @@ def login_verify(
     )
     if device is None or device.revoked_at is not None:
         raise AuthError("unknown or revoked device")
+    if owner_id is not None and device.owner_id != owner_id:
+        raise AuthError("device belongs to another owner")
     try:
         verified = verify_authentication_response(
             credential=parsed,
@@ -419,22 +486,92 @@ def login_verify(
             db,
             owner_id=device.owner_id,
             actor="system",
-            action="auth.login.failed",
+            action=failed_action,
             target=f"device:{device.id}",
             details={"reason": "assertion rejected"},
         )
         raise AuthError("assertion verification failed") from exc
     device.sign_count = verified.new_sign_count
     device.last_used_at = _now()
-    session = _issue_session(db, settings, device)
+    return device
+
+
+# --- step-up (fresh passkey proof for sensitive actions) ----------------------
+
+
+def require_recent_auth(settings: Settings, principal: Principal) -> None:
+    """Raise :class:`StepUpRequiredError` unless the session proved a passkey recently.
+
+    Guards actions a stolen bearer token must not be able to do on its own:
+    adding a passkey, revoking devices, turning the kill switch off.
+    """
+    age = (_now() - principal.authenticated_at).total_seconds()
+    if age > settings.step_up_window_seconds:
+        raise StepUpRequiredError
+
+
+def step_up_options(
+    db: Session, settings: Settings, principal: Principal
+) -> tuple[uuid.UUID, str]:
+    """Challenge the signed-in owner to use one of their own passkeys."""
+    creds = list(
+        db.scalars(
+            select(Device.credential_id).where(
+                Device.owner_id == principal.user_id, Device.revoked_at.is_(None)
+            )
+        )
+    )
+    options = generate_authentication_options(
+        rp_id=settings.rp_id,
+        user_verification=UserVerificationRequirement.REQUIRED,
+        allow_credentials=[PublicKeyCredentialDescriptor(id=c) for c in creds],
+    )
+    cid = _store_challenge(
+        db,
+        settings,
+        purpose=PURPOSE_STEP_UP,
+        challenge=options.challenge,
+        owner_id=principal.user_id,
+        data={"session_id": str(principal.session_id)},
+    )
+    return cid, options_to_json(options)
+
+
+def step_up_verify(
+    db: Session,
+    settings: Settings,
+    principal: Principal,
+    *,
+    challenge_id: uuid.UUID,
+    credential: dict[str, Any],
+) -> None:
+    """Verify the owner's passkey and mark the current session freshly verified."""
+    row = _consume_challenge(db, challenge_id, PURPOSE_STEP_UP)
+    if row.owner_id != principal.user_id or row.data.get("session_id") != str(
+        principal.session_id
+    ):
+        raise AuthError("step-up challenge belongs to another session")
+    device = _verify_assertion(
+        db,
+        settings,
+        row,
+        credential,
+        owner_id=principal.user_id,
+        failed_action="auth.step_up.failed",
+    )
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.id == principal.session_id)
+        .values(authenticated_at=_now())
+    )
     audit.append(
         db,
-        owner_id=device.owner_id,
-        actor=f"user:{device.owner_id}",
-        action="auth.login",
-        target=f"device:{device.id}",
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="auth.step_up",
+        target=f"session:{principal.session_id}",
+        details={"device": str(device.id)},
     )
-    return session
 
 
 # --- sessions and devices ---------------------------------------------------
@@ -456,7 +593,10 @@ def authenticate(db: Session, token: str) -> Principal:
     if device.revoked_at is not None or device.owner_id != session.owner_id:
         raise AuthError("device revoked")
     return Principal(
-        user_id=session.owner_id, device_id=device.id, session_id=session.id
+        user_id=session.owner_id,
+        device_id=device.id,
+        session_id=session.id,
+        authenticated_at=session.authenticated_at,
     )
 
 
@@ -487,19 +627,32 @@ def list_devices(db: Session, principal: Principal) -> list[Device]:
     )
 
 
-def revoke_device(db: Session, principal: Principal, device_id: uuid.UUID) -> bool:
+def revoke_device(
+    db: Session, settings: Settings, principal: Principal, device_id: uuid.UUID
+) -> bool:
     """Revoke one of the owner's devices and all its sessions.
 
+    Needs a recent passkey proof (step-up). Refuses to revoke the last active
+    device (:class:`LastDeviceError`), which would lock the owner out.
     Returns False if the device doesn't exist or belongs to someone else
     (callers answer 404 either way, so ids of other owners don't leak).
     """
+    require_recent_auth(settings, principal)
     device = db.scalar(
-        select(Device).where(
-            Device.id == device_id, Device.owner_id == principal.user_id
-        )
+        select(Device)
+        .where(Device.id == device_id, Device.owner_id == principal.user_id)
+        .with_for_update()
     )
     if device is None:
         return False
+    if device.revoked_at is None:
+        active = db.scalar(
+            select(func.count())
+            .select_from(Device)
+            .where(Device.owner_id == principal.user_id, Device.revoked_at.is_(None))
+        )
+        if (active or 0) <= 1:
+            raise LastDeviceError
     now = _now()
     if device.revoked_at is None:
         device.revoked_at = now

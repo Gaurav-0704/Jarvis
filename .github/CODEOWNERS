@@ -13,6 +13,8 @@
 **/approvals/           @Gaurav-0704
 **/permissions/         @Gaurav-0704
 **/auth/                @Gaurav-0704
+/services/core/src/jarvis_core/gate.py             @Gaurav-0704
+/services/core/src/jarvis_core/settings_routes.py  @Gaurav-0704
 
 # Security evals: weakening them weakens every gate
 /evals/security/        @Gaurav-0704

@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     bootstrap_token: SecretStr | None = None
     session_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
     challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
+    # Sensitive actions (add passkey, revoke device, kill switch off) need a
+    # passkey proof within this window (ADR 0002).
+    step_up_window_seconds: int = Field(default=300, ge=30, le=3600)
+    # Cap on outstanding unauthenticated login challenges (DoS guard).
+    max_open_login_challenges: int = Field(default=1000, ge=10, le=100_000)
 
     @field_validator(
         "database_url", "encryption_keys", "bootstrap_token", mode="before"
@@ -72,6 +77,12 @@ class Settings(BaseSettings):
             ]
             if missing:
                 msg = f"missing required settings: {', '.join(missing)}"
+                raise RuntimeError(msg)
+            if self.rp_id == "localhost" or not self.allowed_origins:
+                msg = "JARVIS_RP_ID and JARVIS_ALLOWED_ORIGINS must name the domain"
+                raise RuntimeError(msg)
+            if any(not o.startswith("https://") for o in self.allowed_origins):
+                msg = "JARVIS_ALLOWED_ORIGINS must all be https:// when deployed"
                 raise RuntimeError(msg)
         if self.encryption_keys is not None:
             self.keyring()  # raises CryptoError if malformed

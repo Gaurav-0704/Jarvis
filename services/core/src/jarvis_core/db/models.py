@@ -111,6 +111,10 @@ class AuthSession(Base):
     )
     token_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, unique=True)
     created_at: Mapped[datetime] = _created_at()
+    # Last time this session proved possession of a passkey (login/step-up).
+    authenticated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

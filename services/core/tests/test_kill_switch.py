@@ -10,7 +10,9 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from jarvis_core import gate
+from jarvis_core.app import create_app
 from jarvis_core.db.models import User, UserSettings
+from jarvis_core.settings import Settings
 from jarvis_guardian.policy import Decision
 
 ACTIONS = [
@@ -114,3 +116,23 @@ def test_missing_settings_row_fails_closed(db: Session) -> None:
     )
     assert v.decision is Decision.DENY
     assert "kill switch" in v.reason
+
+
+def test_get_settings_without_row_reads_kill_switch_on(
+    app_settings: Settings, clean_accounts: None, migrated_engine: Engine
+) -> None:
+    """Review finding 8: a read must not create a row that fails open."""
+    app = create_app(app_settings)
+    with TestClient(app) as client:
+        token, owner = _owner_session(client)
+        with migrated_engine.begin() as conn:
+            conn.execute(text("DELETE FROM settings WHERE owner_id = :o"), {"o": owner})
+        r = client.get("/settings", headers={"Authorization": f"Bearer {token}"})
+    app.state.engine.dispose()
+    assert r.json()["kill_switch"] is True
+    with migrated_engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT count(*) FROM settings WHERE owner_id = :o"), {"o": owner}
+        ).scalar()
+    assert rows == 0
+    assert _decisions(migrated_engine, owner) == {Decision.DENY}

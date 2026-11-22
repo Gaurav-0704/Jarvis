@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request, status
+from fastapi.responses import JSONResponse
 
 from jarvis_core import __version__, settings_routes
 from jarvis_core.auth import routes as auth_routes
+from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
 from jarvis_core.settings import Settings, get_settings
@@ -44,6 +46,26 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _register_error_handlers(app: FastAPI) -> None:
+    """Map auth policy exceptions to stable status codes and error codes."""
+
+    def _json(code: int, detail: str) -> JSONResponse:
+        return JSONResponse(status_code=code, content={"detail": detail})
+
+    async def step_up(_: Request, __: Exception) -> JSONResponse:
+        return _json(status.HTTP_403_FORBIDDEN, "step_up_required")
+
+    async def last_device(_: Request, __: Exception) -> JSONResponse:
+        return _json(status.HTTP_409_CONFLICT, "cannot_revoke_last_device")
+
+    async def challenge_limit(_: Request, __: Exception) -> JSONResponse:
+        return _json(status.HTTP_429_TOO_MANY_REQUESTS, "try_again_later")
+
+    app.add_exception_handler(auth_service.StepUpRequiredError, step_up)
+    app.add_exception_handler(auth_service.LastDeviceError, last_device)
+    app.add_exception_handler(auth_service.ChallengeLimitError, challenge_limit)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
@@ -58,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = settings
+    _register_error_handlers(app)
     if settings.database_url is not None:
         engine = make_engine(settings.sqlalchemy_url())
         app.state.engine = engine

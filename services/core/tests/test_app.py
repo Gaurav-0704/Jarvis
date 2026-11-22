@@ -70,3 +70,25 @@ def test_empty_env_values_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.database_url is None
     assert settings.encryption_keys is None
     assert settings.bootstrap_token is None
+
+
+@pytest.mark.parametrize(
+    ("rp_id", "origins"),
+    [
+        ("localhost", ["https://app.example.com"]),
+        ("app.example.com", ["http://app.example.com"]),
+        ("app.example.com", []),
+    ],
+)
+def test_deployed_env_requires_real_passkey_domain(
+    rp_id: str, origins: list[str]
+) -> None:
+    settings = Settings(
+        environment=Environment.STAGING,
+        database_url=SecretStr("postgresql://u:p@h/d"),
+        encryption_keys=SecretStr(f"k1:{generate_key()}"),
+        rp_id=rp_id,
+        allowed_origins=origins,
+    )
+    with pytest.raises(RuntimeError, match="JARVIS_"):
+        settings.validate_for_environment()

@@ -117,3 +117,8 @@ def test_dlp_applied_to_logs() -> None:
     assert "4111 1111 1111 1111" not in text
     assert "482913" not in text
     assert "[REDACTED:CARD]" in text
+
+
+def test_raw_session_token_redacted() -> None:
+    token = "jvs" + "_" + "A" * 43
+    assert token not in redact(f"looked up {token} in cache")

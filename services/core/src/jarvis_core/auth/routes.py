@@ -242,8 +242,38 @@ def add_device_verify(
     "/auth/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 def revoke_device(
-    device_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+    device_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> None:
-    """Revoke a device and every session on it (including this one, if current)."""
-    if not service.revoke_device(db, principal, device_id):
+    """Revoke a device and every session on it (step-up; not the last device)."""
+    if not service.revoke_device(db, settings, principal, device_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+
+
+@protected_router.post("/auth/step-up/options")
+def step_up_options(
+    principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> CeremonyOut:
+    """Step-up, step 1: challenge one of the owner's own passkeys."""
+    cid, options = service.step_up_options(db, settings, principal)
+    return _ceremony(cid, options)
+
+
+@protected_router.post("/auth/step-up/verify", status_code=status.HTTP_204_NO_CONTENT)
+def step_up_verify(
+    body: VerifyIn, principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> None:
+    """Step-up, step 2: verify; this session counts as freshly authenticated."""
+    try:
+        service.step_up_verify(
+            db,
+            settings,
+            principal,
+            challenge_id=body.challenge_id,
+            credential=body.credential,
+        )
+    except service.AuthError:
+        db.commit()  # keep the consumed challenge and the failure audit entry
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "step-up failed") from None

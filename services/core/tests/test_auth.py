@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import Engine, text
 
+from jarvis_core.app import create_app
+from jarvis_core.settings import Settings
+
 BOOT = {"X-Bootstrap-Token": BOOTSTRAP_TOKEN}
 
 
@@ -319,9 +322,104 @@ def test_revoke_device_ends_its_sessions(client: TestClient) -> None:
 def test_revoke_current_device_signs_out(client: TestClient) -> None:
     session = _bootstrap(client, SoftAuthenticator())
     token = session["token"]
+    _add_device(client, token, SoftAuthenticator())  # so it isn't the last one
     r = client.delete(f"/auth/devices/{session['device_id']}", headers=_bearer(token))
     assert r.status_code == 204
     assert client.get("/auth/me", headers=_bearer(token)).status_code == 401
+
+
+def test_cannot_revoke_last_active_device(client: TestClient) -> None:
+    session = _bootstrap(client, SoftAuthenticator())
+    r = client.delete(
+        f"/auth/devices/{session['device_id']}", headers=_bearer(session["token"])
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"] == "cannot_revoke_last_device"
+    assert client.get("/auth/me", headers=_bearer(session["token"])).status_code == 200
+
+
+# --- step-up --------------------------------------------------------------------
+
+
+def _age_sessions(engine: Engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE sessions SET authenticated_at = now() - interval '1 hour'")
+        )
+
+
+def _step_up(client: TestClient, token: str, auth: SoftAuthenticator, **kw: Any) -> Any:
+    ceremony = client.post("/auth/step-up/options", headers=_bearer(token)).json()
+    return client.post(
+        "/auth/step-up/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": auth.assert_(ceremony["options"], **kw),
+        },
+        headers=_bearer(token),
+    )
+
+
+def test_stale_session_needs_step_up_for_sensitive_actions(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    laptop = SoftAuthenticator()
+    session = _bootstrap(client, laptop)
+    token = session["token"]
+    phone_id = _add_device(client, token, SoftAuthenticator()).json()["id"]
+    _age_sessions(migrated_engine)
+
+    blocked = [
+        client.post(
+            "/auth/devices/options", json={"device_name": "x"}, headers=_bearer(token)
+        ),
+        client.delete(f"/auth/devices/{phone_id}", headers=_bearer(token)),
+        client.put(
+            "/settings/kill-switch", json={"enabled": False}, headers=_bearer(token)
+        ),
+    ]
+    for r in blocked:
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == "step_up_required"
+    # Turning the kill switch ON never needs step-up.
+    r = client.put(
+        "/settings/kill-switch", json={"enabled": True}, headers=_bearer(token)
+    )
+    assert r.status_code == 200
+
+    assert _step_up(client, token, laptop).status_code == 204
+    r = client.delete(f"/auth/devices/{phone_id}", headers=_bearer(token))
+    assert r.status_code == 204
+    r = client.put(
+        "/settings/kill-switch", json={"enabled": False}, headers=_bearer(token)
+    )
+    assert r.status_code == 200
+
+
+def test_step_up_rejects_another_owners_or_bad_assertion(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    laptop = SoftAuthenticator()
+    token = _bootstrap(client, laptop)["token"]
+    _age_sessions(migrated_engine)
+    assert _step_up(client, token, SoftAuthenticator()).status_code == 403
+    assert _step_up(client, token, laptop, tamper_signature=True).status_code == 403
+    r = client.post(
+        "/auth/devices/options", json={"device_name": "x"}, headers=_bearer(token)
+    )
+    assert r.status_code == 403
+
+
+def test_login_challenge_cap(
+    app_settings: Settings, clean_accounts: None, migrated_engine: Engine
+) -> None:
+    capped = app_settings.model_copy(update={"max_open_login_challenges": 10})
+    app = create_app(capped)
+    with TestClient(app) as c:
+        codes = [c.post("/auth/login/options").status_code for _ in range(12)]
+    app.state.engine.dispose()
+    assert codes[:10] == [200] * 10
+    assert codes[10:] == [429, 429]
 
 
 def test_revoke_unknown_device_404(client: TestClient) -> None:
