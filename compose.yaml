@@ -37,11 +37,15 @@ services:
     build:
       context: .
       dockerfile: services/core/Dockerfile
-    env_file:
-      - path: .env
-        required: false
+    # Values are interpolated from the shell or the git-ignored .env file.
     environment:
       JARVIS_DATABASE_URL: postgresql://jarvis:${POSTGRES_PASSWORD}@db:5432/jarvis
+      JARVIS_ENVIRONMENT: ${JARVIS_ENVIRONMENT:-local}
+      JARVIS_LOG_LEVEL: ${JARVIS_LOG_LEVEL:-INFO}
+      JARVIS_ENCRYPTION_KEYS: ${JARVIS_ENCRYPTION_KEYS:-}
+      JARVIS_BOOTSTRAP_TOKEN: ${JARVIS_BOOTSTRAP_TOKEN:-}
+      JARVIS_RP_ID: ${JARVIS_RP_ID:-localhost}
+      JARVIS_ALLOWED_ORIGINS: ${JARVIS_ALLOWED_ORIGINS:-["http://localhost:8081"]}
     ports:
       - "127.0.0.1:${CORE_PORT:-8000}:8000"
     depends_on:

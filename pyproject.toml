@@ -39,6 +39,7 @@ files = [
   "packages/guardian/src",
   "packages/guardian/tests",
   "evals/security",
+  "infra/scripts",
 ]
 mypy_path = ["services/core/tests/support"]
 
