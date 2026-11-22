@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -104,3 +106,25 @@ def test_railway_without_environment_refuses_to_start(
     assert settings.is_deployed()
     with pytest.raises(RuntimeError, match="JARVIS_ENVIRONMENT"):
         settings.validate_for_environment()
+
+
+def _preflight(client: TestClient, origin: str) -> Any:
+    return client.options(
+        "/auth/me",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        },
+    )
+
+
+def test_cors_allows_only_app_origins(client: TestClient) -> None:
+    """ADR 0004: CORS mirrors the WebAuthn allowed origins, no wildcard."""
+    ok = _preflight(client, "http://localhost:8081")
+    assert ok.status_code == 200
+    assert ok.headers["access-control-allow-origin"] == "http://localhost:8081"
+    assert "access-control-allow-credentials" not in ok.headers
+
+    bad = _preflight(client, "https://evil.example")
+    assert "access-control-allow-origin" not in bad.headers

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from jarvis_core import __version__, settings_routes
@@ -63,6 +64,23 @@ def _register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(auth_service.LastDeviceError, last_device)
 
 
+def _add_cors(app: FastAPI, settings: Settings) -> None:
+    """Allow the app's own origins (the WebAuthn ``allowed_origins``) only.
+
+    No cookies are used (bearer tokens), so credentials stay off and there is
+    no wildcard. CORS doesn't replace auth: every route still checks the
+    session (ADR 0004).
+    """
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.allowed_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-Bootstrap-Token"],
+        max_age=600,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
@@ -78,6 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     _register_error_handlers(app)
+    _add_cors(app, settings)
     if settings.database_url is not None:
         engine = make_engine(settings.sqlalchemy_url())
         if settings.is_deployed():
