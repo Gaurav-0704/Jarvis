@@ -1,0 +1,39 @@
+# Production deploys only from a release tag (v*), never from main.
+# Staging deploys from main through Railway's GitHub integration (see
+# docs/deploy.md). Requires the RAILWAY_PRODUCTION_TOKEN repository secret:
+# a Railway *project token* scoped to the production environment
+# (docs/OWNER_ACTIONS.md #2). Tags are created by the owner only.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-production:
+    name: Deploy core to Railway production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Deploy (railway up, pinned CLI)
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_PRODUCTION_TOKEN }}
+        run: |
+          if [ -z "${RAILWAY_TOKEN}" ]; then
+            echo "::error::RAILWAY_PRODUCTION_TOKEN secret is not set (OWNER_ACTIONS #2)."
+            exit 1
+          fi
+          npx --yes @railway/cli@5.75.0 up --ci --service Jarvis --environment production

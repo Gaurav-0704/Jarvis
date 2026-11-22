@@ -22,10 +22,42 @@ Status values: `pending`, `deferred`, `done`.
 - Turn on Code Owners review (and 1 required approval) only if a second maintainer joins.
 - Alternative: tell Claude Code to apply the same settings with `gh api` once the repo is public.
 
-### 2. Railway environment variable values (Phase 0, issue #13)
-- Status: pending (requested when the core service is ready to deploy)
-- The Railway project already exists (named "Jarvis") and is linked locally. Nothing to create.
-- Claude Code will list the exact variable names in `docs/deploy.md`. Enter the values in the Railway dashboard yourself, never in chat or code.
+### 2. Railway setup for staging and production (Phase 0, issue #13)
+- Status: pending. Ready now. Step 2a must happen **before** you merge the Phase 0 PR.
+- The project "Jarvis" exists with one `production` environment and one `Jarvis` service, linked to the repo. More than variable values is needed: a staging environment and two Postgres services were not set up yet. Claude Code didn't create them, because each one adds an always-on resource (and cost) to your account.
+- Names and formats for every variable are in [deploy.md](deploy.md). Enter the values in the Railway dashboard yourself. Never put them in chat or code.
+
+**2a. Stop production deploying from `main` (do this first).**
+1. In Railway, open project **Jarvis**, switch to the **production** environment, then open service **Jarvis**, then **Settings → Source**.
+2. Disconnect the branch trigger (or disable automatic deploys), so pushes to `main` don't deploy production. Production then deploys only through `release.yml` on a `v*` tag.
+
+**2b. Create the staging environment.**
+1. Go to **Environments → New environment** and name it `staging` (an empty environment, or a duplicate of production).
+2. In staging, open service **Jarvis**, then **Settings → Source**. Connect the repo `Gaurav-0704/Jarvis` on branch `main` with automatic deploys **on**.
+3. Generate a Railway domain for the service (**Settings → Networking → Generate domain**). Note the domain for `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS`.
+
+**2c. Add Postgres with pgvector, once in each environment.**
+1. Go to **New → Docker Image → `pgvector/pgvector:pg17`** and name the service `pgvector`.
+2. Add a volume mounted at `/var/lib/postgresql/data`.
+3. Set the pgvector variables from deploy.md. Don't generate a public domain for it.
+
+**2d. Core service variables, per environment.** Set them as listed in deploy.md:
+- `JARVIS_ENVIRONMENT`
+- `JARVIS_DATABASE_URL` (as a reference variable)
+- `JARVIS_ENCRYPTION_KEYS`, with a different key for each environment. Generate one with `python -m jarvis_guardian.crypto generate`.
+- `JARVIS_RP_ID`
+- `JARVIS_ALLOWED_ORIGINS`
+- `FORWARDED_ALLOW_IPS`
+- `JARVIS_BOOTSTRAP_TOKEN`, only until you've registered your first passkey. Then delete it.
+
+**2e. Production deploy token.**
+1. Railway: **Project Settings → Tokens → New project token**, scoped to **production**.
+2. GitHub: **repo Settings → Secrets and variables → Actions → New repository secret**. Name it `RAILWAY_PRODUCTION_TOKEN`.
+
+**2f. After you merge the Phase 0 PR:**
+1. Staging deploys on its own.
+2. Tell Claude Code it's done. It will run the post-deploy checks in deploy.md: `/health` 200, `/auth/me` 401, `/docs` 404. This is the last open Phase 0 definition-of-done item.
+3. Then tag `v0.0.1` to deploy production.
 
 
 ## Done
