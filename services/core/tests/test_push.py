@@ -399,3 +399,24 @@ def test_revoking_device_deletes_its_subscription(
             ).first()
             is None
         )
+
+
+def test_push_never_crosses_owners(
+    push_client: TestClient,
+    migrated_engine: Engine,
+    push_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rule 10: owner B's test push must not reach owner A's devices."""
+    uid_a, devices_a, _ = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid_a, devices_a[0])
+    _, _, h_b = _owner(migrated_engine, push_settings)
+    hit: list[str] = []
+
+    def transport(e: str, hd: dict[str, str], b: bytes) -> int:
+        hit.append(e)
+        return 201
+
+    monkeypatch.setattr(service, "http_transport", transport)
+    assert push_client.post("/push/test", headers=h_b).json()["sent"] == 0
+    assert hit == []
