@@ -9,7 +9,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-REQUIREMENTS = sorted((ROOT / "infra" / "requirements").glob("*.txt"))
+REQUIREMENTS = sorted(
+    [
+        *(ROOT / "infra" / "requirements").glob("*.txt"),
+        *ROOT.glob("services/*/requirements.txt"),
+    ]
+)
 
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<ref>\S+)", re.MULTILINE)
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")

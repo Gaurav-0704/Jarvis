@@ -34,9 +34,11 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
-          cache-dependency-path: infra/requirements/dev.txt
-      - name: Install dev tools
-        run: python -m pip install -r infra/requirements/dev.txt
+          cache-dependency-path: |
+            infra/requirements/dev.txt
+            services/*/requirements.txt
+      - name: Install locked deps and first-party packages
+        run: bash infra/scripts/install-dev.sh
       - name: Ruff lint
         run: ruff check --output-format=github .
       - name: Ruff format
@@ -45,6 +47,19 @@ jobs:
         run: mypy
       - name: Pytest
         run: pytest
+
+  docker:
+    name: Core image (build, run, probe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -f services/core/Dockerfile -t jarvis-core:ci .
+      - name: Run and probe
+        run: bash infra/scripts/probe-core.sh jarvis-core:ci
 
   typescript:
     name: TypeScript (eslint, tsc)

@@ -20,6 +20,9 @@ select = [
   "RUF",      # ruff-specific
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["jarvis_core", "jarvis_guardian", "jarvis_evals"]
+
 [tool.ruff.lint.per-file-ignores]
 # assert is how pytest works
 "**/tests/**" = ["S101"]
@@ -29,8 +32,8 @@ select = [
 python_version = "3.13"
 strict = true
 warn_unreachable = true
-files = ["tests"]
+files = ["tests", "services/core/src", "services/core/tests"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+testpaths = ["tests", "services/core/tests"]
+addopts = "-ra --strict-markers --import-mode=importlib"
