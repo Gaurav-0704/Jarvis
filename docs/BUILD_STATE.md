@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-22 (Phase 0 complete; Phase 1 started)
 Current phase: 1
-Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the #22 fix PR (staging schema guard), OWNER_ACTIONS item 4 (Railway deploy settings plus redeploy, then re-run the staging checks), and decision #23 (Railway config deprecation, due 2026-12-01).
+Next step: Phase 1 #27 (navigation shell, seven tabs). Pending owner: phase-01.md decisions 1-2 (OWNER_ACTIONS #5), merge of PR #24, decision #23 (due 2026-12-01). Manual check pending: a real passkey ceremony in a browser (Windows Hello), first on staging once the web app is hosted (#33).
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -60,3 +60,9 @@ Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the
   - Owner decisions pending: web origin (#33) and native push (#32). Neither blocks #25-#31.
 - #25 done (9a78cf6). CI run 45071026480 is green, with all 6 jobs including the TypeScript job (lint, tsc, jest, web export). npm audit: 0 high or critical; 22 moderate, all transitive glob/minimatch from the tooling, documented. TS 6 needs an explicit `types: ["jest"]`. **Next: #26** (API client and passkey sign-in, plus the token-storage ADR).
 - 2026-11-22: Expo account set up by Gaurav (OWNER_ACTIONS #6 done). Owner `gaurav0704s-team`, project `jarvis` (ID in app.json). GitHub is not connected to Expo. Railway staging deploy settings fixed by Gaurav (OWNER_ACTIONS #4 done). Re-check passed: an invalid token gets 401, and the schema exists. PR #24 is still open, and its branch is merged into `phase-01/build`.
+- #26 done:
+  - Web passkey sign-in and first-owner setup; typed API client; token storage per ADR 0004.
+  - Core CORS limited to `JARVIS_ALLOWED_ORIGINS`.
+  - App tests: 34 jest. Core: 311 pytest.
+  - Browser check against a local Compose core: sign-in screen renders; cross-origin `login/options` gets 200 with the expected option shape; invalid token gets 401.
+  - Not automated: the platform passkey prompt itself.
