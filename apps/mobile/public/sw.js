@@ -9,9 +9,11 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
-function safePath(url) {
-  // Only same-origin absolute paths; anything else opens the app root.
-  return typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') ? url : '/';
+// The app lives under this worker's scope (e.g. /app/). Payload paths like
+// '/approvals' are resolved inside it; anything else opens the app root.
+function appUrl(path) {
+  const ok = typeof path === 'string' && /^\/[A-Za-z0-9_\-/]*$/.test(path) && !path.startsWith('//');
+  return new URL(ok ? path.slice(1) : '', self.registration.scope).href;
 }
 
 self.addEventListener('push', (event) => {
@@ -26,15 +28,19 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: '/icon.png',
-      data: { url: safePath(data.url) },
+      icon: new URL('icon.png', self.registration.scope).href,
+      data: { url: appUrl(data.url) },
     }),
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = new URL(safePath(event.notification.data && event.notification.data.url), self.location.origin);
+  const target = new URL(
+    (event.notification.data && event.notification.data.url) || appUrl('/'),
+    self.location.origin,
+  );
+  if (target.origin !== self.location.origin) return;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
       for (const w of windows) {

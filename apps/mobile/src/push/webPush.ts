@@ -6,6 +6,7 @@
  * offering a button that can't work.
  */
 import { fromBase64Url } from '@/api/base64url';
+import { appBasePath } from '@/config';
 
 export type PushSupport = 'supported' | 'ios-needs-home-screen' | 'unsupported';
 
@@ -52,7 +53,8 @@ export interface BrowserSubscription {
 export async function subscribe(vapidPublicKey: string): Promise<BrowserSubscription> {
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') throw new Error('Notifications are blocked for this site.');
-  const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  const base = appBasePath();
+  const registration = await navigator.serviceWorker.register(`${base}/sw.js`, { scope: `${base}/` });
   await navigator.serviceWorker.ready;
   const existing = await registration.pushManager.getSubscription();
   const sub =
@@ -70,7 +72,7 @@ export async function subscribe(vapidPublicKey: string): Promise<BrowserSubscrip
 
 /** Remove this browser's push subscription, if any. */
 export async function unsubscribe(): Promise<void> {
-  const registration = await navigator.serviceWorker.getRegistration('/');
+  const registration = await navigator.serviceWorker.getRegistration(`${appBasePath()}/`);
   const sub = await registration?.pushManager.getSubscription();
   await sub?.unsubscribe();
 }

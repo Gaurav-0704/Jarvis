@@ -109,7 +109,8 @@ jobs:
           npm run lint
           npx --no-install tsc --noEmit
           npm test
-          npx --no-install expo export --platform web --output-dir "$RUNNER_TEMP/web"
+          EXPO_PUBLIC_API_URL=same-origin npx --no-install expo export --platform web --output-dir "$RUNNER_TEMP/web"
+          node scripts/check-bundle.mjs "$RUNNER_TEMP/web" --same-origin
 
   secret-scan:
     name: Secret scan (gitleaks)

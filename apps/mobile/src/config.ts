@@ -5,10 +5,20 @@
  * never hold secrets. Only the core API base URL lives here.
  */
 
-/** Base URL of the cloud core API, without a trailing slash. */
+/**
+ * Base URL of the cloud core API, without a trailing slash. The value
+ * 'same-origin' (the hosted web app is served by the core itself, ADR 0005)
+ * means relative requests.
+ */
 export function apiBaseUrl(): string {
   const raw = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
+  if (raw === 'same-origin') return '';
   return raw.replace(/\/+$/, '');
+}
+
+/** Path the web app is served under (expo-router baseUrl), e.g. '/app'. */
+export function appBasePath(): string {
+  return (process.env.EXPO_BASE_URL ?? '').replace(/\/+$/, '');
 }
 
 /**

@@ -28,6 +28,7 @@ from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
 from jarvis_core.settings import Settings, get_settings
+from jarvis_core.web import add_security_headers, mount_web_app
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     _register_error_handlers(app)
     _add_cors(app, settings)
+    add_security_headers(app)
     if settings.database_url is not None:
         engine = make_engine(settings.sqlalchemy_url())
         if settings.is_deployed():
@@ -121,6 +123,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(approvals_api.router)
     app.include_router(records_api.router)
     app.include_router(push_routes.router)
+    # Static web app at /app/ (public, no data) plus GET / redirect (#33).
+    mount_web_app(app, settings.web_dir)
 
     logger.info("core started", extra={"environment": settings.environment.value})
     return app

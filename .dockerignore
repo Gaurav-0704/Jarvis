@@ -15,7 +15,12 @@ venv/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
-node_modules/
-apps/
+**/node_modules/
+# The web app is built in the image (stage "web"); keep local outputs and
+# tests out of the context.
+apps/mobile/.expo/
+apps/mobile/dist/
+apps/mobile/__tests__/
+apps/mobile/coverage/
 docs/
 **/tests/

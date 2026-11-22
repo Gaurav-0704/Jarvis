@@ -75,7 +75,15 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/docs        # 404
 # Reaches the database with a deliberately fake token: must be 401, not 500
 # (500 = schema missing, #22)
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer jvs_invalid' https://<domain>/auth/me  # gitleaks:allow
+# Web app (#33): / redirects to /app/; the shell is served with a CSP;
+# API paths that share a name with app screens are still 401
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<domain>/    # 307 https://<domain>/app/
+curl -s -D - -o /dev/null https://<domain>/app/tasks | grep -i '^content-security-policy'
+curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/tasks              # 401
 ```
+
+## The web app (same origin, ADR 0005)
+The image builds the Expo web app in a pinned Node stage, checks the bundle for secrets and environment values (`apps/mobile/scripts/check-bundle.mjs`), and the core serves it at **`/app/`**. `GET /` redirects there. Nothing to configure: `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS` already name the core's domain, which is now also the app's. Open `https://<domain>/` in a browser and sign in with a passkey (first time: **First-time setup** with the bootstrap token).
 
 ## Local equivalent
 `compose.yaml` runs the same image, migration step and pgvector image on `127.0.0.1`. See the header of `compose.yaml`.

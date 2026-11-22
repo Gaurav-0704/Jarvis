@@ -58,6 +58,10 @@ class Settings(BaseSettings):
     # Cap on outstanding unauthenticated login challenges (DoS guard).
     max_open_login_challenges: int = Field(default=1000, ge=10, le=100_000)
 
+    # Directory of the exported web app, served at /app/ (#33). The image sets
+    # it; unset (local dev, tests) means no web app is served.
+    web_dir: str | None = None
+
     # --- Web Push (VAPID, RFC 8292). Push is off unless both are set. ---
     # Private key, base64url. Generate: python -m jarvis_core.push generate-vapid
     vapid_private_key: SecretStr | None = None
