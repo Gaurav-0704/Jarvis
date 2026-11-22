@@ -1,6 +1,6 @@
 # Phase 0: Foundation
 
-Status: not started
+Status: in progress (issues #2-#14)
 Milestone: `Phase 0 - Foundation`
 Release tag at completion: `v0.0.1` (pre-release)
 
@@ -33,6 +33,6 @@ Agents, LLM calls, Gmail/Calendar, the mobile app UI, laptop worker.
 - `docs/phases/phase-00.md` updated with what was built, test results, and known gaps.
 
 ## Owner actions (Gaurav)
-- Enable branch protection when the PR for it is ready (or approve Claude doing it via `gh`).
+- Enable branch protection when the repo goes public. It can't be enforced on the private repo, so it's deferred; steps are in `docs/OWNER_ACTIONS.md`.
 - Add Railway environment variables when asked (never paste secrets into chat or code).
 - Review and merge each PR.

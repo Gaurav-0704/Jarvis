@@ -2,13 +2,13 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-21 (first run done)
+Last updated: 2026-11-21 (Phase 0 Step A done)
 Current phase: 0
-Next step: Phase 0 Step A (milestone + issues from docs/phases/phase-00.md). Base on `phase-00/setup-docs` if PR #1 is not merged yet.
+Next step: Phase 0 Step B, starting with issue #2 (repo setup) on `phase-00/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
-| 0 | Foundation | not_started | | | | | Branch protection on main; Railway env vars when asked |
+| 0 | Foundation | in_progress | `phase-00/build` | #2-#14 | | | Branch protection deferred until public (OWNER_ACTIONS #1); Railway env vars when asked |
 | 1 | App Shell | not_started | | | | | Expo account |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | | | | Google Cloud project + OAuth client |
@@ -23,3 +23,6 @@ Next step: Phase 0 Step A (milestone + issues from docs/phases/phase-00.md). Bas
 
 ## Notes
 - 2026-11-21: First run complete. Starter docs committed on `phase-00/setup-docs`, PR https://github.com/Gaurav-0704/Jarvis/pull/1 (awaiting Gaurav's review/merge).
+- 2026-11-21: PR #1 merged. Phase 0 Step A: milestone "Phase 0 - Foundation" (#1), labels `task` and `blocked`, issues #2-#14 (one per scope task, in brief order: #2 repo setup, #3 CI, #4 core skeleton, #5 database, #6 auth, #7 encryption, #8 audit log, #9 policy gate, #10 DLP, #11 kill switch, #12 security evals, #13 Railway, #14 docs).
+- Branch strategy for Phase 0: a single branch `phase-00/build` with one commit (or more) per issue, opened as one phase PR. Chosen because the build prompt asks for one phase PR and the issues build on each other.
+- Branch protection can't be enforced on the private repo; deferred to going public (docs/OWNER_ACTIONS.md #1).
