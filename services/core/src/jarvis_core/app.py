@@ -14,7 +14,7 @@ import logging
 
 from fastapi import APIRouter, FastAPI
 
-from jarvis_core import __version__
+from jarvis_core import __version__, settings_routes
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
@@ -68,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_routes.public_router)
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)
+    app.include_router(settings_routes.router)
 
     logger.info("core started", extra={"environment": settings.environment.value})
     return app

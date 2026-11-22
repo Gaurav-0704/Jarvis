@@ -1,0 +1,116 @@
+"""Kill switch (issue #11): when on, the policy gate denies everything."""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi.testclient import TestClient
+from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
+from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session
+
+from jarvis_core import gate
+from jarvis_core.db.models import User, UserSettings
+from jarvis_guardian.policy import Decision
+
+ACTIONS = [
+    ("agent:jarvis", "proposal.create", "email.draft"),
+    ("agent:jarvis", "email.read", "inbox"),
+    ("user:x", "settings.update", "settings"),
+    ("executor", "email.draft.create", "draft:1"),
+]
+
+
+def _owner_session(client: TestClient) -> tuple[str, uuid.UUID]:
+    auth = SoftAuthenticator()
+    headers = {"X-Bootstrap-Token": BOOTSTRAP_TOKEN}
+    ceremony = client.post(
+        "/auth/register/options",
+        json={"display_name": "Owner", "device_name": "Laptop"},
+        headers=headers,
+    ).json()
+    body = client.post(
+        "/auth/register/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": auth.register(ceremony["options"]),
+        },
+        headers=headers,
+    ).json()
+    return body["token"], uuid.UUID(body["user_id"])
+
+
+def _decisions(engine: Engine, owner: uuid.UUID) -> set[Decision]:
+    with Session(engine) as db:
+        return {
+            gate.check(db, owner_id=owner, actor=a, action=act, target=t).decision
+            for a, act, t in ACTIONS
+        }
+
+
+def test_kill_switch_endpoint_denies_everything(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    token, owner = _owner_session(client)
+    auth = {"Authorization": f"Bearer {token}"}
+    assert client.get("/settings", headers=auth).json()["kill_switch"] is False
+    assert Decision.ALLOW in _decisions(migrated_engine, owner)
+
+    r = client.put("/settings/kill-switch", json={"enabled": True}, headers=auth)
+    assert r.status_code == 200
+    assert r.json()["kill_switch"] is True
+    assert _decisions(migrated_engine, owner) == {Decision.DENY}
+
+    # The owner can still turn it off (the toggle isn't gated).
+    r = client.put("/settings/kill-switch", json={"enabled": False}, headers=auth)
+    assert r.json()["kill_switch"] is False
+    assert Decision.ALLOW in _decisions(migrated_engine, owner)
+
+
+def test_kill_switch_toggles_are_audited(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    token, owner = _owner_session(client)
+    auth = {"Authorization": f"Bearer {token}"}
+    client.put("/settings/kill-switch", json={"enabled": True}, headers=auth)
+    client.put("/settings/kill-switch", json={"enabled": False}, headers=auth)
+    with migrated_engine.connect() as conn:
+        actions = (
+            conn.execute(
+                text("SELECT action FROM audit_log WHERE owner_id = :o ORDER BY seq"),
+                {"o": owner},
+            )
+            .scalars()
+            .all()
+        )
+    assert actions[-2:] == ["settings.kill_switch.on", "settings.kill_switch.off"]
+
+
+def test_kill_switch_requires_auth(client: TestClient) -> None:
+    r = client.put("/settings/kill-switch", json={"enabled": False})
+    assert r.status_code == 401
+
+
+def test_kill_switch_is_per_owner(db: Session) -> None:
+    a, b = uuid.uuid4(), uuid.uuid4()
+    for uid, kill in ((a, True), (b, False)):
+        db.add(User(id=uid, owner_id=uid, display_name="o"))
+        db.flush()
+        db.add(UserSettings(owner_id=uid, kill_switch=kill))
+    db.flush()
+    va = gate.check(
+        db, owner_id=a, actor="agent:j", action="proposal.create", target="x"
+    )
+    vb = gate.check(
+        db, owner_id=b, actor="agent:j", action="proposal.create", target="x"
+    )
+    assert va.decision is Decision.DENY
+    assert vb.decision is Decision.ALLOW
+
+
+def test_missing_settings_row_fails_closed(db: Session) -> None:
+    v = gate.check(
+        db, owner_id=uuid.uuid4(), actor="agent:j", action="proposal.create", target="x"
+    )
+    assert v.decision is Decision.DENY
+    assert "kill switch" in v.reason
