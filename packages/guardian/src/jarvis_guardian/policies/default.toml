@@ -1,0 +1,49 @@
+# Default policy (Phase 0). Anything not matched is denied.
+# Effects: allow | needs_approval | deny. Strictest matching rule wins.
+# Outbound actions are raised to needs_approval even if a rule says allow,
+# and payment/purchase/banking domains are denied in code regardless.
+version = 1
+
+[[rules]]
+id = "owner-manages-own-settings"
+actor = "user:*"
+action = "settings.*"
+effect = "allow"
+reason = "Owners manage their own settings."
+
+[[rules]]
+id = "owner-manages-own-devices"
+actor = "user:*"
+action = "device.*"
+effect = "allow"
+reason = "Owners manage their own devices and sessions."
+
+[[rules]]
+id = "agents-create-proposals"
+actor = "agent:*"
+action = "proposal.create"
+effect = "allow"
+reason = "Agents may only propose; execution is the executor's job."
+untrusted_ok = true
+
+[[rules]]
+id = "agents-read-own-data"
+actor = "agent:*"
+action = "*.read"
+effect = "allow"
+reason = "Agents may read data the owner connected."
+untrusted_ok = true
+
+[[rules]]
+id = "agents-never-execute"
+actor = "agent:*"
+action = "execute.*"
+effect = "deny"
+reason = "Agents never execute actions directly (CLAUDE.md rule 1)."
+
+[[rules]]
+id = "executor-runs-approved-actions"
+actor = "executor"
+action = "*"
+effect = "needs_approval"
+reason = "The executor runs only actions with a verified approval."

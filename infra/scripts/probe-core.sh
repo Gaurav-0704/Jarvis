@@ -28,4 +28,11 @@ for path in /docs /redoc /openapi.json; do
 done
 uid=$(docker exec "$NAME" id -u)
 [ "$uid" != "0" ] || fail "container runs as root"
-echo "probe ok: /health 200, docs 404, uid $uid"
+# Package data must ship in the image: default policy and migration template.
+docker exec "$NAME" python -c "
+from importlib import resources
+from jarvis_guardian.policy import default_policy
+assert default_policy().rules
+assert resources.files('jarvis_core.migrations').joinpath('script.py.mako').is_file()
+" || fail "package data missing from image"
+echo "probe ok: /health 200, docs 404, uid $uid, package data present"
