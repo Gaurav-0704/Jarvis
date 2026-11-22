@@ -9,7 +9,7 @@ Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | in_progress | | | | | Expo account (when EAS is reached) |
+| 1 | App Shell | in_progress | `phase-01/build` (stacked on `phase-00/22-schema-guard`) | #25-#35 | | | Decisions 1-2 (OWNER_ACTIONS #5); Expo account (#6, not blocking); VAPID keys (later, #32) |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
@@ -52,3 +52,9 @@ Next step: Phase 1 Step A/B (see the Phase 1 notes below). Open in parallel: the
   - `railway.json` is deprecated after 2026-12-01: #23 (owner decision).
   - The local Railway CLI link points at the `production` environment. Use `-e staging -s faithful-truth` explicitly.
   - Phase 0 is **complete**.
+- 2026-11-22: Phase 1 Step A done.
+  - Brief: `docs/phases/phase-01.md`. Milestone "Phase 1 - App Shell" (#2).
+  - Issues, in order: #25 scaffold, #26 API client/passkey sign-in, #27 nav shell, #28 core APIs/tables, #29 chat, #30 tab views, #31 settings, #32 push, #33 web hosting, #34 evals/tests, #35 docs.
+  - Branch: a single `phase-01/build`, stacked on `phase-00/22-schema-guard` because both edit BUILD_STATE. Retarget the PR to `main` once #24 merges.
+  - Expo SDK 58 (58.0.26, the latest on 2026-11-22).
+  - Owner decisions pending: web origin (#33) and native push (#32). Neither blocks #25-#31.

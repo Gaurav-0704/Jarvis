@@ -32,6 +32,23 @@ Status values: `pending`, `deferred`, `done`.
 - Then tell Claude Code. It re-runs the deploy.md checks, including the invalid-token check (it must return 401, not 500).
 - Also decide **#23**: `railway.json` is deprecated after 2026-12-01. The recommendation is to migrate to `.railway/railway.ts`.
 
+### 5. Phase 1 decisions (docs/phases/phase-01.md, "Decisions needed")
+- Status: **pending**. Work continues on the tasks that don't depend on them.
+- **Decision 1, web app origin** (#33). A: the core serves the web export at the same origin (recommended; no extra service). B: a separate static service plus CORS. C: a custom domain.
+- **Decision 2, native push** (#32). Recommended: Web Push in Phase 1, and native push (FCM/APNs) moves to Phase 9.
+
+### 6. Expo account (Phase 1; needed only for native builds and native push)
+- Status: **pending, not blocking**. Web-first work (#25-#31, #33-#35) doesn't need it.
+- It's needed for: a native development build on your phone, and native push tokens. Expo Go no longer delivers push notifications, so native push needs a dev build tied to an EAS project.
+- Steps (free plan; no payment method):
+  1. Sign up at https://expo.dev/signup. Pick a username; it becomes the project owner in URLs.
+  2. Turn on two-factor auth: **Account settings → Security → Two-factor authentication**.
+  3. Create the project: **Projects → Create a project**, display name `Jarvis`, slug `jarvis`.
+  4. Send Claude Code the **project ID** (a UUID on the project page) and your **username**. Neither is a secret. Claude Code adds them to `apps/mobile/app.json` (`owner`, `extra.eas.projectId`).
+- Don't create an access token (`EXPO_TOKEN`) yet. CI only needs it for EAS Build/Update, in Phase 9.
+- Don't sign in to `eas-cli` for Claude Code. If a command ever needs an Expo login, you run `npx eas-cli login` in your own terminal and type the credentials yourself.
+- Later, with native push: a Firebase project (FCM credentials for Android) and the Apple Developer account (Phase 9).
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
 - Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).
