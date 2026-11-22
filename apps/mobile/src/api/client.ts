@@ -175,6 +175,30 @@ export class ApiClient {
     return this.request<UserSettings>('GET', '/settings');
   }
 
+  updateSettings(assistantName: string) {
+    return this.request<UserSettings>('PATCH', '/settings', { assistant_name: assistantName });
+  }
+
+  /** On: immediate. Off: the core requires a recent passkey (step-up). */
+  setKillSwitch(enabled: boolean) {
+    return this.request<UserSettings>('PUT', '/settings/kill-switch', { enabled });
+  }
+
+  revokeDevice(id: string) {
+    return this.request<void>('DELETE', `/auth/devices/${encodeURIComponent(id)}`);
+  }
+
+  addDeviceOptions(deviceName: string) {
+    return this.request<Ceremony>('POST', '/auth/devices/options', { device_name: deviceName });
+  }
+
+  addDeviceVerify(challengeId: string, credential: Json) {
+    return this.request<Device>('POST', '/auth/devices/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
   // Chat (main thread) and task threads
   chatMessages(cursor?: string | null) {
     return this.request<Page<Message>>('GET', `/chat/messages${qs({ cursor })}`);

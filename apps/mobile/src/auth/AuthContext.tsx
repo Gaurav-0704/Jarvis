@@ -35,6 +35,8 @@ export interface AuthContextValue {
   signOut(): Promise<void>;
   stepUp(): Promise<void>;
   refresh(): Promise<void>;
+  /** Register another passkey on this account (step-up handled). */
+  addPasskey(deviceName: string): Promise<void>;
   /** Run a protected request with 401 and step-up handling. */
   call<T>(fn: (api: ApiClient) => Promise<T>): Promise<T>;
 }
@@ -139,9 +141,18 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     [api, stepUp, signedOut],
   );
 
+  const addPasskey = useCallback(
+    async (deviceName: string) => {
+      const ceremony = await call((client) => client.addDeviceOptions(deviceName));
+      const credential = await keys.create(ceremony.options);
+      await call((client) => client.addDeviceVerify(ceremony.challenge_id, credential));
+    },
+    [call, keys],
+  );
+
   const value = useMemo<AuthContextValue>(
-    () => ({ state, api, signIn, register, signOut, stepUp, refresh: loadMe, call }),
-    [state, api, signIn, register, signOut, stepUp, loadMe, call],
+    () => ({ state, api, signIn, register, signOut, stepUp, refresh: loadMe, addPasskey, call }),
+    [state, api, signIn, register, signOut, stepUp, loadMe, addPasskey, call],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

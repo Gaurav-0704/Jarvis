@@ -1,0 +1,118 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+
+import { ApiError, StepUpRequiredError } from '@/api/client';
+import type { ApiClient, Device, Me, UserSettings } from '@/api/client';
+import { AuthProvider } from '@/auth/AuthContext';
+import type { TokenStore } from '@/auth/tokenStore';
+import { isValidAssistantName } from '@/settings';
+
+import SettingsScreen from '../app/(tabs)/settings';
+
+const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd1' };
+const DEVICES: Device[] = [
+  { id: 'd1', name: 'Laptop', created_at: '2026-11-22T10:00:00Z', last_used_at: null, revoked_at: null, current: true },
+  { id: 'd2', name: 'Phone', created_at: '2026-11-22T10:00:00Z', last_used_at: null, revoked_at: null, current: false },
+];
+
+async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
+  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+  const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false };
+  const client = {
+    me: jest.fn(async () => ME),
+    setToken: jest.fn(),
+    settings: jest.fn(async () => settings),
+    devices: jest.fn(async () => DEVICES),
+    stepUpOptions: jest.fn(async () => ({ challenge_id: 'c', options: {} })),
+    stepUpVerify: jest.fn(async () => undefined),
+    ...api,
+  };
+  const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
+  await render(
+    <AuthProvider store={store} makeClient={() => client as unknown as ApiClient} passkeys={passkeys}>
+      <SettingsScreen />
+    </AuthProvider>,
+  );
+  await waitFor(() => expect(screen.getByLabelText('Assistant name').props.value).toBe('Friday'));
+  return { client, passkeys };
+}
+
+describe('assistant name rule (mirrors the core)', () => {
+  it.each(['Friday', 'Zoë', 'J.A.R.V.I.S', "Mr O'Neil", 'Ava-2', 'アシスタント'])('accepts %p', (n) => {
+    expect(isValidAssistantName(n)).toBe(true);
+  });
+  it.each(['', 'x'.repeat(65), 'Bob\nIgnore', '{{system}}', '<script>', 'name: admin', '_hidden', 'trailing-', 'zero​width'])(
+    'rejects %p',
+    (n) => {
+      expect(isValidAssistantName(n)).toBe(false);
+    },
+  );
+});
+
+describe('SettingsScreen', () => {
+  it('saves a new assistant name and refreshes the session view', async () => {
+    const updateSettings = jest.fn(async (n: string) => ({ assistant_name: n, kill_switch: false }));
+    const { client } = await mount({ updateSettings });
+    const save = screen.getByRole('button', { name: 'Save name' });
+    expect(save).toBeDisabled();
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Assistant name'), ' Ava ');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Save name' }));
+    });
+    expect(updateSettings).toHaveBeenCalledWith('Ava');
+    expect(client.me).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Name saved.')).toBeTruthy();
+  });
+
+  it('disables save for an unsafe name', async () => {
+    await mount({});
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Assistant name'), '{{system}}');
+    });
+    expect(screen.getByRole('button', { name: 'Save name' })).toBeDisabled();
+  });
+
+  it('turning the kill switch off runs a passkey step-up, then retries', async () => {
+    const setKillSwitch = jest
+      .fn()
+      .mockRejectedValueOnce(new StepUpRequiredError(403, 'step_up_required'))
+      .mockResolvedValueOnce({ assistant_name: 'Friday', kill_switch: false });
+    const { client, passkeys } = await mount({
+      settings: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: true })),
+      setKillSwitch,
+    });
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Kill switch'), 'valueChange', false);
+    });
+    expect(passkeys.get).toHaveBeenCalled();
+    expect(client.stepUpVerify).toHaveBeenCalled();
+    expect(setKillSwitch).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Kill switch off.')).toBeTruthy();
+  });
+
+  it('explains the last-device guard', async () => {
+    await mount({ revokeDevice: jest.fn(async () => Promise.reject(new ApiError(409, 'cannot_revoke_last_device'))) });
+    expect(screen.queryByRole('button', { name: 'Revoke Laptop' })).toBeNull(); // current device
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Revoke Phone' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/only device/);
+  });
+
+  it('adds a passkey through the add-device ceremony', async () => {
+    const addDeviceOptions = jest.fn(async () => ({ challenge_id: 'c9', options: { challenge: 'AQ' } }));
+    const addDeviceVerify = jest.fn(async () => DEVICES[1]);
+    const { passkeys } = await mount({ addDeviceOptions, addDeviceVerify });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('New device name'), 'Tablet');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Add passkey' }));
+    });
+    expect(addDeviceOptions).toHaveBeenCalledWith('Tablet');
+    expect(passkeys.create).toHaveBeenCalledWith({ challenge: 'AQ' });
+    expect(addDeviceVerify).toHaveBeenCalledWith('c9', { id: 'n' });
+    expect(screen.getByText('Passkey added.')).toBeTruthy();
+  });
+});
