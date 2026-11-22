@@ -2,9 +2,9 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-21 (Phase 0 Step A done)
+Last updated: 2026-11-21 (Phase 0 Step B: #2 done)
 Current phase: 0
-Next step: Phase 0 Step B, starting with issue #2 (repo setup) on `phase-00/build`.
+Next step: Phase 0 Step B, issue #3 (CI pipeline) on `phase-00/build`. Set up the root Python toolchain (pyproject, pinned dev deps, Python 3.13) and move `tests/repo` under it.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -26,3 +26,5 @@ Next step: Phase 0 Step B, starting with issue #2 (repo setup) on `phase-00/buil
 - 2026-11-21: PR #1 merged. Phase 0 Step A: milestone "Phase 0 - Foundation" (#1), labels `task` and `blocked`, issues #2-#14 (one per scope task, in brief order: #2 repo setup, #3 CI, #4 core skeleton, #5 database, #6 auth, #7 encryption, #8 audit log, #9 policy gate, #10 DLP, #11 kill switch, #12 security evals, #13 Railway, #14 docs).
 - Branch strategy for Phase 0: a single branch `phase-00/build` with one commit (or more) per issue, opened as one phase PR. Chosen because the build prompt asks for one phase PR and the issues build on each other.
 - Branch protection can't be enforced on the private repo; deferred to going public (docs/OWNER_ACTIONS.md #1).
+- Local toolchain (2026-11-21): Python 3.13 and 3.14 via `py`, no 3.12 (CLAUDE.md requires 3.12+, so 3.13 is the target). Node 24. No `uv`. No Docker on Windows or in WSL Ubuntu, so OWNER_ACTIONS #3 asks for Docker Desktop. DB tests and the smoke test wait on it.
+- #2 done: layout dirs with README stubs, `.editorconfig`, CODEOWNERS covering all protected paths, `tests/repo/test_repo_layout.py` (27 passing). The MIT LICENSE was already in the initial commit.

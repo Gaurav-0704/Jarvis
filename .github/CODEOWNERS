@@ -1,7 +1,25 @@
-# Protected paths: changes require review by the owner.
+# Owner reviews everything. Explicit entries below mark the protected paths
+# from CLAUDE.md rule 11; the Engineering department (self-upgrade) may never
+# modify them. Later rules win, so every protected path is listed after `*`.
 *                       @Gaurav-0704
+
+# Guardian: policy gate, DLP filter, encryption, audit log
 /packages/guardian/     @Gaurav-0704
+
+# Executor: the only component that runs approved actions
 /services/executor/     @Gaurav-0704
+
+# Approval and permission code (wherever it lives)
+**/approvals/           @Gaurav-0704
+**/permissions/         @Gaurav-0704
+**/auth/                @Gaurav-0704
+
+# Security evals: weakening them weakens every gate
+/evals/security/        @Gaurav-0704
+
+# Repo control: CI, templates, agent settings, rules
 /.github/               @Gaurav-0704
+/.claude/               @Gaurav-0704
 /CLAUDE.md              @Gaurav-0704
+/SECURITY.md            @Gaurav-0704
 /docs/security/         @Gaurav-0704
