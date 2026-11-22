@@ -29,6 +29,16 @@ class Settings(BaseSettings):
 
     environment: Environment = Environment.LOCAL
     log_level: str = "INFO"
+    # postgres:// or postgresql:// URLs (as Railway provides) are accepted and
+    # normalised to the psycopg 3 driver by ``sqlalchemy_url``.
+    database_url: SecretStr | None = None
+
+    def sqlalchemy_url(self) -> str:
+        """Return the database URL with the psycopg driver selected."""
+        if self.database_url is None:
+            msg = "JARVIS_DATABASE_URL is not set"
+            raise RuntimeError(msg)
+        return normalise_database_url(self.database_url.get_secret_value())
 
     def secret_values(self) -> list[str]:
         """Return every secret value so the log redactor can mask it."""
@@ -46,6 +56,14 @@ class Settings(BaseSettings):
                     if isinstance(v, SecretStr)
                 )
         return values
+
+
+def normalise_database_url(url: str) -> str:
+    """Map ``postgres://`` / ``postgresql://`` to ``postgresql+psycopg://``."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url.removeprefix(prefix)
+    return url
 
 
 @lru_cache(maxsize=1)

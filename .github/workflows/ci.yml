@@ -26,6 +26,23 @@ jobs:
     name: Python (ruff, mypy, pytest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        # pgvector/pgvector:pg17, same digest as compose.yaml. Disposable CI-only DB.
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis-ci
+          POSTGRES_DB: jarvis_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jarvis -d jarvis_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      JARVIS_TEST_DATABASE_URL: postgresql://jarvis:jarvis-ci@localhost:5432/jarvis_test
+      # Fail, don't skip, if database tests can't run.
+      JARVIS_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

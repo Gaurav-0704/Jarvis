@@ -1,0 +1,52 @@
+# Local development stack.
+#   cp infra/env.example .env   # then set POSTGRES_PASSWORD and the JARVIS_* keys
+#   docker compose up --build
+# Every port binds to 127.0.0.1 only. Nothing here is reachable from the LAN.
+name: jarvis
+
+services:
+  db:
+    # pgvector/pgvector:pg17, pinned by digest
+    image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    environment:
+      POSTGRES_USER: jarvis
+      POSTGRES_DB: jarvis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jarvis -d jarvis"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    command: ["python", "-m", "jarvis_core.migrate"]
+    environment:
+      JARVIS_DATABASE_URL: postgresql://jarvis:${POSTGRES_PASSWORD}@db:5432/jarvis
+    depends_on:
+      db:
+        condition: service_healthy
+
+  core:
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      JARVIS_DATABASE_URL: postgresql://jarvis:${POSTGRES_PASSWORD}@db:5432/jarvis
+    ports:
+      - "127.0.0.1:${CORE_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  db-data:

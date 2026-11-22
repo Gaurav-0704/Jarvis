@@ -1,0 +1,165 @@
+"""Database schema tests (issue #5)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from sqlalchemy import Engine, create_engine, inspect, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session
+
+from jarvis_core.db.models import (
+    DEFAULT_ASSISTANT_NAME,
+    AuditLogEntry,
+    Base,
+    User,
+    UserSettings,
+)
+from jarvis_core.migrate import downgrade, upgrade
+from jarvis_core.settings import Settings, normalise_database_url
+
+BASE_TABLES = {"users", "devices", "settings", "audit_log"}
+
+
+def _user(db: Session) -> User:
+    uid = uuid.uuid4()
+    user = User(id=uid, owner_id=uid, display_name="Owner")
+    db.add(user)
+    db.flush()
+    return user
+
+
+# --- no database needed -------------------------------------------------
+
+
+def test_every_model_table_has_owner_id() -> None:
+    missing = [t.name for t in Base.metadata.sorted_tables if "owner_id" not in t.c]
+    assert not missing, f"tables without owner_id: {missing}"
+
+
+def test_base_tables_defined() -> None:
+    assert set(Base.metadata.tables) >= BASE_TABLES
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("postgres://u:p@h:5432/d", "postgresql+psycopg://u:p@h:5432/d"),
+        ("postgresql://u:p@h/d", "postgresql+psycopg://u:p@h/d"),
+        ("postgresql+psycopg://u:p@h/d", "postgresql+psycopg://u:p@h/d"),
+    ],
+)
+def test_database_url_normalised(raw: str, expected: str) -> None:
+    assert normalise_database_url(raw) == expected
+
+
+def test_database_url_is_secret() -> None:
+    settings = Settings(database_url="postgresql://u:topsecretpw@h/d")  # type: ignore[arg-type]
+    assert "topsecretpw" not in repr(settings)
+    assert "postgresql://u:topsecretpw@h/d" in settings.secret_values()
+
+
+# --- database ------------------------------------------------------------
+
+
+def test_every_db_table_has_owner_id(migrated_engine: Engine) -> None:
+    insp = inspect(migrated_engine)
+    tables = set(insp.get_table_names()) - {"alembic_version"}
+    assert tables >= BASE_TABLES
+    missing = [
+        t for t in tables if "owner_id" not in {c["name"] for c in insp.get_columns(t)}
+    ]
+    assert not missing, f"tables without owner_id: {missing}"
+
+
+def test_migrations_match_models(migrated_engine: Engine) -> None:
+    with migrated_engine.connect() as conn:
+        diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+    assert diff == [], f"models and migrations differ: {diff}"
+
+
+def test_pgvector_installed(migrated_engine: Engine) -> None:
+    with migrated_engine.connect() as conn:
+        ext = conn.execute(
+            text("SELECT extname FROM pg_extension WHERE extname = 'vector'")
+        ).scalar()
+    assert ext == "vector"
+
+
+def test_settings_defaults(db: Session) -> None:
+    user = _user(db)
+    db.add(UserSettings(owner_id=user.id))
+    db.flush()
+    row = db.query(UserSettings).filter_by(owner_id=user.id).one()
+    assert row.assistant_name == DEFAULT_ASSISTANT_NAME == "Jarvis"
+    assert row.kill_switch is False
+
+
+def test_settings_db_server_default(db: Session) -> None:
+    user = _user(db)
+    db.execute(
+        text("INSERT INTO settings (id, owner_id) VALUES (:id, :o)"),
+        {"id": uuid.uuid4(), "o": user.id},
+    )
+    name, kill = db.execute(
+        text("SELECT assistant_name, kill_switch FROM settings WHERE owner_id = :o"),
+        {"o": user.id},
+    ).one()
+    assert (name, kill) == ("Jarvis", False)
+
+
+def test_one_settings_row_per_owner(db: Session) -> None:
+    user = _user(db)
+    db.add(UserSettings(owner_id=user.id))
+    db.flush()
+    db.add(UserSettings(owner_id=user.id))
+    with pytest.raises(IntegrityError):
+        db.flush()
+
+
+def test_user_owner_must_be_self(db: Session) -> None:
+    db.add(User(id=uuid.uuid4(), owner_id=uuid.uuid4(), display_name="x"))
+    with pytest.raises(IntegrityError):
+        db.flush()
+
+
+def _audit_row(owner: uuid.UUID) -> AuditLogEntry:
+    return AuditLogEntry(
+        owner_id=owner,
+        seq=1,
+        ts=datetime.now(UTC),
+        actor="system",
+        action="test",
+        target="t",
+        details={},
+        prev_hash="0" * 64,
+        hash="a" * 64,
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE audit_log SET action = 'tampered'",
+        "DELETE FROM audit_log",
+        "TRUNCATE audit_log",
+    ],
+)
+def test_audit_log_is_append_only(db: Session, statement: str) -> None:
+    db.add(_audit_row(uuid.uuid4()))
+    db.flush()
+    with pytest.raises(DBAPIError, match="append-only"):
+        db.execute(text(statement))
+
+
+def test_migration_down_and_up(db_url: str, migrated_engine: Engine) -> None:
+    downgrade(db_url, "base")
+    names = set(inspect(create_engine(db_url)).get_table_names())
+    assert not (names & BASE_TABLES)
+    upgrade(db_url)
+    names = set(inspect(create_engine(db_url)).get_table_names())
+    assert names >= BASE_TABLES

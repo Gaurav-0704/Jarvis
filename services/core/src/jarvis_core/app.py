@@ -13,6 +13,7 @@ import logging
 from fastapi import APIRouter, FastAPI
 
 from jarvis_core import __version__
+from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
 from jarvis_core.settings import Settings, get_settings
 
@@ -40,6 +41,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = settings
+    if settings.database_url is not None:
+        engine = make_engine(settings.sqlalchemy_url())
+        app.state.engine = engine
+        app.state.session_factory = make_session_factory(engine)
     app.include_router(public_router)
     logger.info("core started", extra={"environment": settings.environment.value})
     return app
