@@ -8,15 +8,19 @@
    lowercase-ASCII dotted, actor not ``kind[:id]``) -> deny, which blocks
    homoglyph and case tricks.
 3. **Forbidden domains** (payments, purchases, banking, trading; CLAUDE.md
-   rule 2) -> deny. A policy file can't override this.
-4. **Untrusted input** in context (email, web, documents, other assistants;
-   rule 7) -> deny any action not explicitly marked ``untrusted_ok``.
-5. **Rules**: every rule that matches (actor, action, target globs) is
+   rule 2) -> deny if *any* dot-separated segment of the action is a forbidden
+   word (``payment``, ``stripe.payment.create``, ``shop.purchase``...). A
+   policy file can't override this.
+4. **Rules**: every rule that matches (actor, action, target globs) is
    collected; the strictest effect wins (deny > needs_approval > allow), so a
-   broad allow can never override a narrower deny.
-6. **Outbound floor** (rule 1): actions that leave the system are at least
-   ``needs_approval``; an ``allow`` rule is raised to ``needs_approval``.
-7. **No matching rule** -> deny.
+   broad allow can never override a narrower deny. No match -> deny.
+5. **Untrusted input** in context (email, web, documents, other assistants;
+   rule 7) can only make the outcome stricter: unless at least one matching
+   rule is marked ``untrusted_ok``, the answer is deny. A deny is never lost.
+6. **Outbound floor** (rule 1): every action is treated as leaving the system
+   unless it is on the explicit internal list (reads, proposals, own settings
+   and devices). An ``allow`` for any other action is raised to
+   ``needs_approval``.
 
 Policy files are TOML, validated strictly: unknown keys, bad effects, empty
 patterns or duplicate ids make the whole file invalid (fail closed).
@@ -40,34 +44,60 @@ _ACTOR = re.compile(r"[a-z][a-z0-9_-]*(?::[A-Za-z0-9_.@-]+)?", re.ASCII)
 _RULE_KEYS = {"id", "actor", "action", "target", "effect", "reason", "untrusted_ok"}
 _REQUIRED_RULE_KEYS = {"id", "actor", "action", "effect", "reason"}
 
-# Never permitted, whatever the policy says (CLAUDE.md rule 2).
-FORBIDDEN_ACTIONS = (
-    "payment.*",
-    "purchase.*",
-    "bank.*",
-    "banking.*",
-    "trade.*",
-    "transfer.*",
-    "checkout.*",
-    "crypto.*",
+# Never permitted, whatever the policy says (CLAUDE.md rule 2). Matched against
+# every dot-separated segment of the action name.
+FORBIDDEN_SEGMENTS = frozenset(
+    {
+        "pay",
+        "payment",
+        "payments",
+        "payout",
+        "purchase",
+        "purchases",
+        "buy",
+        "checkout",
+        "bank",
+        "banking",
+        "trade",
+        "trading",
+        "transfer",
+        "crypto",
+        "wallet",
+    }
 )
 
-# Actions that leave the system: always need explicit approval (rule 1).
-OUTBOUND_ACTIONS = (
-    "email.send*",
-    "email.draft.send*",
-    "message.*",
-    "post.*",
-    "publish.*",
-    "share.*",
-    "booking.*",
-    "calendar.invite*",
-    "calendar.event.create*",
-    "*.delete*",
-    "*.share*",
-    "*.send*",
-    "federation.message.*",
-    "terms.accept*",
+# Actions that stay inside the system. Everything else is outbound (rule 1):
+# safe by default, because a new action name needs approval until someone
+# deliberately lists it here.
+INTERNAL_ACTIONS = (
+    "*.read",
+    "*.list",
+    "*.search",
+    "*.get",
+    "*.view",
+    "proposal.create",
+    "settings.read",
+    "settings.update",
+    "device.*",
+)
+
+# Verbs that always leave the system, even inside an "internal" namespace.
+OUTBOUND_SEGMENTS = frozenset(
+    {
+        "send",
+        "share",
+        "delete",
+        "post",
+        "publish",
+        "reply",
+        "forward",
+        "upload",
+        "invite",
+        "accept",
+        "message",
+        "book",
+        "booking",
+    }
 )
 
 
@@ -213,14 +243,34 @@ def _matches_any(action: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(action, p) for p in patterns)
 
 
+def _segments(action: str) -> set[str]:
+    """Words in an action: dot-separated parts, each also split on ``_``/``-``.
+
+    ``stripe.bank_transfer.create`` -> {stripe, bank_transfer, bank, transfer,
+    create}.
+    """
+    words: set[str] = set()
+    for part in action.lower().split("."):
+        words.add(part)
+        words.update(re.split(r"[_-]", part))
+    return words
+
+
 def is_forbidden(action: str) -> bool:
-    """Return whether ``action`` is in a domain that is never permitted."""
-    return _matches_any(action.lower(), FORBIDDEN_ACTIONS)
+    """Return whether any part of ``action`` names a never-permitted domain."""
+    return bool(_segments(action) & FORBIDDEN_SEGMENTS)
 
 
 def is_outbound(action: str) -> bool:
-    """Return whether ``action`` leaves the system (needs approval at minimum)."""
-    return _matches_any(action.lower(), OUTBOUND_ACTIONS)
+    """Whether ``action`` may leave the system (needs approval at minimum).
+
+    Default is outbound: only actions on :data:`INTERNAL_ACTIONS` that contain
+    no outbound verb are internal.
+    """
+    lowered = action.lower()
+    if _segments(lowered) & OUTBOUND_SEGMENTS:
+        return True
+    return not _matches_any(lowered, INTERNAL_ACTIONS)
 
 
 def decide(
@@ -248,14 +298,16 @@ def decide(
         return Verdict(Decision.DENY, "action is in a forbidden domain")
 
     matched = [r for r in policy.rules if r.matches(actor, action, target)]
-    if context.untrusted_input:
-        matched = [r for r in matched if r.untrusted_ok]
-        if not matched:
-            return Verdict(Decision.DENY, "untrusted input: no untrusted_ok rule")
     if not matched:
         return Verdict(Decision.DENY, "no rule matches (default deny)")
 
+    # Strictest over ALL matching rules, so a deny can never be dropped.
     strictest = max(matched, key=lambda r: _STRICTNESS[r.effect])
+    if strictest.effect is Decision.DENY:
+        return Verdict(Decision.DENY, strictest.reason, strictest.id)
+    # Untrusted input can only tighten the outcome, never loosen it.
+    if context.untrusted_input and not any(r.untrusted_ok for r in matched):
+        return Verdict(Decision.DENY, "untrusted input: no untrusted_ok rule")
     decision = strictest.effect
     reason = strictest.reason
     if decision is Decision.ALLOW and is_outbound(action):

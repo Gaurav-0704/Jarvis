@@ -146,13 +146,13 @@ reason = "broad"
 [[rules]]
 id = "narrow-deny"
 actor = "agent:*"
-action = "files.write"
+action = "files.read"
 effect = "deny"
 reason = "narrow"
 """
     )
-    assert decide(policy, "agent:x", "files.write", "t", CTX).rule_id == "narrow-deny"
-    assert decide(policy, "user:x", "files.write", "t", CTX).decision is Decision.ALLOW
+    assert decide(policy, "agent:x", "files.read", "t", CTX).rule_id == "narrow-deny"
+    assert decide(policy, "user:x", "files.read", "t", CTX).decision is Decision.ALLOW
 
 
 def test_target_pattern() -> None:
@@ -236,3 +236,59 @@ def test_malformed_action_denied(action: str) -> None:
 def test_malformed_actor_denied(actor: str) -> None:
     v = decide(load_policy(ALLOW_ALL), actor, "settings.update", "x", CTX)
     assert v.decision is Decision.DENY
+
+
+def test_untrusted_input_never_drops_a_deny(policy: Policy) -> None:
+    trusted = decide(policy, "agent:a", "execute.email.read", "x", CTX)
+    untrusted = decide(
+        policy,
+        "agent:a",
+        "execute.email.read",
+        "x",
+        Context(owner_id="o", untrusted_input=True),
+    )
+    assert trusted.decision is Decision.DENY
+    assert untrusted.decision is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "payment",
+        "stripe.payment.create",
+        "shop.purchase",
+        "wallet.transfer",
+        "plaid.bank_transfer.create",
+        "amazon.buy-now",
+    ],
+)
+def test_forbidden_word_in_any_segment(action: str) -> None:
+    v = decide(load_policy(ALLOW_ALL), "executor", action, "x", CTX)
+    assert v.decision is Decision.DENY
+    assert "forbidden" in v.reason
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "email.reply",
+        "email.forward",
+        "slack.post",
+        "file.upload",
+        "sms.text",
+        "brand.new.action",
+        "settings.share",
+        "email.read.forward",
+    ],
+)
+def test_unlisted_actions_are_outbound(action: str) -> None:
+    assert is_outbound(action)
+    v = decide(load_policy(ALLOW_ALL), "user:1", action, "x", CTX)
+    assert v.decision is Decision.NEEDS_APPROVAL
+
+
+@pytest.mark.parametrize(
+    "action", ["email.read", "drive.files.list", "proposal.create", "settings.update"]
+)
+def test_internal_actions_not_outbound(action: str) -> None:
+    assert not is_outbound(action)
