@@ -21,7 +21,13 @@ On every deploy, Railway:
 2. runs `python -m jarvis_core.migrate` (the pre-deploy command), and
 3. switches traffic once `GET /health` returns 200.
 
-If the migration or the health check fails, the old version keeps serving.
+If the migration or the health check fails, the old version keeps serving. As a backstop, in staging and production the core also **refuses to start** unless the schema is at the migration head (#22). So if the pre-deploy step is skipped, the deploy fails visibly. It no longer looks healthy while every database call returns 500.
+
+**Check the service settings.** On the first staging deploy (2026-11-22), Railway applied the `build` section of `railway.json` but not the `deploy` section (no pre-deploy command, no healthcheck), so the migration never ran (#22). In the service's **Settings → Deploy**, make sure these match `railway.json`:
+- **Pre-deploy command:** `python -m jarvis_core.migrate`
+- **Healthcheck path:** `/health`
+
+**Deprecation:** the Railway CLI warns that Config as Code (`railway.json`) is deprecated and keeps working only until **2026-12-01**. The replacement is Infrastructure as Code (`.railway/railway.ts`). Tracked in #23.
 
 ## Variables (core service)
 | Name | Secret | Example / format | Notes |
@@ -64,6 +70,9 @@ Repeat OWNER_ACTIONS 2b–2d for a `production` environment, using its own pgvec
 curl -s https://<domain>/health                 # {"status":"ok"}
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/auth/me     # 401
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/docs        # 404
+# Reaches the database with a deliberately fake token: must be 401, not 500
+# (500 = schema missing, #22)
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer jvs_invalid' https://<domain>/auth/me  # gitleaks:allow
 ```
 
 ## Local equivalent

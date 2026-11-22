@@ -22,8 +22,19 @@ Status values: `pending`, `deferred`, `done`.
 - Turn on Code Owners review (and 1 required approval) only if a second maintainer joins.
 - Alternative: tell Claude Code to apply the same settings with `gh api` once the repo is public.
 
+### 4. Railway staging: apply the deploy settings, then redeploy (issue #22)
+- Status: **pending**. Needed for login on staging.
+- Why: on the first staging deploy, Railway used the Dockerfile from `railway.json` but **not** its deploy settings. The migration never ran, so the database has no tables. `/health` is 200 and unauthenticated requests get 401, but any request that reaches the database gets 500.
+- Steps, in Railway **staging → service `faithful-truth` → Settings → Deploy**:
+  1. **Pre-deploy command:** `python -m jarvis_core.migrate`
+  2. **Healthcheck path:** `/health`, with a timeout of `60`
+  3. **Redeploy** the latest deployment (or merge the #22 PR, which deploys automatically).
+- Then tell Claude Code. It re-runs the deploy.md checks, including the invalid-token check (it must return 401, not 500).
+- Also decide **#23**: `railway.json` is deprecated after 2026-12-01. The recommendation is to migrate to `.railway/railway.ts`.
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
-- Status: pending (2a done). Ready now. **Staging only, to save cost** (owner decision, 2026-11-22).
+- Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
+- Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).
 - You create **one** `staging` environment with **one** core service and **one** pgvector database.
 - **Deferred to a later phase:** the production environment's services, the production database, and the `RAILWAY_PRODUCTION_TOKEN` secret. `release.yml` stays in the repo but does nothing until production exists. See "Setting up production" in [deploy.md](deploy.md).
 - Names and formats for every variable are in [deploy.md](deploy.md). Enter the values in the Railway dashboard yourself. Never put them in chat or code.

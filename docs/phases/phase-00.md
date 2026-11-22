@@ -1,6 +1,6 @@
 # Phase 0: Foundation
 
-Status: awaiting merge (issues #2-#14; Results below)
+Status: **complete**. PR #20 was merged on 2026-11-22 (`4ece1cf`). Follow-up fix #22 (staging schema guard) and decision #23 (Railway config deprecation) are open.
 Milestone: `Phase 0 - Foundation`
 Release tag at completion: `v0.0.1` (pre-release)
 
@@ -86,9 +86,9 @@ Agents, LLM calls, Gmail/Calendar, the mobile app UI, laptop worker.
 ### Definition of done
 | Item | Status |
 |---|---|
-| All issues closed via merged PRs | Pending your merge. The PR closes #2-#14 |
-| CI green on `main`; security evals pass | Green on the phase branch. `main` turns green when this PR merges |
-| `/health` reachable on Railway staging; every other endpoint 401 | **Pending owner action** (OWNER_ACTIONS #2b-2d), then a post-merge check. Shown locally with a staging config (smoke test) |
+| All issues closed via merged PRs | Pass. PR #20 was merged (`4ece1cf`) and closed #2-#14 |
+| CI green on `main`; security evals pass | Pass. Green on the phase branch (run above), which merged into `main` |
+| `/health` reachable on Railway staging; every other endpoint 401 | **Pass** (2026-11-22). See "Staging check" below. A defect was found: the schema was missing (#22) |
 | Audit tamper test and kill switch test pass | Pass: `test_audit.py` (tamper, delete, reorder, insert), `test_audit_db.py::test_db_tampering_detected`, `test_kill_switch.py` |
 | phase-00.md updated | This section |
 
@@ -110,6 +110,20 @@ Two fresh-context reviews were run, each given only CLAUDE.md, this brief and th
   - B8: the untrusted check needing every matching rule.
   - It also flagged CODEOWNERS gaps, now closed.
 - Round 2 said the DB tests "did not run". That was its own environment (no database URL). CI runs them: 306 passed, 0 skipped.
+
+### Staging check (post-merge, 2026-11-22)
+Run against https://faithful-truth-staging.up.railway.app, deployment `27980651` from `main` at `4ece1cf`.
+
+| Check | Result |
+|---|---|
+| `GET /health` | 200 `{"status":"ok"}` |
+| No token: `GET /auth/me`, `GET /auth/devices`, `POST /auth/logout`, `GET /settings`, `POST /auth/step-up/options` | 401 on all |
+| `GET /docs`, `/openapi.json`, `/redoc`, an unknown path | 404 on all |
+| `POST /auth/register/options` with no body | 422 (validation; the bootstrap token is still required) |
+| Builder | **Dockerfile via `railway.json`**. The build log shows `load build definition from services/core/Dockerfile`, and `FROM python@sha256:e48f59cd…` matches the Dockerfile's pinned digest. No Railpack build plan |
+| **Invalid bearer token on `GET /auth/me`** | **500, a defect (#22).** The logs show `psycopg.errors.UndefinedTable`: the database was never migrated. The deployment's manifest has `preDeployCommand: null` and `healthcheckPath: null`, so Railway didn't apply the `deploy` section of `railway.json`. That section includes the pre-deploy migration. It fails closed (no data, no access), but login can't work |
+
+Fix: the code half is #22 (the core refuses to start in deployed environments unless the schema is at head). The owner half is OWNER_ACTIONS item 4 (set the pre-deploy command and healthcheck in the Railway UI, then redeploy). Railway also warns that `railway.json` stops working after 2026-12-01 (#23).
 
 ### Known gaps and follow-ups
 - **Required before Phase 3** (label `before-phase-3`): #15 rate limiting, #16 account recovery, #17 cryptographic session binding and idle timeout, #18 keyed audit hashes, least-privilege DB role, external head anchor.
