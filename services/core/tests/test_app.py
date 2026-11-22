@@ -61,3 +61,12 @@ def test_invalid_environment_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JARVIS_ENVIRONMENT", "nope")
     with pytest.raises(ValueError):
         Settings()
+
+
+def test_empty_env_values_are_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("DATABASE_URL", "ENCRYPTION_KEYS", "BOOTSTRAP_TOKEN"):
+        monkeypatch.setenv(f"JARVIS_{name}", "")
+    settings = Settings()
+    assert settings.database_url is None
+    assert settings.encryption_keys is None
+    assert settings.bootstrap_token is None

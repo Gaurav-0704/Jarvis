@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis_guardian.crypto import Keyring
@@ -37,6 +37,30 @@ class Settings(BaseSettings):
     # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
     # primary. Generate a key with: python -m jarvis_guardian.crypto generate
     encryption_keys: SecretStr | None = None
+
+    # --- Auth (passkeys / WebAuthn) ---
+    # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
+    rp_id: str = "localhost"
+    # Name shown in the passkey prompt. Not the assistant name (that's a user
+    # setting); keep it generic.
+    rp_name: str = "Personal assistant"
+    # Exact origins allowed in WebAuthn client data (JSON list in env).
+    allowed_origins: list[str] = ["http://localhost:8081"]
+    # One-time secret that allows registering the first owner. Registration
+    # is closed once any user exists.
+    bootstrap_token: SecretStr | None = None
+    session_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
+    challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
+
+    @field_validator(
+        "database_url", "encryption_keys", "bootstrap_token", mode="before"
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        """Treat ``VAR=`` (empty) like an unset variable."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     def validate_for_environment(self) -> None:
         """Fail fast when a deployed environment is missing required config."""

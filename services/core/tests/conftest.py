@@ -12,11 +12,15 @@ import os
 from collections.abc import Iterator
 
 import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from softauthn import BOOTSTRAP_TOKEN
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
+from jarvis_core.app import create_app
 from jarvis_core.migrate import upgrade
-from jarvis_core.settings import normalise_database_url
+from jarvis_core.settings import Environment, Settings, normalise_database_url
 
 
 def _test_db_url() -> str | None:
@@ -48,6 +52,33 @@ def migrated_engine(db_url: str) -> Iterator[Engine]:
     upgrade(db_url)
     yield engine
     engine.dispose()
+
+
+@pytest.fixture
+def app_settings(db_url: str) -> Settings:
+    return Settings(
+        environment=Environment.TEST,
+        database_url=SecretStr(db_url),
+        rp_id="localhost",
+        allowed_origins=["http://localhost:8081"],
+        bootstrap_token=SecretStr(BOOTSTRAP_TOKEN),
+    )
+
+
+@pytest.fixture
+def clean_accounts(migrated_engine: Engine) -> None:
+    """Remove accounts so bootstrap is open again. Audit rows stay (append-only)."""
+    with migrated_engine.begin() as conn:
+        conn.execute(text("DELETE FROM auth_challenges"))
+        conn.execute(text("DELETE FROM users"))  # cascades devices/sessions/settings
+
+
+@pytest.fixture
+def client(app_settings: Settings, clean_accounts: None) -> Iterator[TestClient]:
+    app = create_app(app_settings)
+    with TestClient(app) as c:
+        yield c
+    app.state.engine.dispose()
 
 
 @pytest.fixture

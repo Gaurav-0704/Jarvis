@@ -1,9 +1,11 @@
 """FastAPI application factory.
 
-Routing rule (CLAUDE.md rule 13): every endpoint requires auth. Public
-routes are the explicit exception and are registered only through
-:data:`public_router`. FastAPI's own docs and OpenAPI routes are disabled
-because they would otherwise be served without auth.
+Routing rule (CLAUDE.md rule 13): every endpoint requires auth. The only
+exceptions are listed in :data:`PUBLIC_ROUTES`: the health probe and the
+passkey ceremony endpoints, which can't require a session because they
+create one. Every other router is mounted behind ``require_principal``.
+A test enumerates all routes and checks both directions. FastAPI's docs and
+OpenAPI routes are disabled because they'd be served without auth.
 """
 
 from __future__ import annotations
@@ -13,16 +15,30 @@ import logging
 from fastapi import APIRouter, FastAPI
 
 from jarvis_core import __version__
+from jarvis_core.auth import routes as auth_routes
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
 from jarvis_core.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-public_router = APIRouter()
+# (method, path) pairs reachable without a session. Keep this list short.
+PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/health"),
+        ("POST", "/auth/register/options"),
+        ("POST", "/auth/register/verify"),
+        ("POST", "/auth/login/options"),
+        ("POST", "/auth/login/verify"),
+    }
+)
+
+health_router = APIRouter()
 
 
-@public_router.get("/health", include_in_schema=False)
+# Every route stays in the (never served) OpenAPI schema: the auth test walks
+# app.openapi() to find all routes. Never set include_in_schema=False.
+@health_router.get("/health")
 def health() -> dict[str, str]:
     """Liveness probe. Unauthenticated by design; reveals nothing but status."""
     return {"status": "ok"}
@@ -46,6 +62,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = make_engine(settings.sqlalchemy_url())
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
-    app.include_router(public_router)
+
+    # Public: health + passkey ceremonies only.
+    app.include_router(health_router)
+    app.include_router(auth_routes.public_router)
+    # Everything else: session required (router-level dependency).
+    app.include_router(auth_routes.protected_router)
+
     logger.info("core started", extra={"environment": settings.environment.value})
     return app

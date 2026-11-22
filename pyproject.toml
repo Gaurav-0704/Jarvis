@@ -39,7 +39,14 @@ files = [
   "packages/guardian/src",
   "packages/guardian/tests",
 ]
+mypy_path = ["services/core/tests/support"]
+
+[[tool.mypy.overrides]]
+# webauthn 3.0.1 ships no py.typed marker.
+module = ["webauthn", "webauthn.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "services/core/tests", "packages/guardian/tests"]
+pythonpath = ["services/core/tests/support"]
 addopts = "-ra --strict-markers --import-mode=importlib"
