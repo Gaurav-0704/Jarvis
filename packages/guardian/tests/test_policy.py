@@ -93,7 +93,6 @@ def test_executor_needs_approval(policy: Policy) -> None:
         "trade.buy",
         "crypto.send",
         "checkout.submit",
-        "PAYMENT.create",
     ],
 )
 def test_forbidden_domains_denied_even_if_policy_allows(action: str) -> None:
@@ -212,3 +211,28 @@ def _rule(drop: tuple[str, ...] = (), **override: str) -> str:
 def test_malformed_policy_rejected(text: str, error: str) -> None:
     with pytest.raises(PolicyError, match=error):
         load_policy(text)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "p\u0430yment.create",
+        "PAYMENT.create",
+        "Email.send",
+        "email..send",
+        ".email",
+        "email.send ",
+        "*",
+    ],
+)
+def test_malformed_action_denied(action: str) -> None:
+    v = decide(load_policy(ALLOW_ALL), "executor", action, "x", CTX)
+    assert v.decision is Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "actor", [" user:1", "*", "User:1", "user:", "agent:j\u0430rvis"]
+)
+def test_malformed_actor_denied(actor: str) -> None:
+    v = decide(load_policy(ALLOW_ALL), actor, "settings.update", "x", CTX)
+    assert v.decision is Decision.DENY

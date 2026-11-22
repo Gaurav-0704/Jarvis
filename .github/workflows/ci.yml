@@ -170,13 +170,10 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
-          cache-dependency-path: infra/requirements/dev.txt
-      - name: Install dev tools
-        run: python -m pip install -r infra/requirements/dev.txt
-      - name: Run security evals
-        run: |
-          if [ -d evals/security ]; then
-            pytest evals/security
-          else
-            echo "::notice::evals/security not created yet (issue #12). Nothing to run."
-          fi
+          cache-dependency-path: |
+            infra/requirements/dev.txt
+            services/*/requirements.txt
+      - name: Install locked deps and first-party packages
+        run: bash infra/scripts/install-dev.sh
+      - name: Run security evals (any failing case fails the build)
+        run: pytest evals/security

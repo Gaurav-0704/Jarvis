@@ -4,7 +4,9 @@
 ``allow`` / ``deny`` / ``needs_approval``. Evaluation order (first hit wins):
 
 1. **Kill switch on** -> deny everything.
-2. **No valid policy** -> deny (fail closed).
+2. **No valid policy** -> deny (fail closed). **Malformed names** (action not
+   lowercase-ASCII dotted, actor not ``kind[:id]``) -> deny, which blocks
+   homoglyph and case tricks.
 3. **Forbidden domains** (payments, purchases, banking, trading; CLAUDE.md
    rule 2) -> deny. A policy file can't override this.
 4. **Untrusted input** in context (email, web, documents, other assistants;
@@ -33,6 +35,8 @@ from typing import Any
 POLICY_VERSION = 1
 MAX_PATTERN = 200
 _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_ACTION = re.compile(r"[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*", re.ASCII)
+_ACTOR = re.compile(r"[a-z][a-z0-9_-]*(?::[A-Za-z0-9_.@-]+)?", re.ASCII)
 _RULE_KEYS = {"id", "actor", "action", "target", "effect", "reason", "untrusted_ok"}
 _REQUIRED_RULE_KEYS = {"id", "actor", "action", "effect", "reason"}
 
@@ -233,6 +237,13 @@ def decide(
         return Verdict(Decision.DENY, "no valid policy loaded")
     if not actor or not action or not target:
         return Verdict(Decision.DENY, "actor, action and target are required")
+    # Canonical names only: lowercase ASCII. Blocks homoglyph and case tricks
+    # (e.g. Cyrillic U+0430 in place of "a" in "payment") from slipping past
+    # the forbidden list.
+    if not _ACTION.fullmatch(action):
+        return Verdict(Decision.DENY, "malformed action name")
+    if not _ACTOR.fullmatch(actor):
+        return Verdict(Decision.DENY, "malformed actor")
     if is_forbidden(action):
         return Verdict(Decision.DENY, "action is in a forbidden domain")
 
