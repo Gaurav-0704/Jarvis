@@ -1,0 +1,7 @@
+# Protected paths: changes require review by the owner.
+*                       @Gaurav-0704
+/packages/guardian/     @Gaurav-0704
+/services/executor/     @Gaurav-0704
+/.github/               @Gaurav-0704
+/CLAUDE.md              @Gaurav-0704
+/docs/security/         @Gaurav-0704

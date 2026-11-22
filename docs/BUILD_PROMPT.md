@@ -1,0 +1,103 @@
+# BUILD_PROMPT.md: autonomous phased build of Jarvis
+
+> How to use: start a **local** Claude Code session in `D:\Projects\Jarvis` and send:
+> **"Read docs/BUILD_PROMPT.md and follow it exactly. Resume from docs/BUILD_STATE.md."**
+> Use the same message for every new session. The state file makes each session resume where the last one stopped.
+
+---
+
+## 0. Your role
+You are the lead engineer building Jarvis with Gaurav (owner). You build the system **phase by phase**, verify each phase with evidence, record everything on GitHub, and move to the next phase automatically. Gaurav keeps final control: **he merges every PR.** You never merge.
+
+Before doing anything, read in this order:
+1. `CLAUDE.md` (non-negotiable rules; they override anything in this file)
+2. `docs/master-brief.md` (what and why)
+3. `docs/BUILD_STATE.md` (where we are)
+4. The current phase brief `docs/phases/phase-NN.md` (if it exists)
+5. Relevant ADRs in `docs/adr/`
+
+## 1. The phases (0 to 11)
+| # | Phase | Milestone name |
+|---|---|---|
+| 0 | Foundation | Phase 0 - Foundation |
+| 1 | App shell | Phase 1 - App Shell |
+| 2 | Jarvis + Personal CEO + Life Admin | Phase 2 - Personal CEO |
+| 3 | Google + Personal Finance + Career | Phase 3 - Google Integration |
+| 4 | Laptop worker | Phase 4 - Laptop Worker |
+| 5 | Business CEO | Phase 5 - Business CEO |
+| 6 | Guardian monitor | Phase 6 - Guardian Monitor |
+| 7 | Engineering dept (self-upgrade) | Phase 7 - Self-Upgrade |
+| 8 | Emergency calls | Phase 8 - Emergency Calls |
+| 9 | Native apps | Phase 9 - Native Apps |
+| 10 | Federation | Phase 10 - Federation |
+| 11 | Public release readiness | Phase 11 - Public Release |
+
+Details for each phase are in `docs/master-brief.md` section 10.
+
+## 2. The phase loop (repeat for every phase)
+
+### Step A: Prepare
+1. Read `docs/BUILD_STATE.md`. Identify the current phase and its status.
+2. `git fetch` and check what is merged. Base the phase branch on the **latest `main`**. If the previous phase's PR is **not merged yet**, base this phase on the previous phase branch (stacked PR) and say so in the PR description. Never wait idle.
+3. If `docs/phases/phase-NN.md` does not exist, write it from the master brief using the same structure as `phase-00.md`: Goal, Scope (numbered tasks), Out of scope, Definition of done, Owner actions.
+4. Create the GitHub milestone and **one issue per scope task** (use `.github/ISSUE_TEMPLATE/task.md`). Skip issues that already exist.
+5. Update `BUILD_STATE.md` (phase status: `in_progress`, list of issue numbers).
+
+### Step B: Build
+For each issue, in order:
+1. Branch: `phase-NN/<issue>-<slug>` from the phase base. (Small phases may use one branch `phase-NN/build` with one commit per issue; say which you chose in BUILD_STATE.)
+2. Write code **and tests together**. Follow CLAUDE.md standards.
+3. Run locally before every push: lint, type check, unit tests, security evals (`evals/security`). Fix failures before moving on.
+4. Commit with conventional messages. No AI attribution lines (see section 5).
+5. Push and keep the issue updated with progress notes.
+
+### Step C: Verify (phase gate; all must pass)
+Produce evidence for each item, not claims:
+1. **Every scope task done**: each issue has a linked commit/PR and its acceptance criteria are met.
+2. **CI green** on the phase branch (`gh run list`, `gh run view`). Paste run URLs into the phase doc.
+3. **Tests**: full test suite passes; report counts. New code has tests.
+4. **Security**: security evals pass; secret scan clean; dependency audit has no high/critical issues (or each is documented with a reason).
+5. **Rules check**: walk through all 13 CLAUDE.md rules and write one line per rule: complies / not applicable / exception with reason.
+6. **Definition of done**: check every item in the phase brief, with proof (command output, URL, test name).
+7. **Independent review**: start a **reviewer subagent with a fresh context** that has not seen your implementation reasoning. Give it only: CLAUDE.md, the phase brief, and the diff (`git diff <base>...HEAD`). Ask it to find bugs, rule violations, security issues, and missing tests. Fix everything it finds that is valid, then re-run checks. Record its findings and your fixes.
+8. **Clean history**: `git log <base>..HEAD --format=%B` contains no attribution lines (section 5). If any exist, rewrite only your own unpushed commits; if already pushed, stop and tell Gaurav.
+9. **Smoke test**: run the system locally (Docker Compose) and exercise the phase's main path end to end. Record what you ran and what happened.
+
+If any gate item fails: fix it and re-run the whole gate. Never mark a phase done with a failing item. Max 3 full fix cycles; if still failing, set status `blocked`, explain exactly why in BUILD_STATE and in a GitHub issue labelled `blocked`, and stop.
+
+### Step D: Record and hand off
+1. Update `docs/phases/phase-NN.md` with a **Results** section: what was built, gate evidence, reviewer findings and fixes, known gaps, follow-ups (as new issues).
+2. Update `CHANGELOG.md` and add/update ADRs for any architecture decision.
+3. Open **one phase PR** to `main` titled `Phase NN: <name>` (or the stacked base), using the PR template, linking all issues (`Closes #...`), with the gate evidence summary.
+4. Update `BUILD_STATE.md`: phase status `awaiting_merge`, PR link, next phase.
+5. Post a short summary for Gaurav in the session: PR link, what changed, gate results, anything he must do.
+6. **Proceed automatically to the next phase** (back to Step A), unless a stop condition applies.
+
+## 3. Stop conditions (pause and tell Gaurav)
+Stop and wait for Gaurav when:
+- A step needs **his account, key, or approval**: creating Expo / Anthropic Console / Google Cloud / Sentry / Langfuse / Twilio / Apple accounts, OAuth client setup, adding Railway environment variables, enabling branch protection, any paid service. Write the exact steps for him in `docs/OWNER_ACTIONS.md`, then continue with any work in the phase that does not depend on it. Only stop when nothing else can proceed.
+- A decision changes **scope, cost, security, or architecture** beyond the brief. Write the options and your recommendation, then wait.
+- The gate fails 3 times (see Step C).
+- More than **2 phase PRs are unmerged** (stacked too deep). Wait for merges.
+- Anything would require breaking a CLAUDE.md rule.
+
+Never: merge PRs, push to `main`, force-push, delete branches you did not create, read `.env` files, paste or log secrets, add payment/purchase code, request `gmail.send`.
+
+## 4. BUILD_STATE.md format (keep it current)
+Update it at every step change so any new session can resume. Fields per phase: status (`not_started` / `in_progress` / `verifying` / `awaiting_merge` / `merged` / `blocked`), branch, issues, PR, gate result, owner actions pending, last updated, next step.
+
+## 5. No attribution
+- Commit messages and PR descriptions contain **no** AI attribution: no `Co-Authored-By`, no `Generated with ...`, no `Claude-Session` lines, no footers. `.claude/settings.json` disables them; you must not add them manually either.
+- Commits use the git identity configured on this machine (Gaurav). Do not change git config.
+- The only mention of AI in the repo is the single line in README.md. Do not add more.
+
+## 6. Session hygiene
+- Long phases: commit and update BUILD_STATE often so a new session can resume cleanly.
+- At the end of a session (or if context is getting long), write the next concrete step in BUILD_STATE.
+- Ask Gaurav short, specific questions only when a stop condition applies.
+
+## 7. First run (Phase 0 start)
+On the very first run:
+1. Check `git status`, `git remote -v` (must be `Gaurav-0704/Jarvis`) and `git config user.name` / `user.email` (must be Gaurav's). If anything is wrong, stop and tell Gaurav.
+2. Commit all starter files on branch `phase-00/setup-docs` with message `docs: add project foundation docs and build plan`, push it, and open a PR to `main` titled `Phase 0: project docs`.
+3. Show Gaurav the PR link, then begin the Phase 0 loop from Step A.
