@@ -11,15 +11,18 @@ Status values: `pending`, `deferred`, `done`.
 - Phase: 0 (issue #2)
 - Why deferred: GitHub doesn't enforce branch protection or rulesets on private repos under the current plan.
 - Interim controls: `.claude/settings.json` blocks `git push origin main`, force-push and `gh pr merge` for Claude Code. All changes go through PRs that Gaurav merges.
+- Gaurav is the only collaborator and PRs are opened under his account. GitHub doesn't let you approve your own PR, so an approval requirement would block every merge.
 - When the repo goes public, do this in **Settings → Branches → Add branch ruleset** (or classic protection rule) for `main`:
-  1. Require a pull request before merging, with 1 approval.
-  2. Require review from Code Owners (enforces CODEOWNERS on protected paths).
+  1. Require a pull request before merging, with **0** required approvals.
+  2. Do **not** require review from Code Owners.
   3. Require status checks to pass: the CI jobs from issue #3 (lint, type check, tests, gitleaks, dependency audit, security evals).
   4. Require branches to be up to date before merging.
   5. Block force pushes and deletions.
-  6. Do not allow bypass, including for administrators.
+  6. Leave "Do not allow bypassing" **off**, so the owner can't get locked out.
+- Turn on Code Owners review (and 1 required approval) only if a second maintainer joins.
 - Alternative: tell Claude Code to apply the same settings with `gh api` once the repo is public.
 
-### 2. Railway project and environment variables (Phase 0, issue #13)
+### 2. Railway environment variable values (Phase 0, issue #13)
 - Status: pending (requested when the core service is ready to deploy)
+- The Railway project already exists (named "Jarvis") and is linked locally. Nothing to create.
 - Claude Code will list the exact variable names in `docs/deploy.md`. Enter the values in the Railway dashboard yourself, never in chat or code.

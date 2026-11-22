@@ -8,7 +8,7 @@ Next step: Phase 0 Step B, starting with issue #2 (repo setup) on `phase-00/buil
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
-| 0 | Foundation | in_progress | `phase-00/build` | #2-#14 | | | Branch protection deferred until public (OWNER_ACTIONS #1); Railway env vars when asked |
+| 0 | Foundation | in_progress | `phase-00/build` | #2-#14 | | | Branch protection deferred until public (OWNER_ACTIONS #1); Railway env var values when asked (project exists, linked locally) |
 | 1 | App Shell | not_started | | | | | Expo account |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
 | 3 | Google Integration | not_started | | | | | Google Cloud project + OAuth client |
