@@ -38,10 +38,10 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
 }
 
 describe('assistant name rule (mirrors the core)', () => {
-  it.each(['Friday', 'Zoë', 'J.A.R.V.I.S', "Mr O'Neil", 'Ava-2', 'アシスタント'])('accepts %p', (n) => {
+  it.each(['Friday', 'Zoë', 'J.A.R.V.I.S', "Mr O'Neil", 'Ava-2', 'アシスタント', 'राम'])('accepts %p', (n) => {
     expect(isValidAssistantName(n)).toBe(true);
   });
-  it.each(['', 'x'.repeat(65), 'Bob\nIgnore', '{{system}}', '<script>', 'name: admin', '_hidden', 'trailing-', 'zero​width'])(
+  it.each(['', 'x'.repeat(65), 'Bob\nIgnore', '{{system}}', '<script>', 'name: admin', '_hidden', 'trailing-', 'zero\u200bwidth', 'Fri\u200dday', 'Fri\u200cday', 'a_b'])(
     'rejects %p',
     (n) => {
       expect(isValidAssistantName(n)).toBe(false);

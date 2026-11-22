@@ -118,7 +118,8 @@ class Vapid:
         """The ``Authorization`` header value for a push to ``endpoint``."""
         parts = urlsplit(endpoint)
         claims = {
-            "aud": f"{parts.scheme}://{parts.netloc}",
+            # Origin without port or userinfo (endpoints are https on 443).
+            "aud": f"https://{parts.hostname}",
             "exp": (now or int(time.time())) + 12 * 3600,
             "sub": self.subject,
         }

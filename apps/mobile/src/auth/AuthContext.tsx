@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 import { ApiClient, UnauthorizedError, withStepUp } from '@/api/client';
 import type { Me } from '@/api/client';
 import { createPasskey, getPasskey } from '@/api/webauthn';
+import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
 
 import { tokenStore as defaultStore } from './tokenStore';
 import type { TokenStore } from './tokenStore';
@@ -44,6 +45,12 @@ export interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+/** Remove this browser's push subscription, if the platform has one. */
+async function unsubscribePush(): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  await unsubscribeBrowserPush();
+}
 
 export interface AuthProviderProps {
   children: ReactNode;
@@ -118,6 +125,9 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
   );
 
   const signOut = useCallback(async () => {
+    // The core also drops this device's push subscription on logout; here
+    // we remove it from the browser too (best effort, web only).
+    await unsubscribePush().catch(() => undefined);
     try {
       await api.logout();
     } catch {

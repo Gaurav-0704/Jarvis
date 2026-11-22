@@ -42,14 +42,19 @@ self.addEventListener('notificationclick', (event) => {
   );
   if (target.origin !== self.location.origin) return;
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
-      for (const w of windows) {
-        if (new URL(w.url).origin === self.location.origin && 'focus' in w) {
-          w.navigate(target.href);
-          return w.focus();
+    (async () => {
+      // Only windows this worker controls (inside its scope) can be navigated.
+      const windows = await self.clients.matchAll({ type: 'window' });
+      const mine = windows.find((w) => w.url.startsWith(self.registration.scope));
+      if (mine) {
+        try {
+          const navigated = await mine.navigate(target.href);
+          return (navigated || mine).focus();
+        } catch (e) {
+          // Fall through to a new window.
         }
       }
       return self.clients.openWindow(target.href);
-    }),
+    })(),
   );
 });

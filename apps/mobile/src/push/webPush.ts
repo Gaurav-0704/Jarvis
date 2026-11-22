@@ -16,6 +16,8 @@ export interface Env {
   hasServiceWorker: boolean;
   hasPushManager: boolean;
   hasNotification: boolean;
+  /** Touch points; iPadOS reports a Mac user agent but has touch. */
+  maxTouchPoints?: number;
 }
 
 export function currentEnv(): Env | null {
@@ -29,18 +31,20 @@ export function currentEnv(): Env | null {
     hasServiceWorker: 'serviceWorker' in navigator,
     hasPushManager: 'PushManager' in window,
     hasNotification: 'Notification' in window,
+    maxTouchPoints: navigator.maxTouchPoints ?? 0,
   };
 }
 
-export function isIos(userAgent: string): boolean {
-  // iPadOS reports a Mac user agent; touch support is checked by the caller.
-  return /iPhone|iPad|iPod/.test(userAgent);
+export function isIos(userAgent: string, maxTouchPoints = 0): boolean {
+  if (/iPhone|iPad|iPod/.test(userAgent)) return true;
+  // iPadOS 13+ reports a Mac user agent; a touch-capable 'Mac' is an iPad.
+  return /Macintosh/.test(userAgent) && maxTouchPoints > 1;
 }
 
 /** Can this browser receive web push right now? */
 export function pushSupport(env: Env | null): PushSupport {
   if (!env) return 'unsupported';
-  if (isIos(env.userAgent) && !env.standalone) return 'ios-needs-home-screen';
+  if (isIos(env.userAgent, env.maxTouchPoints) && !env.standalone) return 'ios-needs-home-screen';
   return env.hasServiceWorker && env.hasPushManager && env.hasNotification ? 'supported' : 'unsupported';
 }
 

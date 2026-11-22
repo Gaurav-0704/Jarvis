@@ -105,9 +105,12 @@ def set_kill_switch(
 # the owner and, from Phase 2, placed in prompts as *data*. Restricting the
 # character set keeps markup, braces, colons and newlines (common prompt-
 # injection carriers) out of it entirely. 1-64 characters, trimmed.
-# Starts and ends with a letter or digit. (pydantic's Rust regex has no
-# lookahead; the length limit is in StringConstraints.)
-ASSISTANT_NAME_PATTERN = r"^[^\W_](?:[\w .'-]*[^\W_])?$"
+# Explicit Unicode classes, no \w (which would also admit joiners such as
+# U+200C/U+200D): letters and digits, combining marks (needed by scripts like
+# Devanagari) inside, plus space . ' -. Starts with a letter or digit, ends
+# with a letter, mark or digit. Mirrored exactly in apps/mobile/src/settings.ts.
+# (pydantic's Rust regex has no lookahead; the length limit is separate.)
+ASSISTANT_NAME_PATTERN = r"^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} .'-]*[\p{L}\p{M}\p{N}])?$"
 
 
 class SettingsPatch(BaseModel):

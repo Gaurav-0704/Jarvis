@@ -603,11 +603,18 @@ def authenticate(db: Session, token: str) -> Principal:
 
 
 def logout(db: Session, principal: Principal) -> None:
-    """Revoke the current session."""
+    """Revoke the current session and stop push on its device (a signed-out
+    browser, e.g. a shared one, must not keep getting alerts)."""
     db.execute(
         update(AuthSession)
         .where(AuthSession.id == principal.session_id)
         .values(revoked_at=_now())
+    )
+    db.execute(
+        delete(PushSubscription).where(
+            PushSubscription.owner_id == principal.user_id,
+            PushSubscription.device_id == principal.device_id,
+        )
     )
     audit.append(
         db,

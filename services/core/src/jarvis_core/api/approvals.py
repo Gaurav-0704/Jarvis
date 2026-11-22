@@ -52,13 +52,20 @@ def list_approvals(
     cursor: Cursor = None,
     limit: Limit = 50,
 ) -> Page[ApprovalOut]:
-    """The caller's approvals, newest first."""
+    """The caller's approvals, newest first. Pending approvals shown here
+    count as opened: they're marked seen, which stops push reminders (#32)."""
     stmt = select(Approval).where(Approval.owner_id == principal.user_id)
     if status_filter:
         stmt = stmt.where(Approval.status == status_filter)
     rows = list(
         db.scalars(keyset_desc(stmt, Approval.created_at, Approval.id, cursor, limit))
     )
+    shown = rows[:limit]
+    now = datetime.now(UTC)
+    for row in shown:
+        if row.status == "pending" and row.seen_at is None:
+            row.seen_at = now
+    db.flush()
     return Page[ApprovalOut].model_validate(page_of(rows, limit, ApprovalOut))
 
 

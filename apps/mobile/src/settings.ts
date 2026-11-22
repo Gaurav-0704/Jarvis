@@ -1,9 +1,12 @@
 /**
- * Client-side mirror of the core's assistant-name rule (settings_routes.py).
- * The core is authoritative; this only gives instant feedback.
+ * Exact mirror of the core's assistant-name rule (settings_routes.py,
+ * ASSISTANT_NAME_PATTERN). The core is authoritative; this only gives
+ * instant feedback. Letters, digits and combining marks (needed by scripts
+ * such as Devanagari) plus space . ' -; no joiners or other invisibles.
  */
-const NAME_RULE = /^[\p{L}\p{N}](?:[\p{L}\p{N}_ .'-]*[\p{L}\p{N}])?$/u;
+const NAME_RULE = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} .'-]*[\p{L}\p{M}\p{N}])?$/u;
 
 export function isValidAssistantName(name: string): boolean {
-  return name.length >= 1 && name.length <= 64 && NAME_RULE.test(name);
+  const length = [...name].length; // code points, as the server counts
+  return length >= 1 && length <= 64 && NAME_RULE.test(name);
 }

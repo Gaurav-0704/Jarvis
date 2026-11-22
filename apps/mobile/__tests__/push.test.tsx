@@ -22,6 +22,12 @@ describe('pushSupport', () => {
     expect(pushSupport(IPHONE)).toBe('ios-needs-home-screen');
     expect(pushSupport({ ...IPHONE, standalone: true })).toBe('supported');
   });
+  it('treats a touch-capable Mac user agent as iPad', () => {
+    const ipad = { ...DESKTOP, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari', maxTouchPoints: 5 };
+    expect(pushSupport(ipad)).toBe('ios-needs-home-screen');
+    expect(pushSupport({ ...ipad, maxTouchPoints: 0 })).toBe('supported');
+  });
+
   it('detects missing APIs and non-browser runtimes', () => {
     expect(pushSupport(DESKTOP)).toBe('supported');
     expect(pushSupport({ ...DESKTOP, hasPushManager: false })).toBe('unsupported');

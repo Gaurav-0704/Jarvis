@@ -29,9 +29,23 @@ const RULES = [
   [/\/home\/[a-z][a-z0-9_-]*\//, 'local home path'],
   [/postgres(ql)?(\+psycopg)?:\/\/[^\s"'`]+@/, 'database URL with credentials'],
 ];
-if (sameOrigin) {
-  RULES.push([/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/, 'localhost URL in a same-origin build']);
-}
+// Same-origin builds call the API with relative URLs, so no API host may be
+// baked in. Babel inlines EXPO_PUBLIC_* *values* (the names disappear), so
+// instead of looking for names we allow only the documentation and
+// placeholder hosts that libraries embed, and fail on any other host.
+// A dependency that adds a host needs a reviewed change here.
+const LIBRARY_HOSTS = new Set([
+  'www.w3.org',
+  'github.com',
+  'docs.expo.dev',
+  'expo.dev',
+  'react.dev',
+  'reactjs.org',
+  'necolas.github.io',
+  'classic-assets.eascdn.net',
+  'e', // minified placeholder
+  'hostname', // placeholder in a URL-parsing helper
+]);
 
 const TEXT = new Set(['.js', '.html', '.json', '.css', '.webmanifest', '.txt', '.map', '']);
 const problems = [];
@@ -52,6 +66,13 @@ function walk(path) {
     for (const [pattern, label] of RULES) {
       const m = text.match(pattern);
       if (m) problems.push(`${rel}: ${label} (${m[0].slice(0, 24)}…)`);
+    }
+    if (sameOrigin) {
+      for (const [, host] of text.matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) {
+        if (!LIBRARY_HOSTS.has(host.toLowerCase())) {
+          problems.push(`${rel}: unexpected host in a same-origin build (${host})`);
+        }
+      }
     }
   }
 }

@@ -15,6 +15,7 @@ Security properties:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import urllib.error
@@ -30,9 +31,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from jarvis_core.db.models import Approval, PushSubscription
-from jarvis_core.push.webpush import Vapid, b64u_decode, encrypt
+from jarvis_core.push.webpush import Vapid, WebPushError, b64u_decode, encrypt
 from jarvis_core.settings import Settings
 from jarvis_guardian import crypto
+from jarvis_guardian.crypto import CryptoError
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ ALLOWED_PUSH_HOSTS = (
 REMINDER_INTERVAL = timedelta(hours=2)
 REMINDER_CAP = 5
 TTL_SECONDS = 12 * 3600
+MAX_AUTH_FAILURES = 3
 
 
 class Kind(StrEnum):
@@ -101,9 +104,14 @@ def vapid_from(settings: Settings) -> Vapid:
 
 def check_endpoint(endpoint: str) -> None:
     """Reject anything but https on a known push service host."""
-    parts = urlsplit(endpoint)
+    try:
+        parts = urlsplit(endpoint)
+        port = parts.port
+    except ValueError as exc:  # malformed port
+        raise InvalidSubscriptionError("malformed endpoint") from exc
     host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or parts.port not in (None, 443) or parts.username:
+    # Any "@" in the authority means userinfo (even an empty user, "https://:x@").
+    if parts.scheme != "https" or port not in (None, 443) or "@" in parts.netloc:
         raise InvalidSubscriptionError("endpoint must be https on the default port")
     if not any(
         host == h or (h.startswith(".") and host.endswith(h))
@@ -128,14 +136,28 @@ def subscribe(
     device_id: uuid.UUID,
     data: SubscriptionData,
 ) -> PushSubscription:
-    """Store (or replace) the device's subscription."""
+    """Store (or replace) the device's subscription.
+
+    Only ever touches the caller's own rows. An endpoint already registered
+    to another owner is refused, so nobody can take over someone else's
+    subscription by replaying its endpoint (rule 10).
+    """
     check_endpoint(data.endpoint)
     if len(b64u_decode(data.p256dh)) != 65 or len(b64u_decode(data.auth)) != 16:
         raise InvalidSubscriptionError("invalid subscription keys")
+    endpoint_hash = _hash(data.endpoint)
+    holder = db.scalar(
+        select(PushSubscription.owner_id).where(
+            PushSubscription.endpoint_hash == endpoint_hash
+        )
+    )
+    if holder is not None and holder != owner_id:
+        raise InvalidSubscriptionError("endpoint belongs to another account")
     db.execute(
         delete(PushSubscription).where(
+            PushSubscription.owner_id == owner_id,
             (PushSubscription.device_id == device_id)
-            | (PushSubscription.endpoint_hash == _hash(data.endpoint))
+            | (PushSubscription.endpoint_hash == endpoint_hash),
         )
     )
     blob = json.dumps(data.__dict__).encode()
@@ -203,7 +225,9 @@ def http_transport(endpoint: str, headers: dict[str, str], body: bytes) -> int:
             return int(response.status)
     except urllib.error.HTTPError as err:
         return int(err.code)
-    except (urllib.error.URLError, TimeoutError):
+    except (OSError, http.client.HTTPException, ValueError):
+        # URLError, timeouts, resets, bad status lines, invalid URLs: one
+        # flaky delivery must never abort a batch.
         return 0
 
 
@@ -234,31 +258,39 @@ def send(
         select(PushSubscription).where(PushSubscription.owner_id == owner_id)
     ).all()
     for row in rows:
-        sub = _decrypt(row, settings)
         try:
+            sub = _decrypt(row, settings)
             check_endpoint(sub.endpoint)  # defence in depth: re-check stored data
-        except InvalidSubscriptionError:
+            encrypted = encrypt(body, b64u_decode(sub.p256dh), b64u_decode(sub.auth))
+        except (InvalidSubscriptionError, WebPushError, CryptoError, ValueError):
+            # Undecryptable (key removed) or no longer acceptable: drop it.
             db.delete(row)
             result.removed += 1
             continue
-        encrypted = encrypt(body, b64u_decode(sub.p256dh), b64u_decode(sub.auth))
-        status = post(
-            sub.endpoint,
-            {
-                "Authorization": vapid.authorization(sub.endpoint),
-                "Content-Encoding": "aes128gcm",
-                "Content-Type": "application/octet-stream",
-                "TTL": str(TTL_SECONDS),
-                "Urgency": "normal",
-            },
-            encrypted,
-        )
+        try:
+            status = post(
+                sub.endpoint,
+                {
+                    "Authorization": vapid.authorization(sub.endpoint),
+                    "Content-Encoding": "aes128gcm",
+                    "Content-Type": "application/octet-stream",
+                    "TTL": str(TTL_SECONDS),
+                    "Urgency": "normal",
+                },
+                encrypted,
+            )
+        except Exception:  # a custom transport must not abort the batch either
+            status = 0
         if 200 <= status < 300:
             row.last_success_at = now
             row.failure_count = 0
             result.sent += 1
-        elif status in (404, 410):
-            db.delete(row)  # the browser unsubscribed
+        elif status in (404, 410) or (
+            status in (401, 403) and row.failure_count + 1 >= MAX_AUTH_FAILURES
+        ):
+            # Gone, or persistently rejected (e.g. VAPID key rotated): the app
+            # sees "not subscribed" and re-subscribes with the current key.
+            db.delete(row)
             result.removed += 1
         else:
             row.failure_count += 1

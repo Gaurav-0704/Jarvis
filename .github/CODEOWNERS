@@ -22,6 +22,11 @@
 /services/core/src/jarvis_core/migrate.py          @Gaurav-0704
 /services/core/src/jarvis_core/logging.py          @Gaurav-0704
 /services/core/src/jarvis_core/audit.py            @Gaurav-0704
+# Phase 1 security controls: CSP/headers and static serving, push SSRF guard
+# and crypto, the public-bundle check.
+/services/core/src/jarvis_core/web.py              @Gaurav-0704
+/services/core/src/jarvis_core/push/               @Gaurav-0704
+/apps/mobile/scripts/check-bundle.mjs             @Gaurav-0704
 
 # Security evals: weakening them weakens every gate
 /evals/security/        @Gaurav-0704

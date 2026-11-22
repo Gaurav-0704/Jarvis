@@ -46,7 +46,10 @@ export function usePaged<T, C>(
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fetchRef = useRef(fetchPage);
-  const busy = useRef(false);
+  // Every replace-load starts a new generation; responses from an older
+  // generation (a previous filter or thread) are dropped, never applied.
+  const generation = useRef(0);
+  const appending = useRef(false);
 
   useEffect(() => {
     fetchRef.current = fetchPage;
@@ -54,17 +57,19 @@ export function usePaged<T, C>(
 
   const load = useCallback(
     async (cursor: C | null, mode: 'replace' | 'append') => {
-      if (busy.current) return;
-      busy.current = true;
+      if (mode === 'append' && appending.current) return;
+      const gen = mode === 'replace' ? ++generation.current : generation.current;
+      if (mode === 'append') appending.current = true;
       try {
         const page = await call((api) => fetchRef.current(api, cursor));
+        if (gen !== generation.current) return; // stale
         setItems((prev) => (mode === 'replace' ? page.items : [...prev, ...page.items]));
         setNext(page.next);
         setError(null);
       } catch (err) {
-        setError(errorText(err));
+        if (gen === generation.current) setError(errorText(err));
       } finally {
-        busy.current = false;
+        if (mode === 'append') appending.current = false;
       }
     },
     [call],

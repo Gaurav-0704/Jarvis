@@ -22,7 +22,8 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     op.create_table(
         "push_subscriptions",
-        sa.Column("id", UUID(as_uuid=True), primary_key=True),
+        sa.Column("id", UUID(as_uuid=True), nullable=False),
+        sa.PrimaryKeyConstraint("id", name="pk_push_subscriptions"),
         sa.Column(
             "owner_id",
             UUID(as_uuid=True),

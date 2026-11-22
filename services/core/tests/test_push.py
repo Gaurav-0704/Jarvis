@@ -420,3 +420,177 @@ def test_push_never_crosses_owners(
     monkeypatch.setattr(service, "http_transport", transport)
     assert push_client.post("/push/test", headers=h_b).json()["sent"] == 0
     assert hit == []
+
+
+# --- review fixes (Phase 1 gate) --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://:x@fcm.googleapis.com/x",
+        "https://@fcm.googleapis.com/x",
+        "https://fcm.googleapis.com:notaport/x",
+    ],
+)
+def test_userinfo_and_bad_ports_rejected(endpoint: str) -> None:
+    with pytest.raises(service.InvalidSubscriptionError):
+        service.check_endpoint(endpoint)
+
+
+def test_vapid_aud_has_no_port() -> None:
+    vapid = Vapid(Vapid.generate(), "https://app.example.test")
+    token = (
+        vapid.authorization("https://fcm.googleapis.com:443/x")
+        .split("t=")[1]
+        .split(",")[0]
+    )
+    assert (
+        json.loads(b64u_decode(token.split(".")[1]))["aud"]
+        == "https://fcm.googleapis.com"
+    )
+
+
+def test_transport_errors_do_not_abort_the_batch(
+    migrated_engine: Engine, push_settings: Settings
+) -> None:
+    uid, devices, _ = _owner(migrated_engine, push_settings, devices=2)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[1])
+    calls: list[int] = []
+
+    def flaky(e: str, hd: dict[str, str], b: bytes) -> int:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionResetError("reset by peer")
+        return 201
+
+    with Session(migrated_engine) as db, db.begin():
+        r = service.send(
+            db,
+            push_settings,
+            owner_id=uid,
+            kind=service.Kind.TEST,
+            now=datetime.now(UTC),
+            transport=flaky,
+        )
+    assert (r.sent, r.failed) == (1, 1)
+
+
+def test_http_transport_swallows_low_level_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import http.client
+
+    def boom(*a: object, **k: object) -> None:
+        raise http.client.RemoteDisconnected("gone")
+
+    monkeypatch.setattr(service._OPENER, "open", boom)
+    assert service.http_transport("https://fcm.googleapis.com/x", {}, b"") == 0
+
+
+def test_undecryptable_subscription_is_dropped(
+    migrated_engine: Engine, push_settings: Settings
+) -> None:
+    uid, devices, _ = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    rotated = push_settings.model_copy(
+        update={"encryption_keys": SecretStr("k2:" + generate_key())}
+    )
+    with Session(migrated_engine) as db, db.begin():
+        r = service.send(
+            db,
+            rotated,
+            owner_id=uid,
+            kind=service.Kind.TEST,
+            now=datetime.now(UTC),
+            transport=lambda e, h, b: 201,
+        )
+    assert r.removed == 1
+
+
+def test_persistent_auth_rejection_removes_subscription(
+    migrated_engine: Engine, push_settings: Settings
+) -> None:
+    uid, devices, _ = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    removed = 0
+    for _ in range(service.MAX_AUTH_FAILURES):
+        with Session(migrated_engine) as db, db.begin():
+            removed += service.send(
+                db,
+                push_settings,
+                owner_id=uid,
+                kind=service.Kind.TEST,
+                now=datetime.now(UTC),
+                transport=lambda e, h, b: 403,
+            ).removed
+    assert removed == 1
+
+
+def test_cannot_take_over_another_owners_endpoint(
+    migrated_engine: Engine, push_settings: Settings
+) -> None:
+    """Rule 10: replaying owner A's endpoint as owner B is refused, and A keeps it."""
+    uid_a, dev_a, _ = _owner(migrated_engine, push_settings)
+    uid_b, dev_b, _ = _owner(migrated_engine, push_settings)
+    sub, _, _ = _browser_subscription()
+    data = service.SubscriptionData(
+        sub["endpoint"], sub["keys"]["p256dh"], sub["keys"]["auth"]
+    )
+    with Session(migrated_engine) as db, db.begin():
+        service.subscribe(
+            db, push_settings, owner_id=uid_a, device_id=dev_a[0], data=data
+        )
+    with (
+        Session(migrated_engine) as db,
+        db.begin(),
+        pytest.raises(service.InvalidSubscriptionError),
+    ):
+        service.subscribe(
+            db, push_settings, owner_id=uid_b, device_id=dev_b[0], data=data
+        )
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalars(
+                select(PushSubscription).where(PushSubscription.owner_id == uid_a)
+            ).first()
+            is not None
+        )
+
+
+def test_logout_stops_push_on_that_device(
+    push_client: TestClient, migrated_engine: Engine, push_settings: Settings
+) -> None:
+    uid, devices, h = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    assert push_client.post("/auth/logout", headers=h).status_code == 204
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalars(
+                select(PushSubscription).where(PushSubscription.device_id == devices[0])
+            ).first()
+            is None
+        )
+
+
+def test_opening_the_approvals_list_stops_reminders(
+    push_client: TestClient, migrated_engine: Engine, push_settings: Settings
+) -> None:
+    uid, devices, h = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            Approval(
+                owner_id=uid, action="email.draft", target="t", summary="s", risk="low"
+            )
+        )
+    push_client.get("/approvals", headers=h)
+    with Session(migrated_engine) as db, db.begin():
+        n = service.remind_pending_approvals(
+            db,
+            push_settings,
+            now=datetime.now(UTC) + timedelta(days=1),
+            transport=lambda e, hd, b: 201,
+        )
+    assert n == 0

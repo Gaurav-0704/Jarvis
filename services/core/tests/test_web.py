@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from jarvis_core.app import PUBLIC_ROUTES, create_app
 from jarvis_core.settings import Settings
 from jarvis_core.web import CSP, WEB_PUBLIC_ROUTES
 
+UUID_STUB = "00000000-0000-0000-0000-000000000001"
 INDEX = "<!doctype html><html><body><div id=root></div></body></html>"
 
 
@@ -75,13 +77,11 @@ def test_api_paths_still_require_auth(web_client: TestClient) -> None:
                 continue
             if (method.upper(), path) in public:
                 continue
-            concrete = path.replace("{", "").replace("}", "")
+            concrete = re.sub(r"\{[^}]+\}", UUID_STUB, path)
             r = web_client.request(method.upper(), concrete, json={})
-            assert r.status_code in (401, 404, 422), (
-                f"{method} {path} -> {r.status_code}"
-            )
-            if r.status_code == 401:
-                checked += 1
+            # Auth runs before validation: every protected route answers 401.
+            assert r.status_code == 401, f"{method} {path} -> {r.status_code}"
+            checked += 1
     assert checked > 20
     for path in ("/tasks", "/approvals", "/settings", "/chat/messages"):
         r = web_client.get(path)

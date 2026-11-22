@@ -23,7 +23,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def _id() -> sa.Column[object]:
-    return sa.Column("id", UUID(as_uuid=True), primary_key=True)
+    return sa.Column("id", UUID(as_uuid=True), nullable=False)
 
 
 def _owner(table: str) -> sa.Column[object]:
@@ -52,6 +52,7 @@ def upgrade() -> None:
     op.create_table(
         "tasks",
         _id(),
+        sa.PrimaryKeyConstraint("id", name="pk_tasks"),
         _owner("tasks"),
         sa.Column("title", sa.String(200), nullable=False),
         sa.Column("status", sa.String(16), nullable=False, server_default="open"),
@@ -67,6 +68,7 @@ def upgrade() -> None:
     op.create_table(
         "messages",
         _id(),
+        sa.PrimaryKeyConstraint("id", name="pk_messages"),
         _owner("messages"),
         sa.Column(
             "task_id",
@@ -92,6 +94,7 @@ def upgrade() -> None:
     op.create_table(
         "approvals",
         _id(),
+        sa.PrimaryKeyConstraint("id", name="pk_approvals"),
         _owner("approvals"),
         sa.Column(
             "task_id",
@@ -124,6 +127,7 @@ def upgrade() -> None:
     op.create_table(
         "decisions",
         _id(),
+        sa.PrimaryKeyConstraint("id", name="pk_decisions"),
         _owner("decisions"),
         sa.Column("title", sa.String(200), nullable=False),
         sa.Column("reasoning", sa.Text(), nullable=False),
@@ -147,6 +151,7 @@ def upgrade() -> None:
     op.create_table(
         "calendar_events",
         _id(),
+        sa.PrimaryKeyConstraint("id", name="pk_calendar_events"),
         _owner("calendar_events"),
         sa.Column("title", sa.String(200), nullable=False),
         _ts("starts_at", default=False),

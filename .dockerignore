@@ -2,6 +2,11 @@
 .env
 .env.*
 !.env.example
+# Nested env files too (e.g. apps/mobile/.env, which Expo would load and
+# could inline into the public bundle).
+**/.env
+**/.env.*
+!**/.env.example
 secrets/
 *.pem
 *.key
