@@ -87,3 +87,20 @@ def test_concurrent_appends_keep_chain_linear(migrated_engine: Engine) -> None:
         result = audit.verify(s, owner)
     assert result.ok, result
     assert result.checked == 40
+
+
+def test_audit_entries_pass_through_dlp(db: Session) -> None:
+    owner = uuid.uuid4()
+    row = audit.append(
+        db,
+        owner_id=owner,
+        actor="system",
+        action="note.create",
+        target="card 4111111111111111",
+        details={"text": "your verification code is 482913", "n": 1},
+    )
+    stored = repr((row.target, row.details))
+    assert "4111111111111111" not in stored
+    assert "482913" not in stored
+    assert row.details["n"] == 1
+    assert audit.verify(db, owner).ok

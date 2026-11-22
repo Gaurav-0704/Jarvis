@@ -109,3 +109,11 @@ def test_configure_logging_end_to_end(capsys: pytest.CaptureFixture[str]) -> Non
     payload = json.loads(line)
     assert payload["logger"] == "uvicorn.access"
     assert "end-to-end-secret-xyz" not in line
+
+
+def test_dlp_applied_to_logs() -> None:
+    out = _emit("user paid with %s, otp 482913", "4111 1111 1111 1111")
+    text = json.dumps(out)
+    assert "4111 1111 1111 1111" not in text
+    assert "482913" not in text
+    assert "[REDACTED:CARD]" in text

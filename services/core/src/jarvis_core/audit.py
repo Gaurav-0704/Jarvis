@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from jarvis_core.db.models import AuditLogEntry
 from jarvis_guardian.audit import AuditRecord, VerifyResult, next_record, verify_chain
+from jarvis_guardian.dlp import redact_obj, redact_text
 
 # Namespace for advisory lock keys, so audit locks can't collide with others.
 _LOCK_NAMESPACE = 0x4A41  # "JA"
@@ -55,7 +56,13 @@ def append(
     details: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> AuditLogEntry:
-    """Append one entry to ``owner_id``'s chain (in the caller's transaction)."""
+    """Append one entry to ``owner_id``'s chain (in the caller's transaction).
+
+    ``target`` and ``details`` pass through the data-loss filter first, so the
+    permanent record never holds card numbers, OTPs, passwords, etc.
+    """
+    target = redact_text(target)
+    details = redact_obj(dict(details or {}))
     _lock_owner(session, owner_id)
     last = session.scalars(
         select(AuditLogEntry)

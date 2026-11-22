@@ -4,7 +4,9 @@ Every log record passes through :class:`RedactingFilter` before it is
 formatted. The filter masks:
 
 * exact secret values registered at startup (settings secrets),
-* common credential shapes (bearer tokens, ``key=value`` secrets, API keys).
+* common credential shapes (bearer tokens, ``key=value`` secrets, API keys),
+* personal sensitive data via the guardian data-loss filter (cards, IBANs,
+  SSNs, account numbers, OTPs, passwords).
 
 Redaction runs on the fully rendered message and on ``extra`` fields, so a
 secret passed as a ``%s`` argument is caught too.
@@ -20,6 +22,8 @@ import threading
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, ClassVar
+
+from jarvis_guardian.dlp import redact_text as dlp_redact_text
 
 REDACTED = "[REDACTED]"
 
@@ -80,7 +84,9 @@ def redact(text: str) -> str:
         text = text.replace(secret, REDACTED)
     for pattern in _CREDENTIAL_PATTERNS:
         text = pattern.sub(_mask_match, text)
-    return _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    text = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    # Personal sensitive data (cards, SSNs, accounts, OTPs): CLAUDE.md rule 9.
+    return dlp_redact_text(text)
 
 
 def _mask_match(match: re.Match[str]) -> str:

@@ -1,0 +1,128 @@
+"""Data-loss filter tests (issue #10).
+
+Card numbers are the networks' published test numbers; the IBAN is the
+standard documentation example. None are real accounts.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from jarvis_guardian.dlp import (
+    iban_valid,
+    luhn_valid,
+    marker,
+    redact,
+    redact_obj,
+    redact_text,
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "kind"),
+    [
+        ("card 4111 1111 1111 1111 exp 12/29", "4111 1111 1111 1111", "CARD"),
+        ("card: 4111-1111-1111-1111", "4111-1111-1111-1111", "CARD"),
+        ("pay with 5555555555554444 now", "5555555555554444", "CARD"),
+        ("amex 378282246310005", "378282246310005", "CARD"),
+        (
+            "IBAN GB82 WEST 1234 5698 7654 32 please",
+            "GB82 WEST 1234 5698 7654 32",
+            "IBAN",
+        ),
+        ("iban:DE89370400440532013000", "DE89370400440532013000", "IBAN"),
+        ("my SSN is 123-45-6789.", "123-45-6789", "SSN"),
+        ("ssn: 123456789", "123456789", "SSN"),
+        ("Account number: 0012 3456 7890", "0012 3456 7890", "ACCOUNT"),
+        ("acct # 98765432", "98765432", "ACCOUNT"),
+        ("routing 021000021", "021000021", "ACCOUNT"),
+        ("Your verification code is 482913", "482913", "OTP"),
+        ("OTP: 1234", "1234", "OTP"),
+        ("Use one-time passcode 99881 to sign in", "99881", "OTP"),
+        ("773311 is your login code", "773311", "OTP"),
+        ("password: hunter2!", "hunter2!", "PASSWORD"),
+        ("the password is CorrectHorse9", "CorrectHorse9", "PASSWORD"),
+        ('{"passcode": "s3cr3t-pass"}', "s3cr3t-pass", "PASSWORD"),
+        ("PIN = 4321", "4321", "PASSWORD"),
+    ],
+)
+def test_redacts_sensitive_values(text: str, secret: str, kind: str) -> None:
+    result = redact(text)
+    assert secret not in result.text
+    assert marker(kind) in result.text
+    assert any(f.kind == kind for f in result.findings)
+
+
+def test_keyword_is_kept() -> None:
+    assert redact_text("password: hunter2!") == f"password: {marker('PASSWORD')}"
+
+
+def test_findings_point_at_original_text() -> None:
+    text = "card 4111 1111 1111 1111 and otp 123456"
+    result = redact(text)
+    spans = {text[f.start : f.end] for f in result.findings}
+    assert spans == {"4111 1111 1111 1111", "123456"}
+
+
+def test_multiple_kinds_in_one_text() -> None:
+    text = "SSN 123-45-6789, card 4111111111111111, code is 5555"
+    out = redact_text(text)
+    for leak in ("123-45-6789", "4111111111111111", "5555"):
+        assert leak not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Meeting on 2026-11-22 at 14:30",
+        "Order 4111111111111112 shipped",  # fails Luhn
+        "Call +1 415 555 0100 tomorrow",
+        "HTTP error code 404 on /health",
+        "Room 1234, floor 5",
+        "version 1.2.3 released",
+        "SSN-like 000-12-3456 is invalid",
+        "SSN-like 666-12-3456 is invalid",
+        "invoice total 1234.56 USD",
+        "timestamp 1732280400 seconds",
+        "zip 94107",
+        "GB00 WEST 1234 5698 7654 32 bad checksum",
+    ],
+)
+def test_no_false_positive(text: str) -> None:
+    result = redact(text)
+    assert result.text == text, result.findings
+    assert not result.redacted
+
+
+def test_empty_and_plain() -> None:
+    assert redact_text("") == ""
+    assert redact_text("Buy milk and call Sam") == "Buy milk and call Sam"
+
+
+def test_already_redacted_is_stable() -> None:
+    once = redact_text("password: hunter2! card 4111 1111 1111 1111")
+    assert redact_text(once) == once
+
+
+def test_redact_obj_recurses() -> None:
+    value = {
+        "note": "otp 123456",
+        "items": ["card 4111111111111111", 42, None],
+        "nested": {"pw": "password=topsecret"},
+    }
+    out = redact_obj(value)
+    flat = repr(out)
+    for leak in ("123456", "4111111111111111", "topsecret"):
+        assert leak not in flat
+    assert out["items"][1] == 42
+
+
+def test_luhn() -> None:
+    assert luhn_valid("4111111111111111")
+    assert not luhn_valid("4111111111111112")
+
+
+def test_iban() -> None:
+    assert iban_valid("GB82 WEST 1234 5698 7654 32")
+    assert not iban_valid("GB00 WEST 1234 5698 7654 32")
+    assert not iban_valid("GB82")
