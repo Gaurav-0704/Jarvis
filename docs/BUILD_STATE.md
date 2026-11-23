@@ -9,9 +9,9 @@ Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | awaiting_merge | `phase-01/build` | #25-#35 | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed | Decisions 1-2 (OWNER_ACTIONS #5); Expo account done (#6); VAPID keys (later, #32) |
+| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | VAPID key (OWNER_ACTIONS #7); tag `v0.1.0` |
 | 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
-| 3 | Google Integration | not_started | | **Blocked until #15-#18 are closed** (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
+| 3 | Google Integration | not_started | | **Blocked until #15-#18 and #45 are closed** (#45 takes in #16) (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
 | 6 | Guardian Monitor | not_started | | | | | |
@@ -79,3 +79,17 @@ Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36
   - **#23 applied to staging** (owner approved): the plan from merged `main` matched the one shown in PR #36 (0 add, 2 change, 0 destroy; variables unmanaged). It was pinned with `--out` and applied with `--plan`, without `--confirm-destructive`. A re-plan reports "already up to date". `/health` 200, invalid token 401.
   - `main` merged into `phase-01/build` (no rebase, so no force-push). The only conflict was in `services/core/Dockerfile`: kept the web stage and #38's `python:3.13-slim@sha256` line.
   - The image now builds `apps/mobile`, so `railway.ts` watch patterns gain `apps/mobile/**` and `infra/requirements/**` (the latter was an existing gap). After #39 merges, that's **1 change** in `railway config plan`, applied only on Gaurav's approval.
+- 2026-11-23: **PR #39 merged** (`f034e63`). Phase 1 is complete.
+  - **ee7a065 CI failure (#36 merge on `main`): a timing false positive, fixed by #39.** The full-history gitleaks scan sees every branch, so it flagged the public RFC 8291 test vector in `test_push.py` on the Phase 1 branch. The `.gitleaksignore` entry for it only reached `main` with #39. The same scan of `f034e63` is clean, and `main` CI there is green (run 45105181937). Nothing was leaked: the value is the published RFC test vector. The failure also explains why Railway skipped deploying the #36 and #38 merges (`checkSuites` gate).
+  - **Watch-pattern change applied to staging** (owner approved): 0 add, 1 change (`build.watchPatterns` + `apps/mobile/**`, `infra/requirements/**`), 0 destroy. Pinned plan, no `--confirm-destructive`. A re-plan shows no drift.
+  - **Staging deploy of `f034e63`: checks 30/30.**
+    - /health; 401 with no token and with a fake token.
+    - Framework docs 404; `/` → 307 `/app/`; CSP and security headers on `/app/`.
+    - Every API route 401 without a session, including the push and settings writes.
+    - CORS refuses a foreign origin.
+    - Live bundle: no secret or env patterns, no API host (same origin). Service worker and manifest served.
+    - Startup schema guard passed; no errors or tokens in the logs.
+  - **Owner:** signed in on staging with a passkey; all 7 tabs work; 2 devices registered (laptop, iPhone). **`JARVIS_BOOTSTRAP_TOKEN` deleted from Railway.**
+  - **Re-check without the token** (deploy `6fecb793`): the service starts and the 30 checks still pass. First-time setup is refused: `/auth/register/options` and `/auth/register/verify` return 401 with no token, an empty token or a guessed one. Passkey sign-in (`/auth/login/options`) still returns 200. The token is optional in settings (`check_bootstrap` refuses when it's unset); an owner also exists, which closes bootstrap independently.
+  - **#45** created: easier device enrollment (link-device code with confirmation on an existing device, two-step Add passkey copy, recovery codes from #16; no passwords). Added to the before-Phase-3 blockers. #16 has a comment pointing to it and stays open until #45 closes it.
+  - Next: OWNER_ACTIONS #7 (VAPID), tag `v0.1.0`. Phase 2 needs the Anthropic Console API key.
