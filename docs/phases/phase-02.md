@@ -1,0 +1,178 @@
+# Phase 2: Jarvis + Personal CEO + Life Admin
+
+Status: **in progress** (Step A done 2026-11-23).
+Milestone: `Phase 2 - Personal CEO`
+Branch: `phase-02/build` (one branch, one or more commits per issue, one phase PR), based on `main` at `d6c3023` (`v0.1.0`).
+Release tag at completion: `v0.2.0`
+
+## Goal
+The first working agents. Chat reaches Jarvis (the router), which hands personal work to the Personal CEO and its Life Admin department. They keep commitments, people cards and a daily checklist with briefs. Every result passes verification levels L0-L3, carries its sources, and stays inside the scope the user asked for. Model spend is capped in code. Nothing leaves the system: there are no outbound integrations in this phase.
+
+## Models and cost (owner decision, 2026-11-23)
+
+### Model per role
+Every role reads its model from config. The defaults are set in code, and an optional variable overrides each one. Any override must name a model in the price table, or startup fails.
+
+| Role | Default | Override variable |
+|---|---|---|
+| Router (Jarvis) | `claude-sonnet-5-5` | `JARVIS_MODEL_ROUTER` |
+| CEO (Personal CEO; later Business CEO) | `claude-opus-5-5` | `JARVIS_MODEL_CEO` |
+| Department (Life Admin; later others) | `claude-sonnet-5-5` | `JARVIS_MODEL_DEPARTMENT` |
+| Verifier (L2) | `claude-sonnet-5-5` | `JARVIS_MODEL_VERIFIER` |
+
+Trade-off: by default the verifier is the same model as the department, so its independence comes from structure. It's a separate call with a fresh context; it sees only the result and its sources, never the department's reasoning. It doesn't come from a second model. Setting `JARVIS_MODEL_VERIFIER` to an Opus model adds a different model's view and costs about $0.026 more per verified result.
+
+All calls go through the LiteLLM layer, with the key passed in explicitly from `JARVIS_ANTHROPIC_API_KEY`. No code reads an unprefixed `ANTHROPIC_API_KEY`.
+
+### Budget (owner decision, 2026-11-23)
+- **Monthly:** $20, from `JARVIS_LLM_MONTHLY_BUDGET_USD` (set on staging). The Anthropic Console workspace `jarvis-staging` has a matching $20/month limit as a backstop.
+- **Daily:** $5, a code default with an optional `JARVIS_LLM_DAILY_BUDGET_USD` override.
+- **Enforced in code, fail closed.** Before each call, the worst-case cost is checked against both remaining budgets: `max_tokens` priced as output, plus the input. The call is refused if either budget would go negative. Actual cost comes from the response's `usage` and is written to a ledger, per owner.
+- **Warnings:** push notifications at 80% of either budget and when calls stop.
+- **Billing:** Anthropic API usage is billed separately from the owner's Claude Max plan. The Max plan includes no API credits (confirmed by the owner, 2026-11-23).
+
+### Prices used
+Source: Anthropic pricing page, https://platform.claude.com/docs/en/about-claude/pricing, fetched 2026-11-23. The page shows no "last updated" date. Prices are USD per million tokens (MTok).
+
+| Model | Input | 5-min cache write | 1-h cache write | Cache read | Output |
+|---|---|---|---|---|---|
+| Claude Opus 5.5 | $4.00 | $5.00 | $8.00 | $0.20 | $20.00 |
+| Claude Sonnet 5.5 | $2.00 | $2.50 | $4.00 | $0.10 | $10.00 |
+
+Notes from the same page:
+- Cache reads on these two models cost 0.05× base input.
+- Both models get the full 1M context at standard prices, with no long-context surcharge.
+- The Batch API is 50% off. Briefs could use it later; it's not planned for Phase 2.
+- Pinning inference to the US (`inference_geo: "us"`) multiplies every price by 1.1×. Phase 2 doesn't set it.
+
+The price table lives in code as data. Its comment cites this URL and date, and a test checks that every default model has a price.
+
+### Cost estimate (redone for per-role models)
+Per call, at the planned limits, **without** cache discounts. Thinking tokens are billed as output and are included in the output figures.
+
+| Call | Model | Input tokens | Output tokens | Cost |
+|---|---|---|---|---|
+| Router | Sonnet 5.5 | 4K | 0.5K | $0.013 |
+| CEO plan | Opus 5.5 | 8K | 1.5K | $0.062 |
+| Department work | Sonnet 5.5 | 10K | 2K | $0.040 |
+| Verifier (L2) | Sonnet 5.5 | 8K | 1K | $0.026 |
+| CEO review (L3) | Opus 5.5 | 6K | 0.5K | $0.034 |
+
+Per interaction:
+- **Simple turn**, which the router answers or files itself (quick capture, a question about existing data): **about $0.013.**
+- **Full turn**, router → CEO → department → verifier → CEO review: **about $0.175.** Caching the stable system prompts and role instructions cuts this by about 15-25% when turns come close together.
+- **Daily jobs:**
+  - Midnight build: department + verifier, about $0.066.
+  - Morning brief: department + verifier + CEO review, about $0.10.
+  - Evening wrap-up: the same as the morning brief, about $0.10.
+  - Nudges every 2-3 hours: rendered by code from the checklist, **with no model call**, so $0.
+  - Jobs run hours apart, so their cache is cold.
+  - Total: **about $0.27/day, about $8/month.**
+
+What fits in $20/month:
+- Daily jobs take about $8. That leaves **about $12 for chat**.
+- With a 60/40 mix of simple and full turns, a chat turn costs about $0.08 on average. $12 covers **about 150 turns a month, about 5 a day.**
+- A heavy test day could spend the full $5 daily cap, which is 25% of the month.
+
+Confidence: moderate, ±2×. Token counts are planning limits, not measurements. The real numbers come from the ledger after the first week on staging, and this section gets updated then.
+
+Levers if the budget is tight, in order:
+1. Lower effort for routine jobs.
+2. Caching (already planned).
+3. Route a role to a cheaper model through its override variable, with no code change. Changing a default is the owner's decision.
+
+CI and the local smoke test use a fake provider and **never call the real API**.
+
+## Scope (one GitHub issue per item)
+1. **LLM gateway** (`packages/agents`):
+   - A LiteLLM-based client with per-role model config (table above) and the key from `JARVIS_ANTHROPIC_API_KEY`.
+   - The DLP filter runs on every prompt before it's sent (rule 9).
+   - No prompt or response text in logs; only model, role, token counts, cost and a request id.
+   - A deterministic fake provider for tests, CI and the smoke test.
+   - Startup refuses a malformed key or an unpriced model in staging and production.
+2. **Spend guard:**
+   - A `llm_usage` ledger table (`owner_id`, role, model, tokens by type, cost).
+   - The price table with its source.
+   - The worst-case check before each call, and monthly and daily caps that fail closed.
+   - Push warnings at 80% and at the stop.
+   - Spend shown in Settings.
+3. **Orchestrator and Jarvis router:**
+   - A chat message becomes a task thread, and the router answers, files the item, or hands it to the Personal CEO.
+   - Agents have **no action tools**. They return structured results and proposals.
+   - Only service code writes to the database and the audit log.
+   - The assistant name comes from settings and is never hard-coded.
+4. **Personal CEO and Life Admin department:** role definitions and prompts; departments are activated on demand; the CEO plans the work and reviews the department's result (L3).
+5. **Commitments:**
+   - A table plus extraction from chat and captures: who, what, when, and direction (promised by me or promised to me).
+   - Extracted items stay **suggested** until the user accepts them in the app.
+   - Edit, complete and dismiss.
+6. **People cards:**
+   - A table for the person, what they mentioned wanting, important dates, and links to open commitments.
+   - Suggested facts need user acceptance, like commitments.
+7. **Quick capture (text):** a capture box in the app and an endpoint. Captures go through the same extraction path as chat.
+8. **Jobs and scheduler, checklist and briefs:**
+   - A Postgres-backed job queue and scheduler (per CLAUDE.md), with a timezone per owner.
+   - The midnight checklist build, morning brief, code-only nudges every 2-3 hours, and evening wrap-up.
+   - Delivered as Web Push plus a thread in the app.
+9. **Verification desk L0-L3** (`packages/verify`):
+   - **L0** code checks: schema, every claim has a source, dates are valid, the result stays in scope.
+   - **L1** self-check.
+   - **L2** independent verifier model.
+   - **L3** CEO review.
+   - The depth depends on risk. Each result stores the verdict and a confidence that the app shows.
+10. **Provenance:**
+    - Every factual claim carries a source reference: a chat message id, a capture id, or a record id.
+    - L0 rejects claims without a valid source that the owner owns.
+    - The app links each claim to its source.
+11. **Scope guard:**
+    - The user's request is stored as the task's scope.
+    - Code checks every agent output and proposal against it.
+    - Anything outside the scope is blocked and recorded in the audit log, not silently dropped.
+12. **App views:**
+    - Chat shows routing, the verification badge and sources.
+    - Commitments and People screens, with accept, edit and dismiss for suggestions.
+    - Brief threads in Tasks.
+    - Spend in Settings.
+13. **Security evals:**
+    - Prompt-injection cases in chat and capture text that try to call tools, get out of scope, or forge sources.
+    - A check that DLP strips data before the model sees it (the fake provider captures the payload).
+    - Budget-exhaustion cases.
+    - Cross-owner access to provenance.
+    - All run in CI with the fake provider.
+14. **Docs:**
+    - ADRs: the LLM layer and per-role models, the spend guard, and the verification design.
+    - `deploy.md` variables, `docs/security/threat-model.md` update, `CHANGELOG.md`, and the Results section of this file.
+
+## Out of scope
+- Gmail, Calendar and any Google data (Phase 3).
+- Personal Finance and Career departments (Phase 3).
+- Any outbound action: the executor stays as it is.
+- **Voice** quick capture. Transcription needs a provider choice, and the browser's speech API sends audio to Google or Apple. It's deferred to the laptop worker's local models in Phase 4, or to a later owner decision.
+- Langfuse and Sentry (Phase 7).
+- The Batch API.
+- The Business CEO (Phase 5).
+
+## Definition of done
+- Every issue above is closed through the merged phase PR.
+- CI is green; the full test suite passes; new code has tests; mypy is strict on new code.
+- Security evals pass, including the new Phase 2 cases. gitleaks is clean, and the audit has no high or critical findings.
+- **Local smoke test** (Compose, staging config, fake provider) covers:
+  - A full chat turn through all four roles produces a verified result with sources.
+  - A commitment is suggested, accepted and appears in the checklist.
+  - A brief job runs and sends a push.
+  - With a low cap, the budget stop refuses further calls.
+  - Logs contain no prompt text.
+- **Staging check after merge**, with the real key:
+  - One full turn, with the cost in the ledger matching what the Console usage shows.
+  - The morning brief arrives as a push.
+  - Spend shows in Settings.
+  - Every new route returns 401 without a session.
+- `docs/phases/phase-02.md` has a Results section with the measured cost per turn, which replaces the estimate above.
+
+## Owner actions (Gaurav)
+- **Done (2026-11-23):**
+  - `JARVIS_ANTHROPIC_API_KEY` and `JARVIS_LLM_MONTHLY_BUDGET_USD=20` set on Railway staging (`faithful-truth`). Both names verified present by Claude Code; values not read.
+  - Console workspace `jarvis-staging` with a $20/month limit.
+- **Still pending from Phase 1:** OWNER_ACTIONS #7 (VAPID key). Brief delivery by push needs it on staging. Without it, briefs still appear as threads in the app.
+- Review and merge the phase PR.
+- Approve the first live staging run; it costs real money.

@@ -52,7 +52,7 @@ Not in v1 (where competitors fail): logging into websites, browser checkout, pur
 - Cloud core on Railway (separate project): API, Jarvis router, CEOs, verification desk, scheduler, Guardian, Postgres + pgvector.
 - Laptop worker (Windows 11 Home, WSL2 + Docker; i9-13980HX, 16 GB, RTX 4050): heavy research, Engineering dept, local redaction model; connects outbound only.
 - App (Expo): web first, then iPhone, Android, desktop. Tabs: Chat, Tasks (one thread per task), Approvals, Decision Log, Activity, Calendar, Settings.
-- AI: Claude Max (laptop via Agent SDK sign-in; cloud via Max's included API credits with a Console key). Verifier = second Claude model, switchable to any provider key.
+- AI: laptop via Claude Max (Agent SDK sign-in); cloud via an Anthropic Console API key. **Billing note (confirmed 2026-11-23):** API usage is billed separately from the Max plan; Max includes no API credits. The cloud runs on prepaid Console credits under a workspace spend limit (`jarvis-staging`, $20/month) plus a spend cap enforced in code. The model is configurable per role (router, CEO, department, verifier); see `docs/phases/phase-02.md`. Verifier = a separate model call, switchable to any provider key.
 - Gmail: read + drafts only, no send scope. Calendar: app-created calendar scope.
 - Notifications: push; repeated for approvals; phone call only for emergencies.
 

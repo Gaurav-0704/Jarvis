@@ -2,15 +2,15 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-22 (Phase 0 complete; Phase 1 started)
-Current phase: 1
-Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36 apply, PR #38 merge, OWNER_ACTIONS #7). After merge: run deploy.md checks on staging and the browser checks in phase-01.md DoD. More than 2 phase PRs must not be unmerged; Phase 2 starts per BUILD_PROMPT after the PR is opened (stacked if needed).
+Last updated: 2026-11-23 (Phase 2 Step A done)
+Current phase: 2
+Next step: Phase 2 Step B, starting with #48 (LLM gateway) on `phase-02/build`, then #49, #50 ... #61 in order.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | VAPID key (OWNER_ACTIONS #7); tag `v0.1.0` |
-| 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
+| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/`; tagged `v0.1.0` at `d6c3023` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | VAPID key (OWNER_ACTIONS #7) |
+| 2 | Personal CEO | **in_progress** (Step A done 2026-11-23) | `phase-02/build` (from `main` `d6c3023`) | #48-#61 (milestone #3) | | | None blocking. Key + $20/month budget done (OWNER_ACTIONS #8); VAPID (#7) still pending, needed only for push delivery of briefs |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 and #45 are closed** (#45 takes in #16) (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
@@ -93,3 +93,13 @@ Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36
   - **Re-check without the token** (deploy `6fecb793`): the service starts and the 30 checks still pass. First-time setup is refused: `/auth/register/options` and `/auth/register/verify` return 401 with no token, an empty token or a guessed one. Passkey sign-in (`/auth/login/options`) still returns 200. The token is optional in settings (`check_bootstrap` refuses when it's unset); an owner also exists, which closes bootstrap independently.
   - **#45** created: easier device enrollment (link-device code with confirmation on an existing device, two-step Add passkey copy, recovery codes from #16; no passwords). Added to the before-Phase-3 blockers. #16 has a comment pointing to it and stays open until #45 closes it.
   - Next: OWNER_ACTIONS #7 (VAPID), tag `v0.1.0`. Phase 2 needs the Anthropic Console API key.
+- 2026-11-23: **Phase 2 Step A done.** `v0.1.0` is tagged at `d6c3023`.
+  - Owner decisions:
+    - $20/month (`JARVIS_LLM_MONTHLY_BUDGET_USD=20` on staging) and $5/day in code; the Console workspace `jarvis-staging` has a $20/month limit.
+    - Model per role: router, departments and verifier on Sonnet 5.5; CEOs on Opus 5.5.
+    - API billing is separate from Max, recorded in the master brief.
+  - Both staging variable names verified (names only). No unprefixed `ANTHROPIC_API_KEY`.
+  - Prices come from https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-11-23) and are cited in phase-02.md. The estimate: about $0.175 per full turn and about $8/month for daily jobs, which leaves about 5 chat turns a day.
+  - Milestone "Phase 2 - Personal CEO" (#3). Issues #48-#61 in brief order: #48 LLM gateway, #49 spend guard, #50 orchestrator/router, #51 CEO + Life Admin, #52 commitments, #53 people, #54 capture, #55 jobs/briefs, #56 verification, #57 provenance, #58 scope guard, #59 app views, #60 evals, #61 docs.
+  - Branch strategy: a single `phase-02/build`, as in Phases 0 and 1.
+  - Voice capture is out of scope (provider and privacy decision; Phase 4 or later).

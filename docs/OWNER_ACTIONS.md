@@ -71,6 +71,19 @@ Status values: `pending`, `deferred`, `done`.
 - iPhone (iOS 16.4+): open the staging URL in Safari, tap **Share → Add to Home Screen**, open the app from the Home Screen icon, sign in there, and turn notifications on. Safari tabs (not the Home Screen app) cannot receive web push.
 - Rotating later: generate a new key, replace the variable, and redeploy. Existing browser subscriptions stop working, so turn notifications on again on each device.
 
+### 8. Anthropic API key and budget for staging (Phase 2)
+- Status: **done** (2026-11-23).
+- The owner created the Console workspace `jarvis-staging` with a **$20/month** spend limit and created the API key inside that workspace.
+- On Railway **staging → `faithful-truth` → Variables**, the owner set:
+  - `JARVIS_ANTHROPIC_API_KEY` (secret)
+  - `JARVIS_LLM_MONTHLY_BUDGET_USD` = `20`
+- Claude Code checked that both names exist (names only; values not read). No unprefixed `ANTHROPIC_API_KEY` is set.
+- The daily cap is $5, a code default. It's optional to set `JARVIS_LLM_DAILY_BUDGET_USD`.
+- Billing: API usage is billed separately from Claude Max, with no included credits (owner confirmed).
+- Production gets its own workspace, key and limit when it's set up. Never reuse the staging key.
+- Rotating the key: create a new key in `jarvis-staging`, replace the variable, deploy, then revoke the old key in the Console.
+- Not in GitHub secrets: CI uses a fake provider and never calls the API.
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
 - Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).
