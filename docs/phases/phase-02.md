@@ -18,9 +18,14 @@ Every role reads its model from config. The defaults are set in code, and an opt
 | Router (Jarvis) | `claude-sonnet-5-5` | `JARVIS_MODEL_ROUTER` |
 | CEO (Personal CEO; later Business CEO) | `claude-opus-5-5` | `JARVIS_MODEL_CEO` |
 | Department (Life Admin; later others) | `claude-sonnet-5-5` | `JARVIS_MODEL_DEPARTMENT` |
-| Verifier (L2) | `claude-sonnet-5-5` | `JARVIS_MODEL_VERIFIER` |
+| Verifier (L2), routine results | `claude-sonnet-5-5` | `JARVIS_MODEL_VERIFIER` |
+| Verifier (L2), high-stakes results | `claude-opus-5-5` | `JARVIS_MODEL_VERIFIER_HIGH_STAKES` |
 
-Trade-off: by default the verifier is the same model as the department, so its independence comes from structure. It's a separate call with a fresh context; it sees only the result and its sources, never the department's reasoning. It doesn't come from a second model. Setting `JARVIS_MODEL_VERIFIER` to an Opus model adds a different model's view and costs about $0.026 more per verified result.
+**Risk-tiered verifier (owner decision, 2026-11-23).**
+- **High stakes:** any result that becomes an **approval proposal** (an item in the Approvals queue). It's checked by the high-stakes verifier model. Code makes this decision, not an agent, and the result can't be downgraded to routine.
+- **Routine:** everything else. Checked by the routine verifier.
+- **Independence:** every verifier call is separate from the work it checks. It gets a fresh context with only the result and its sources, never the department's reasoning. For high-stakes results, a different model adds a second view.
+- Issue #62 measures whether the two models catch errors at different rates.
 
 All calls go through the LiteLLM layer, with the key passed in explicitly from `JARVIS_ANTHROPIC_API_KEY`. No code reads an unprefixed `ANTHROPIC_API_KEY`.
 
@@ -55,12 +60,14 @@ Per call, at the planned limits, **without** cache discounts. Thinking tokens ar
 | Router | Sonnet 5.5 | 4K | 0.5K | $0.013 |
 | CEO plan | Opus 5.5 | 8K | 1.5K | $0.062 |
 | Department work | Sonnet 5.5 | 10K | 2K | $0.040 |
-| Verifier (L2) | Sonnet 5.5 | 8K | 1K | $0.026 |
+| Verifier (L2), routine | Sonnet 5.5 | 8K | 1K | $0.026 |
+| Verifier (L2), high stakes | Opus 5.5 | 8K | 1K | $0.052 |
 | CEO review (L3) | Opus 5.5 | 6K | 0.5K | $0.034 |
 
 Per interaction:
 - **Simple turn**, which the router answers or files itself (quick capture, a question about existing data): **about $0.013.**
-- **Full turn**, router → CEO → department → verifier → CEO review: **about $0.175.** Caching the stable system prompts and role instructions cuts this by about 15-25% when turns come close together.
+- **Full turn**, router → CEO → department → verifier → CEO review: **about $0.175**, or **about $0.20** when the result becomes an approval proposal (Opus verifier). Caching the stable system prompts and role instructions cuts this by about 15-25% when turns come close together.
+- Phase 2 has no outbound actions, so few results become approval proposals. The high-stakes tier matters more from Phase 3 (drafts, calendar).
 - **Daily jobs:**
   - Midnight build: department + verifier, about $0.066.
   - Morning brief: department + verifier + CEO review, about $0.10.
@@ -83,7 +90,7 @@ Levers if the budget is tight, in order:
 
 CI and the local smoke test use a fake provider and **never call the real API**.
 
-## Scope (one GitHub issue per item)
+## Scope (one GitHub issue per item; #48-#61, plus #62 for item 15)
 1. **LLM gateway** (`packages/agents`):
    - A LiteLLM-based client with per-role model config (table above) and the key from `JARVIS_ANTHROPIC_API_KEY`.
    - The DLP filter runs on every prompt before it's sent (rule 9).
@@ -143,6 +150,13 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - ADRs: the LLM layer and per-role models, the spend guard, and the verification design.
     - `deploy.md` variables, `docs/security/threat-model.md` update, `CHANGELOG.md`, and the Results section of this file.
 
+15. **Verifier eval** (#62):
+    - About 30 results with seeded errors: a wrong date, an unsupported claim, a missing or wrong source, and scope creep. It also includes clean controls to measure false alarms.
+    - Each result runs against both verifier models.
+    - The catch rate per error type, the false-alarm rate and the cost per model are reported in this file's Results section.
+    - **It runs on staging only.** An owner-only job, with step-up, runs inside the staging service, so the key never leaves Railway. It refuses to run in any other environment.
+    - Before it starts, it checks that the worst-case total fits inside the remaining **daily** cap. Estimate: 30 × ($0.026 + $0.052) ≈ **$2.35**, under the $5 cap.
+
 ## Out of scope
 - Gmail, Calendar and any Google data (Phase 3).
 - Personal Finance and Career departments (Phase 3).
@@ -173,6 +187,8 @@ CI and the local smoke test use a fake provider and **never call the real API**.
 - **Done (2026-11-23):**
   - `JARVIS_ANTHROPIC_API_KEY` and `JARVIS_LLM_MONTHLY_BUDGET_USD=20` set on Railway staging (`faithful-truth`). Both names verified present by Claude Code; values not read.
   - Console workspace `jarvis-staging` with a $20/month limit.
-- **Still pending from Phase 1:** OWNER_ACTIONS #7 (VAPID key). Brief delivery by push needs it on staging. Without it, briefs still appear as threads in the app.
+- **Done (2026-11-23):** OWNER_ACTIONS #7, the VAPID key. Push was tested on the laptop and the iPhone.
+- **Approve the verifier eval run (#62)** on staging. It costs about $2.35 of real money.
 - Review and merge the phase PR.
 - Approve the first live staging run; it costs real money.
+- **Scope calls approved (2026-11-23):** no voice capture; extracted commitments and people facts are suggestions until accepted.

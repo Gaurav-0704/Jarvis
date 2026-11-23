@@ -4,13 +4,13 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: Phase 2 Step B, starting with #48 (LLM gateway) on `phase-02/build`, then #49, #50 ... #61 in order.
+Next step: Phase 2 Step B: #48 (LLM gateway) in progress on `phase-02/build`, then #49 ... #62.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/`; tagged `v0.1.0` at `d6c3023` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | VAPID key (OWNER_ACTIONS #7) |
-| 2 | Personal CEO | **in_progress** (Step A done 2026-11-23) | `phase-02/build` (from `main` `d6c3023`) | #48-#61 (milestone #3) | | | None blocking. Key + $20/month budget done (OWNER_ACTIONS #8); VAPID (#7) still pending, needed only for push delivery of briefs |
+| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/`; tagged `v0.1.0` at `d6c3023` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | None (VAPID #7 done 2026-11-23) |
+| 2 | Personal CEO | **in_progress** (Step A done 2026-11-23) | `phase-02/build` (from `main` `d6c3023`) | #48-#61, #62 (milestone #3) | | | None. Key + $20/month budget (OWNER_ACTIONS #8) and VAPID (#7) done |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 and #45 are closed** (#45 takes in #16) (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
@@ -103,3 +103,8 @@ Next step: Phase 2 Step B, starting with #48 (LLM gateway) on `phase-02/build`, 
   - Milestone "Phase 2 - Personal CEO" (#3). Issues #48-#61 in brief order: #48 LLM gateway, #49 spend guard, #50 orchestrator/router, #51 CEO + Life Admin, #52 commitments, #53 people, #54 capture, #55 jobs/briefs, #56 verification, #57 provenance, #58 scope guard, #59 app views, #60 evals, #61 docs.
   - Branch strategy: a single `phase-02/build`, as in Phases 0 and 1.
   - Voice capture is out of scope (provider and privacy decision; Phase 4 or later).
+- 2026-11-23: OWNER_ACTIONS #7 (VAPID) done; push was tested by the owner on the laptop and the iPhone.
+  - Scope calls approved: no voice capture; extractions are suggestions.
+  - **Verifier is risk-tiered** (owner decision). `JARVIS_MODEL_VERIFIER` (Sonnet 5.5) checks routine results; `JARVIS_MODEL_VERIFIER_HIGH_STAKES` (Opus 5.5) checks approval proposals.
+  - New issue **#62**: a verifier eval with about 30 seeded-error fixtures, run on staging only within the daily cap (about $2.35). Added as scope task 15.
+  - Step B started with #48.

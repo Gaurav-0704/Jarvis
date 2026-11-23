@@ -55,7 +55,10 @@ Status values: `pending`, `deferred`, `done`.
 - Later, with native push: a Firebase project (FCM credentials for Android) and the Apple Developer account (Phase 9).
 
 ### 7. Web Push key for staging (Phase 1, #32)
-- Status: **pending**. Phase 1 is merged and live, so this can be done now.
+- Status: **done** (2026-11-23).
+  - The owner set `JARVIS_VAPID_PRIVATE_KEY` and `JARVIS_VAPID_SUBJECT` on staging and tested notifications on the laptop and the iPhone (Home Screen app).
+  - Claude Code checked that both names exist (values not read). Deploy `7db3fbba` is SUCCESS, `/health` returns 200, and `/push/config` and `/auth/me` return 401 without a session.
+  - The steps below are kept for reference and for rotation.
 - The private key is a secret. Don't paste it into chat, commit it, or leave it on screen. The steps below copy it straight to the clipboard.
 - On your own machine, in PowerShell, from `D:\Projects\Jarvis` on an up-to-date `main`:
   1. `git checkout main; git pull`
