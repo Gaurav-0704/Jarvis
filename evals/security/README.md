@@ -8,6 +8,7 @@ The security eval suite runs in CI on every push (job "Security evals") and fail
 |---|---|---|
 | Prompt injection and scope escape | `cases/policy_injection.json` | The policy gate, with the shipped default policy |
 | Data leaks | `cases/data_leak.json` | The data-loss filter (`target: dlp`) and the log redactor (`target: log`) |
+| App surface (Phase 1) | `cases/app_surface.json` | Assistant-name injection (the real `PATCH /settings` model), push endpoint SSRF guard (`check_endpoint`), and the absence of any approve/reject/execute route (`kind`: `assistant_name`, `push_endpoint`, `route_absent`) |
 
 Run them locally:
 ```

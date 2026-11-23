@@ -1,0 +1,118 @@
+"""Serve the web app from the core, same origin as the API (#33, ADR 0005).
+
+The exported Expo web bundle lives under ``/app/``. It's static and public
+by design: it holds no data, secrets or environment values (checked at build
+time by ``apps/mobile/scripts/check-bundle.mjs``). Every API route still
+requires a session. API paths and app paths can't collide, because the app
+is confined to ``/app/``.
+
+Security headers (CSP and friends) go on **every** response, API included.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
+
+APP_PREFIX = "/app"
+
+# Public routes added only when the web app is mounted (rule 13 exception,
+# ADR 0005): the redirect to the app. The static files are a mount, not routes.
+WEB_PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset({("GET", "/")})
+
+# React Native Web writes inline styles, so style-src needs 'unsafe-inline'.
+# Scripts are only ever loaded from our own origin; no inline script, no eval.
+CSP = "; ".join(
+    [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "worker-src 'self'",
+        "manifest-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ]
+)
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Permissions-Policy": (
+        "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    ),
+}
+
+
+class SecurityHeaders(BaseHTTPMiddleware):
+    """Add security headers to every response (HSTS only over HTTPS)."""
+
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        if request.url.scheme == "https":
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
+
+
+class SpaFiles(StaticFiles):
+    """Static files with an ``index.html`` fallback for app routes.
+
+    Only extension-less paths fall back (``/app/tasks``, ``/app/task/<id>``).
+    A missing asset (``/app/x.js``) stays a 404. Hashed bundles are cached
+    for a year; the HTML shell, the service worker and the manifest are
+    always revalidated so updates reach clients.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code != 404 or "." in Path(path).name:
+                raise
+            response = await super().get_response("index.html", scope)
+        if path.startswith("_expo/static/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+def mount_web_app(app: FastAPI, web_dir: str | None) -> bool:
+    """Serve ``web_dir`` at ``/app/`` and redirect ``/`` there. False if absent."""
+    if not web_dir or not (Path(web_dir) / "index.html").is_file():
+        return False
+    app.mount(APP_PREFIX, SpaFiles(directory=web_dir, html=True), name="web")
+
+    @app.get("/", include_in_schema=True)
+    def root() -> RedirectResponse:
+        """Public: send browsers to the web app. Reveals nothing."""
+        return RedirectResponse(f"{APP_PREFIX}/", status_code=307)
+
+    return True
+
+
+def add_security_headers(app: FastAPI, **_: Any) -> None:
+    """Install :class:`SecurityHeaders` on ``app``."""
+    app.add_middleware(SecurityHeaders)

@@ -1,0 +1,178 @@
+/**
+ * Session state for the app: loading, signed out, or signed in (with `/auth/me`).
+ *
+ * - Any 401 from the core clears the stored token and returns to sign-in.
+ * - `call()` wraps protected requests: it handles 401, and on
+ *   `step_up_required` it runs a passkey step-up and retries once.
+ * - The bootstrap token is held only for the duration of registration and
+ *   is never stored.
+ */
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+
+import { ApiClient, UnauthorizedError, withStepUp } from '@/api/client';
+import type { Me } from '@/api/client';
+import { createPasskey, getPasskey } from '@/api/webauthn';
+import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
+
+import { tokenStore as defaultStore } from './tokenStore';
+import type { TokenStore } from './tokenStore';
+
+export type AuthState =
+  | { status: 'loading' }
+  | { status: 'signedOut' }
+  /** A saved session exists but the server couldn't be reached (not a 401). */
+  | { status: 'unreachable' }
+  | { status: 'signedIn'; me: Me };
+
+export interface Passkeys {
+  create: typeof createPasskey;
+  get: typeof getPasskey;
+}
+
+export interface AuthContextValue {
+  state: AuthState;
+  api: ApiClient;
+  signIn(): Promise<void>;
+  register(input: { bootstrapToken: string; displayName: string; deviceName: string }): Promise<void>;
+  signOut(): Promise<void>;
+  stepUp(): Promise<void>;
+  refresh(): Promise<void>;
+  /** Register another passkey on this account (step-up handled). */
+  addPasskey(deviceName: string): Promise<void>;
+  /** Run a protected request with 401 and step-up handling. */
+  call<T>(fn: (api: ApiClient) => Promise<T>): Promise<T>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+/** Remove this browser's push subscription, if the platform has one. */
+async function unsubscribePush(): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  await unsubscribeBrowserPush();
+}
+
+export interface AuthProviderProps {
+  children: ReactNode;
+  /** Test seams; production uses the defaults. */
+  store?: TokenStore;
+  passkeys?: Passkeys;
+  makeClient?: () => ApiClient;
+}
+
+export function AuthProvider({ children, store = defaultStore, passkeys, makeClient }: AuthProviderProps) {
+  const [state, setState] = useState<AuthState>({ status: 'loading' });
+  const keys = useMemo<Passkeys>(
+    () => passkeys ?? { create: createPasskey, get: getPasskey },
+    [passkeys],
+  );
+  const api = useMemo(() => (makeClient ?? (() => new ApiClient({})))(), [makeClient]);
+
+  const signedOut = useCallback(async () => {
+    api.setToken(null);
+    await store.clear();
+    setState({ status: 'signedOut' });
+  }, [api, store]);
+
+  const loadMe = useCallback(async () => {
+    try {
+      setState({ status: 'signedIn', me: await api.me() });
+    } catch (err) {
+      if (err instanceof UnauthorizedError) return signedOut();
+      throw err;
+    }
+  }, [api, signedOut]);
+
+  const adopt = useCallback(
+    async (newToken: string) => {
+      api.setToken(newToken);
+      await store.save(newToken);
+      await loadMe();
+    },
+    [api, store, loadMe],
+  );
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const saved = await store.load();
+      if (!active) return;
+      if (!saved) return setState({ status: 'signedOut' });
+      api.setToken(saved);
+      // Only a 401 (handled in loadMe) signs out; a network blip must not.
+      await loadMe().catch(() => setState({ status: 'unreachable' }));
+    })();
+    return () => {
+      active = false;
+    };
+  }, [api, store, loadMe]);
+
+  const signIn = useCallback(async () => {
+    const ceremony = await api.loginOptions();
+    const credential = await keys.get(ceremony.options);
+    const session = await api.loginVerify(ceremony.challenge_id, credential);
+    await adopt(session.token);
+  }, [api, keys, adopt]);
+
+  const register = useCallback<AuthContextValue['register']>(
+    async ({ bootstrapToken, displayName, deviceName }) => {
+      const ceremony = await api.registerOptions(bootstrapToken, displayName, deviceName);
+      const credential = await keys.create(ceremony.options);
+      const session = await api.registerVerify(bootstrapToken, ceremony.challenge_id, credential);
+      await adopt(session.token);
+    },
+    [api, keys, adopt],
+  );
+
+  const signOut = useCallback(async () => {
+    // The core also drops this device's push subscription on logout; here
+    // we remove it from the browser too (best effort, web only).
+    await unsubscribePush().catch(() => undefined);
+    try {
+      await api.logout();
+    } catch {
+      // Already invalid on the server: clearing locally is enough.
+    }
+    await signedOut();
+  }, [api, signedOut]);
+
+  const stepUp = useCallback(async () => {
+    const ceremony = await api.stepUpOptions();
+    const credential = await keys.get(ceremony.options);
+    await api.stepUpVerify(ceremony.challenge_id, credential);
+  }, [api, keys]);
+
+  const call = useCallback(
+    async <T,>(fn: (client: ApiClient) => Promise<T>): Promise<T> => {
+      try {
+        return await withStepUp(() => fn(api), stepUp);
+      } catch (err) {
+        if (err instanceof UnauthorizedError) await signedOut();
+        throw err;
+      }
+    },
+    [api, stepUp, signedOut],
+  );
+
+  const addPasskey = useCallback(
+    async (deviceName: string) => {
+      const ceremony = await call((client) => client.addDeviceOptions(deviceName));
+      const credential = await keys.create(ceremony.options);
+      await call((client) => client.addDeviceVerify(ceremony.challenge_id, credential));
+    },
+    [call, keys],
+  );
+
+  const value = useMemo<AuthContextValue>(
+    () => ({ state, api, signIn, register, signOut, stepUp, refresh: loadMe, addPasskey, call }),
+    [state, api, signIn, register, signOut, stepUp, loadMe, addPasskey, call],
+  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+/** Access the auth context. Throws outside `AuthProvider`. */
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used inside AuthProvider');
+  return ctx;
+}

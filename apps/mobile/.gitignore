@@ -1,0 +1,10 @@
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+coverage/
+*.tsbuildinfo
+# Local env files are never committed (CLAUDE.md rule 8)
+.env
+.env.*

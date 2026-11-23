@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useState } from 'react';
+import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import type { ReactNode } from 'react';
+
+import { ApiError } from '@/api/client';
+import type { Device, UserSettings } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
+import { Button } from '@/components/Button';
+import { Card, CardMeta, CardTitle } from '@/components/Card';
+import { Screen } from '@/components/Screen';
+import { formatDateTime } from '@/format';
+import { PushSettings } from '@/push/PushSettings';
+import { isValidAssistantName } from '@/settings';
+import { useTheme } from '@/theme';
+
+function messageFor(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 409) return "That's your only device. Add another passkey before revoking it.";
+    if (err.status === 422) return 'Use letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).';
+    if (err.status === 403) return 'That needs a fresh passkey check. Try again.';
+    return `The server returned an error (${err.status}).`;
+  }
+  if (err instanceof Error && err.name === 'NotAllowedError') return 'The passkey prompt was cancelled.';
+  return err instanceof Error ? err.message : 'Something went wrong.';
+}
+
+/** Settings tab: assistant name, kill switch, devices, notifications, sign out (#31). */
+export default function SettingsScreen() {
+  const t = useTheme();
+  const { call, refresh, signOut, addPasskey } = useAuth();
+  const [settings, setSettings] = useState<UserSettings | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [name, setName] = useState('');
+  const [newDevice, setNewDevice] = useState('');
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const fetchAll = useCallback(
+    () => Promise.all([call((api) => api.settings()), call((api) => api.devices())]),
+    [call],
+  );
+
+  const apply = useCallback(([s, d]: [UserSettings, Device[]]) => {
+    setSettings(s);
+    setName(s.assistant_name);
+    setDevices(d);
+  }, []);
+
+  const load = useCallback(async () => apply(await fetchAll()), [apply, fetchAll]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAll()
+      .then((result) => active && apply(result))
+      .catch((err: unknown) => active && setNotice({ text: messageFor(err), error: true }));
+    return () => {
+      active = false;
+    };
+  }, [fetchAll, apply]);
+
+  async function run(action: () => Promise<string>) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      setNotice({ text: await action(), error: false });
+    } catch (err) {
+      setNotice({ text: messageFor(err), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const trimmed = name.trim();
+  const nameValid = isValidAssistantName(trimmed);
+  const nameChanged = settings !== null && trimmed !== settings.assistant_name;
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={styles.content}>
+        {notice && (
+          <Text
+            accessibilityRole={notice.error ? 'alert' : 'text'}
+            style={{ color: notice.error ? t.danger : t.muted }}
+          >
+            {notice.text}
+          </Text>
+        )}
+
+        <Section title="Assistant name">
+          <TextInput
+            accessibilityLabel="Assistant name"
+            value={name}
+            maxLength={64}
+            onChangeText={setName}
+            style={[styles.input, { color: t.text, borderColor: nameValid ? t.border : t.danger }]}
+          />
+          <Button
+            label="Save name"
+            disabled={busy || !nameValid || !nameChanged}
+            onPress={() =>
+              run(async () => {
+                setSettings(await call((api) => api.updateSettings(trimmed)));
+                await refresh();
+                return 'Name saved.';
+              })
+            }
+          />
+        </Section>
+
+        <Section
+          title="Kill switch"
+          help="When on, every agent action is blocked. Turning it off needs a passkey check."
+        >
+          <View style={styles.row}>
+            <Text style={{ color: t.text }}>
+              {settings?.kill_switch ? 'On: agents are stopped' : 'Off: agents may propose actions'}
+            </Text>
+            <Switch
+              accessibilityLabel="Kill switch"
+              value={settings?.kill_switch ?? true}
+              disabled={busy || settings === null}
+              onValueChange={(on) =>
+                run(async () => {
+                  setSettings(await call((api) => api.setKillSwitch(on)));
+                  return on ? 'Kill switch on. Agents are stopped.' : 'Kill switch off.';
+                })
+              }
+            />
+          </View>
+        </Section>
+
+        <Section title="Devices" help="Each device holds its own passkey. Adding or revoking one needs a passkey check.">
+          {devices
+            .filter((d) => !d.revoked_at)
+            .map((d) => (
+              <Card key={d.id}>
+                <CardTitle>
+                  {d.name}
+                  {d.current ? ' (this device)' : ''}
+                </CardTitle>
+                <CardMeta>
+                  Added {formatDateTime(d.created_at)}
+                  {d.last_used_at ? ` · last used ${formatDateTime(d.last_used_at)}` : ''}
+                </CardMeta>
+                {!d.current && (
+                  <Button
+                    label={`Revoke ${d.name}`}
+                    tone="danger"
+                    disabled={busy}
+                    onPress={() =>
+                      run(async () => {
+                        await call((api) => api.revokeDevice(d.id));
+                        await load();
+                        return `${d.name} revoked.`;
+                      })
+                    }
+                  />
+                )}
+              </Card>
+            ))}
+          <View style={styles.row}>
+            <TextInput
+              accessibilityLabel="New device name"
+              placeholder="New device name"
+              placeholderTextColor={t.muted}
+              value={newDevice}
+              maxLength={100}
+              onChangeText={setNewDevice}
+              style={[styles.input, styles.grow, { color: t.text, borderColor: t.border }]}
+            />
+            <Button
+              label="Add passkey"
+              disabled={busy || !newDevice.trim()}
+              onPress={() =>
+                run(async () => {
+                  await addPasskey(newDevice.trim());
+                  setNewDevice('');
+                  await load();
+                  return 'Passkey added.';
+                })
+              }
+            />
+          </View>
+        </Section>
+
+        <Section title="Notifications">
+          <PushSettings />
+        </Section>
+
+        <Section title="Session">
+          <Button label="Sign out" disabled={busy} onPress={() => void signOut()} />
+        </Section>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+function Section({ title, help, children }: { title: string; help?: string; children: ReactNode }) {
+  const t = useTheme();
+  return (
+    <View style={styles.section}>
+      <Text accessibilityRole="header" style={[styles.heading, { color: t.text }]}>
+        {title}
+      </Text>
+      {help ? <Text style={{ color: t.muted }}>{help}</Text> : null}
+      {children}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { padding: 16, gap: 24 },
+  section: { gap: 8 },
+  heading: { fontSize: 18, fontWeight: '600' },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
+  grow: { flex: 1 },
+});

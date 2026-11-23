@@ -1,0 +1,173 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { Text } from 'react-native';
+
+import { ApiClient, StepUpRequiredError, UnauthorizedError } from '@/api/client';
+import type { Me } from '@/api/client';
+import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import type { AuthContextValue } from '@/auth/AuthContext';
+import { SignInScreen } from '@/auth/SignInScreen';
+import type { TokenStore } from '@/auth/tokenStore';
+
+const ME: Me = { user_id: 'u1', display_name: 'Gaurav', assistant_name: 'Friday', device_id: 'd1' };
+
+function memoryStore(initial: string | null = null): TokenStore & { value: string | null } {
+  const s = {
+    value: initial,
+    load: async () => s.value,
+    save: async (t: string) => {
+      s.value = t;
+    },
+    clear: async () => {
+      s.value = null;
+    },
+  };
+  return s;
+}
+
+function fakeApi(overrides: Partial<Record<keyof ApiClient, jest.Mock>> = {}) {
+  const ceremony = { challenge_id: 'c1', options: { challenge: 'AQ' } };
+  const session = { token: 'jvs_new', expires_at: 'x', user_id: 'u1', device_id: 'd1' };
+  const api = {
+    loginOptions: jest.fn(async () => ceremony),
+    loginVerify: jest.fn(async () => session),
+    registerOptions: jest.fn(async () => ceremony),
+    registerVerify: jest.fn(async () => session),
+    me: jest.fn(async () => ME),
+    logout: jest.fn(async () => undefined),
+    stepUpOptions: jest.fn(async () => ceremony),
+    stepUpVerify: jest.fn(async () => undefined),
+    setToken: jest.fn(),
+    ...overrides,
+  };
+  return api as unknown as ApiClient & typeof api;
+}
+
+const passkeys = { create: jest.fn(async () => ({ id: 'new' })), get: jest.fn(async () => ({ id: 'cred' })) };
+
+let ctx: AuthContextValue;
+function Probe() {
+  ctx = useAuth();
+  const s = ctx.state;
+  return <Text testID="state">{s.status === 'signedIn' ? `in:${s.me.assistant_name}` : s.status}</Text>;
+}
+
+function mount(store: TokenStore, api: ApiClient, child = <Probe />) {
+  return render(
+    <AuthProvider store={store} passkeys={passkeys} makeClient={() => api}>
+      {child}
+    </AuthProvider>,
+  );
+}
+
+describe('AuthProvider', () => {
+  it('starts signed out without a stored token', async () => {
+    await mount(memoryStore(), fakeApi());
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+  });
+
+  it('restores a stored session and shows the assistant name from the server', async () => {
+    await mount(memoryStore('jvs_saved'), fakeApi());
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
+  });
+
+  it('clears a stored token the server rejects', async () => {
+    const store = memoryStore('jvs_stale');
+    const api = fakeApi({ me: jest.fn(async () => Promise.reject(new UnauthorizedError(401, 'unauthorized'))) });
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+    expect(store.value).toBeNull();
+  });
+
+  it('keeps the session when the server is unreachable at startup', async () => {
+    const store = memoryStore('jvs_saved');
+    const api = fakeApi({ me: jest.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) });
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('unreachable'));
+    expect(store.value).toBe('jvs_saved');
+  });
+
+  it('signs in with a passkey and stores the token', async () => {
+    const store = memoryStore();
+    const api = fakeApi();
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+    await act(() => ctx.signIn());
+    expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'AQ' });
+    expect(api.loginVerify).toHaveBeenCalledWith('c1', { id: 'cred' });
+    expect(store.value).toBe('jvs_new');
+    expect(screen.getByTestId('state')).toHaveTextContent('in:Friday');
+  });
+
+  it('registers the first owner without storing the bootstrap token', async () => {
+    const store = memoryStore();
+    const api = fakeApi();
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+    await act(() => ctx.register({ bootstrapToken: 'boot', displayName: 'Gaurav', deviceName: 'Laptop' }));
+    expect(api.registerOptions).toHaveBeenCalledWith('boot', 'Gaurav', 'Laptop');
+    expect(api.registerVerify).toHaveBeenCalledWith('boot', 'c1', { id: 'new' });
+    expect(store.value).toBe('jvs_new');
+  });
+
+  it('signs out even if the server call fails', async () => {
+    const store = memoryStore('jvs_saved');
+    const api = fakeApi({ logout: jest.fn(async () => Promise.reject(new Error('offline'))) });
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
+    await act(() => ctx.signOut());
+    expect(store.value).toBeNull();
+    expect(screen.getByTestId('state')).toHaveTextContent('signedOut');
+  });
+
+  it('call() runs a step-up on step_up_required and retries once', async () => {
+    const api = fakeApi();
+    await mount(memoryStore('jvs_saved'), api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
+    const action = jest
+      .fn()
+      .mockRejectedValueOnce(new StepUpRequiredError(403, 'step_up_required'))
+      .mockResolvedValueOnce('ok');
+    let out: unknown;
+    await act(async () => {
+      out = await ctx.call(action);
+    });
+    expect(out).toBe('ok');
+    expect(api.stepUpVerify).toHaveBeenCalledWith('c1', { id: 'cred' });
+  });
+
+  it('call() returns to sign-in on 401', async () => {
+    const store = memoryStore('jvs_saved');
+    await mount(store, fakeApi());
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
+    await act(() =>
+      ctx.call(async () => Promise.reject(new UnauthorizedError(401, 'unauthorized'))).catch(() => undefined),
+    );
+    expect(store.value).toBeNull();
+    expect(screen.getByTestId('state')).toHaveTextContent('signedOut');
+  });
+});
+
+describe('SignInScreen', () => {
+  it('explains when passkeys are unsupported', async () => {
+    await mount(memoryStore(), fakeApi(), <SignInScreen supported={false} />);
+    expect(screen.getByText(/doesn't support passkeys/)).toBeTruthy();
+  });
+
+  it('shows a readable error when the passkey is rejected', async () => {
+    const api = fakeApi({ loginVerify: jest.fn(async () => Promise.reject(new UnauthorizedError(401, 'unauthorized'))) });
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Sign in with a passkey'));
+    });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/not accepted/));
+  });
+
+  it('keeps setup disabled until all fields are filled, and masks the token', async () => {
+    await mount(memoryStore(), fakeApi(), <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('First-time setup'));
+    });
+    expect(screen.getByLabelText('Setup token').props.secureTextEntry).toBe(true);
+    expect(screen.getByRole('button', { name: 'Create passkey' })).toBeDisabled();
+  });
+});

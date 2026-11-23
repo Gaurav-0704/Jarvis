@@ -7,8 +7,10 @@ gated toggle could never be turned off again.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
 
 from jarvis_core import audit
@@ -96,4 +98,52 @@ def set_kill_switch(
         target="settings:kill_switch",
         details={"previous": previous, "device": str(principal.device_id)},
     )
+    return SettingsOut(assistant_name=row.assistant_name, kill_switch=row.kill_switch)
+
+
+# Letters (any script), digits, spaces and . ' - only: the name is shown to
+# the owner and, from Phase 2, placed in prompts as *data*. Restricting the
+# character set keeps markup, braces, colons and newlines (common prompt-
+# injection carriers) out of it entirely. 1-64 characters, trimmed.
+# Explicit Unicode classes, no \w (which would also admit joiners such as
+# U+200C/U+200D): letters and digits, combining marks (needed by scripts like
+# Devanagari) inside, plus space . ' -. Starts with a letter or digit, ends
+# with a letter, mark or digit. Mirrored exactly in apps/mobile/src/settings.ts.
+# (pydantic's Rust regex has no lookahead; the length limit is separate.)
+ASSISTANT_NAME_PATTERN = r"^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} .'-]*[\p{L}\p{M}\p{N}])?$"
+
+
+class SettingsPatch(BaseModel):
+    """Change owner settings. Only the assistant name for now."""
+
+    assistant_name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=64,
+            pattern=ASSISTANT_NAME_PATTERN,
+        ),
+    ]
+
+
+@router.patch("")
+def update_settings(
+    body: SettingsPatch, principal: CurrentPrincipal, db: DbSession
+) -> SettingsOut:
+    """Rename the assistant. Audited. Never touches the kill switch (a newly
+    created row starts with it ON, as the gate assumes for a missing row)."""
+    row = _settings_row(db, principal)
+    previous = row.assistant_name
+    if body.assistant_name != previous:
+        row.assistant_name = body.assistant_name
+        db.flush()
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="settings.assistant_name",
+            target="settings:assistant_name",
+            details={"from": previous, "to": body.assistant_name},
+        )
     return SettingsOut(assistant_name=row.assistant_name, kill_switch=row.kill_switch)

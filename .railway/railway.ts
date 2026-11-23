@@ -21,7 +21,7 @@ export default defineRailway(() => {
       buildEnvironment: "V3",
       builder: "DOCKERFILE",
       dockerfilePath: "services/core/Dockerfile",
-      watchPatterns: ["services/core/**", "packages/**", ".railway/**"],
+      watchPatterns: ["services/core/**", "packages/**", "apps/mobile/**", "infra/requirements/**", ".railway/**"],
     },
     // Migrations run before traffic switches; a failure keeps the old version.
     preDeploy: "python -m jarvis_core.migrate",

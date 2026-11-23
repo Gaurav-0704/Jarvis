@@ -26,7 +26,7 @@ If the migration or the health check fails, the old version keeps serving. As a 
 **Service settings live in `.railway/railway.ts`** (Railway Infrastructure as Code, #23). It replaces `railway.json`, which used Config as Code (deprecated after 2026-12-01). The staging service never actually read `railway.json`'s deploy section: `railway config migrate status` reports that no staging service reads Config as Code. That's why the migration was skipped on the first deploy (#22).
 
 `railway.ts` sets these for the core service only:
-- the Dockerfile build and watch patterns
+- the Dockerfile build and watch patterns. The patterns cover everything the image copies: `services/core/`, `packages/`, `apps/mobile/` (the web app is built into the image) and `infra/requirements/`. Add a pattern whenever the Dockerfile gains a new `COPY` source, or changes there won't redeploy
 - the pre-deploy migration
 - the healthcheck (`/health`, 60 s)
 - the restart policy (`ON_FAILURE`, 5 retries)
@@ -50,6 +50,8 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_RP_ID` | no | `jarvis-staging.up.railway.app` | The app's domain. Passkeys are bound to it |
 | `JARVIS_ALLOWED_ORIGINS` | no | `["https://jarvis-staging.up.railway.app"]` | A JSON list of exact origins the app is served from |
 | `JARVIS_BOOTSTRAP_TOKEN` | **yes** | A long random string | Only needed to register the first owner. **Delete it after bootstrap** |
+| `JARVIS_VAPID_PRIVATE_KEY` | **yes** | base64url, 32 bytes | Web Push signing key. Generate with `python -m jarvis_core.push generate-vapid` on your own machine. Push is off when unset (#32) |
+| `JARVIS_VAPID_SUBJECT` | no | `https://<staging-domain>` | Contact URI sent to the browser push services. `mailto:` or `https://` |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy |
@@ -85,7 +87,15 @@ curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/docs        # 404
 # Reaches the database with a deliberately fake token: must be 401, not 500
 # (500 = schema missing, #22)
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer jvs_invalid' https://<domain>/auth/me  # gitleaks:allow
+# Web app (#33): / redirects to /app/; the shell is served with a CSP;
+# API paths that share a name with app screens are still 401
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<domain>/    # 307 https://<domain>/app/
+curl -s -D - -o /dev/null https://<domain>/app/tasks | grep -i '^content-security-policy'
+curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/tasks              # 401
 ```
+
+## The web app (same origin, ADR 0005)
+The image builds the Expo web app in a pinned Node stage, checks the bundle for secrets and environment values (`apps/mobile/scripts/check-bundle.mjs`), and the core serves it at **`/app/`**. `GET /` redirects there. Nothing to configure: `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS` already name the core's domain, which is now also the app's. Open `https://<domain>/` in a browser and sign in with a passkey (first time: **First-time setup** with the bootstrap token).
 
 ## Local equivalent
 `compose.yaml` runs the same image, migration step and pgvector image on `127.0.0.1`. See the header of `compose.yaml`.

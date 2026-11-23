@@ -58,8 +58,22 @@ class Settings(BaseSettings):
     # Cap on outstanding unauthenticated login challenges (DoS guard).
     max_open_login_challenges: int = Field(default=1000, ge=10, le=100_000)
 
+    # Directory of the exported web app, served at /app/ (#33). The image sets
+    # it; unset (local dev, tests) means no web app is served.
+    web_dir: str | None = None
+
+    # --- Web Push (VAPID, RFC 8292). Push is off unless both are set. ---
+    # Private key, base64url. Generate: python -m jarvis_core.push generate-vapid
+    vapid_private_key: SecretStr | None = None
+    # Contact URI sent to push services: mailto: or https:// (e.g. the app URL).
+    vapid_subject: str | None = None
+
     @field_validator(
-        "database_url", "encryption_keys", "bootstrap_token", mode="before"
+        "database_url",
+        "encryption_keys",
+        "bootstrap_token",
+        "vapid_private_key",
+        mode="before",
     )
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
@@ -96,6 +110,11 @@ class Settings(BaseSettings):
                 raise RuntimeError(msg)
         if self.encryption_keys is not None:
             self.keyring()  # raises CryptoError if malformed
+        if self.vapid_private_key is not None:
+            # Fail fast on a malformed key or subject (lazy import: no cycle).
+            from jarvis_core.push.webpush import Vapid
+
+            Vapid(self.vapid_private_key.get_secret_value(), self.vapid_subject or "")
 
     def keyring(self) -> Keyring:
         """Return the parsed encryption keyring."""

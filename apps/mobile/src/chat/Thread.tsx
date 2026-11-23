@@ -1,0 +1,161 @@
+/**
+ * A message thread with a composer. Used for the main chat and for task
+ * threads. Newest messages sit at the bottom (inverted list); scrolling up
+ * loads older pages.
+ */
+import { useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import type { TextInputKeyPressEvent } from 'react-native';
+
+import type { ApiClient, Message, Page, Posted } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
+import { EmptyState } from '@/components/EmptyState';
+import { useTheme } from '@/theme';
+import { errorText, usePaged } from '@/usePaged';
+
+export const MAX_MESSAGE_LENGTH = 8000;
+
+export interface ThreadProps {
+  /** Stable key for the thread (reloads when it changes). */
+  threadKey: string;
+  load(api: ApiClient, cursor: string | null): Promise<Page<Message>>;
+  send(api: ApiClient, body: string): Promise<Posted>;
+  emptyTitle: string;
+  emptyBody?: string;
+}
+
+export function Thread({ threadKey, load, send, emptyTitle, emptyBody }: ThreadProps) {
+  const t = useTheme();
+  const { call } = useAuth();
+  const list = usePaged<Message, string>(threadKey, async (api, cursor) => {
+    const page = await load(api, cursor);
+    return { items: page.items, next: page.next_cursor };
+  });
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const text = draft.trim();
+  const canSend = !sending && text.length > 0 && text.length <= MAX_MESSAGE_LENGTH;
+
+  async function submit() {
+    if (!canSend) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      const posted = await call((api) => send(api, text));
+      // The list is newest first; the response is oldest first.
+      list.prepend([...posted.messages].reverse());
+      setDraft('');
+    } catch (err) {
+      setSendError(errorText(err).replace("Couldn't load", "Couldn't send"));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function onKeyPress(e: TextInputKeyPressEvent) {
+    // Web: Enter sends, Shift+Enter adds a line.
+    const shift = (e.nativeEvent as { shiftKey?: boolean }).shiftKey;
+    if (Platform.OS === 'web' && e.nativeEvent.key === 'Enter' && !shift) {
+      e.preventDefault();
+      void submit();
+    }
+  }
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.flex}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      {list.loading ? (
+        <ActivityIndicator style={styles.flex} accessibilityLabel="Loading messages" />
+      ) : list.items.length === 0 && !list.error ? (
+        <EmptyState title={emptyTitle} body={emptyBody} />
+      ) : (
+        <FlatList
+          inverted
+          data={list.items}
+          keyExtractor={(m) => m.id}
+          onEndReached={() => void list.loadMore()}
+          onEndReachedThreshold={0.3}
+          contentContainerStyle={styles.list}
+          renderItem={({ item }) => <Bubble message={item} />}
+          ListFooterComponent={
+            list.error ? (
+              <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
+                {list.error}
+              </Text>
+            ) : undefined
+          }
+        />
+      )}
+      {sendError && (
+        <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
+          {sendError}
+        </Text>
+      )}
+      <View style={[styles.composer, { borderColor: t.border, backgroundColor: t.surface }]}>
+        <TextInput
+          accessibilityLabel="Message"
+          placeholder="Message"
+          placeholderTextColor={t.muted}
+          multiline
+          maxLength={MAX_MESSAGE_LENGTH}
+          value={draft}
+          onChangeText={setDraft}
+          onKeyPress={onKeyPress}
+          style={[styles.input, { color: t.text, borderColor: t.border }]}
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Send"
+          disabled={!canSend}
+          onPress={() => void submit()}
+          style={[styles.send, { backgroundColor: t.primary }, !canSend && styles.disabled]}
+        >
+          <Text style={{ color: t.onPrimary, fontWeight: '600' }}>{sending ? '…' : 'Send'}</Text>
+        </Pressable>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
+function Bubble({ message }: { message: Message }) {
+  const t = useTheme();
+  const mine = message.role === 'user';
+  return (
+    <View
+      style={[
+        styles.bubble,
+        mine
+          ? { alignSelf: 'flex-end', backgroundColor: t.primary }
+          : { alignSelf: 'flex-start', backgroundColor: t.surface, borderColor: t.border, borderWidth: 1 },
+      ]}
+      accessibilityLabel={`${mine ? 'You' : message.role === 'system' ? 'System' : 'Assistant'}: ${message.body}`}
+    >
+      <Text style={{ color: mine ? t.onPrimary : t.text }}>{message.body}</Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  list: { padding: 12, gap: 8 },
+  bubble: { maxWidth: '85%', borderRadius: 14, paddingVertical: 8, paddingHorizontal: 12 },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 8, borderTopWidth: 1 },
+  input: { flex: 1, maxHeight: 140, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
+  send: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
+  disabled: { opacity: 0.5 },
+  error: { padding: 8, textAlign: 'center' },
+});

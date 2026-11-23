@@ -13,15 +13,22 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from jarvis_core import __version__, settings_routes
+from jarvis_core.api import approvals as approvals_api
+from jarvis_core.api import chat as chat_api
+from jarvis_core.api import records as records_api
+from jarvis_core.api import tasks as tasks_api
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
+from jarvis_core.push import routes as push_routes
 from jarvis_core.settings import Settings, get_settings
+from jarvis_core.web import add_security_headers, mount_web_app
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +70,23 @@ def _register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(auth_service.LastDeviceError, last_device)
 
 
+def _add_cors(app: FastAPI, settings: Settings) -> None:
+    """Allow the app's own origins (the WebAuthn ``allowed_origins``) only.
+
+    No cookies are used (bearer tokens), so credentials stay off and there is
+    no wildcard. CORS doesn't replace auth: every route still checks the
+    session (ADR 0004).
+    """
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.allowed_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-Bootstrap-Token"],
+        max_age=600,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
@@ -78,6 +102,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     _register_error_handlers(app)
+    _add_cors(app, settings)
+    add_security_headers(app)
     if settings.database_url is not None:
         engine = make_engine(settings.sqlalchemy_url())
         if settings.is_deployed():
@@ -92,6 +118,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)
     app.include_router(settings_routes.router)
+    app.include_router(tasks_api.router)
+    app.include_router(chat_api.router)
+    app.include_router(approvals_api.router)
+    app.include_router(records_api.router)
+    app.include_router(push_routes.router)
+    # Static web app at /app/ (public, no data) plus GET / redirect (#33).
+    mount_web_app(app, settings.web_dir)
 
     logger.info("core started", extra={"environment": settings.environment.value})
     return app

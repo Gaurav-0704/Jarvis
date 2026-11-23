@@ -1,5 +1,20 @@
 # Cloud core image. Build from the repo root:
 #   docker build -f services/core/Dockerfile -t jarvis-core .
+
+# --- Stage 1: the web app (#33, ADR 0005). Exported with a same-origin API
+# URL and checked for secrets/env values before it can enter the image.
+# Pinned by tag + digest (Dependabot stays on the 24-slim line).
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS web
+WORKDIR /web
+COPY apps/mobile/package.json apps/mobile/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY apps/mobile/ ./
+ENV EXPO_PUBLIC_API_URL=same-origin \
+    EXPO_NO_TELEMETRY=1
+RUN npx --no-install expo export --platform web --output-dir /web/dist \
+ && node scripts/check-bundle.mjs /web/dist --same-origin
+
+# --- Stage 2: the core service.
 # Base image pinned by tag + digest. The tag keeps Dependabot on 3.13-slim
 # (a bare digest let it propose Python 3.15, PR #21); the digest keeps builds
 # reproducible.
@@ -28,6 +43,10 @@ RUN set -eu; \
       fi; \
     done; \
     pip install --no-deps --no-build-isolation /app/services/core
+
+# The static web app, served at /app/ (public files, no data).
+COPY --from=web /web/dist /app/web
+ENV JARVIS_WEB_DIR=/app/web
 
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarvis
 USER 10001

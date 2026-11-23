@@ -1,0 +1,83 @@
+import { Stack, useLocalSearchParams } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import type { Task } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
+import { Thread } from '@/chat/Thread';
+import { Screen } from '@/components/Screen';
+import { useTheme } from '@/theme';
+import { errorText } from '@/usePaged';
+
+/** A task's own thread, with a done / reopen toggle (#30). */
+export default function TaskScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const t = useTheme();
+  const { call } = useAuth();
+  const [task, setTask] = useState<Task | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    call((api) => api.task(id))
+      .then((loaded) => active && setTask(loaded))
+      .catch((err: unknown) => active && setError(errorText(err)));
+    return () => {
+      active = false;
+    };
+  }, [call, id]);
+
+  async function toggle() {
+    if (!task) return;
+    const status = task.status === 'done' ? 'open' : 'done';
+    try {
+      setTask(await call((api) => api.updateTask(task.id, status)));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  return (
+    <Screen>
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          title: task?.title ?? 'Task',
+          headerStyle: { backgroundColor: t.surface },
+          headerTintColor: t.text,
+        }}
+      />
+      {error && (
+        <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
+          {error}
+        </Text>
+      )}
+      {task && (
+        <View style={[styles.bar, { borderColor: t.border }]}>
+          <Text style={{ color: t.muted }}>Status: {task.status}</Text>
+          <Pressable accessibilityRole="button" onPress={() => void toggle()}>
+            <Text style={{ color: t.primary, fontWeight: '600' }}>
+              {task.status === 'done' ? 'Reopen' : 'Mark done'}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+      <Thread
+        threadKey={`task:${id}`}
+        load={(api, cursor) => api.taskMessages(id, cursor)}
+        send={(api, body) => api.sendTaskMessage(id, body)}
+        emptyTitle="No messages on this task yet"
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  bar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderBottomWidth: 1,
+  },
+  error: { padding: 8, textAlign: 'center' },
+});

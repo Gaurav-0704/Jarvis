@@ -1,7 +1,18 @@
-# Dependabot (issue #3). npm for apps/mobile is added in Phase 1 when the app
-# has a package.json; Dependabot errors on a directory with no manifest.
+# Dependabot (issue #3; npm added in Phase 1, issue #25).
 version: 2
 updates:
+  # Expo SDK packages move together; bump them with `npx expo install --fix`
+  # rather than merging individual Dependabot PRs for expo-* packages.
+  - package-ecosystem: npm
+    directory: /apps/mobile
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    groups:
+      expo-sdk:
+        patterns: ["expo", "expo-*", "@expo/*", "jest-expo", "eslint-config-expo", "react-native", "react-native-*", "react", "react-dom"]
+
   - package-ecosystem: pip
     directory: /infra/requirements
     schedule:

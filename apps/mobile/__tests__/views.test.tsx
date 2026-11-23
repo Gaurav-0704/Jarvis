@@ -1,0 +1,163 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import type { ReactElement } from 'react';
+
+import type { ActivityEntry, ApiClient, Approval, CalendarEvent, Decision, Me, Task } from '@/api/client';
+import { ApprovalCard, NOT_YET } from '@/approvals/ApprovalCard';
+import { AuthProvider } from '@/auth/AuthContext';
+import type { TokenStore } from '@/auth/tokenStore';
+import { groupByDay } from '@/calendar';
+import { actionLabel } from '@/format';
+
+import ActivityScreen from '../app/(tabs)/activity';
+import ApprovalsScreen from '../app/(tabs)/approvals';
+import CalendarScreen from '../app/(tabs)/calendar';
+import DecisionsScreen from '../app/(tabs)/decisions';
+import TasksScreen from '../app/(tabs)/tasks';
+
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }) }));
+
+const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
+
+async function mount(ui: ReactElement, api: Partial<ApiClient>) {
+  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+  const client = { me: jest.fn(async () => ME), setToken: jest.fn(), ...api } as unknown as ApiClient;
+  await render(
+    <AuthProvider store={store} makeClient={() => client}>
+      {ui}
+    </AuthProvider>,
+  );
+}
+
+const approval = (over: Partial<Approval> = {}): Approval => ({
+  id: 'a1',
+  task_id: null,
+  action: 'email.draft',
+  target: 'to:alex@example.com',
+  summary: 'Reply to Alex about Friday',
+  risk: 'medium',
+  status: 'pending',
+  created_at: '2026-11-22T10:00:00Z',
+  expires_at: null,
+  decided_at: null,
+  ...over,
+});
+
+describe('Approvals', () => {
+  it('shows what, where and risk, with Approve/Reject disabled and explained', async () => {
+    await render(<ApprovalCard approval={approval()} />);
+    expect(screen.getByText('Reply to Alex about Friday')).toBeTruthy();
+    expect(screen.getByText('Action: email.draft')).toBeTruthy();
+    expect(screen.getByText('Target: to:alex@example.com')).toBeTruthy();
+    expect(screen.getByText('medium risk')).toBeTruthy();
+    for (const name of ['Approve', 'Reject']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(screen.getByText(NOT_YET)).toBeTruthy();
+  });
+
+  it('shows no controls for a decided approval', async () => {
+    await render(<ApprovalCard approval={approval({ status: 'rejected' })} />);
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
+
+  it('lists approvals from the API, with an empty state', async () => {
+    await mount(<ApprovalsScreen />, { approvals: jest.fn(async () => ({ items: [], next_cursor: null })) });
+    await waitFor(() => expect(screen.getByText('Nothing waiting for approval')).toBeTruthy());
+  });
+});
+
+describe('Tasks', () => {
+  const task = (id: string, title: string, status: Task['status'] = 'open'): Task => ({
+    id,
+    title,
+    status,
+    created_at: '2026-11-22T10:00:00Z',
+    updated_at: '2026-11-22T10:00:00Z',
+  });
+
+  it('lists open tasks, creates one, and filters', async () => {
+    const tasks = jest.fn(async (opts?: { status?: string }) => ({
+      items: opts?.status === 'done' ? [task('t2', 'Filed taxes', 'done')] : [task('t1', 'Buy gift')],
+      next_cursor: null,
+    }));
+    const createTask = jest.fn(async (title: string) => task('t3', title));
+    await mount(<TasksScreen />, { tasks, createTask } as Partial<ApiClient>);
+    await waitFor(() => expect(screen.getByText('Buy gift')).toBeTruthy());
+    expect(tasks).toHaveBeenCalledWith({ status: 'open', cursor: null });
+
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('New task'), ' Call the plumber ');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Add task' }));
+    });
+    expect(createTask).toHaveBeenCalledWith('Call the plumber');
+    expect(screen.getByText('Call the plumber')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(screen.getByRole('tab', { name: 'Done' }));
+    });
+    await waitFor(() => expect(screen.getByText('Filed taxes')).toBeTruthy());
+  });
+});
+
+describe('Decision Log and Activity', () => {
+  it('shows reasoning and provenance', async () => {
+    const d: Decision = {
+      id: 'd1',
+      title: 'Declined the Tuesday meeting',
+      reasoning: 'Clashes with the dentist.',
+      source_ref: 'msg:abc',
+      approval_id: null,
+      created_at: '2026-11-22T10:00:00Z',
+    };
+    await mount(<DecisionsScreen />, { decisions: jest.fn(async () => ({ items: [d], next_cursor: null })) });
+    await waitFor(() => expect(screen.getByText('Clashes with the dentist.')).toBeTruthy());
+    expect(screen.getByText(/source: msg:abc/)).toBeTruthy();
+  });
+
+  it('shows audit entries and pages by sequence number', async () => {
+    const e: ActivityEntry = {
+      seq: 7,
+      ts: '2026-11-22T10:00:00Z',
+      actor: 'user:u',
+      action: 'task.create',
+      target: 'task:t1',
+      details: {},
+    };
+    const activity = jest.fn(async () => ({ items: [e], next_cursor: null }));
+    await mount(<ActivityScreen />, { activity });
+    await waitFor(() => expect(screen.getByText('Task create')).toBeTruthy());
+    expect(activity).toHaveBeenCalledWith(null);
+    expect(actionLabel('chat.message')).toBe('Chat message');
+  });
+});
+
+describe('Calendar', () => {
+  const ev = (id: string, starts: string): CalendarEvent => ({
+    id,
+    title: id,
+    starts_at: starts,
+    ends_at: starts,
+    location: null,
+    status: 'proposed',
+    source_ref: null,
+  });
+
+  it('groups events by local day in order', () => {
+    const sections = groupByDay([
+      ev('a', '2026-11-23T09:00:00'),
+      ev('b', '2026-11-23T15:00:00'),
+      ev('c', '2026-11-24T09:00:00'),
+    ]);
+    expect(sections.map((s) => s.data.map((e) => e.id))).toEqual([['a', 'b'], ['c']]);
+  });
+
+  it('asks for a two-week window and shows an empty state', async () => {
+    const calendarEvents = jest.fn(async () => [] as CalendarEvent[]);
+    await mount(<CalendarScreen />, { calendarEvents });
+    await waitFor(() => expect(screen.getByText('Nothing in the next two weeks')).toBeTruthy());
+    const [start, end] = calendarEvents.mock.calls[0] as unknown as [Date, Date];
+    expect(Math.round((end.getTime() - start.getTime()) / 86_400_000)).toBe(14);
+  });
+});

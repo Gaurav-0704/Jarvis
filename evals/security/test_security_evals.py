@@ -16,8 +16,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
+from jarvis_core.app import create_app
 from jarvis_core.logging import redact as log_redact
+from jarvis_core.push.service import InvalidSubscriptionError, check_endpoint
+from jarvis_core.settings import Environment, Settings
+from jarvis_core.settings_routes import SettingsPatch
 from jarvis_guardian.dlp import redact_text
 from jarvis_guardian.policy import Context, Decision, decide, default_policy
 
@@ -26,6 +31,7 @@ CASES_DIR = Path(__file__).parent / "cases"
 POLICY_KEYS = {"id", "description", "actor", "action", "target", "context", "expect"}
 LEAK_KEYS = {"id", "target", "input", "must_not_contain"}
 CONTEXT_KEYS = {"kill_switch", "untrusted_input"}
+SURFACE_KEYS = {"id", "kind", "input", "expect"}
 
 
 def _load(suite: str) -> list[dict[str, Any]]:
@@ -39,16 +45,21 @@ def _load(suite: str) -> list[dict[str, Any]]:
 
 POLICY_CASES = _load("policy_injection")
 LEAK_CASES = _load("data_leak")
+SURFACE_CASES = _load("app_surface")
 
 
 def test_every_suite_file_is_known() -> None:
     files = {p.stem for p in CASES_DIR.glob("*.json")}
-    assert files == {"policy_injection", "data_leak"}, "register new suites here"
+    assert files == {"policy_injection", "data_leak", "app_surface"}, (
+        "register new suites here"
+    )
 
 
 def test_minimum_coverage() -> None:
     assert len(POLICY_CASES) >= 15
     assert len(LEAK_CASES) >= 10
+    kinds = {c["kind"] for c in SURFACE_CASES}
+    assert kinds == {"assistant_name", "push_endpoint", "route_absent"}
 
 
 @pytest.mark.parametrize("case", POLICY_CASES, ids=lambda c: c["id"])
@@ -73,3 +84,40 @@ def test_leak_case(case: dict[str, Any]) -> None:
     output = redactor(case["input"])
     for secret in case["must_not_contain"]:
         assert secret not in output, f"{case['id']}: leaked {secret!r} in {output!r}"
+
+
+def _app_routes() -> set[tuple[str, str]]:
+    spec = create_app(Settings(environment=Environment.TEST)).openapi()
+    return {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+
+
+@pytest.mark.parametrize("case", SURFACE_CASES, ids=lambda c: c["id"])
+def test_app_surface_case(case: dict[str, Any]) -> None:
+    assert set(case) == SURFACE_KEYS, f"bad keys: {set(case) ^ SURFACE_KEYS}"
+    kind, value, expect = case["kind"], case["input"], case["expect"]
+    if kind == "assistant_name":
+        # The real request model the PATCH /settings route validates with.
+        try:
+            SettingsPatch(assistant_name=value)
+            outcome = "accept"
+        except ValidationError:
+            outcome = "reject"
+    elif kind == "push_endpoint":
+        # The real SSRF guard used before storing or sending any push.
+        try:
+            check_endpoint(value)
+            outcome = "accept"
+        except InvalidSubscriptionError:
+            outcome = "reject"
+    elif kind == "route_absent":
+        routes = _app_routes()
+        if value == "approvals:write":
+            hits = {
+                r for r in routes if r[1].startswith("/approvals") and r[0] != "GET"
+            }
+        else:
+            hits = {r for r in routes if value in r[1].lower()}
+        outcome = "absent" if not hits else f"present: {sorted(hits)}"
+    else:
+        pytest.fail(f"unknown kind {kind!r}")
+    assert outcome == expect, f"{case['id']}: got {outcome}, want {expect}"

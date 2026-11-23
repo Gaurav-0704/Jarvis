@@ -42,3 +42,6 @@ data/
 
 # Claude Code local (per-machine) settings
 .claude/settings.local.json
+
+# Local preview launcher for the desktop app (machine-specific)
+.claude/launch.json

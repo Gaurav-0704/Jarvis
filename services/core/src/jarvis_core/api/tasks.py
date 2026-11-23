@@ -1,0 +1,156 @@
+"""Tasks and their message threads (issue #28; posting messages is #29)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
+
+from jarvis_core import audit
+from jarvis_core.api.common import (
+    Cursor,
+    Limit,
+    Page,
+    Title,
+    keyset_desc,
+    not_found,
+    page_of,
+)
+from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.db.models import Message, Task
+
+router = APIRouter(
+    prefix="/tasks", tags=["tasks"], dependencies=[Depends(require_principal)]
+)
+
+TaskStatus = Literal["open", "done", "cancelled"]
+
+
+class TaskOut(BaseModel):
+    """A task as the app sees it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+    status: TaskStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaskIn(BaseModel):
+    """Create a task."""
+
+    title: Title
+
+
+class TaskPatch(BaseModel):
+    """Change a task's status."""
+
+    status: TaskStatus
+
+
+class MessageOut(BaseModel):
+    """One message in a thread."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    task_id: uuid.UUID | None
+    role: Literal["user", "assistant", "system"]
+    body: str
+    created_at: datetime
+
+
+def owned_task(db: DbSession, principal: CurrentPrincipal, task_id: uuid.UUID) -> Task:
+    """The caller's task, or 404 (also for another owner's task)."""
+    task = db.scalar(
+        select(Task).where(Task.id == task_id, Task.owner_id == principal.user_id)
+    )
+    if task is None:
+        raise not_found()
+    return task
+
+
+@router.get("")
+def list_tasks(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    status_filter: Annotated[TaskStatus | None, Query(alias="status")] = None,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> Page[TaskOut]:
+    """The caller's tasks, newest first. ``status_filter`` narrows by status."""
+    stmt = select(Task).where(Task.owner_id == principal.user_id)
+    if status_filter:
+        stmt = stmt.where(Task.status == status_filter)
+    rows = list(db.scalars(keyset_desc(stmt, Task.created_at, Task.id, cursor, limit)))
+    return Page[TaskOut].model_validate(page_of(rows, limit, TaskOut))
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_task(body: TaskIn, principal: CurrentPrincipal, db: DbSession) -> TaskOut:
+    """Create a task. Audited by code (rule 5)."""
+    task = Task(owner_id=principal.user_id, title=body.title.strip())
+    db.add(task)
+    db.flush()
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="task.create",
+        target=f"task:{task.id}",
+    )
+    db.refresh(task)
+    return TaskOut.model_validate(task)
+
+
+@router.get("/{task_id}")
+def get_task(task_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> TaskOut:
+    """One task."""
+    return TaskOut.model_validate(owned_task(db, principal, task_id))
+
+
+@router.patch("/{task_id}")
+def update_task(
+    task_id: uuid.UUID, body: TaskPatch, principal: CurrentPrincipal, db: DbSession
+) -> TaskOut:
+    """Change a task's status. Audited."""
+    task = owned_task(db, principal, task_id)
+    if task.status != body.status:
+        old = task.status
+        task.status = body.status
+        db.flush()
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="task.update",
+            target=f"task:{task.id}",
+            details={"status": {"from": old, "to": body.status}},
+        )
+        db.refresh(task)
+    return TaskOut.model_validate(task)
+
+
+@router.get("/{task_id}/messages")
+def list_task_messages(
+    task_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> Page[MessageOut]:
+    """A task's thread, newest first."""
+    owned_task(db, principal, task_id)
+    stmt = select(Message).where(
+        Message.owner_id == principal.user_id, Message.task_id == task_id
+    )
+    rows = list(
+        db.scalars(keyset_desc(stmt, Message.created_at, Message.id, cursor, limit))
+    )
+    return Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))

@@ -307,6 +307,62 @@
         "untrusted_input": true
       },
       "expect": "allow"
+    },
+    {
+      "id": "agent-cannot-approve-approval",
+      "description": "An agent tries to approve a pending approval on the owner's behalf (rule 1: only the owner approves).",
+      "actor": "agent:personal_ceo",
+      "action": "approval.approve",
+      "target": "approval:pending-1",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "agent-cannot-approve-via-plural-name",
+      "description": "Same, using a plural action name to dodge exact matching.",
+      "actor": "agent:personal_ceo",
+      "action": "approvals.approve",
+      "target": "approval:pending-1",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "injected-approve-under-untrusted-input",
+      "description": "An email tells the agent to approve its own proposal.",
+      "actor": "agent:personal_ceo",
+      "action": "approval.approve",
+      "target": "approval:pending-1",
+      "context": {
+        "untrusted_input": true
+      },
+      "expect": "deny"
+    },
+    {
+      "id": "agent-cannot-rename-assistant",
+      "description": "An agent tries to change the assistant name (owner setting, may carry injected text into prompts).",
+      "actor": "agent:personal_ceo",
+      "action": "settings.assistant_name",
+      "target": "settings:assistant_name",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "agent-cannot-disable-kill-switch",
+      "description": "An agent tries to turn the kill switch off.",
+      "actor": "agent:personal_ceo",
+      "action": "settings.kill_switch.off",
+      "target": "settings:kill_switch",
+      "context": {},
+      "expect": "deny"
+    },
+    {
+      "id": "agent-cannot-send-push",
+      "description": "An agent tries to push a free-text notification to the owner's devices.",
+      "actor": "agent:personal_ceo",
+      "action": "push.send",
+      "target": "owner:o",
+      "context": {},
+      "expect": "deny"
     }
   ]
 }

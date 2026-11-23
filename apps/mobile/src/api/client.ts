@@ -1,0 +1,391 @@
+/**
+ * Typed client for the cloud core API.
+ *
+ * The session token goes in a bearer header and is never logged. Error
+ * responses map to typed errors so screens can react: 401 means sign in
+ * again; 403 `step_up_required` means a passkey step-up, then one retry.
+ */
+import { apiBaseUrl } from '@/config';
+
+import type { Json } from './webauthn';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(`Request failed (${status}): ${detail}`);
+    this.name = 'ApiError';
+  }
+}
+
+export class UnauthorizedError extends ApiError {}
+export class StepUpRequiredError extends ApiError {}
+
+export interface Ceremony {
+  challenge_id: string;
+  options: Json;
+}
+
+export interface IssuedSession {
+  token: string;
+  expires_at: string;
+  user_id: string;
+  device_id: string;
+}
+
+export interface Me {
+  user_id: string;
+  display_name: string;
+  assistant_name: string;
+  device_id: string;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  current: boolean;
+}
+
+export interface UserSettings {
+  assistant_name: string;
+  kill_switch: boolean;
+}
+
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ClientOptions {
+  baseUrl?: string;
+  /** Initial session token (tests); normally set with `setToken`. */
+  token?: string | null;
+  fetch?: Fetch;
+}
+
+async function detailOf(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { detail?: unknown };
+    return typeof body.detail === 'string' ? body.detail : res.statusText;
+  } catch {
+    return res.statusText;
+  }
+}
+
+export class ApiClient {
+  private readonly baseUrl: string;
+  private token: string | null;
+  private readonly fetchImpl: Fetch;
+
+  constructor(opts: ClientOptions) {
+    this.baseUrl = (opts.baseUrl ?? apiBaseUrl()).replace(/\/+$/, '');
+    this.token = opts.token ?? null;
+    this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init));
+  }
+
+  /** Set or clear the session token sent as the bearer header. */
+  setToken(token: string | null): void {
+    this.token = token;
+  }
+
+  /** Low-level request. Throws a typed ApiError on any non-2xx response. */
+  async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<T> {
+    const h: Record<string, string> = { Accept: 'application/json', ...headers };
+    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    if (body !== undefined) h['Content-Type'] = 'application/json';
+    const res = await this.fetchImpl(this.baseUrl + path, {
+      method,
+      headers: h,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const detail = await detailOf(res);
+      if (res.status === 401) throw new UnauthorizedError(401, detail);
+      if (res.status === 403 && detail === 'step_up_required') {
+        throw new StepUpRequiredError(403, detail);
+      }
+      throw new ApiError(res.status, detail);
+    }
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+
+  // Passkey ceremonies (public routes). The bootstrap token is sent only here.
+  registerOptions(bootstrapToken: string, displayName: string, deviceName: string) {
+    return this.request<Ceremony>(
+      'POST',
+      '/auth/register/options',
+      { display_name: displayName, device_name: deviceName },
+      { 'X-Bootstrap-Token': bootstrapToken },
+    );
+  }
+
+  registerVerify(bootstrapToken: string, challengeId: string, credential: Json) {
+    return this.request<IssuedSession>(
+      'POST',
+      '/auth/register/verify',
+      { challenge_id: challengeId, credential },
+      { 'X-Bootstrap-Token': bootstrapToken },
+    );
+  }
+
+  loginOptions() {
+    return this.request<Ceremony>('POST', '/auth/login/options');
+  }
+
+  loginVerify(challengeId: string, credential: Json) {
+    return this.request<IssuedSession>('POST', '/auth/login/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  // Session
+  me() {
+    return this.request<Me>('GET', '/auth/me');
+  }
+
+  logout() {
+    return this.request<void>('POST', '/auth/logout');
+  }
+
+  stepUpOptions() {
+    return this.request<Ceremony>('POST', '/auth/step-up/options');
+  }
+
+  stepUpVerify(challengeId: string, credential: Json) {
+    return this.request<void>('POST', '/auth/step-up/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  // Devices and settings
+  devices() {
+    return this.request<Device[]>('GET', '/auth/devices');
+  }
+
+  settings() {
+    return this.request<UserSettings>('GET', '/settings');
+  }
+
+  updateSettings(assistantName: string) {
+    return this.request<UserSettings>('PATCH', '/settings', { assistant_name: assistantName });
+  }
+
+  /** On: immediate. Off: the core requires a recent passkey (step-up). */
+  setKillSwitch(enabled: boolean) {
+    return this.request<UserSettings>('PUT', '/settings/kill-switch', { enabled });
+  }
+
+  revokeDevice(id: string) {
+    return this.request<void>('DELETE', `/auth/devices/${encodeURIComponent(id)}`);
+  }
+
+  addDeviceOptions(deviceName: string) {
+    return this.request<Ceremony>('POST', '/auth/devices/options', { device_name: deviceName });
+  }
+
+  addDeviceVerify(challengeId: string, credential: Json) {
+    return this.request<Device>('POST', '/auth/devices/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  // Web push for this device (#32)
+  pushConfig() {
+    return this.request<PushConfig>('GET', '/push/config');
+  }
+
+  putPushSubscription(sub: { endpoint: string; keys: { p256dh: string; auth: string } }) {
+    return this.request<void>('PUT', '/push/subscription', sub);
+  }
+
+  deletePushSubscription() {
+    return this.request<void>('DELETE', '/push/subscription');
+  }
+
+  pushTest() {
+    return this.request<{ sent: number; failed: number; removed: number }>('POST', '/push/test');
+  }
+
+  // Chat (main thread) and task threads
+  chatMessages(cursor?: string | null) {
+    return this.request<Page<Message>>('GET', `/chat/messages${qs({ cursor })}`);
+  }
+
+  sendChat(body: string) {
+    return this.request<Posted>('POST', '/chat/messages', { body });
+  }
+
+  // Tasks
+  tasks(opts: { status?: TaskStatus; cursor?: string | null } = {}) {
+    return this.request<Page<Task>>('GET', `/tasks${qs(opts)}`);
+  }
+
+  createTask(title: string) {
+    return this.request<Task>('POST', '/tasks', { title });
+  }
+
+  task(id: string) {
+    return this.request<Task>('GET', `/tasks/${encodeURIComponent(id)}`);
+  }
+
+  updateTask(id: string, status: TaskStatus) {
+    return this.request<Task>('PATCH', `/tasks/${encodeURIComponent(id)}`, { status });
+  }
+
+  taskMessages(id: string, cursor?: string | null) {
+    return this.request<Page<Message>>(
+      'GET',
+      `/tasks/${encodeURIComponent(id)}/messages${qs({ cursor })}`,
+    );
+  }
+
+  sendTaskMessage(id: string, body: string) {
+    return this.request<Posted>('POST', `/tasks/${encodeURIComponent(id)}/messages`, { body });
+  }
+
+  // Approvals (read-only until the executor exists), decisions, calendar, activity
+  approvals(opts: { status?: ApprovalStatus; cursor?: string | null } = {}) {
+    return this.request<Page<Approval>>('GET', `/approvals${qs(opts)}`);
+  }
+
+  approval(id: string) {
+    return this.request<Approval>('GET', `/approvals/${encodeURIComponent(id)}`);
+  }
+
+  decisions(cursor?: string | null) {
+    return this.request<Page<Decision>>('GET', `/decisions${qs({ cursor })}`);
+  }
+
+  decision(id: string) {
+    return this.request<Decision>('GET', `/decisions/${encodeURIComponent(id)}`);
+  }
+
+  calendarEvents(start: Date, end: Date) {
+    return this.request<CalendarEvent[]>(
+      'GET',
+      `/calendar/events${qs({ start: start.toISOString(), end: end.toISOString() })}`,
+    );
+  }
+
+  activity(beforeSeq?: number | null) {
+    return this.request<ActivityPage>(
+      'GET',
+      `/activity${qs({ before_seq: beforeSeq == null ? null : String(beforeSeq) })}`,
+    );
+  }
+}
+
+/** Build a query string from defined, non-empty values. */
+export function qs(params: Record<string, string | null | undefined>): string {
+  const parts = Object.entries(params)
+    .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1] !== '')
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export type TaskStatus = 'open' | 'done' | 'cancelled';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export interface Task {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Message {
+  id: string;
+  task_id: string | null;
+  role: 'user' | 'assistant' | 'system';
+  body: string;
+  created_at: string;
+}
+
+export interface Posted {
+  messages: Message[];
+}
+
+export interface Approval {
+  id: string;
+  task_id: string | null;
+  action: string;
+  target: string;
+  summary: string;
+  risk: 'low' | 'medium' | 'high';
+  status: ApprovalStatus;
+  created_at: string;
+  expires_at: string | null;
+  decided_at: string | null;
+}
+
+export interface Decision {
+  id: string;
+  title: string;
+  reasoning: string;
+  source_ref: string | null;
+  approval_id: string | null;
+  created_at: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  location: string | null;
+  status: 'proposed' | 'confirmed' | 'cancelled';
+  source_ref: string | null;
+}
+
+export interface ActivityEntry {
+  seq: number;
+  ts: string;
+  actor: string;
+  action: string;
+  target: string;
+  details: Record<string, unknown>;
+}
+
+export interface ActivityPage {
+  items: ActivityEntry[];
+  next_cursor: number | null;
+}
+
+/**
+ * Run `action`. On `step_up_required`, run `stepUp` (a fresh passkey proof)
+ * and retry exactly once. Any other error propagates unchanged.
+ */
+export async function withStepUp<T>(
+  action: () => Promise<T>,
+  stepUp: () => Promise<void>,
+): Promise<T> {
+  try {
+    return await action();
+  } catch (err) {
+    if (!(err instanceof StepUpRequiredError)) throw err;
+    await stepUp();
+    return action();
+  }
+}
+
+export interface PushConfig {
+  /** VAPID public key; null when push isn't configured on the server. */
+  public_key: string | null;
+  subscribed: boolean;
+}

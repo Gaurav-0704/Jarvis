@@ -1,0 +1,69 @@
+import { useMemo } from 'react';
+import { SectionList, StyleSheet, Text } from 'react-native';
+
+import type { CalendarEvent } from '@/api/client';
+import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { EmptyState } from '@/components/EmptyState';
+import { Screen } from '@/components/Screen';
+import { AGENDA_DAYS, groupByDay } from '@/calendar';
+import { formatTime } from '@/format';
+import { useTheme } from '@/theme';
+import { usePaged } from '@/usePaged';
+
+/** Calendar tab: the next two weeks as an agenda (#30). */
+export default function CalendarScreen() {
+  const t = useTheme();
+  const list = usePaged<CalendarEvent, never>('agenda', async (api) => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start.getTime() + AGENDA_DAYS * 24 * 3600 * 1000);
+    return { items: await api.calendarEvents(start, end), next: null };
+  });
+  const sections = useMemo(() => groupByDay(list.items), [list.items]);
+
+  if (!list.loading && sections.length === 0 && !list.error) {
+    return (
+      <Screen>
+        <EmptyState
+          title="Nothing in the next two weeks"
+          body="Events your assistant proposes appear here once calendar access is connected."
+        />
+      </Screen>
+    );
+  }
+  return (
+    <Screen>
+      {list.error && (
+        <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
+          {list.error}
+        </Text>
+      )}
+      <SectionList
+        sections={sections}
+        keyExtractor={(e) => e.id}
+        contentContainerStyle={styles.content}
+        renderSectionHeader={({ section }) => (
+          <Text accessibilityRole="header" style={[styles.day, { color: t.text }]}>
+            {section.title}
+          </Text>
+        )}
+        renderItem={({ item: e }) => (
+          <Card accessibilityLabel={`Event: ${e.title}`}>
+            <CardTitle>{e.title}</CardTitle>
+            <CardMeta>
+              {formatTime(e.starts_at)} – {formatTime(e.ends_at)}
+              {e.location ? ` · ${e.location}` : ''}
+            </CardMeta>
+            {e.status !== 'confirmed' && <Badge label={e.status} tone="warn" />}
+          </Card>
+        )}
+      />
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { padding: 12, gap: 8 },
+  day: { fontSize: 15, fontWeight: '600', marginTop: 8 },
+  error: { padding: 8, textAlign: 'center' },
+});
