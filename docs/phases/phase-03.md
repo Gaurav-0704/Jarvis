@@ -8,7 +8,8 @@ Owner decision, 2026-11-22. These are the Phase 0 security follow-ups (label `be
 | Issue | What | Why it blocks Gmail |
 |---|---|---|
 | #15 | Rate-limit the public auth endpoints | The core gets a real public URL with real data behind it |
-| #16 | Account recovery when every passkey is lost | Lockout would strand connected Google tokens and data |
+| #16 | Account recovery when every passkey is lost (design now in #45) | Lockout would strand connected Google tokens and data |
+| #45 | Easier device enrollment: link-device code, clearer Add passkey, recovery codes (takes in #16) | Recovery and safe second-device setup must exist before real data is connected |
 | #17 | Bind sessions cryptographically (DPoP or similar), plus an idle timeout | A stolen bearer token would reach real email |
 | #18 | Audit log: keyed hashes, a least-privilege DB role, an external head anchor | The activity log must be trustworthy once real actions exist |
 

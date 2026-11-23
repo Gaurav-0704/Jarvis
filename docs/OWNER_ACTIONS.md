@@ -55,15 +55,21 @@ Status values: `pending`, `deferred`, `done`.
 - Later, with native push: a Firebase project (FCM credentials for Android) and the Apple Developer account (Phase 9).
 
 ### 7. Web Push key for staging (Phase 1, #32)
-- Status: **pending**. Do it when the Phase 1 PR is merged (or earlier, to test push on staging).
-- Generate a key **on your own machine** (it's a secret: don't paste it into chat or commit it). From the repo root, in PowerShell:
-  1. `docker build -f services/core/Dockerfile -t jarvis-core .`
-  2. `docker run --rm --entrypoint python jarvis-core -m jarvis_core.push generate-vapid`
-- In Railway, **staging → `faithful-truth` → Variables**:
-  - `JARVIS_VAPID_PRIVATE_KEY` = the printed value
-  - `JARVIS_VAPID_SUBJECT` = `https://faithful-truth-staging.up.railway.app`
+- Status: **pending**. Phase 1 is merged and live, so this can be done now.
+- The private key is a secret. Don't paste it into chat, commit it, or leave it on screen. The steps below copy it straight to the clipboard.
+- On your own machine, in PowerShell, from `D:\Projects\Jarvis` on an up-to-date `main`:
+  1. `git checkout main; git pull`
+  2. `docker build -f services/core/Dockerfile -t jarvis-core .` (a few minutes)
+  3. `docker run --rm --entrypoint python jarvis-core -m jarvis_core.push generate-vapid | Set-Clipboard`. Nothing is printed: the key is now on the clipboard.
+- In Railway, **staging → `faithful-truth` → Variables**, add **both** variables before deploying. A key without a subject, or a malformed key, stops the service from starting. Railway then keeps the old version running, but push stays off.
+  1. **New Variable**: `JARVIS_VAPID_PRIVATE_KEY`, then paste (Ctrl+V).
+  2. **New Variable**: `JARVIS_VAPID_SUBJECT` = `https://faithful-truth-staging.up.railway.app`
+  3. **Deploy** the staged changes.
+  4. Clear the clipboard: `Set-Clipboard -Value $null`
+- Tell Claude Code. It checks that the new deploy is healthy and that `GET /push/config` is still 401 without a session. Variable values aren't read.
 - Then, in the app on staging: **Settings → Notifications → Turn on notifications**, then **Send test notification**.
-- iPhone: open the staging URL in Safari, tap **Share → Add to Home Screen**, open the app from the Home Screen and turn notifications on there (iOS 16.4+).
+- iPhone (iOS 16.4+): open the staging URL in Safari, tap **Share → Add to Home Screen**, open the app from the Home Screen icon, sign in there, and turn notifications on. Safari tabs (not the Home Screen app) cannot receive web push.
+- Rotating later: generate a new key, replace the variable, and redeploy. Existing browser subscriptions stop working, so turn notifications on again on each device.
 
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
@@ -90,7 +96,7 @@ Status values: `pending`, `deferred`, `done`.
 - `JARVIS_ENCRYPTION_KEYS`. Generate one with `python -m jarvis_guardian.crypto generate`.
 - `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS`, both from the staging domain. They must be `https://`, or the service refuses to start.
 - `FORWARDED_ALLOW_IPS`
-- `JARVIS_BOOTSTRAP_TOKEN`, only until you've registered your first passkey. Then delete it.
+- `JARVIS_BOOTSTRAP_TOKEN`, only until you've registered your first passkey. Then delete it. **Done** (2026-11-23): deleted after the owner registered a passkey; first-time setup is verified refused.
 
 **2e. Production: deferred.** Don't create production services, its database, or `RAILWAY_PRODUCTION_TOKEN` yet. The steps for later are in deploy.md, under "Setting up production".
 
