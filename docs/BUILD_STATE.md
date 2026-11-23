@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: owner decision on the #48 provider adapter (LiteLLM vs Anthropic SDK); meanwhile #49 spend guard on `phase-02/build`.
+Next step: #50 (orchestrator and Jarvis router) on `phase-02/build`. Owner review pending: ADR 0008 (drop the Agent SDK) and the master-brief line on laptop Max sign-in.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -113,3 +113,13 @@ Next step: owner decision on the #48 provider adapter (LiteLLM vs Anthropic SDK)
   - Settings: the key and the model overrides.
   - Checks: 461 pytest, 82 evals, mypy strict clean; the image builds.
   - **Open decision:** the real provider adapter. LiteLLM (per CLAUDE.md) or the official Anthropic SDK behind the gateway's own interface. Next: #49 (spend guard), which doesn't depend on that choice.
+- 2026-11-23: **#48 done** (owner decisions):
+  - The adapter uses the official `anthropic` SDK, pinned to 2.8.0 (the newest release at least 7 days old) with hashes. ADR 0007.
+  - Every Python lock is hash-pinned and installs use `--require-hashes` (#19 items 1-2).
+  - A boundary test checks that every model call goes through the gateway, and the service refuses to start with any `ANTHROPIC_*` variable set.
+  - The CLAUDE.md stack line is updated (`a4907af`). The Agent SDK removal (`bb26837`, ADR 0008) is **proposed** for owner review.
+- 2026-11-23: **#49 spend guard** built:
+  - Migration 0006 adds `llm_usage` and `llm_budget_alerts`. The DB-backed guard locks per owner and counts holds.
+  - Caps from settings: $20/month and $5/day, UTC periods until #55.
+  - At 80% and at the stop, one fixed push and one audit entry per period. `GET /llm/spend` returns the summary.
+  - Checks: 506 pytest, 82 evals.

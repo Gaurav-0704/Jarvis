@@ -57,6 +57,8 @@ class Kind(StrEnum):
 
     APPROVAL_WAITING = "approval_waiting"
     TEST = "test"
+    BUDGET_WARNING = "budget_warning"
+    BUDGET_STOPPED = "budget_stopped"
 
 
 _PAYLOADS: dict[Kind, dict[str, str]] = {
@@ -68,6 +70,16 @@ _PAYLOADS: dict[Kind, dict[str, str]] = {
     Kind.TEST: {
         "title": "Test notification",
         "body": "Push notifications are working.",
+        "url": "/settings",
+    },
+    Kind.BUDGET_WARNING: {
+        "title": "Model budget at 80%",
+        "body": "Open Settings to see model spend.",
+        "url": "/settings",
+    },
+    Kind.BUDGET_STOPPED: {
+        "title": "Model budget reached",
+        "body": "Model calls are paused until the budget resets.",
         "url": "/settings",
     },
 }

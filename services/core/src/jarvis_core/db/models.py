@@ -8,13 +8,15 @@ table in the metadata and in the migrated database.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Identity,
@@ -22,6 +24,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -364,3 +367,73 @@ class PushSubscription(Base):
     failure_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+
+
+USD = Numeric(12, 6)
+
+
+class LlmUsage(Base):
+    """One model call in the spend ledger (#49). Written by the spend guard.
+
+    A row starts ``reserved`` with the call's worst-case cost, then becomes
+    ``settled`` (actual cost from the provider's usage) or ``released`` (the
+    provider certainly didn't bill). Reserved and settled rows both count
+    against the budget, so concurrent calls can't overshoot it.
+    """
+
+    __tablename__ = "llm_usage"
+    __table_args__ = (
+        CheckConstraint("status IN ('reserved', 'settled', 'released')", name="status"),
+        CheckConstraint("reserved_usd >= 0", name="reserved_non_negative"),
+        CheckConstraint("cost_usd IS NULL OR cost_usd >= 0", name="cost_non_negative"),
+        Index("ix_llm_usage_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    created_at: Mapped[datetime] = _created_at()
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reserved_usd: Mapped[Decimal] = mapped_column(USD, nullable=False)
+    cost_usd: Mapped[Decimal | None] = mapped_column(USD)
+    input_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_write_5m_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_write_1h_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_read_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    output_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+
+class LlmBudgetAlert(Base):
+    """A budget alert already sent for one period, so each is sent once (#49)."""
+
+    __tablename__ = "llm_budget_alerts"
+    __table_args__ = (
+        CheckConstraint("period IN ('day', 'month')", name="period"),
+        CheckConstraint("level IN ('warn', 'stop')", name="level"),
+        UniqueConstraint(
+            "owner_id",
+            "period",
+            "period_start",
+            "level",
+            name="uq_llm_budget_alerts_once",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    period: Mapped[str] = mapped_column(String(8), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    level: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_at: Mapped[datetime] = _created_at()

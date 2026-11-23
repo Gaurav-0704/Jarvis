@@ -1,0 +1,355 @@
+"""The spend guard: model budgets enforced in code, failing closed (#49).
+
+How it works:
+
+* Before a model call, the gateway asks :meth:`DbSpendGuard.reserve` to hold
+  the call's worst-case cost. Under a per-owner advisory lock, the guard
+  adds up today's and this month's spend (settled costs plus open holds) and
+  refuses with :class:`BudgetExceededError` if the hold would pass either
+  cap. Concurrent calls for one owner are serialised, so they can't
+  overshoot together.
+* After the call, :meth:`settle` replaces the hold with the actual cost, or
+  :meth:`release` drops it when the provider certainly didn't bill.
+* Any database error propagates, so the call never happens (fail closed).
+* The first refusal in a period, and the first time spend reaches 80% of a
+  cap, each send one fixed push notification and write one audit entry.
+
+Days and months are UTC until owner time zones arrive (#55).
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import anyio.to_thread
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_agents.gateway import BudgetExceededError
+from jarvis_agents.pricing import Usage
+from jarvis_agents.roles import Role
+from jarvis_core import audit
+from jarvis_core.db.models import LlmBudgetAlert, LlmUsage
+from jarvis_core.push import service as push
+from jarvis_core.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+WARN_FRACTION = Decimal("0.8")
+_LOCK_NAMESPACE = 0x4A53  # "JS": spend-guard locks, distinct from audit locks
+ACTOR = "system:spend_guard"
+
+Notifier = Callable[[Session, uuid.UUID, push.Kind, datetime], None]
+Clock = Callable[[], datetime]
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Budget caps in USD."""
+
+    daily_usd: Decimal
+    monthly_usd: Decimal
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Limits:
+        """Read the caps from settings."""
+        return cls(
+            daily_usd=settings.llm_daily_budget_usd,
+            monthly_usd=settings.llm_monthly_budget_usd,
+        )
+
+
+@dataclass(frozen=True)
+class PeriodSpend:
+    """Spend in one period."""
+
+    period: str  # "day" | "month"
+    start: date
+    spent_usd: Decimal
+    limit_usd: Decimal
+
+    @property
+    def remaining_usd(self) -> Decimal:
+        """What's left, never negative."""
+        return max(self.limit_usd - self.spent_usd, Decimal(0))
+
+
+@dataclass(frozen=True)
+class DbReservation:
+    """A hold on budget: one ``reserved`` row in ``llm_usage``."""
+
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    amount_usd: Decimal
+
+
+def period_starts(now: datetime) -> tuple[datetime, datetime]:
+    """Start of the current UTC day and UTC month."""
+    now = now.astimezone(UTC)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return day, day.replace(day=1)
+
+
+def _lock_owner(db: Session, owner_id: uuid.UUID) -> None:
+    db.execute(
+        select(
+            func.pg_advisory_xact_lock(_LOCK_NAMESPACE, func.hashtext(str(owner_id)))
+        )
+    )
+
+
+def _spent_since(db: Session, owner_id: uuid.UUID, since: datetime) -> Decimal:
+    """Settled costs plus open holds created since ``since``."""
+    amount = func.coalesce(
+        func.sum(func.coalesce(LlmUsage.cost_usd, LlmUsage.reserved_usd)), 0
+    )
+    total = db.scalar(
+        select(amount).where(
+            LlmUsage.owner_id == owner_id,
+            LlmUsage.status != "released",
+            LlmUsage.created_at >= since,
+        )
+    )
+    return Decimal(total or 0)
+
+
+def current_spend(
+    db: Session, owner_id: uuid.UUID, limits: Limits, now: datetime
+) -> tuple[PeriodSpend, PeriodSpend]:
+    """Today's and this month's spend for ``owner_id``."""
+    day_start, month_start = period_starts(now)
+    return (
+        PeriodSpend(
+            "day",
+            day_start.date(),
+            _spent_since(db, owner_id, day_start),
+            limits.daily_usd,
+        ),
+        PeriodSpend(
+            "month",
+            month_start.date(),
+            _spent_since(db, owner_id, month_start),
+            limits.monthly_usd,
+        ),
+    )
+
+
+def _first_alert(
+    db: Session, owner_id: uuid.UUID, spend: PeriodSpend, level: str
+) -> bool:
+    """Record an alert for this period and level; True only the first time."""
+    stmt = (
+        insert(LlmBudgetAlert)
+        .values(
+            id=uuid.uuid4(),
+            owner_id=owner_id,
+            period=spend.period,
+            period_start=spend.start,
+            level=level,
+        )
+        .on_conflict_do_nothing(constraint="uq_llm_budget_alerts_once")
+        .returning(LlmBudgetAlert.id)
+    )
+    return db.scalar(stmt) is not None
+
+
+def push_notifier(settings: Settings) -> Notifier:
+    """Send a fixed push when VAPID is configured; never raise."""
+
+    def notify(
+        db: Session, owner_id: uuid.UUID, kind: push.Kind, now: datetime
+    ) -> None:
+        try:
+            push.send(db, settings, owner_id=owner_id, kind=kind, now=now)
+        except push.PushNotConfiguredError:
+            return
+        except Exception:
+            # A failed push must not change the budget decision.
+            logger.warning("budget push failed", extra={"kind": kind.value})
+
+    return notify
+
+
+class DbSpendGuard:
+    """Postgres-backed :class:`jarvis_agents.gateway.SpendGuard`."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        limits: Limits,
+        notify: Notifier,
+        clock: Clock | None = None,
+    ) -> None:
+        self._factory = session_factory
+        self._limits = limits
+        self._notify = notify
+        self._clock = clock or (lambda: datetime.now(UTC))
+
+    # --- SpendGuard protocol (async; DB work runs in a worker thread) ---------
+
+    async def reserve(
+        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+    ) -> DbReservation:
+        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`."""
+        return await anyio.to_thread.run_sync(
+            self.reserve_sync, owner_id, role, model, amount_usd
+        )
+
+    async def settle(
+        self, reservation: DbReservation, usage: Usage, cost_usd: Decimal
+    ) -> None:
+        """Record the actual cost."""
+        await anyio.to_thread.run_sync(self.settle_sync, reservation, usage, cost_usd)
+
+    async def release(self, reservation: DbReservation) -> None:
+        """Drop the hold."""
+        await anyio.to_thread.run_sync(self.release_sync, reservation)
+
+    # --- Synchronous implementation ---------------------------------------------
+
+    def reserve_sync(
+        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+    ) -> DbReservation:
+        """See :meth:`reserve`."""
+        if amount_usd < 0:
+            msg = "reservation must not be negative"
+            raise ValueError(msg)
+        now = self._clock()
+        with self._factory() as db, db.begin():
+            _lock_owner(db, owner_id)
+            periods = current_spend(db, owner_id, self._limits, now)
+            over = [p for p in periods if p.spent_usd + amount_usd > p.limit_usd]
+            if over:
+                self._on_stop(db, owner_id, over, now)
+                refused = True
+            else:
+                row = LlmUsage(
+                    id=uuid.uuid4(),
+                    owner_id=owner_id,
+                    role=role.value,
+                    model=model,
+                    status="reserved",
+                    reserved_usd=amount_usd,
+                )
+                db.add(row)
+                refused = False
+        if refused:
+            names = ", ".join(p.period for p in over)
+            msg = f"model budget reached ({names})"
+            raise BudgetExceededError(msg)
+        return DbReservation(id=row.id, owner_id=owner_id, amount_usd=amount_usd)
+
+    def settle_sync(
+        self, reservation: DbReservation, usage: Usage, cost_usd: Decimal
+    ) -> None:
+        """See :meth:`settle`."""
+        now = self._clock()
+        with self._factory() as db, db.begin():
+            _lock_owner(db, reservation.owner_id)
+            row = self._open_row(db, reservation)
+            row.status = "settled"
+            row.settled_at = now
+            row.cost_usd = cost_usd
+            row.input_tokens = usage.input_tokens
+            row.cache_write_5m_tokens = usage.cache_write_5m_tokens
+            row.cache_write_1h_tokens = usage.cache_write_1h_tokens
+            row.cache_read_tokens = usage.cache_read_tokens
+            row.output_tokens = usage.output_tokens
+            db.flush()
+            for period in current_spend(db, reservation.owner_id, self._limits, now):
+                if period.limit_usd > 0 and period.spent_usd >= (
+                    period.limit_usd * WARN_FRACTION
+                ):
+                    self._on_warn(db, reservation.owner_id, period, now)
+
+    def release_sync(self, reservation: DbReservation) -> None:
+        """See :meth:`release`."""
+        now = self._clock()
+        with self._factory() as db, db.begin():
+            row = self._open_row(db, reservation)
+            row.status = "released"
+            row.settled_at = now
+            row.cost_usd = Decimal(0)
+
+    def summary(self, owner_id: uuid.UUID) -> tuple[PeriodSpend, PeriodSpend]:
+        """Today's and this month's spend (read-only)."""
+        with self._factory() as db:
+            return current_spend(db, owner_id, self._limits, self._clock())
+
+    # --- helpers -----------------------------------------------------------------
+
+    @staticmethod
+    def _open_row(db: Session, reservation: DbReservation) -> LlmUsage:
+        row = db.get(LlmUsage, reservation.id, with_for_update=True)
+        if (
+            row is None
+            or row.owner_id != reservation.owner_id
+            or row.status != "reserved"
+        ):
+            msg = "unknown or already closed reservation"
+            raise RuntimeError(msg)
+        return row
+
+    def _on_stop(
+        self,
+        db: Session,
+        owner_id: uuid.UUID,
+        over: list[PeriodSpend],
+        now: datetime,
+    ) -> None:
+        new = [p for p in over if _first_alert(db, owner_id, p, "stop")]
+        for p in new:
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action="llm.budget_stop",
+                target=p.period,
+                details={
+                    "period_start": p.start.isoformat(),
+                    "spent_usd": str(p.spent_usd),
+                    "limit_usd": str(p.limit_usd),
+                },
+                now=now,
+            )
+        if new:
+            self._notify(db, owner_id, push.Kind.BUDGET_STOPPED, now)
+        logger.warning(
+            "model call refused: budget",
+            extra={"periods": [p.period for p in over]},
+        )
+
+    def _on_warn(
+        self, db: Session, owner_id: uuid.UUID, period: PeriodSpend, now: datetime
+    ) -> None:
+        if not _first_alert(db, owner_id, period, "warn"):
+            return
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action="llm.budget_warning",
+            target=period.period,
+            details={
+                "period_start": period.start.isoformat(),
+                "spent_usd": str(period.spent_usd),
+                "limit_usd": str(period.limit_usd),
+            },
+            now=now,
+        )
+        self._notify(db, owner_id, push.Kind.BUDGET_WARNING, now)
+
+
+def make_spend_guard(
+    session_factory: sessionmaker[Session], settings: Settings
+) -> DbSpendGuard:
+    """The production guard: caps from settings, alerts by push."""
+    return DbSpendGuard(
+        session_factory, Limits.from_settings(settings), push_notifier(settings)
+    )

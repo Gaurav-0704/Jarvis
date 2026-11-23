@@ -7,6 +7,7 @@ secret value is also registered with the log redactor at startup.
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
 
@@ -81,6 +82,10 @@ class Settings(BaseSettings):
     model_department: str | None = None
     model_verifier: str | None = None
     model_verifier_high_stakes: str | None = None
+    # Model spend caps in USD (#49), enforced in code and failing closed.
+    # Days and months are UTC until owner time zones arrive (#55).
+    llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
+    llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
     @field_validator(
         "database_url",

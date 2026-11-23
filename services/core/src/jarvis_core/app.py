@@ -24,6 +24,7 @@ from jarvis_core.api import tasks as tasks_api
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
+from jarvis_core.llm import routes as llm_routes
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
@@ -123,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(approvals_api.router)
     app.include_router(records_api.router)
     app.include_router(push_routes.router)
+    app.include_router(llm_routes.router)
     # Static web app at /app/ (public, no data) plus GET / redirect (#33).
     mount_web_app(app, settings.web_dir)
 
