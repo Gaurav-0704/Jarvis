@@ -13,6 +13,7 @@ from functools import lru_cache
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from jarvis_agents.anthropic_provider import check_no_anthropic_env
 from jarvis_agents.roles import Role, RoleModels
 from jarvis_guardian.crypto import Keyring
 
@@ -136,6 +137,9 @@ class Settings(BaseSettings):
             Vapid(self.vapid_private_key.get_secret_value(), self.vapid_subject or "")
         if self.anthropic_api_key is not None:
             check_anthropic_key_shape(self.anthropic_api_key.get_secret_value())
+        if self.anthropic_api_key is not None or self.is_deployed():
+            # The SDK reads ANTHROPIC_* variables on its own (ADR 0007).
+            check_no_anthropic_env()
         self.role_models()  # raises ValueError for an unpriced or empty model
 
     def role_models(self) -> RoleModels:

@@ -181,3 +181,15 @@ def test_unprefixed_anthropic_key_is_ignored(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv("JARVIS_ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", _FAKE_KEY)
     assert Settings().anthropic_api_key is None
+
+
+def test_ambient_anthropic_variables_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_agents.anthropic_provider import AnthropicEnvironmentError
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://evil.example")
+    settings = Settings(
+        environment=Environment.TEST, anthropic_api_key=SecretStr(_FAKE_KEY)
+    )
+    with pytest.raises(AnthropicEnvironmentError, match="ANTHROPIC_BASE_URL") as exc:
+        settings.validate_for_environment()
+    assert "evil.example" not in str(exc.value)

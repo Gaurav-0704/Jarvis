@@ -10,6 +10,8 @@ requires-python = ">=3.13"
 license = "MIT"
 dependencies = [
   "jarvis-guardian==0.0.1",
+  # Official SDK, used only by jarvis_agents.anthropic_provider (ADR 0007).
+  "anthropic==2.8.0",
 ]
 
 [tool.hatch.build.targets.wheel]

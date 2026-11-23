@@ -157,6 +157,20 @@ class BudgetExceededError(RuntimeError):
     """A call was refused because it could push spend past a budget."""
 
 
+class ProviderError(RuntimeError):
+    """A provider call failed.
+
+    ``may_be_billed`` is False only when the provider certainly did not bill
+    the call (it answered with an error status). Otherwise the gateway
+    charges the full reservation, so the ledger never under-counts. The
+    message must not contain prompt or response text.
+    """
+
+    def __init__(self, message: str, *, may_be_billed: bool) -> None:
+        super().__init__(message)
+        self.may_be_billed = may_be_billed
+
+
 class Gateway[R: Reservation]:
     """The single, guarded path to a model provider."""
 
@@ -199,14 +213,23 @@ class Gateway[R: Reservation]:
         started = time.monotonic()
         try:
             result = await self._provider.complete(call)
-        except BaseException:
-            await self._guard.release(reservation)
+        except BaseException as exc:
+            # Release the hold only when the provider certainly didn't bill;
+            # anything else (timeouts, dropped connections, bugs) is charged
+            # at the reserved worst case.
+            billed = not (isinstance(exc, ProviderError) and not exc.may_be_billed)
+            if billed:
+                await self._guard.settle(reservation, Usage(), worst)
+            else:
+                await self._guard.release(reservation)
             log.warning(
                 "model call failed",
                 extra={
                     "request_id": str(request_id),
                     "role": request.role.value,
                     "model": model,
+                    "error": type(exc).__name__,
+                    "charged_usd": str(worst) if billed else "0",
                 },
             )
             raise

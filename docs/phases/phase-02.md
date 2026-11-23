@@ -27,7 +27,7 @@ Every role reads its model from config. The defaults are set in code, and an opt
 - **Independence:** every verifier call is separate from the work it checks. It gets a fresh context with only the result and its sources, never the department's reasoning. For high-stakes results, a different model adds a second view.
 - Issue #62 measures whether the two models catch errors at different rates.
 
-All calls go through the LiteLLM layer, with the key passed in explicitly from `JARVIS_ANTHROPIC_API_KEY`. No code reads an unprefixed `ANTHROPIC_API_KEY`.
+All calls go through the model gateway (`packages/agents`). Its provider adapter is the official `anthropic` SDK, pinned with hashes (ADR 0007, owner decision 2026-11-23; replaces the LiteLLM plan). The key is passed in explicitly from `JARVIS_ANTHROPIC_API_KEY`. The service refuses to start if any `ANTHROPIC_*` variable is set, and a repo test fails CI if code bypasses the gateway. The Claude Agent SDK is proposed for removal (ADR 0008).
 
 ### Budget (owner decision, 2026-11-23)
 - **Monthly:** $20, from `JARVIS_LLM_MONTHLY_BUDGET_USD` (set on staging). The Anthropic Console workspace `jarvis-staging` has a matching $20/month limit as a backstop.
@@ -92,7 +92,7 @@ CI and the local smoke test use a fake provider and **never call the real API**.
 
 ## Scope (one GitHub issue per item; #48-#61, plus #62 for item 15)
 1. **LLM gateway** (`packages/agents`):
-   - A LiteLLM-based client with per-role model config (table above) and the key from `JARVIS_ANTHROPIC_API_KEY`.
+   - The model gateway with an `anthropic` SDK adapter (ADR 0007), per-role model config (table above), and the key from `JARVIS_ANTHROPIC_API_KEY`.
    - The DLP filter runs on every prompt before it's sent (rule 9).
    - No prompt or response text in logs; only model, role, token counts, cost and a request id.
    - A deterministic fake provider for tests, CI and the smoke test.

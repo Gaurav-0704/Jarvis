@@ -17,8 +17,9 @@ from jarvis_agents.gateway import (
     Message,
     ModelRequest,
     ProviderCall,
+    ProviderError,
 )
-from jarvis_agents.pricing import cost_of
+from jarvis_agents.pricing import Usage, cost_of
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 
 pytestmark = pytest.mark.anyio
@@ -141,7 +142,7 @@ async def test_budget_refusal_means_no_call() -> None:
     assert guard.settled == []
 
 
-async def test_provider_failure_releases_the_hold(
+async def test_unknown_failure_is_charged_at_worst_case(
     guard: FakeSpendGuard, caplog: pytest.LogCaptureFixture
 ) -> None:
     provider = FakeProvider(error=ConnectionError("upstream down"))
@@ -151,9 +152,22 @@ async def test_provider_failure_releases_the_hold(
     ):
         await _gateway(provider, guard).complete(_request(text=PRIVATE_NOTE))
     assert not guard.held
-    assert len(guard.released) == 1
-    assert guard.settled == []
+    assert guard.released == []
+    ((hold, usage, cost),) = guard.settled
+    assert cost == hold.amount_usd
+    assert usage == Usage()
     assert all("dentist" not in repr(vars(r)) for r in caplog.records)
+    assert caplog.records[-1].__dict__["charged_usd"] == str(cost)
+
+
+async def test_unbilled_provider_error_releases_the_hold(
+    guard: FakeSpendGuard,
+) -> None:
+    provider = FakeProvider(error=ProviderError("HTTP 400", may_be_billed=False))
+    with pytest.raises(ProviderError):
+        await _gateway(provider, guard).complete(_request())
+    assert guard.settled == []
+    assert len(guard.released) == 1
 
 
 async def test_effort_is_passed_through(guard: FakeSpendGuard) -> None:
@@ -196,4 +210,4 @@ async def test_fake_script_exhaustion_fails_loudly(guard: FakeSpendGuard) -> Non
     gw = _gateway(FakeProvider(script=[]), guard)
     with pytest.raises(AssertionError, match="exhausted"):
         await gw.complete(_request())
-    assert len(guard.released) == 1
+    assert len(guard.settled) == 1  # not proven unbilled, so charged
