@@ -26,7 +26,7 @@ If the migration or the health check fails, the old version keeps serving. As a 
 **Service settings live in `.railway/railway.ts`** (Railway Infrastructure as Code, #23). It replaces `railway.json`, which used Config as Code (deprecated after 2026-12-01). The staging service never actually read `railway.json`'s deploy section: `railway config migrate status` reports that no staging service reads Config as Code. That's why the migration was skipped on the first deploy (#22).
 
 `railway.ts` sets these for the core service only:
-- the Dockerfile build and watch patterns
+- the Dockerfile build and watch patterns. The patterns cover everything the image copies: `services/core/`, `packages/`, `apps/mobile/` (the web app is built into the image) and `infra/requirements/`. Add a pattern whenever the Dockerfile gains a new `COPY` source, or changes there won't redeploy
 - the pre-deploy migration
 - the healthcheck (`/health`, 60 s)
 - the restart policy (`ON_FAILURE`, 5 retries)

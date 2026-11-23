@@ -75,3 +75,7 @@ Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36
   - Process miss: a gitleaks false positive (the public RFC 8291 test vector) reached CI because the local scan was skipped for one push. Allowlisted in `.gitleaksignore`; the full-history scan is clean.
   - Owner decisions applied: web app at `/app/` on the core (ADR 0005); web push only (ADR 0006).
   - PR #36 (`railway.ts`) is waiting for the owner's plan approval. PR #38 replaces Dependabot #21.
+- 2026-11-23: PRs #36 and #38 merged. Dependabot closed #21 itself (comment added: superseded by #38).
+  - **#23 applied to staging** (owner approved): the plan from merged `main` matched the one shown in PR #36 (0 add, 2 change, 0 destroy; variables unmanaged). It was pinned with `--out` and applied with `--plan`, without `--confirm-destructive`. A re-plan reports "already up to date". `/health` 200, invalid token 401.
+  - `main` merged into `phase-01/build` (no rebase, so no force-push). The only conflict was in `services/core/Dockerfile`: kept the web stage and #38's `python:3.13-slim@sha256` line.
+  - The image now builds `apps/mobile`, so `railway.ts` watch patterns gain `apps/mobile/**` and `infra/requirements/**` (the latter was an existing gap). After #39 merges, that's **1 change** in `railway config plan`, applied only on Gaurav's approval.
