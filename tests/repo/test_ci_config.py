@@ -18,7 +18,8 @@ REQUIREMENTS = sorted(
 
 USES = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<ref>\S+)", re.MULTILINE)
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
-REQ_LINE = re.compile(r"^[A-Za-z0-9_.-]+==[\w.]+(\s*;\s*.+)?$")
+REQ_LINE = re.compile(r"^[A-Za-z0-9_.-]+==[\w.]+(\s*;\s*.+?)?\s*\\$")
+HASH_LINE = re.compile(r"^--hash=sha256:[0-9a-f]{64}(\s*\\)?$")
 
 
 def test_workflows_exist() -> None:
@@ -52,8 +53,33 @@ def test_requirements_present() -> None:
 
 @pytest.mark.parametrize("req", REQUIREMENTS, ids=lambda p: p.name)
 def test_requirements_fully_pinned(req: Path) -> None:
+    """Every pin is ``==`` and carries at least one sha256 (#19)."""
+    hashes_for_current: int | None = None
     for line in req.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+        if line.startswith("--hash"):
+            assert HASH_LINE.match(line), f"{req.name}: bad hash line: {line}"
+            assert hashes_for_current is not None, f"{req.name}: orphan hash"
+            hashes_for_current += 1
+            continue
+        assert hashes_for_current != 0, f"{req.name}: pin without hashes"
         assert REQ_LINE.match(line), f"{req.name}: not pinned with ==: {line}"
+        hashes_for_current = 0
+    assert hashes_for_current, f"{req.name}: last pin without hashes"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "infra/scripts/install-dev.sh",
+        "services/core/Dockerfile",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_installs_require_hashes(path: str) -> None:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    for line in text.splitlines():
+        if "pip install" in line and " -r " in line:
+            assert "--require-hashes" in line, f"{path}: {line.strip()}"

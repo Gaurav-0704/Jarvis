@@ -11,7 +11,7 @@ reqs=(-r infra/requirements/dev.txt -r infra/requirements/build.txt)
 for lock in services/*/requirements.txt; do
   [ -f "$lock" ] && reqs+=(-r "$lock")
 done
-"$PY" -m pip install --disable-pip-version-check -q "${reqs[@]}"
+"$PY" -m pip install --disable-pip-version-check -q --require-hashes "${reqs[@]}"
 
 for pkg in packages/*/ services/*/ evals/*/; do
   if [ -f "$pkg/pyproject.toml" ]; then
