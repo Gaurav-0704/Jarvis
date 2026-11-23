@@ -36,7 +36,7 @@ Owner: Gaurav (GitHub `Gaurav-0704`). Repo: `Gaurav-0704/Jarvis` (private for no
 ## Tech stack
 - App: Expo (React Native + TypeScript), web first, then iOS, Android, desktop wrapper.
 - Cloud core: Python 3.12+, FastAPI, on Railway (staging + production).
-- Agents: Claude Agent SDK (Python) + own orchestrator; LiteLLM layer so models (including the verifier) are swappable by config.
+- Agents: Claude Agent SDK (Python) + own orchestrator. Every model call goes through the model gateway (`packages/agents`); its provider adapter is the official `anthropic` Python SDK, pinned with hashes. Models (including the verifier) are swappable per role by config (ADR 0007).
 - Data: Postgres + pgvector. Migrations with Alembic.
 - Jobs: Postgres-backed queue + scheduler.
 - Laptop worker: Windows 11 Home, WSL2 + Docker.
