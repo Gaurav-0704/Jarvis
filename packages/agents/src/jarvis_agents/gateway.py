@@ -1,0 +1,244 @@
+"""The model gateway: the only path from agent code to a model provider.
+
+Every call goes through :meth:`Gateway.complete`, which, in order:
+
+1. picks the model for the caller's role (per-role config),
+2. runs the data-loss filter over the system prompt and every message
+   (CLAUDE.md rule 9: redaction happens before the model sees anything),
+3. reserves the worst-case cost with the spend guard, which refuses the
+   call if a budget would be exceeded (fail closed),
+4. calls the provider,
+5. settles the actual cost from the provider's usage report, and
+6. logs metadata only: role, model, token counts, cost, request id and the
+   kinds of data redacted. Prompt and response text are never logged.
+
+Agents get no tools through this gateway. A provider receives only text.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from typing import Literal, Protocol
+
+from jarvis_agents.pricing import (
+    Usage,
+    cost_of,
+    estimate_input_tokens,
+    worst_case_cost,
+)
+from jarvis_agents.roles import Role, RoleModels
+from jarvis_guardian.dlp import redact
+
+log = logging.getLogger("jarvis.agents.gateway")
+
+# Hard ceiling on any single call's output, whatever a caller asks for.
+MAX_OUTPUT_TOKENS = 32_000
+
+
+class Effort(StrEnum):
+    """How hard the model should think. Lower is cheaper."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+@dataclass(frozen=True)
+class Message:
+    """One chat turn sent to the model. Text only."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
+class ModelRequest:
+    """What agent code asks for. The model is chosen from ``role``."""
+
+    owner_id: uuid.UUID
+    role: Role
+    system: str
+    messages: Sequence[Message]
+    max_tokens: int
+    effort: Effort = Effort.MEDIUM
+
+    def __post_init__(self) -> None:
+        if not self.messages:
+            msg = "a request needs at least one message"
+            raise ValueError(msg)
+        if self.messages[0].role != "user":
+            msg = "the first message must be from the user"
+            raise ValueError(msg)
+        if not 1 <= self.max_tokens <= MAX_OUTPUT_TOKENS:
+            msg = f"max_tokens must be between 1 and {MAX_OUTPUT_TOKENS}"
+            raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class ProviderCall:
+    """What a provider receives: already redacted, model already chosen."""
+
+    model: str
+    system: str
+    messages: tuple[Message, ...]
+    max_tokens: int
+    effort: Effort
+
+
+@dataclass(frozen=True)
+class ProviderResult:
+    """What a provider returns."""
+
+    text: str
+    usage: Usage
+    stop_reason: str
+    provider_request_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ModelResponse:
+    """What agent code gets back."""
+
+    text: str
+    model: str
+    role: Role
+    usage: Usage
+    cost_usd: Decimal
+    stop_reason: str
+    request_id: uuid.UUID
+    redacted_kinds: tuple[str, ...] = field(default=())
+
+
+class Provider(Protocol):
+    """A model provider adapter. It must not log prompt or response text."""
+
+    async def complete(self, call: ProviderCall) -> ProviderResult:
+        """Run one model call."""
+        ...
+
+
+class Reservation(Protocol):
+    """A hold on budget for one call, returned by :class:`SpendGuard`."""
+
+    @property
+    def amount_usd(self) -> Decimal:
+        """The amount held."""
+        ...
+
+
+class SpendGuard[R: Reservation](Protocol):
+    """Budget enforcement (#49). Must fail closed.
+
+    Generic over its own reservation type, which only it needs to understand.
+    """
+
+    async def reserve(
+        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+    ) -> R:
+        """Hold ``amount_usd``, or raise :class:`BudgetExceededError`."""
+        ...
+
+    async def settle(self, reservation: R, usage: Usage, cost_usd: Decimal) -> None:
+        """Replace the hold with the actual cost and record the usage."""
+        ...
+
+    async def release(self, reservation: R) -> None:
+        """Drop the hold (the call failed and was not billed)."""
+        ...
+
+
+class BudgetExceededError(RuntimeError):
+    """A call was refused because it could push spend past a budget."""
+
+
+class Gateway[R: Reservation]:
+    """The single, guarded path to a model provider."""
+
+    def __init__(
+        self, models: RoleModels, provider: Provider, guard: SpendGuard[R]
+    ) -> None:
+        self._models = models
+        self._provider = provider
+        self._guard = guard
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        """Redact, reserve budget, call the model, settle, log metadata."""
+        model = self._models.model_for(request.role)
+        request_id = uuid.uuid4()
+
+        kinds: set[str] = set()
+        system_r = redact(request.system)
+        kinds.update(f.kind for f in system_r.findings)
+        messages: list[Message] = []
+        for m in request.messages:
+            r = redact(m.content)
+            kinds.update(f.kind for f in r.findings)
+            messages.append(Message(role=m.role, content=r.text))
+        call = ProviderCall(
+            model=model,
+            system=system_r.text,
+            messages=tuple(messages),
+            max_tokens=request.max_tokens,
+            effort=request.effort,
+        )
+
+        estimate = estimate_input_tokens(
+            call.system + "".join(m.content for m in call.messages)
+        )
+        worst = worst_case_cost(model, estimate, call.max_tokens)
+        reservation = await self._guard.reserve(
+            request.owner_id, request.role, model, worst
+        )
+
+        started = time.monotonic()
+        try:
+            result = await self._provider.complete(call)
+        except BaseException:
+            await self._guard.release(reservation)
+            log.warning(
+                "model call failed",
+                extra={
+                    "request_id": str(request_id),
+                    "role": request.role.value,
+                    "model": model,
+                },
+            )
+            raise
+        cost = cost_of(model, result.usage)
+        await self._guard.settle(reservation, result.usage, cost)
+
+        redacted_kinds = tuple(sorted(kinds))
+        log.info(
+            "model call",
+            extra={
+                "request_id": str(request_id),
+                "provider_request_id": result.provider_request_id,
+                "role": request.role.value,
+                "model": model,
+                "input_tokens": result.usage.input_tokens,
+                "cache_write_tokens": result.usage.cache_write_5m_tokens
+                + result.usage.cache_write_1h_tokens,
+                "cache_read_tokens": result.usage.cache_read_tokens,
+                "output_tokens": result.usage.output_tokens,
+                "cost_usd": str(cost),
+                "stop_reason": result.stop_reason,
+                "redacted_kinds": list(redacted_kinds),
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            },
+        )
+        return ModelResponse(
+            text=result.text,
+            model=model,
+            role=request.role,
+            usage=result.usage,
+            cost_usd=cost,
+            stop_reason=result.stop_reason,
+            request_id=request_id,
+            redacted_kinds=redacted_kinds,
+        )

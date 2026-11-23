@@ -11,6 +11,7 @@ license = "MIT"
 # Direct dependencies, pinned. The full lock is services/core/requirements.txt.
 dependencies = [
   "jarvis-guardian==0.0.1",
+  "jarvis-agents==0.0.1",
   "fastapi==0.165.0",
   "uvicorn==0.54.0",
   "pydantic==2.14.4",

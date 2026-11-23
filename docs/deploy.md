@@ -52,6 +52,9 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_BOOTSTRAP_TOKEN` | **yes** | A long random string | Only needed to register the first owner. **Delete it after bootstrap** |
 | `JARVIS_VAPID_PRIVATE_KEY` | **yes** | base64url, 32 bytes | Web Push signing key. Generate with `python -m jarvis_core.push generate-vapid` on your own machine. Push is off when unset (#32) |
 | `JARVIS_VAPID_SUBJECT` | no | `https://<staging-domain>` | Contact URI sent to the browser push services. `mailto:` or `https://` |
+| `JARVIS_ANTHROPIC_API_KEY` | **yes** | `sk-ant-…` (standard API key) | Phase 2. From the Console workspace for this environment (staging: `jarvis-staging`). Admin keys and malformed values stop startup. Model calls are refused while it's unset. An unprefixed `ANTHROPIC_API_KEY` is ignored |
+| `JARVIS_LLM_MONTHLY_BUDGET_USD` | no | `20` | Phase 2 (#49). A monthly model-spend cap, enforced in code |
+| `JARVIS_MODEL_ROUTER`, `JARVIS_MODEL_CEO`, `JARVIS_MODEL_DEPARTMENT`, `JARVIS_MODEL_VERIFIER`, `JARVIS_MODEL_VERIFIER_HIGH_STAKES` | no | `claude-sonnet-5-5` | Optional per-role model overrides. Defaults are in `packages/agents/src/jarvis_agents/roles.py`. A model missing from the price table stops startup |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy |

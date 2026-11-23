@@ -35,8 +35,8 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
         ["hatchling==1.33.0", "editables==0.6"],
     ),
     ROOT / "services/core/requirements.txt": (
-        "Runtime lock for services/core (includes packages/guardian deps).",
-        ["./packages/guardian", "./services/core"],
+        "Runtime lock for services/core (includes packages/guardian and agents deps).",
+        ["./packages/guardian", "./packages/agents", "./services/core"],
     ),
 }
 

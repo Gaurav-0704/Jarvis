@@ -13,6 +13,7 @@ from functools import lru_cache
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from jarvis_agents.roles import Role, RoleModels
 from jarvis_guardian.crypto import Keyring
 
 
@@ -68,11 +69,29 @@ class Settings(BaseSettings):
     # Contact URI sent to push services: mailto: or https:// (e.g. the app URL).
     vapid_subject: str | None = None
 
+    # --- Models (Phase 2). Calls are refused while the key is unset. ---
+    # Anthropic Console API key, passed explicitly to the provider adapter.
+    # Never read from an unprefixed ANTHROPIC_API_KEY.
+    anthropic_api_key: SecretStr | None = None
+    # Per-role model overrides; unset means the default in jarvis_agents.roles.
+    # Every model must be in the price table (jarvis_agents.pricing).
+    model_router: str | None = None
+    model_ceo: str | None = None
+    model_department: str | None = None
+    model_verifier: str | None = None
+    model_verifier_high_stakes: str | None = None
+
     @field_validator(
         "database_url",
         "encryption_keys",
         "bootstrap_token",
         "vapid_private_key",
+        "anthropic_api_key",
+        "model_router",
+        "model_ceo",
+        "model_department",
+        "model_verifier",
+        "model_verifier_high_stakes",
         mode="before",
     )
     @classmethod
@@ -115,6 +134,21 @@ class Settings(BaseSettings):
             from jarvis_core.push.webpush import Vapid
 
             Vapid(self.vapid_private_key.get_secret_value(), self.vapid_subject or "")
+        if self.anthropic_api_key is not None:
+            check_anthropic_key_shape(self.anthropic_api_key.get_secret_value())
+        self.role_models()  # raises ValueError for an unpriced or empty model
+
+    def role_models(self) -> RoleModels:
+        """Return the model for every role: defaults plus any overrides."""
+        return RoleModels.with_overrides(
+            {
+                Role.ROUTER: self.model_router,
+                Role.CEO: self.model_ceo,
+                Role.DEPARTMENT: self.model_department,
+                Role.VERIFIER: self.model_verifier,
+                Role.VERIFIER_HIGH_STAKES: self.model_verifier_high_stakes,
+            }
+        )
 
     def keyring(self) -> Keyring:
         """Return the parsed encryption keyring."""
@@ -158,6 +192,23 @@ _RAILWAY_MARKERS = (
     "RAILWAY_ENVIRONMENT",
     "RAILWAY_PROJECT_ID",
 )
+
+
+def check_anthropic_key_shape(key: str) -> None:
+    """Refuse a value that can't be a standard Anthropic API key.
+
+    Admin keys (``sk-ant-admin...``) manage the whole organization and are
+    refused outright. The message never includes the value.
+    """
+    if key != key.strip() or any(c.isspace() for c in key):
+        msg = "JARVIS_ANTHROPIC_API_KEY contains whitespace"
+        raise RuntimeError(msg)
+    if key.startswith("sk-ant-admin"):
+        msg = "JARVIS_ANTHROPIC_API_KEY is an admin key; use a standard API key"
+        raise RuntimeError(msg)
+    if not key.startswith("sk-ant-") or len(key) < 40:
+        msg = "JARVIS_ANTHROPIC_API_KEY does not look like an Anthropic API key"
+        raise RuntimeError(msg)
 
 
 def running_on_railway() -> bool:

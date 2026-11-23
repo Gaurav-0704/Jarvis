@@ -1,0 +1,199 @@
+"""The gateway: model choice, DLP before send, budget hooks, logging."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from decimal import Decimal
+
+import pytest
+
+from jarvis_agents.fake import FakeHold, FakeProvider, FakeSpendGuard
+from jarvis_agents.gateway import (
+    MAX_OUTPUT_TOKENS,
+    BudgetExceededError,
+    Effort,
+    Gateway,
+    Message,
+    ModelRequest,
+    ProviderCall,
+)
+from jarvis_agents.pricing import cost_of
+from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def guard() -> FakeSpendGuard:
+    return FakeSpendGuard()
+
+
+OWNER = uuid.UUID("00000000-0000-4000-8000-000000000001")
+# A Luhn-valid test card number, built at runtime so scanners don't flag it.
+CARD = "4111" + " 1111" * 3
+PRIVATE_NOTE = "remind me about the dentist on friday"
+
+
+def _request(
+    role: Role = Role.ROUTER, text: str = "hello", **kw: object
+) -> ModelRequest:
+    return ModelRequest(
+        owner_id=OWNER,
+        role=role,
+        system=str(kw.pop("system", "You are a careful assistant.")),
+        messages=[Message(role="user", content=text)],
+        max_tokens=int(kw.pop("max_tokens", 500)),  # type: ignore[call-overload]
+    )
+
+
+def _gateway(provider: FakeProvider, guard: FakeSpendGuard) -> Gateway[FakeHold]:
+    return Gateway(RoleModels(models=DEFAULT_MODELS), provider, guard)
+
+
+@pytest.mark.parametrize("role", list(Role))
+async def test_each_role_uses_its_model(role: Role, guard: FakeSpendGuard) -> None:
+    provider = FakeProvider()
+    resp = await _gateway(provider, guard).complete(_request(role))
+    assert provider.calls[0].model == DEFAULT_MODELS[role]
+    assert resp.model == DEFAULT_MODELS[role]
+    assert resp.role is role
+
+
+async def test_high_stakes_verifier_uses_its_own_override(
+    guard: FakeSpendGuard,
+) -> None:
+    models = RoleModels.with_overrides(
+        {
+            Role.VERIFIER: "claude-sonnet-5-5",
+            Role.VERIFIER_HIGH_STAKES: "claude-opus-5-5",
+        }
+    )
+    provider = FakeProvider()
+    gw = Gateway(models, provider, guard)
+    await gw.complete(_request(Role.VERIFIER))
+    await gw.complete(_request(Role.VERIFIER_HIGH_STAKES))
+    assert [c.model for c in provider.calls] == ["claude-sonnet-5-5", "claude-opus-5-5"]
+
+
+async def test_dlp_runs_before_the_provider_sees_anything(
+    guard: FakeSpendGuard,
+) -> None:
+    provider = FakeProvider()
+    resp = await _gateway(provider, guard).complete(
+        _request(
+            text=f"my card is {CARD}, otp 482913",
+            system=f"Context: account card {CARD}",
+        )
+    )
+    call: ProviderCall = provider.calls[0]
+    sent = call.system + "".join(m.content for m in call.messages)
+    assert CARD not in sent
+    assert "4111" not in sent
+    assert "482913" not in sent
+    assert "CARD" in resp.redacted_kinds
+    assert "OTP" in resp.redacted_kinds
+
+
+async def test_logs_hold_metadata_but_no_text(
+    guard: FakeSpendGuard, caplog: pytest.LogCaptureFixture
+) -> None:
+    provider = FakeProvider(script=["sure, noted the dentist appointment"])
+    with caplog.at_level(logging.DEBUG, logger="jarvis.agents"):
+        resp = await _gateway(provider, guard).complete(_request(text=PRIVATE_NOTE))
+    assert caplog.records
+    for rec in caplog.records:
+        rendered = rec.getMessage() + repr(vars(rec))
+        assert "dentist" not in rendered
+        assert "careful assistant" not in rendered
+    rec = caplog.records[-1]
+    assert rec.__dict__["model"] == DEFAULT_MODELS[Role.ROUTER]
+    assert rec.__dict__["role"] == "router"
+    assert rec.__dict__["cost_usd"] == str(resp.cost_usd)
+    assert rec.__dict__["request_id"] == str(resp.request_id)
+
+
+async def test_cost_is_settled_from_actual_usage(guard: FakeSpendGuard) -> None:
+    provider = FakeProvider()
+    resp = await _gateway(provider, guard).complete(_request(Role.CEO, "plan my week"))
+    assert resp.cost_usd == cost_of("claude-opus-5-5", resp.usage)
+    assert not guard.held
+    ((hold, usage, cost),) = guard.settled
+    assert hold.owner_id == OWNER
+    assert hold.role is Role.CEO
+    assert usage == resp.usage
+    assert cost == resp.cost_usd
+    # The reservation was a true upper bound.
+    assert hold.amount_usd >= cost
+
+
+async def test_budget_refusal_means_no_call() -> None:
+    guard = FakeSpendGuard(limit_usd=Decimal("0.000001"))
+    provider = FakeProvider()
+    with pytest.raises(BudgetExceededError):
+        await _gateway(provider, guard).complete(_request())
+    assert provider.calls == []
+    assert guard.settled == []
+
+
+async def test_provider_failure_releases_the_hold(
+    guard: FakeSpendGuard, caplog: pytest.LogCaptureFixture
+) -> None:
+    provider = FakeProvider(error=ConnectionError("upstream down"))
+    with (
+        caplog.at_level(logging.WARNING, logger="jarvis.agents"),
+        pytest.raises(ConnectionError),
+    ):
+        await _gateway(provider, guard).complete(_request(text=PRIVATE_NOTE))
+    assert not guard.held
+    assert len(guard.released) == 1
+    assert guard.settled == []
+    assert all("dentist" not in repr(vars(r)) for r in caplog.records)
+
+
+async def test_effort_is_passed_through(guard: FakeSpendGuard) -> None:
+    provider = FakeProvider()
+    req = ModelRequest(
+        owner_id=OWNER,
+        role=Role.DEPARTMENT,
+        system="s",
+        messages=[Message(role="user", content="x")],
+        max_tokens=10,
+        effort=Effort.LOW,
+    )
+    await _gateway(provider, guard).complete(req)
+    assert provider.calls[0].effort is Effort.LOW
+    assert provider.calls[0].max_tokens == 10
+
+
+@pytest.mark.parametrize("max_tokens", [0, -5, MAX_OUTPUT_TOKENS + 1])
+def test_max_tokens_bounds(max_tokens: int) -> None:
+    with pytest.raises(ValueError, match="max_tokens"):
+        _request(max_tokens=max_tokens)
+
+
+def test_request_must_start_with_user() -> None:
+    with pytest.raises(ValueError, match="first message"):
+        ModelRequest(
+            owner_id=OWNER,
+            role=Role.ROUTER,
+            system="s",
+            messages=[Message(role="assistant", content="hi")],
+            max_tokens=10,
+        )
+    with pytest.raises(ValueError, match="at least one"):
+        ModelRequest(
+            owner_id=OWNER, role=Role.ROUTER, system="s", messages=[], max_tokens=10
+        )
+
+
+async def test_fake_script_exhaustion_fails_loudly(guard: FakeSpendGuard) -> None:
+    gw = _gateway(FakeProvider(script=[]), guard)
+    with pytest.raises(AssertionError, match="exhausted"):
+        await gw.complete(_request())
+    assert len(guard.released) == 1
