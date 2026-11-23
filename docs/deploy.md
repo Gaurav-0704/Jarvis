@@ -11,7 +11,7 @@ Issue #13. The owner's steps are in [OWNER_ACTIONS.md](OWNER_ACTIONS.md) item 2.
 | `production` | **Deferred** | Release tags `v*` only, once set up | `.github/workflows/release.yml`. It's in the repo and hardened (the tag must be on `main`, CI must have passed), but it fails at the token check until production exists. The existing `production` environment's branch trigger is **disconnected** (owner verified, 2026-11-22), so `main` never deploys there |
 
 Staging has:
-- one `Jarvis` service (core), built from `services/core/Dockerfile` through `railway.json`
+- one core service, `faithful-truth`, built from `services/core/Dockerfile`. Its settings are defined in `.railway/railway.ts` (Railway Infrastructure as Code, #23)
 - one Postgres with pgvector: a service running the image `pgvector/pgvector:pg17` with a volume at `/var/lib/postgresql/data`
 
 When production is set up later, it gets its own core service, pgvector service and keys (never shared with staging).
@@ -23,11 +23,23 @@ On every deploy, Railway:
 
 If the migration or the health check fails, the old version keeps serving. As a backstop, in staging and production the core also **refuses to start** unless the schema is at the migration head (#22). So if the pre-deploy step is skipped, the deploy fails visibly. It no longer looks healthy while every database call returns 500.
 
-**Check the service settings.** On the first staging deploy (2026-11-22), Railway applied the `build` section of `railway.json` but not the `deploy` section (no pre-deploy command, no healthcheck), so the migration never ran (#22). In the service's **Settings → Deploy**, make sure these match `railway.json`:
-- **Pre-deploy command:** `python -m jarvis_core.migrate`
-- **Healthcheck path:** `/health`
+**Service settings live in `.railway/railway.ts`** (Railway Infrastructure as Code, #23). It replaces `railway.json`, which used Config as Code (deprecated after 2026-12-01). The staging service never actually read `railway.json`'s deploy section: `railway config migrate status` reports that no staging service reads Config as Code. That's why the migration was skipped on the first deploy (#22).
 
-**Deprecation:** the Railway CLI warns that Config as Code (`railway.json`) is deprecated and keeps working only until **2026-12-01**. The replacement is Infrastructure as Code (`.railway/railway.ts`). Tracked in #23.
+`railway.ts` sets these for the core service only:
+- the Dockerfile build and watch patterns
+- the pre-deploy migration
+- the healthcheck (`/health`, 60 s)
+- the restart policy (`ON_FAILURE`, 5 retries)
+- a GitHub check gate (`checkSuites`): deploy only after CI passes
+
+Variables are **unmanaged**: values live in the Railway dashboard, never in the repo. `pgvector` isn't managed here.
+
+How to use it:
+1. `cd .railway && npm ci --ignore-scripts` (the Railway SDK is pinned in `.railway/package.json`).
+2. From the repo root, with the CLI linked to `staging`: `railway config plan` previews the changes.
+3. `railway config apply` applies them, after the owner approves the plan.
+
+Windows note: the SDK checks the CLI version by running `$_`. That fails under Git Bash or through the npm `railway.cmd` shim. Run it from PowerShell, or set `_` to the full path of `railway.exe`.
 
 ## Variables (core service)
 | Name | Secret | Example / format | Notes |

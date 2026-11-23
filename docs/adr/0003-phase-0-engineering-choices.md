@@ -18,7 +18,7 @@ Phase 0 set up the toolchain, the layout of the guardian package, and the delive
 | 8 | **Local test runs happen in a Linux container** (`python:3.13-slim` by digest), sharing a disposable Postgres container | Native Windows venv | Windows Smart App Control blocks the native `cbor2` DLL that `webauthn` needs. We don't change OS security settings. Linux also matches CI |
 | 9 | **One branch per phase** (`phase-00/build`), one or more commits per issue, one phase PR | A branch and PR per issue | The build prompt asks for one phase PR, and the issues build on each other |
 | 10 | **Route discovery through `app.openapi()`** for the "every route needs auth" test | Walking `app.routes` | FastAPI 0.165 nests included routers in a private type. The OpenAPI schema is public API, and it's generated but never served |
-| 11 | **Railway config as code** (`railway.json`). Staging deploys from `main`; production deploys only from `v*` tags via `release.yml` | Auto-deploying production from `main` | Matches the brief. Production changes need a deliberate owner action |
+| 11 | **Railway config as code** (`railway.json` in Phase 0; replaced by Infrastructure as Code in `.railway/railway.ts`, #23). Staging deploys from `main`; production deploys only from `v*` tags via `release.yml` | Auto-deploying production from `main` | Matches the brief. Production changes need a deliberate owner action |
 
 ## Consequences
 - Dependabot updates pins in `infra/requirements/`, but a bump can leave a service lock stale. Regenerate service locks with `lock.py` after merging Dependabot PRs.
