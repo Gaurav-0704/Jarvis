@@ -4,7 +4,7 @@
 # --- Stage 1: the web app (#33, ADR 0005). Exported with a same-origin API
 # URL and checked for secrets/env values before it can enter the image.
 # Pinned by tag + digest (Dependabot stays on the 24-slim line).
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS web
+FROM node:26-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS web
 WORKDIR /web
 COPY apps/mobile/package.json apps/mobile/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
