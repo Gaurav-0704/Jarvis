@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: Phase 2 Step B: #48 (LLM gateway) in progress on `phase-02/build`, then #49 ... #62.
+Next step: owner decision on the #48 provider adapter (LiteLLM vs Anthropic SDK); meanwhile #49 spend guard on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -108,3 +108,8 @@ Next step: Phase 2 Step B: #48 (LLM gateway) in progress on `phase-02/build`, th
   - **Verifier is risk-tiered** (owner decision). `JARVIS_MODEL_VERIFIER` (Sonnet 5.5) checks routine results; `JARVIS_MODEL_VERIFIER_HIGH_STAKES` (Opus 5.5) checks approval proposals.
   - New issue **#62**: a verifier eval with about 30 seeded-error fixtures, run on staging only within the daily cap (about $2.35). Added as scope task 15.
   - Step B started with #48.
+- 2026-11-23: #48 partly done (`af0f77c`).
+  - Built: the provider-agnostic gateway, per-role models, DLP before every call, a spend-guard protocol, the price table, and the fake provider and fake spend guard.
+  - Settings: the key and the model overrides.
+  - Checks: 461 pytest, 82 evals, mypy strict clean; the image builds.
+  - **Open decision:** the real provider adapter. LiteLLM (per CLAUDE.md) or the official Anthropic SDK behind the gateway's own interface. Next: #49 (spend guard), which doesn't depend on that choice.
