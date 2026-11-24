@@ -31,7 +31,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_agents.gateway import BudgetExceededError
+from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.pricing import Usage
 from jarvis_agents.roles import Role
 from jarvis_core import audit
@@ -344,6 +344,21 @@ class DbSpendGuard:
             now=now,
         )
         self._notify(db, owner_id, push.Kind.BUDGET_WARNING, now)
+
+
+def build_gateway(
+    settings: Settings, session_factory: sessionmaker[Session] | None
+) -> Gateway[DbReservation] | None:
+    """The app's gateway, or None when no model key or database is configured."""
+    if settings.anthropic_api_key is None or session_factory is None:
+        return None
+    from jarvis_agents.anthropic_provider import AnthropicProvider
+
+    return Gateway(
+        settings.role_models(),
+        AnthropicProvider(settings.anthropic_api_key.get_secret_value()),
+        make_spend_guard(session_factory, settings),
+    )
 
 
 def make_spend_guard(

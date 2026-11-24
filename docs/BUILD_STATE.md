@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #50 (orchestrator and Jarvis router) on `phase-02/build`.
+Next step: #51 (Personal CEO + Life Admin department) on `phase-02/build`; it picks up tasks the router started.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -130,3 +130,13 @@ Next step: #50 (orchestrator and Jarvis router) on `phase-02/build`.
   - The gateway supports JSON-schema structured output.
   - New issue **#63**: reconcile the ledger against Console usage. It runs outside the service, because the core refuses admin keys.
   - Checks: 519 pytest.
+- 2026-11-24: **#50 orchestrator and router** built:
+  - The router (Sonnet 5.5, low effort, JSON-schema output, strict parser) either replies or hands off to the Personal CEO.
+  - A hand-off from the main thread starts a task with a fixed scope and its origin message (migration 0007).
+  - The kill switch is checked through the gate (`agent:router` / `chat.read`) before any model call.
+  - Budget, provider and bad-output failures each leave the owner's message saved and add a system note.
+  - The owner's message is committed before the model call, which fixed an audit-lock deadlock found in testing.
+  - The gateway is built at startup only when `JARVIS_ANTHROPIC_API_KEY` is set; without it, chat replies "not connected".
+  - Checks: 549 pytest, 82 evals.
+  - Known limit: the model call runs inside the chat request. Moving it to the job queue comes with #55.
+  - Hand-off tasks wait for #51 (the Personal CEO).

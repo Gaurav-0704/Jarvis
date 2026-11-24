@@ -234,6 +234,13 @@ class Task(Base):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="open", server_default="open"
     )
+    # What the owner asked for, fixed when the task starts (scope guard, #58).
+    scope: Mapped[str | None] = mapped_column(Text)
+    # The chat message the task was started from (provenance).
+    origin_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL", use_alter=True),
+    )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

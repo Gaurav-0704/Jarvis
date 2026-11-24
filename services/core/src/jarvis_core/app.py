@@ -25,6 +25,7 @@ from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.llm import routes as llm_routes
+from jarvis_core.llm.spend import build_gateway
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
@@ -112,6 +113,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             require_schema_at_head(engine)
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
+    app.state.gateway = build_gateway(
+        settings, getattr(app.state, "session_factory", None)
+    )
 
     # Public: health + passkey ceremonies only.
     app.include_router(health_router)
