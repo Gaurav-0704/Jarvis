@@ -126,3 +126,36 @@ def test_every_role_must_have_a_model() -> None:
                 if r is not Role.VERIFIER_HIGH_STAKES
             }
         )
+
+
+def test_default_output_caps() -> None:
+    from jarvis_agents.roles import DEFAULT_MAX_TOKENS
+
+    assert DEFAULT_MAX_TOKENS == {
+        Role.ROUTER: 1024,
+        Role.CEO: 4096,
+        Role.DEPARTMENT: 4096,
+        Role.VERIFIER: 1536,
+        Role.VERIFIER_HIGH_STAKES: 2048,
+    }
+
+
+def test_output_cap_overrides_and_bounds() -> None:
+    models = RoleModels.with_overrides({}, {Role.CEO: 2000, Role.ROUTER: None})
+    assert models.max_tokens_for(Role.CEO) == 2000
+    assert models.max_tokens_for(Role.ROUTER) == 1024
+    with pytest.raises(ValueError, match="max_tokens for ceo"):
+        RoleModels.with_overrides({}, {Role.CEO: 0})
+    with pytest.raises(ValueError, match="max_tokens for ceo"):
+        RoleModels.with_overrides({}, {Role.CEO: 32_001})
+
+
+@pytest.mark.parametrize("role", list(Role))
+def test_worst_case_hold_per_role_is_small(role: Role) -> None:
+    from jarvis_agents.roles import DEFAULT_MAX_TOKENS
+
+    # A large prompt for Phase 2: 32 KB, about 8K real tokens.
+    estimate = estimate_input_tokens("x" * 32_000)
+    hold = worst_case_cost(DEFAULT_MODELS[role], estimate, DEFAULT_MAX_TOKENS[role])
+    # Each hold is at most about 4% of the $5 daily cap.
+    assert hold <= Decimal("0.22"), (role, hold)

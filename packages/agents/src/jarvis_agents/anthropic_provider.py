@@ -25,6 +25,7 @@ import httpx2
 from anthropic.types import (
     AssistantMessageParam,
     CacheControlEphemeralParam,
+    JSONOutputFormatParam,
     OutputConfigParam,
     UserMessageParam,
 )
@@ -43,6 +44,15 @@ _EFFORT: dict[Effort, Literal["low", "medium", "high"]] = {
     Effort.MEDIUM: "medium",
     Effort.HIGH: "high",
 }
+
+
+def _output_config(call: ProviderCall) -> OutputConfigParam:
+    config = OutputConfigParam(effort=_EFFORT[call.effort])
+    if call.response_schema is not None:
+        config["format"] = JSONOutputFormatParam(
+            type="json_schema", schema=dict(call.response_schema)
+        )
+    return config
 
 
 def _message_param(m: Message) -> UserMessageParam | AssistantMessageParam:
@@ -108,7 +118,7 @@ class AnthropicProvider:
                 max_tokens=call.max_tokens,
                 system=call.system,
                 messages=[_message_param(m) for m in call.messages],
-                output_config=OutputConfigParam(effort=_EFFORT[call.effort]),
+                output_config=_output_config(call),
                 # Cache the stable prefix (system prompt) automatically.
                 cache_control=CacheControlEphemeralParam(type="ephemeral"),
             )

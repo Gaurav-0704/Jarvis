@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #50 (orchestrator and Jarvis router) on `phase-02/build`. Owner review pending: ADR 0008 (drop the Agent SDK) and the master-brief line on laptop Max sign-in.
+Next step: #50 (orchestrator and Jarvis router) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -123,3 +123,10 @@ Next step: #50 (orchestrator and Jarvis router) on `phase-02/build`. Owner revie
   - Caps from settings: $20/month and $5/day, UTC periods until #55.
   - At 80% and at the stop, one fixed push and one audit entry per period. `GET /llm/spend` returns the summary.
   - Checks: 506 pytest, 82 evals.
+- 2026-11-24: **ADR 0008 accepted.** The Claude Agent SDK is dropped.
+  - Laptop worker (Phase 4): model calls on the API key, through the gateway.
+  - Engineering department (Phase 7): it never runs code changes. It produces an issue plus a Claude Code prompt that the owner runs on their own Max login. The master brief (sections 6, 8, 10) is updated.
+  - Per-role output caps: router 1024, CEO 4096, department 4096, verifier 1536, high-stakes verifier 2048, with `JARVIS_MAX_TOKENS_*` overrides. Requests above the cap are refused.
+  - The gateway supports JSON-schema structured output.
+  - New issue **#63**: reconcile the ledger against Console usage. It runs outside the service, because the core refuses admin keys.
+  - Checks: 519 pytest.

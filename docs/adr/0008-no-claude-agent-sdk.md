@@ -1,6 +1,6 @@
 # ADR 0008: Drop the Claude Agent SDK from the stack
 
-Status: **proposed** (2026-11-23, Phase 2). It needs the owner's decision, made by reviewing the CLAUDE.md change in the Phase 2 PR.
+Status: **accepted** by the owner on 2026-11-23 (Phase 2). Proposed the same day. It takes effect when the Phase 2 PR merges.
 
 ## Context
 CLAUDE.md lists "Agents: Claude Agent SDK (Python) + own orchestrator". The master brief (section 6) plans "laptop via Claude Max (Agent SDK sign-in)" for the laptop worker (Phase 4) and the Engineering department (Phase 7).
@@ -24,12 +24,21 @@ No, not with reasonable effort.
 
 Separately, the brief's "Agent SDK sign-in with Claude Max" relies on a consumer subscription login inside our own product. ADR 0001 (decision 9) already notes that consumer logins can't be used inside third-party apps.
 
-## Decision (proposed)
+## Decision
 1. **Remove the Claude Agent SDK from the tech stack.** All agents, including those in the laptop worker and the Engineering department, use our own orchestrator and call models only through the gateway. The boundary test enforces this.
-2. **Phase 4 and Phase 7 run on the API key under the same spend guard**, not on the owner's Claude Max login. This changes the cost picture for those phases. The owner decides the budget when those phases start.
-3. If a later phase needs a coding agent with file and shell tools, write a new ADR first. It must show how the guarantees above hold, for example through the proxy design and its threat model.
+2. **The laptop worker (Phase 4) calls models with the API key, through the gateway**: DLP, the spend guard and the cost ledger all apply, the same as in the cloud core. It doesn't use the owner's Claude Max login. Its budget is set when Phase 4 starts.
+3. **The Engineering department (Phase 7) never runs code changes itself** (owner decision, 2026-11-23).
+   - It gets no repository write access, no shell and no code execution.
+   - For each fix or feature it produces two things: a GitHub issue (an outbound action, so it needs approval) and a ready-to-run **Claude Code prompt**.
+   - The prompt is written to follow CLAUDE.md and the build workflow: issue, branch, tests, PR, no merge.
+   - The owner reviews the prompt and runs it in Claude Code on **their own Max login**. The change then goes through the usual PR review and merge.
+   - Jarvis's own model calls for this work (drafting the issue and the prompt) go through the gateway on the API key.
+   - This replaces master brief section 8's "proposes PRs ... deploy ... auto-rollback" and ADR 0001 decision 10 as far as who runs the change.
+4. If a later phase ever needs Jarvis to run a coding agent with file and shell tools, write a new ADR first. It must show how the guarantees above hold, for example through the proxy design and its threat model.
 
 ## Consequences
-- More orchestration code is ours: the tool loop, file and shell tools for the Engineering department, and context management. Those tools must also respect the approval-first rules, which we'd need anyway.
-- The master brief's "laptop via Claude Max (Agent SDK sign-in)" line needs the owner's decision. It isn't edited by this ADR.
-- If the owner rejects this ADR, the CLAUDE.md change is reverted in the PR. The boundary test then needs an explicit, reviewed exception before any Agent SDK code lands.
+- More orchestration code is ours (context management, structured outputs). The Engineering department needs no file or shell tools, because the owner runs code changes in Claude Code.
+- The master brief is updated (sections 6, 8 and 10): laptop calls go through the gateway; the Engineering department writes issues and prompts, and the owner runs them.
+- Claude Max is used only by the owner, in Claude Code, outside Jarvis. Jarvis never holds or uses the owner's Max credentials.
+- Phase 7 work goes onto the API budget: drafting issues and prompts costs model calls. It must not run code.
+- The boundary test (ADR 0007) keeps `claude_agent_sdk` out of the repo. Changing that needs a new ADR.

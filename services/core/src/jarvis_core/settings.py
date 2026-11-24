@@ -15,7 +15,7 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis_agents.anthropic_provider import check_no_anthropic_env
-from jarvis_agents.roles import Role, RoleModels
+from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
 from jarvis_guardian.crypto import Keyring
 
 
@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     model_department: str | None = None
     model_verifier: str | None = None
     model_verifier_high_stakes: str | None = None
+    # Per-role output caps; unset means DEFAULT_MAX_TOKENS (jarvis_agents.roles).
+    max_tokens_router: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_ceo: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_department: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_verifier: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_verifier_high_stakes: int | None = Field(
+        default=None, ge=1, le=MAX_OUTPUT_TOKENS
+    )
     # Model spend caps in USD (#49), enforced in code and failing closed.
     # Days and months are UTC until owner time zones arrive (#55).
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
@@ -148,7 +156,7 @@ class Settings(BaseSettings):
         self.role_models()  # raises ValueError for an unpriced or empty model
 
     def role_models(self) -> RoleModels:
-        """Return the model for every role: defaults plus any overrides."""
+        """Model and output cap for every role: defaults plus any overrides."""
         return RoleModels.with_overrides(
             {
                 Role.ROUTER: self.model_router,
@@ -156,7 +164,14 @@ class Settings(BaseSettings):
                 Role.DEPARTMENT: self.model_department,
                 Role.VERIFIER: self.model_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.model_verifier_high_stakes,
-            }
+            },
+            {
+                Role.ROUTER: self.max_tokens_router,
+                Role.CEO: self.max_tokens_ceo,
+                Role.DEPARTMENT: self.max_tokens_department,
+                Role.VERIFIER: self.max_tokens_verifier,
+                Role.VERIFIER_HIGH_STAKES: self.max_tokens_verifier_high_stakes,
+            },
         )
 
     def keyring(self) -> Keyring:

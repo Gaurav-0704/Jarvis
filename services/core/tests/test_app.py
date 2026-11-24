@@ -193,3 +193,13 @@ def test_ambient_anthropic_variables_refused(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(AnthropicEnvironmentError, match="ANTHROPIC_BASE_URL") as exc:
         settings.validate_for_environment()
     assert "evil.example" not in str(exc.value)
+
+
+def test_output_cap_override_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_agents.roles import Role
+
+    monkeypatch.setenv("JARVIS_MAX_TOKENS_CEO", "2048")
+    assert Settings().role_models().max_tokens_for(Role.CEO) == 2048
+    monkeypatch.setenv("JARVIS_MAX_TOKENS_CEO", "0")
+    with pytest.raises(ValueError, match="max_tokens_ceo"):
+        Settings()

@@ -50,9 +50,9 @@ Not in v1 (where competitors fail): logging into websites, browser checkout, pur
 
 ## 6. Architecture
 - Cloud core on Railway (separate project): API, Jarvis router, CEOs, verification desk, scheduler, Guardian, Postgres + pgvector.
-- Laptop worker (Windows 11 Home, WSL2 + Docker; i9-13980HX, 16 GB, RTX 4050): heavy research, Engineering dept, local redaction model; connects outbound only.
+- Laptop worker (Windows 11 Home, WSL2 + Docker; i9-13980HX, 16 GB, RTX 4050): heavy research and a local redaction model. It connects outbound only. Its model calls use the API key **through the gateway** (DLP, spend guard, cost ledger), like the cloud core (ADR 0008).
 - App (Expo): web first, then iPhone, Android, desktop. Tabs: Chat, Tasks (one thread per task), Approvals, Decision Log, Activity, Calendar, Settings.
-- AI: laptop via Claude Max (Agent SDK sign-in); cloud via an Anthropic Console API key. **Billing note (confirmed 2026-11-23):** API usage is billed separately from the Max plan; Max includes no API credits. The cloud runs on prepaid Console credits under a workspace spend limit (`jarvis-staging`, $20/month) plus a spend cap enforced in code. The model is configurable per role (router, CEO, department, verifier); see `docs/phases/phase-02.md`. Verifier = a separate model call, switchable to any provider key.
+- AI: every model call made by Jarvis (cloud core and laptop worker) goes through the model gateway on an Anthropic Console API key (ADRs 0007, 0008). The Claude Agent SDK isn't used. The owner's Claude Max plan is used only by the owner, in Claude Code, to run engineering prompts that Jarvis prepares (section 8). **Billing note (confirmed 2026-11-23):** API usage is billed separately from the Max plan; Max includes no API credits. The cloud runs on prepaid Console credits under a workspace spend limit (`jarvis-staging`, $20/month) plus a spend cap enforced in code. The model is configurable per role (router, CEO, department, verifier); see `docs/phases/phase-02.md`. Verifier = a separate model call, switchable to any provider key.
 - Gmail: read + drafts only, no send scope. Calendar: app-created calendar scope.
 - Notifications: push; repeated for approvals; phone call only for emergencies.
 
@@ -62,7 +62,14 @@ Not in v1 (where competitors fail): logging into websites, browser checkout, pur
 - Verification: L0 code checks, L1 self-check, L2 independent verifier, L3 CEO review, L4 Guardian policy, L5 my approval. Depth by risk.
 
 ## 8. Self-upgrade
-Engineering dept proposes fixes/features as PRs with tests -> staging -> approval card -> deploy -> auto-rollback. Approve-all policy, configurable per update type later. Cannot modify Guardian, approval gate, or permissions.
+Owner decision, 2026-11-23 (ADR 0008):
+- **The Engineering department never runs code changes itself.** It has no repository write access and doesn't execute code.
+- **For each fix or feature it produces:**
+  1. a GitHub issue, which needs approval like any outbound action;
+  2. a ready-to-run Claude Code prompt that follows CLAUDE.md and the build workflow.
+- **The owner runs that prompt** in Claude Code on their own Max login.
+- From there the normal process applies: branch, tests, PR, owner review and merge, staging deploy.
+- The Engineering department can't propose changes to Guardian, the approval gate, permissions or other protected paths unless the issue is flagged for owner-only review.
 
 ## 9. Federation (later phase)
 Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/busy-only default, end-to-end encrypted messages, quarantine for incoming messages, two-sided approval. Each person uses their own server and own API key.
@@ -72,10 +79,10 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 1. App shell: Chat, Tasks, Approvals, Decision Log, Activity, Calendar, Settings; push; assistant-name setting.
 2. Jarvis + Personal CEO + Life Admin: commitments, people cards, checklist and briefs, verification L0-L3, provenance, scope guard.
 3. Google: Gmail read + drafts, Jarvis calendar, quarantine, data-loss filter, disconnect = delete. Personal Finance (from email) + Career.
-4. Laptop worker + local redaction model.
+4. Laptop worker + local redaction model (model calls through the gateway on the API key).
 5. Business CEO: Strategy & Research, Marketing & Content.
 6. Guardian monitor, security report, backups, security self-audit command.
-7. Engineering dept (self-upgrade).
+7. Engineering dept (self-upgrade): issues plus ready Claude Code prompts that the owner runs; it never runs code changes itself.
 8. Emergency calls.
 9. Native apps.
 10. Federation.

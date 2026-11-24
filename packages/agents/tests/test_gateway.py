@@ -211,3 +211,49 @@ async def test_fake_script_exhaustion_fails_loudly(guard: FakeSpendGuard) -> Non
     with pytest.raises(AssertionError, match="exhausted"):
         await gw.complete(_request())
     assert len(guard.settled) == 1  # not proven unbilled, so charged
+
+
+async def test_role_cap_is_the_default_max_tokens(guard: FakeSpendGuard) -> None:
+    provider = FakeProvider()
+    req = ModelRequest(
+        owner_id=OWNER,
+        role=Role.CEO,
+        system="s",
+        messages=[Message(role="user", content="x")],
+    )
+    await _gateway(provider, guard).complete(req)
+    assert provider.calls[0].max_tokens == 4096
+
+
+async def test_max_tokens_above_role_cap_refused(guard: FakeSpendGuard) -> None:
+    provider = FakeProvider()
+    with pytest.raises(ValueError, match="router cap"):
+        await _gateway(provider, guard).complete(_request(max_tokens=1025))
+    assert provider.calls == []
+    assert guard.held == [] and guard.settled == []
+
+
+async def test_lower_max_tokens_allowed_and_bounds_the_hold(
+    guard: FakeSpendGuard,
+) -> None:
+    provider = FakeProvider()
+    await _gateway(provider, guard).complete(_request(Role.CEO, max_tokens=100))
+    assert provider.calls[0].max_tokens == 100
+    ((hold, _, _),) = guard.settled
+    small = hold.amount_usd
+    await _gateway(provider, guard).complete(_request(Role.CEO))
+    assert guard.settled[1][0].amount_usd > small
+
+
+async def test_response_schema_is_passed_through(guard: FakeSpendGuard) -> None:
+    provider = FakeProvider(script=['{"ok": true}'])
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    req = ModelRequest(
+        owner_id=OWNER,
+        role=Role.ROUTER,
+        system="s",
+        messages=[Message(role="user", content="x")],
+        response_schema=schema,
+    )
+    await _gateway(provider, guard).complete(req)
+    assert provider.calls[0].response_schema == schema

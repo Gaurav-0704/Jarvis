@@ -20,11 +20,11 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from jarvis_agents.pricing import (
     Usage,
@@ -32,13 +32,28 @@ from jarvis_agents.pricing import (
     estimate_input_tokens,
     worst_case_cost,
 )
-from jarvis_agents.roles import Role, RoleModels
+from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
 from jarvis_guardian.dlp import redact
 
 log = logging.getLogger("jarvis.agents.gateway")
 
-# Hard ceiling on any single call's output, whatever a caller asks for.
-MAX_OUTPUT_TOKENS = 32_000
+__all__ = [
+    "MAX_OUTPUT_TOKENS",
+    "BudgetExceededError",
+    "Effort",
+    "Gateway",
+    "Message",
+    "ModelRequest",
+    "ModelResponse",
+    "Provider",
+    "ProviderCall",
+    "ProviderError",
+    "ProviderResult",
+    "Reservation",
+    "SpendGuard",
+]
+
+JsonSchema = Mapping[str, Any]
 
 
 class Effort(StrEnum):
@@ -59,14 +74,19 @@ class Message:
 
 @dataclass(frozen=True)
 class ModelRequest:
-    """What agent code asks for. The model is chosen from ``role``."""
+    """What agent code asks for. Model and output cap come from ``role``.
+
+    ``max_tokens`` may lower the role's cap for one call, never raise it.
+    ``response_schema`` (a JSON Schema) asks for structured JSON output.
+    """
 
     owner_id: uuid.UUID
     role: Role
     system: str
     messages: Sequence[Message]
-    max_tokens: int
+    max_tokens: int | None = None
     effort: Effort = Effort.MEDIUM
+    response_schema: JsonSchema | None = None
 
     def __post_init__(self) -> None:
         if not self.messages:
@@ -75,7 +95,9 @@ class ModelRequest:
         if self.messages[0].role != "user":
             msg = "the first message must be from the user"
             raise ValueError(msg)
-        if not 1 <= self.max_tokens <= MAX_OUTPUT_TOKENS:
+        if self.max_tokens is not None and not (
+            1 <= self.max_tokens <= MAX_OUTPUT_TOKENS
+        ):
             msg = f"max_tokens must be between 1 and {MAX_OUTPUT_TOKENS}"
             raise ValueError(msg)
 
@@ -89,6 +111,7 @@ class ProviderCall:
     messages: tuple[Message, ...]
     max_tokens: int
     effort: Effort
+    response_schema: JsonSchema | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +207,11 @@ class Gateway[R: Reservation]:
     async def complete(self, request: ModelRequest) -> ModelResponse:
         """Redact, reserve budget, call the model, settle, log metadata."""
         model = self._models.model_for(request.role)
+        cap = self._models.max_tokens_for(request.role)
+        if request.max_tokens is not None and request.max_tokens > cap:
+            msg = f"max_tokens {request.max_tokens} is above the {request.role} cap"
+            raise ValueError(msg)
+        max_tokens = request.max_tokens or cap
         request_id = uuid.uuid4()
 
         kinds: set[str] = set()
@@ -198,8 +226,9 @@ class Gateway[R: Reservation]:
             model=model,
             system=system_r.text,
             messages=tuple(messages),
-            max_tokens=request.max_tokens,
+            max_tokens=max_tokens,
             effort=request.effort,
+            response_schema=request.response_schema,
         )
 
         estimate = estimate_input_tokens(

@@ -56,6 +56,7 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_LLM_MONTHLY_BUDGET_USD` | no | `20` | Phase 2 (#49). A monthly model-spend cap (UTC month), enforced in code. It fails closed: calls stop when the next one could pass the cap. Default 20 |
 | `JARVIS_LLM_DAILY_BUDGET_USD` | no | `5` | Phase 2 (#49). A daily cap (UTC day). Optional; default 5 |
 | `JARVIS_MODEL_ROUTER`, `JARVIS_MODEL_CEO`, `JARVIS_MODEL_DEPARTMENT`, `JARVIS_MODEL_VERIFIER`, `JARVIS_MODEL_VERIFIER_HIGH_STAKES` | no | `claude-sonnet-5-5` | Optional per-role model overrides. Defaults are in `packages/agents/src/jarvis_agents/roles.py`. A model missing from the price table stops startup |
+| `JARVIS_MAX_TOKENS_ROUTER`, `JARVIS_MAX_TOKENS_CEO`, `JARVIS_MAX_TOKENS_DEPARTMENT`, `JARVIS_MAX_TOKENS_VERIFIER`, `JARVIS_MAX_TOKENS_VERIFIER_HIGH_STAKES` | no | `4096` | Optional per-role output caps, 1-32000. Defaults (1024 / 4096 / 4096 / 1536 / 2048) are in `jarvis_agents/roles.py`. Lower caps mean smaller budget holds |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy |

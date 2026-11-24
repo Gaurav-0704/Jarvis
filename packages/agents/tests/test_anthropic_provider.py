@@ -215,3 +215,32 @@ def test_env_check_reports_names_only() -> None:
 def test_empty_key_refused() -> None:
     with pytest.raises(ValueError, match="API key"):
         AnthropicProvider("")
+
+
+async def test_response_schema_becomes_output_format() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=_message())
+
+    schema = {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "required": ["ok"],
+        "additionalProperties": False,
+    }
+    call = ProviderCall(
+        model="claude-sonnet-5-5",
+        system="s",
+        messages=(Message(role="user", content="x"),),
+        max_tokens=50,
+        effort=Effort.LOW,
+        response_schema=schema,
+    )
+    await _provider(handler).complete(call)
+    body = json.loads(seen[0].content)
+    assert body["output_config"] == {
+        "effort": "low",
+        "format": {"type": "json_schema", "schema": schema},
+    }

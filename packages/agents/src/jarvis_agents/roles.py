@@ -1,9 +1,9 @@
-"""Agent roles and the model each one uses (configurable per role)."""
+"""Agent roles: the model and output cap each one uses (configurable per role)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from jarvis_agents.pricing import price_for
@@ -30,30 +30,66 @@ DEFAULT_MODELS: Mapping[Role, str] = {
     Role.VERIFIER_HIGH_STAKES: "claude-opus-5-5",
 }
 
+# Hard ceiling on any single call's output, whatever the config says.
+MAX_OUTPUT_TOKENS = 32_000
+
+# Per-role output caps (owner decision 2026-11-24). A call's worst-case hold
+# prices max_tokens as output, so tight caps keep holds small and stop them
+# tying up the daily budget. Thinking tokens count toward the cap.
+DEFAULT_MAX_TOKENS: Mapping[Role, int] = {
+    Role.ROUTER: 1024,
+    Role.CEO: 4096,
+    Role.DEPARTMENT: 4096,
+    Role.VERIFIER: 1536,
+    Role.VERIFIER_HIGH_STAKES: 2048,
+}
+
 
 @dataclass(frozen=True)
 class RoleModels:
-    """The model id for every role. Every model must be in the price table."""
+    """Model id and output cap for every role.
+
+    Every model must be in the price table; every cap must be between 1 and
+    :data:`MAX_OUTPUT_TOKENS`.
+    """
 
     models: Mapping[Role, str]
+    max_tokens: Mapping[Role, int] = field(default_factory=lambda: DEFAULT_MAX_TOKENS)
 
     def __post_init__(self) -> None:
-        missing = [r.value for r in Role if r not in self.models]
-        if missing:
-            msg = f"no model configured for roles: {', '.join(missing)}"
-            raise ValueError(msg)
+        for name, mapping in (("model", self.models), ("max_tokens", self.max_tokens)):
+            missing = [r.value for r in Role if r not in mapping]
+            if missing:
+                msg = f"no {name} configured for roles: {', '.join(missing)}"
+                raise ValueError(msg)
         for model in self.models.values():
             price_for(model)  # raises UnknownModelError for an unpriced model
+        for role, cap in self.max_tokens.items():
+            if not 1 <= cap <= MAX_OUTPUT_TOKENS:
+                msg = f"max_tokens for {role} must be 1-{MAX_OUTPUT_TOKENS}"
+                raise ValueError(msg)
 
     @classmethod
-    def with_overrides(cls, overrides: Mapping[Role, str | None]) -> RoleModels:
+    def with_overrides(
+        cls,
+        overrides: Mapping[Role, str | None],
+        max_tokens: Mapping[Role, int | None] | None = None,
+    ) -> RoleModels:
         """Defaults, replaced by any non-empty override."""
         merged = dict(DEFAULT_MODELS)
         for role, model in overrides.items():
             if model is not None and model.strip():
                 merged[role] = model.strip()
-        return cls(models=merged)
+        caps = dict(DEFAULT_MAX_TOKENS)
+        for role, cap in (max_tokens or {}).items():
+            if cap is not None:
+                caps[role] = cap
+        return cls(models=merged, max_tokens=caps)
 
     def model_for(self, role: Role) -> str:
         """Return the model id for ``role``."""
         return self.models[role]
+
+    def max_tokens_for(self, role: Role) -> int:
+        """Return the output cap for ``role``."""
+        return self.max_tokens[role]

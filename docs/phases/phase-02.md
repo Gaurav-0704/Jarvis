@@ -27,7 +27,22 @@ Every role reads its model from config. The defaults are set in code, and an opt
 - **Independence:** every verifier call is separate from the work it checks. It gets a fresh context with only the result and its sources, never the department's reasoning. For high-stakes results, a different model adds a second view.
 - Issue #62 measures whether the two models catch errors at different rates.
 
-All calls go through the model gateway (`packages/agents`). Its provider adapter is the official `anthropic` SDK, pinned with hashes (ADR 0007, owner decision 2026-11-23; replaces the LiteLLM plan). The key is passed in explicitly from `JARVIS_ANTHROPIC_API_KEY`. The service refuses to start if any `ANTHROPIC_*` variable is set, and a repo test fails CI if code bypasses the gateway. The Claude Agent SDK is proposed for removal (ADR 0008).
+All calls go through the model gateway (`packages/agents`). Its provider adapter is the official `anthropic` SDK, pinned with hashes (ADR 0007, owner decision 2026-11-23; replaces the LiteLLM plan). The key is passed in explicitly from `JARVIS_ANTHROPIC_API_KEY`. The service refuses to start if any `ANTHROPIC_*` variable is set, and a repo test fails CI if code bypasses the gateway. The Claude Agent SDK is not used (ADR 0008, accepted 2026-11-23).
+
+### Output cap per role (owner decision, 2026-11-24)
+A call's worst-case hold prices its full `max_tokens` as output, so each role has a tight cap. The holds then stay small and don't tie up the daily budget. A caller may ask for less, never more. A request above its role's cap is refused before any budget is held. Thinking tokens count toward the cap.
+
+The "worst-case hold" column assumes a large Phase 2 prompt of 32 KB (about 8K tokens), estimated at one token per 2 bytes and priced at the highest input rate.
+
+| Role | Default `max_tokens` | Override variable | Worst-case hold |
+|---|---|---|---|
+| Router | 1024 | `JARVIS_MAX_TOKENS_ROUTER` | $0.074 |
+| CEO | 4096 | `JARVIS_MAX_TOKENS_CEO` | $0.21 |
+| Department | 4096 | `JARVIS_MAX_TOKENS_DEPARTMENT` | $0.105 |
+| Verifier, routine | 1536 | `JARVIS_MAX_TOKENS_VERIFIER` | $0.080 |
+| Verifier, high stakes | 2048 | `JARVIS_MAX_TOKENS_VERIFIER_HIGH_STAKES` | $0.17 |
+
+Holds last only while a call runs. They're replaced by the actual cost, which is typically 5-20× smaller. The 32,000-token hard ceiling still applies to any override.
 
 ### Budget (owner decision, 2026-11-23)
 - **Monthly:** $20, from `JARVIS_LLM_MONTHLY_BUDGET_USD` (set on staging). The Anthropic Console workspace `jarvis-staging` has a matching $20/month limit as a backstop.
@@ -90,7 +105,7 @@ Levers if the budget is tight, in order:
 
 CI and the local smoke test use a fake provider and **never call the real API**.
 
-## Scope (one GitHub issue per item; #48-#61, plus #62 for item 15)
+## Scope (one GitHub issue per item; #48-#61, plus #62 for item 15 and #63 for item 16)
 1. **LLM gateway** (`packages/agents`):
    - The model gateway with an `anthropic` SDK adapter (ADR 0007), per-role model config (table above), and the key from `JARVIS_ANTHROPIC_API_KEY`.
    - The DLP filter runs on every prompt before it's sent (rule 9).
@@ -156,6 +171,11 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - The catch rate per error type, the false-alarm rate and the cost per model are reported in this file's Results section.
     - **It runs on staging only.** An owner-only job, with step-up, runs inside the staging service, so the key never leaves Railway. It refuses to run in any other environment.
     - Before it starts, it checks that the worst-case total fits inside the remaining **daily** cap. Estimate: 30 × ($0.026 + $0.052) ≈ **$2.35**, under the $5 cap.
+16. **Ledger reconciliation** (#63):
+    - Store the provider request id per call.
+    - Add an owner-only daily export (`GET /llm/usage/daily`) and a weekly procedure to compare it with Console usage for `jarvis-staging`.
+    - The ledger may read high (worst-case charges for timeouts) but never low by more than $0.01/day.
+    - It runs outside the service, because the core refuses Admin API keys.
 
 ## Out of scope
 - Gmail, Calendar and any Google data (Phase 3).
