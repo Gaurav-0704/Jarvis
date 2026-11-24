@@ -12,6 +12,9 @@ Order for every message:
    the audit log. A hand-off from the main thread starts a task whose scope
    is fixed from the router's restatement of the request, and the task
    records the message it came from.
+5. A hand-off (new task, or more work in an existing task's thread) is
+   returned as ``Turn.run_task``; the chat API then has the Personal CEO
+   pick it up after the reply is sent (:mod:`jarvis_core.personal`).
 
 Every failure (budget, model unavailable, bad output) leaves the owner's
 message saved and adds a plain system note. Message text is never logged.
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -30,11 +34,11 @@ from sqlalchemy.orm import Session
 
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.gateway import Message as ModelMessage
+from jarvis_agents.output import AgentOutputError
 from jarvis_agents.router import (
     MAX_HISTORY_MESSAGES,
     Route,
     RouterDecision,
-    RouterOutputError,
     route_message,
 )
 from jarvis_core import audit, gate
@@ -65,7 +69,8 @@ NOT_UNDERSTOOD = (
 ROUTER_ACTOR = "agent:router"
 
 
-def _assistant_name(db: Session, owner_id: uuid.UUID) -> str:
+def assistant_name(db: Session, owner_id: uuid.UUID) -> str:
+    """The owner's name for the assistant (a user setting)."""
     name = db.scalar(
         select(UserSettings.assistant_name).where(UserSettings.owner_id == owner_id)
     )
@@ -94,15 +99,28 @@ def _history(
     ]
 
 
-class _Clock:
-    """Strictly increasing timestamps for the rows this turn writes."""
+class Clock:
+    """Strictly increasing timestamps for the rows one turn writes."""
 
     def __init__(self, start: datetime) -> None:
         self._t = start
 
     def next(self) -> datetime:
+        """A timestamp after every one handed out before."""
         self._t += timedelta(microseconds=1)
         return self._t
+
+
+@dataclass
+class Turn:
+    """What one owner message produced.
+
+    ``messages`` answer the thread the owner wrote in. ``run_task`` is the
+    task the Personal CEO should now work on, if the router handed off.
+    """
+
+    messages: list[Message] = field(default_factory=list)
+    run_task: uuid.UUID | None = None
 
 
 def respond(
@@ -113,10 +131,10 @@ def respond(
     user_message: Message,
     gateway: Gateway[Any] | None,
     now: datetime,
-) -> list[Message]:
+) -> Turn:
     """Produce and store the assistant's answer to ``user_message``."""
     owner_id = principal.user_id
-    clock = _Clock(now)
+    clock = Clock(now)
 
     def add(role: str, body: str, thread: uuid.UUID | None = task_id) -> Message:
         row = Message(
@@ -131,7 +149,7 @@ def respond(
         return row
 
     if gateway is None:
-        return [add("system", NOT_CONNECTED)]
+        return Turn([add("system", NOT_CONNECTED)])
 
     thread = f"task:{task_id}" if task_id else "main"
     verdict = gate.check(
@@ -142,9 +160,9 @@ def respond(
         target=f"thread:{thread}",
     )
     if verdict.decision is not Decision.ALLOW:
-        return [add("system", PAUSED)]
+        return Turn([add("system", PAUSED)])
 
-    name = _assistant_name(db, owner_id)
+    name = assistant_name(db, owner_id)
     history = _history(db, owner_id, task_id)
     db.commit()  # hold no transaction open during the model call
     try:
@@ -152,23 +170,27 @@ def respond(
             _route, gateway, owner_id, name, history
         )
     except BudgetExceededError:
-        return [add("system", BUDGET_REACHED)]
+        return Turn([add("system", BUDGET_REACHED)])
     except ProviderError:
-        return [add("system", MODEL_UNAVAILABLE)]
-    except RouterOutputError as exc:
+        return Turn([add("system", MODEL_UNAVAILABLE)])
+    except AgentOutputError as exc:
         logger.warning("router output refused", extra={"reason": str(exc)})
-        return [add("system", NOT_UNDERSTOOD)]
+        return Turn([add("system", NOT_UNDERSTOOD)])
 
-    written: list[Message] = []
+    turn = Turn()
+    written = turn.messages
     details: dict[str, Any] = {
         "route": decision.route.value,
         "thread": thread,
         "model_request_id": str(decision.request_id),
     }
-    if decision.route is Route.REPLY or task_id is not None:
-        # In a task thread the task's scope is already fixed; the router
-        # can't widen it, so a hand-off there is just the reply.
+    if decision.route is Route.REPLY:
         written.append(add("assistant", decision.reply))
+    elif task_id is not None:
+        # In a task thread the task's scope is already fixed; the router
+        # can't widen it. The CEO picks up the new message inside that scope.
+        written.append(add("assistant", decision.reply))
+        turn.run_task = task_id
     else:
         task = Task(
             owner_id=owner_id,
@@ -182,6 +204,7 @@ def respond(
         # Opens the task's own thread; not part of this thread's answer.
         add("system", f"Task started. Scope: {decision.scope}", task.id)
         details["task"] = f"task:{task.id}"
+        turn.run_task = task.id
     audit.append(
         db,
         owner_id=owner_id,
@@ -190,7 +213,7 @@ def respond(
         target=f"message:{user_message.id}",
         details=details,
     )
-    return written
+    return turn
 
 
 async def _route(

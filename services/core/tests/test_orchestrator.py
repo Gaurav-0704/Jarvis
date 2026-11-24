@@ -151,11 +151,20 @@ def test_handoff_starts_a_scoped_task(
     assert reply["role"] == "assistant" and reply["task_id"] is None
     with Session(migrated_engine) as db:
         (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
-        notes = db.scalars(select(Message).where(Message.task_id == task.id)).all()
+        notes = db.scalars(
+            select(Message)
+            .where(Message.task_id == task.id)
+            .order_by(Message.created_at, Message.id)
+        ).all()
     assert task.title == "Maya's gift"
     assert task.scope == "Remind me to buy Maya's gift before Friday."
     assert str(task.origin_message_id) == mine["id"]
-    assert [n.role for n in notes] == ["system"]
+    # The router's part: the note that opens the task's thread. The Personal
+    # CEO's turn after it is covered in test_personal.py.
+    assert (notes[0].role, notes[0].body) == (
+        "system",
+        "Task started. Scope: Remind me to buy Maya's gift before Friday.",
+    )
     (entry,) = _audit(migrated_engine, owner, "agent.route")
     assert entry.details["task"] == f"task:{task.id}"
 

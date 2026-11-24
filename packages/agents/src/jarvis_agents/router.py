@@ -13,7 +13,6 @@ carry sources (rule 6).
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from enum import StrEnum
 from typing import Any
 
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
+from jarvis_agents.output import AgentOutputError, clean_text, load_object
 from jarvis_agents.roles import Role
 
 MAX_REPLY_CHARS = 4000
@@ -49,7 +49,7 @@ ROUTER_SCHEMA: dict[str, Any] = {
 }
 
 
-class RouterOutputError(ValueError):
+class RouterOutputError(AgentOutputError):
     """The model's answer isn't a valid routing decision."""
 
 
@@ -92,38 +92,28 @@ with one short sentence telling the owner you've started on it.
 Answer only with the JSON object described by the schema."""
 
 
-def _clean(value: object, field: str, limit: int) -> str:
-    if not isinstance(value, str):
-        msg = f"{field} must be a string"
-        raise RouterOutputError(msg)
-    value = value.strip()
-    if len(value) > limit:
-        msg = f"{field} is too long"
-        raise RouterOutputError(msg)
-    if any(ord(c) < 32 and c not in "\n\t" for c in value):
-        msg = f"{field} has control characters"
-        raise RouterOutputError(msg)
-    return value
-
-
 def parse_decision(text: str) -> RouterDecision:
     """Check the model's JSON answer and return the decision."""
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        msg = "router answer is not JSON"
-        raise RouterOutputError(msg) from None
-    if not isinstance(data, dict) or set(data) != set(ROUTER_SCHEMA["required"]):
-        msg = "router answer has the wrong fields"
-        raise RouterOutputError(msg)
+        return _parse(text)
+    except RouterOutputError:
+        raise
+    except AgentOutputError as exc:
+        raise RouterOutputError(str(exc)) from None
+
+
+def _parse(text: str) -> RouterDecision:
+    data = load_object(text, ROUTER_SCHEMA["required"], "router")
     try:
         route = Route(data["route"])
     except ValueError:
         msg = "unknown route"
         raise RouterOutputError(msg) from None
-    reply = _clean(data["reply"], "reply", MAX_REPLY_CHARS)
-    title = " ".join(_clean(data["task_title"], "task_title", MAX_TITLE_CHARS).split())
-    scope = _clean(data["scope"], "scope", MAX_SCOPE_CHARS)
+    reply = clean_text(data["reply"], "reply", MAX_REPLY_CHARS)
+    title = " ".join(
+        clean_text(data["task_title"], "task_title", MAX_TITLE_CHARS).split()
+    )
+    scope = clean_text(data["scope"], "scope", MAX_SCOPE_CHARS)
     if not reply:
         msg = "reply is empty"
         raise RouterOutputError(msg)

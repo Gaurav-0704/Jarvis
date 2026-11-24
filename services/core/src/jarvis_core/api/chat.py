@@ -1,9 +1,11 @@
-"""Chat: the main thread and task threads (issues #29, #50).
+"""Chat: the main thread and task threads (issues #29, #50, #51).
 
 Posting a message stores it, then the orchestrator produces the answer
 (router model through the gateway), or a system note when the assistant
-isn't connected, is paused, or is out of budget. Message text is user
-data: it's never logged, and audit entries record only message ids.
+isn't connected, is paused, or is out of budget. When the router hands
+off, the Personal CEO works on the task after the response is sent, and
+its answer lands in the task's thread. Message text is user data: it's
+never logged, and audit entries record only message ids.
 """
 
 from __future__ import annotations
@@ -12,12 +14,13 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.gateway import Gateway
-from jarvis_core import audit, orchestrator
+from jarvis_core import audit, orchestrator, personal
 from jarvis_core.api.common import Body, Cursor, Limit, Page, keyset_desc, page_of
 from jarvis_core.api.tasks import MessageOut, owned_task
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
@@ -33,6 +36,15 @@ def get_gateway(request: Request) -> Gateway[Any] | None:
     """The app's model gateway, or None when no model key is configured."""
     gateway: Gateway[Any] | None = getattr(request.app.state, "gateway", None)
     return gateway
+
+
+def get_session_factory(request: Request) -> sessionmaker[Session]:
+    """The app's session factory, for work that outlives the request."""
+    factory: sessionmaker[Session] = request.app.state.session_factory
+    return factory
+
+
+Factory = Annotated[sessionmaker[Session], Depends(get_session_factory)]
 
 
 class MessageIn(BaseModel):
@@ -53,6 +65,8 @@ def _post(
     body: str,
     task_id: uuid.UUID | None,
     gateway: Gateway[Any] | None,
+    background: BackgroundTasks,
+    factory: sessionmaker[Session],
 ) -> Posted:
     # Explicit, strictly increasing timestamps: now() is the transaction start,
     # so both rows would tie and the reply could sort before the message.
@@ -78,9 +92,20 @@ def _post(
     # happens next, and no transaction (or the audit lock it holds) stays
     # open while the model runs. The spend guard writes in its own sessions.
     db.commit()
-    replies = orchestrator.respond(
+    turn = orchestrator.respond(
         db, principal, task_id=task_id, user_message=mine, gateway=gateway, now=now
     )
+    db.commit()
+    if turn.run_task is not None and gateway is not None:
+        # After the response is sent; in its own session (see personal.py).
+        background.add_task(
+            personal.run_task,
+            factory,
+            gateway,
+            owner_id=principal.user_id,
+            task_id=turn.run_task,
+        )
+    replies = turn.messages
     for row in (mine, *replies):
         db.refresh(row)
     return Posted(messages=[MessageOut.model_validate(m) for m in (mine, *replies)])
@@ -109,9 +134,11 @@ def post_chat(
     principal: CurrentPrincipal,
     db: DbSession,
     gateway: Annotated[Gateway[Any] | None, Depends(get_gateway)],
+    background: BackgroundTasks,
+    factory: Factory,
 ) -> Posted:
     """Post to the main thread."""
-    return _post(db, principal, body.body, None, gateway)
+    return _post(db, principal, body.body, None, gateway, background, factory)
 
 
 @router.post("/tasks/{task_id}/messages", status_code=status.HTTP_201_CREATED)
@@ -121,7 +148,9 @@ def post_task_message(
     principal: CurrentPrincipal,
     db: DbSession,
     gateway: Annotated[Gateway[Any] | None, Depends(get_gateway)],
+    background: BackgroundTasks,
+    factory: Factory,
 ) -> Posted:
     """Post to a task's thread."""
     owned_task(db, principal, task_id)
-    return _post(db, principal, body.body, task_id, gateway)
+    return _post(db, principal, body.body, task_id, gateway, background, factory)

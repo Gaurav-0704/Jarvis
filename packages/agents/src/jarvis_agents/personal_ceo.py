@@ -1,0 +1,232 @@
+"""The Personal CEO (#51): plans a task and reviews its department's result.
+
+Two steps, each one model call with the CEO role:
+
+* :func:`plan_task` decides whether a department is needed (activation on
+  demand) and writes the brief, inside the task's fixed scope.
+* :func:`review_result` is verification level L3: the CEO checks the
+  department's result against the scope, the thread and its sources, and
+  accepts it, asks for one revision, or rejects it.
+
+Neither step has tools or writes anything; service code stores the outcome.
+How many revisions are allowed is decided in code (service side), not here.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from jarvis_agents import prompts
+from jarvis_agents import thread as threads
+from jarvis_agents.departments import Department
+from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
+from jarvis_agents.life_admin import DepartmentResult
+from jarvis_agents.output import (
+    AgentOutputError,
+    clean_name,
+    clean_text,
+    load_object,
+    quote,
+)
+from jarvis_agents.roles import Role
+
+PLAN_PROMPT = "personal_ceo_plan"
+REVIEW_PROMPT = "personal_ceo_review"
+MAX_BRIEF_CHARS = 1200
+MAX_REPLY_CHARS = 1500
+MAX_NOTES_CHARS = 1200
+NO_DEPARTMENT = "none"
+
+
+PLAN_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "department": {
+            "type": "string",
+            "enum": [*(d.value for d in Department), NO_DEPARTMENT],
+        },
+        "brief": {"type": "string"},
+        "reply": {"type": "string"},
+    },
+    "required": ["department", "brief", "reply"],
+    "additionalProperties": False,
+}
+
+
+class Verdict(StrEnum):
+    """The CEO's L3 decision on a department result."""
+
+    ACCEPT = "accept"
+    REVISE = "revise"
+    REJECT = "reject"
+
+
+REVIEW_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": [v.value for v in Verdict]},
+        "notes": {"type": "string"},
+        "reply": {"type": "string"},
+    },
+    "required": ["verdict", "notes", "reply"],
+    "additionalProperties": False,
+}
+
+
+@dataclass(frozen=True)
+class CeoPlan:
+    """A checked plan. ``department`` None means no department is needed."""
+
+    department: Department | None
+    brief: str
+    reply: str
+    request_id: uuid.UUID | None = None
+    prompt_ref: str = ""
+
+
+@dataclass(frozen=True)
+class CeoReview:
+    """A checked L3 review."""
+
+    verdict: Verdict
+    notes: str
+    reply: str
+    request_id: uuid.UUID | None = None
+    prompt_ref: str = ""
+
+
+def parse_plan(text: str) -> CeoPlan:
+    """Check the CEO's plan JSON."""
+    data = load_object(text, PLAN_SCHEMA["required"], "ceo plan")
+    raw = data["department"]
+    if raw == NO_DEPARTMENT:
+        department = None
+    else:
+        try:
+            department = Department(raw)
+        except ValueError:
+            msg = "unknown department"
+            raise AgentOutputError(msg) from None
+    brief = clean_text(data["brief"], "brief", MAX_BRIEF_CHARS)
+    reply = clean_text(data["reply"], "reply", MAX_REPLY_CHARS)
+    if not reply:
+        msg = "plan reply is empty"
+        raise AgentOutputError(msg)
+    if department is not None and not brief:
+        msg = "a department needs a brief"
+        raise AgentOutputError(msg)
+    if department is None:
+        brief = ""
+    return CeoPlan(department=department, brief=brief, reply=reply)
+
+
+def parse_review(text: str) -> CeoReview:
+    """Check the CEO's review JSON."""
+    data = load_object(text, REVIEW_SCHEMA["required"], "ceo review")
+    try:
+        verdict = Verdict(data["verdict"])
+    except ValueError:
+        msg = "unknown verdict"
+        raise AgentOutputError(msg) from None
+    notes = clean_text(data["notes"], "notes", MAX_NOTES_CHARS)
+    reply = clean_text(data["reply"], "reply", MAX_REPLY_CHARS)
+    if verdict is Verdict.ACCEPT and not reply:
+        msg = "an accepted review needs a reply"
+        raise AgentOutputError(msg)
+    if verdict is not Verdict.ACCEPT and not notes:
+        msg = "a revise or reject verdict needs notes"
+        raise AgentOutputError(msg)
+    if verdict is not Verdict.ACCEPT:
+        reply = ""
+    return CeoReview(verdict=verdict, notes=notes, reply=reply)
+
+
+async def _ask[R: Reservation](
+    gateway: Gateway[R],
+    owner_id: uuid.UUID,
+    prompt: prompts.Prompt,
+    assistant_name: str,
+    parts: Sequence[str],
+    schema: dict[str, Any],
+) -> tuple[str, uuid.UUID]:
+    response = await gateway.complete(
+        ModelRequest(
+            owner_id=owner_id,
+            role=Role.CEO,
+            system=prompt.render(assistant_name=clean_name(assistant_name)),
+            messages=[Message(role="user", content="\n\n".join(parts))],
+            effort=Effort.MEDIUM,
+            response_schema=schema,
+        )
+    )
+    if response.stop_reason != "end_turn":
+        msg = f"ceo stopped early ({response.stop_reason})"
+        raise AgentOutputError(msg)
+    return response.text, response.request_id
+
+
+async def plan_task[R: Reservation](
+    gateway: Gateway[R],
+    *,
+    owner_id: uuid.UUID,
+    assistant_name: str,
+    scope: str,
+    thread: Sequence[threads.ThreadMessage],
+) -> CeoPlan:
+    """Decide whether a department is needed, and brief it."""
+    prompt = prompts.load(PLAN_PROMPT)
+    text, request_id = await _ask(
+        gateway,
+        owner_id,
+        prompt,
+        assistant_name,
+        [quote("scope", scope), threads.render(thread)],
+        PLAN_SCHEMA,
+    )
+    plan = parse_plan(text)
+    return CeoPlan(
+        department=plan.department,
+        brief=plan.brief,
+        reply=plan.reply,
+        request_id=request_id,
+        prompt_ref=prompt.ref,
+    )
+
+
+async def review_result[R: Reservation](
+    gateway: Gateway[R],
+    *,
+    owner_id: uuid.UUID,
+    assistant_name: str,
+    scope: str,
+    brief: str,
+    thread: Sequence[threads.ThreadMessage],
+    result: DepartmentResult,
+) -> CeoReview:
+    """L3: check the department's result before the owner sees it."""
+    prompt = prompts.load(REVIEW_PROMPT)
+    text, request_id = await _ask(
+        gateway,
+        owner_id,
+        prompt,
+        assistant_name,
+        [
+            quote("scope", scope),
+            quote("brief", brief),
+            threads.render(thread),
+            quote("department_result", result.as_data()),
+        ],
+        REVIEW_SCHEMA,
+    )
+    review = parse_review(text)
+    return CeoReview(
+        verdict=review.verdict,
+        notes=review.notes,
+        reply=review.reply,
+        request_id=request_id,
+        prompt_ref=prompt.ref,
+    )

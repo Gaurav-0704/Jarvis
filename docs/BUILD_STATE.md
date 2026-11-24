@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #51 (Personal CEO + Life Admin department) on `phase-02/build`; it picks up tasks the router started.
+Next step: #52 (commitments: accept suggestions into stored commitments with sources) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -140,3 +140,21 @@ Next step: #51 (Personal CEO + Life Admin department) on `phase-02/build`; it pi
   - Checks: 549 pytest, 82 evals.
   - Known limit: the model call runs inside the chat request. Moving it to the job queue comes with #55.
   - Hand-off tasks wait for #51 (the Personal CEO).
+- 2026-11-24: **Owner checks before #51:**
+  - CI green on `8af4008` and `a10266d`.
+  - Bug found and fixed (`49e223d`): a model call cancelled mid-flight left its spend hold in `reserved`, because anyio re-cancels every await in a cancelled scope, so the settle never ran. Budget writes in the gateway are now shielded. A cancelled call is charged at the reserved worst case; a call cancelled before anything was sent is released. The test fails on the old gateway.
+  - Five concurrent chat requests (one owner, and five owners) neither deadlock nor serialise; every hold settles and every audit chain verifies.
+  - The audit chain lock is per owner (`pg_advisory_xact_lock(0x4A41, hashtext(owner_id))`), not global. The rule that keeps it safe: never hold a transaction that appended to the audit log across slow work (model or network calls).
+- 2026-11-24: **#51 Personal CEO and Life Admin** built:
+  - Versioned prompts in `packages/agents/src/jarvis_agents/prompts/`. `versions.toml` pins each prompt's version and SHA-256, and the loader refuses a prompt that doesn't match its pin. Every audit entry records the prompt reference (for example `life_admin@1`).
+  - The pipeline (`jarvis_core/personal.py`):
+    1. The CEO plans (Opus). It names a department, or answers itself with a question for the owner. Departments are activated on demand.
+    2. Life Admin works the brief (Sonnet). Its suggestions must cite owner message ids from the thread; code refuses anything else.
+    3. The CEO reviews the result (L3). It accepts, asks for at most one revision (a limit set in code), or rejects.
+    4. An accepted result is rendered by code as suggestions. Nothing is saved until the owner accepts it (#52, #59).
+  - Each agent step has its own gate check (`agent:personal_ceo` and `agent:life_admin` on `task.read`) and audit entry. The kill switch stops a run at the next step.
+  - Checks: 618 pytest, 82 evals.
+  - Known limits:
+    - Runs as a FastAPI background task after the chat reply is sent, until the job queue (#55). A run is lost if the process stops.
+    - Two quick messages to the same task can start two runs.
+    - The date the department uses is the UTC date until owner time zones land (#55).

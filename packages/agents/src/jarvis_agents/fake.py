@@ -116,3 +116,51 @@ class FakeSpendGuard:
         """Drop the hold."""
         self.held.remove(reservation)
         self.released.append(reservation)
+
+
+class StepScript:
+    """A responder with scripted answers per agent step.
+
+    The step is told apart by the call's response schema: ``router``,
+    ``plan`` and ``review`` (Personal CEO) and ``work`` (Life Admin). An
+    answer may be a callable taking the call, for answers that depend on
+    what the model was sent (such as message ids to cite). A step that runs
+    out raises, so tests fail loudly.
+    """
+
+    def __init__(self, **steps: Iterable[str | Responder]) -> None:
+        self._steps = {name: deque(answers) for name, answers in steps.items()}
+        self.seen: list[str] = []
+
+    @staticmethod
+    def step_of(call: ProviderCall) -> str:
+        """Which agent step ``call`` is."""
+        from jarvis_agents.life_admin import RESULT_SCHEMA
+        from jarvis_agents.personal_ceo import (
+            PLAN_SCHEMA,
+            REVIEW_SCHEMA,
+        )
+        from jarvis_agents.router import ROUTER_SCHEMA
+
+        schemas = {
+            "router": ROUTER_SCHEMA,
+            "plan": PLAN_SCHEMA,
+            "work": RESULT_SCHEMA,
+            "review": REVIEW_SCHEMA,
+        }
+        for name, schema in schemas.items():
+            if call.response_schema is schema:
+                return name
+        msg = "call has no known agent schema"
+        raise AssertionError(msg)
+
+    def __call__(self, call: ProviderCall) -> str:
+        """The next scripted answer for this call's step."""
+        name = self.step_of(call)
+        self.seen.append(name)
+        answers = self._steps.get(name)
+        if not answers:
+            msg = f"StepScript has no answer left for {name}"
+            raise AssertionError(msg)
+        answer = answers.popleft()
+        return answer if isinstance(answer, str) else answer(call)
