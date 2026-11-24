@@ -6,6 +6,7 @@ import logging
 import uuid
 from decimal import Decimal
 
+import anyio
 import pytest
 
 from jarvis_agents.fake import FakeHold, FakeProvider, FakeSpendGuard
@@ -18,6 +19,7 @@ from jarvis_agents.gateway import (
     ModelRequest,
     ProviderCall,
     ProviderError,
+    ProviderResult,
 )
 from jarvis_agents.pricing import Usage, cost_of
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
@@ -257,3 +259,77 @@ async def test_response_schema_is_passed_through(guard: FakeSpendGuard) -> None:
     )
     await _gateway(provider, guard).complete(req)
     assert provider.calls[0].response_schema == schema
+
+
+class CheckpointGuard(FakeSpendGuard):
+    """A guard whose settle and release yield to the event loop, like the DB
+    guard's thread hop, so a pending cancellation can strike there."""
+
+    async def settle(
+        self, reservation: FakeHold, usage: Usage, cost_usd: Decimal
+    ) -> None:
+        await anyio.sleep(0)
+        await super().settle(reservation, usage, cost_usd)
+
+    async def release(self, reservation: FakeHold) -> None:
+        await anyio.sleep(0)
+        await super().release(reservation)
+
+
+class HangingProvider(FakeProvider):
+    """A provider call that never returns, until it's cancelled."""
+
+    async def complete(self, call: ProviderCall) -> ProviderResult:
+        self.calls.append(call)
+        await anyio.sleep_forever()
+        raise AssertionError  # pragma: no cover
+
+
+async def test_cancelled_call_is_charged_at_worst_case() -> None:
+    """A cancelled call (client gone, shutdown, timeout) may still be billed:
+    the hold is settled at the reserved worst case, never left open."""
+    guard = CheckpointGuard()
+    provider = HangingProvider()
+    gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, guard)
+    with anyio.move_on_after(0.05) as scope:
+        await gw.complete(_request())
+    assert scope.cancelled_caught
+    assert provider.calls
+    assert guard.held == []
+    ((hold, usage, cost),) = guard.settled
+    assert cost == hold.amount_usd > 0
+    assert usage == Usage()
+
+
+async def test_cancelled_task_group_still_settles() -> None:
+    guard = CheckpointGuard()
+    gw = Gateway(RoleModels(models=DEFAULT_MODELS), HangingProvider(), guard)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(gw.complete, _request())
+        await anyio.sleep(0.05)
+        tg.cancel_scope.cancel()
+    assert guard.held == []
+    assert len(guard.settled) == 1
+
+
+class SlowReserveGuard(CheckpointGuard):
+    """Reserve takes a while, so a cancellation lands while it runs."""
+
+    async def reserve(
+        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+    ) -> FakeHold:
+        await anyio.sleep(0.05)
+        return await super().reserve(owner_id, role, model, amount_usd)
+
+
+async def test_cancelled_while_reserving_releases_the_hold() -> None:
+    """Cancelled before anything was sent: the hold is written, then released."""
+    guard = SlowReserveGuard()
+    provider = FakeProvider(script=["never sent"])
+    gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, guard)
+    with anyio.move_on_after(0.01) as scope:
+        await gw.complete(_request())
+    assert scope.cancelled_caught
+    assert provider.calls == []
+    assert guard.held == [] and guard.settled == []
+    assert len(guard.released) == 1

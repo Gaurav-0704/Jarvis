@@ -5,21 +5,25 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import anyio
+import anyio.to_thread
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider
-from jarvis_agents.gateway import Gateway, ProviderError
+from jarvis_agents.gateway import Gateway, ProviderCall, ProviderError, ProviderResult
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import orchestrator
-from jarvis_core.auth.service import _issue_session
+from jarvis_core import audit, orchestrator
+from jarvis_core.auth.service import Principal, _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
     Device,
@@ -291,3 +295,128 @@ def test_timestamps_order_the_turn(
     stamps = [datetime.fromisoformat(m["created_at"]) for m in rows]
     assert stamps == sorted(stamps) and len(set(stamps)) == len(stamps)
     assert all(s.tzinfo is not None and s <= datetime.now(UTC) for s in stamps)
+
+
+# --- cancellation and concurrency -------------------------------------------------
+
+
+class SlowProvider(FakeProvider):
+    """Answers after ``delay`` seconds; ``delay=None`` never answers."""
+
+    def __init__(self, delay: float | None, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.delay = delay
+
+    async def complete(self, call: ProviderCall) -> ProviderResult:
+        if self.delay is None:
+            self.calls.append(call)
+            await anyio.sleep_forever()
+            raise AssertionError  # pragma: no cover
+        await anyio.sleep(self.delay)
+        return await super().complete(call)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_cancelled_turn_settles_the_hold_at_worst_case(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The chat turn is cancelled mid model call (client gone, shutdown):
+    the ledger row is settled at the reserved worst case, not left open,
+    and the owner's message stays saved."""
+    provider = _install(client, SlowProvider(None))
+    app: Any = client.app
+    gateway = app.state.gateway
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db:
+        mine = Message(owner_id=owner, role="user", body="plan my week")
+        db.add(mine)
+        db.commit()
+        mine_id = mine.id
+        principal = Principal(
+            user_id=owner,
+            device_id=uuid.uuid4(),
+            session_id=uuid.uuid4(),
+            authenticated_at=datetime.now(UTC),
+        )
+
+        def turn() -> None:
+            orchestrator.respond(
+                db,
+                principal,
+                task_id=None,
+                user_message=mine,
+                gateway=gateway,
+                now=datetime.now(UTC),
+            )
+
+        # The route runs in a worker thread and calls the model on the event
+        # loop, as the sync chat endpoint does.
+        with anyio.move_on_after(0.5) as scope:
+            await anyio.to_thread.run_sync(turn)
+        assert scope.cancelled_caught
+        db.rollback()
+    assert provider.calls  # the call was in flight when it was cancelled
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(select(LlmUsage).where(LlmUsage.owner_id == owner)).all()
+        assert row.status == "settled"
+        assert row.cost_usd == row.reserved_usd > 0
+        assert db.get(Message, mine_id) is not None
+    assert _audit(migrated_engine, owner, "agent.route") == []
+
+
+def _post_many(
+    client: TestClient, posts: list[tuple[dict[str, str], str]]
+) -> tuple[list[Any], float]:
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=len(posts)) as pool:
+        futures = [
+            pool.submit(
+                client.post,
+                "/chat/messages",
+                headers=h,
+                json={"body": body},
+            )
+            for h, body in posts
+        ]
+        results = [f.result(timeout=30) for f in futures]
+    return results, time.monotonic() - started
+
+
+@pytest.mark.parametrize("same_owner", [True, False], ids=["one-owner", "5-owners"])
+def test_five_concurrent_chats_neither_deadlock_nor_serialise(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    same_owner: bool,
+) -> None:
+    """Five chat requests at once, each with a 1 s model call. None hangs,
+    every hold settles, every audit chain verifies, and the model calls run
+    in parallel (no lock is held across a model call)."""
+    delay = 1.0
+    provider = _install(
+        client, SlowProvider(delay, script=[_decision() for _ in range(5)])
+    )
+    if same_owner:
+        owner, h = _owner(migrated_engine, app_settings)
+        owners, posts = [owner], [(h, f"message {i}") for i in range(5)]
+    else:
+        made = [_owner(migrated_engine, app_settings) for _ in range(5)]
+        owners = [o for o, _ in made]
+        posts = [(h, f"message {i}") for i, (_, h) in enumerate(made)]
+
+    results, elapsed = _post_many(client, posts)
+
+    assert [r.status_code for r in results] == [201] * 5
+    assert all(r.json()["messages"][1]["role"] == "assistant" for r in results)
+    assert len(provider.calls) == 5
+    assert elapsed < 5 * delay * 0.8, f"calls ran one after another ({elapsed:.1f}s)"
+    with Session(migrated_engine) as db:
+        rows = db.scalars(select(LlmUsage).where(LlmUsage.owner_id.in_(owners))).all()
+        assert [r.status for r in rows] == ["settled"] * 5
+        for o in owners:
+            assert audit.verify(db, o).ok

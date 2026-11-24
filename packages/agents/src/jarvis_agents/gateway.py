@@ -8,7 +8,8 @@ Every call goes through :meth:`Gateway.complete`, which, in order:
 3. reserves the worst-case cost with the spend guard, which refuses the
    call if a budget would be exceeded (fail closed),
 4. calls the provider,
-5. settles the actual cost from the provider's usage report, and
+5. settles the actual cost from the provider's usage report (budget writes
+   are shielded from cancellation, so a hold is never left open), and
 6. logs metadata only: role, model, token counts, cost, request id and the
    kinds of data redacted. Prompt and response text are never logged.
 
@@ -25,6 +26,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal, Protocol
+
+import anyio
+import anyio.lowlevel
 
 from jarvis_agents.pricing import (
     Usage,
@@ -235,22 +239,34 @@ class Gateway[R: Reservation]:
             call.system + "".join(m.content for m in call.messages)
         )
         worst = worst_case_cost(model, estimate, call.max_tokens)
-        reservation = await self._guard.reserve(
-            request.owner_id, request.role, model, worst
-        )
+        # Shielded: a cancellation that lands while the hold is being written
+        # waits for it, so the hold is never written but lost.
+        with anyio.CancelScope(shield=True):
+            reservation = await self._guard.reserve(
+                request.owner_id, request.role, model, worst
+            )
+        try:
+            await anyio.lowlevel.checkpoint_if_cancelled()
+        except BaseException:
+            # Cancelled before anything was sent: nothing can be billed.
+            with anyio.CancelScope(shield=True):
+                await self._guard.release(reservation)
+            raise
 
         started = time.monotonic()
         try:
             result = await self._provider.complete(call)
         except BaseException as exc:
             # Release the hold only when the provider certainly didn't bill;
-            # anything else (timeouts, dropped connections, bugs) is charged
-            # at the reserved worst case.
+            # anything else (timeouts, dropped connections, cancellation,
+            # bugs) is charged at the reserved worst case. Shielded, so a
+            # cancelled call (client gone, shutdown) still closes its hold.
             billed = not (isinstance(exc, ProviderError) and not exc.may_be_billed)
-            if billed:
-                await self._guard.settle(reservation, Usage(), worst)
-            else:
-                await self._guard.release(reservation)
+            with anyio.CancelScope(shield=True):
+                if billed:
+                    await self._guard.settle(reservation, Usage(), worst)
+                else:
+                    await self._guard.release(reservation)
             log.warning(
                 "model call failed",
                 extra={
@@ -263,7 +279,8 @@ class Gateway[R: Reservation]:
             )
             raise
         cost = cost_of(model, result.usage)
-        await self._guard.settle(reservation, result.usage, cost)
+        with anyio.CancelScope(shield=True):
+            await self._guard.settle(reservation, result.usage, cost)
 
         redacted_kinds = tuple(sorted(kinds))
         log.info(
