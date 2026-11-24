@@ -4,6 +4,10 @@ Only services code calls :func:`append` (core endpoints, and later the
 executor). Agents get no handle to it. Appends for one owner are serialised
 with a transaction-scoped advisory lock, so concurrent writers can't fork the
 chain. The ``(owner_id, seq)`` unique constraint backs this up.
+
+The lock wait is bounded (:data:`LOCK_TIMEOUT`). If the entry can't be
+written, :func:`append` raises :class:`AuditWriteError` and the caller's
+transaction is aborted: an action whose audit entry fails doesn't happen.
 """
 
 from __future__ import annotations
@@ -13,15 +17,21 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from jarvis_core.db.locks import LockTimeoutError, lock_owner
 from jarvis_core.db.models import AuditLogEntry
 from jarvis_guardian.audit import AuditRecord, VerifyResult, next_record, verify_chain
 from jarvis_guardian.dlp import redact_obj, redact_text
 
-# Namespace for advisory lock keys, so audit locks can't collide with others.
+# Seed for advisory lock keys, so audit locks can't collide with others.
 _LOCK_NAMESPACE = 0x4A41  # "JA"
+LOCK_TIMEOUT = "5s"
+
+
+class AuditWriteError(RuntimeError):
+    """The audit entry couldn't be written; the action must not happen."""
 
 
 def _to_record(row: AuditLogEntry) -> AuditRecord:
@@ -39,11 +49,11 @@ def _to_record(row: AuditLogEntry) -> AuditRecord:
 
 
 def _lock_owner(session: Session, owner_id: uuid.UUID) -> None:
-    session.execute(
-        select(
-            func.pg_advisory_xact_lock(_LOCK_NAMESPACE, func.hashtext(str(owner_id)))
-        )
-    )
+    try:
+        lock_owner(session, _LOCK_NAMESPACE, owner_id, timeout=LOCK_TIMEOUT)
+    except LockTimeoutError as exc:
+        msg = "audit log is busy; the action was not taken"
+        raise AuditWriteError(msg) from exc
 
 
 def append(

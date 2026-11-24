@@ -35,6 +35,7 @@ from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.pricing import Usage
 from jarvis_agents.roles import Role
 from jarvis_core import audit
+from jarvis_core.db.locks import lock_owner
 from jarvis_core.db.models import LlmBudgetAlert, LlmUsage
 from jarvis_core.push import service as push
 from jarvis_core.settings import Settings
@@ -97,11 +98,8 @@ def period_starts(now: datetime) -> tuple[datetime, datetime]:
 
 
 def _lock_owner(db: Session, owner_id: uuid.UUID) -> None:
-    db.execute(
-        select(
-            func.pg_advisory_xact_lock(_LOCK_NAMESPACE, func.hashtext(str(owner_id)))
-        )
-    )
+    # A timeout raises, so the reservation fails closed (no model call).
+    lock_owner(db, _LOCK_NAMESPACE, owner_id)
 
 
 def _spent_since(db: Session, owner_id: uuid.UUID, since: datetime) -> Decimal:
