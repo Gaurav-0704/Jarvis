@@ -158,3 +158,10 @@ Next step: #52 (commitments: accept suggestions into stored commitments with sou
     - Runs as a FastAPI background task after the chat reply is sent, until the job queue (#55). A run is lost if the process stops.
     - Two quick messages to the same task can start two runs.
     - The date the department uses is the UTC date until owner time zones land (#55).
+- 2026-11-24: **#51 follow-ups (owner request):**
+  - CI green on `49e223d` and `797cee4`.
+  - **Audit lock timeout:** the owner lock is taken under `SET LOCAL lock_timeout = '5s'` (restored right after), so it can't hang. A timeout raises `AuditWriteError` and aborts the caller's transaction, so the action fails with it. Lock keys are now 64-bit (`hashtextextended(owner_id, seed)`), and the spend guard uses the same helper. For a moment during a deploy, old and new instances use different keys; the `(owner_id, seq)` unique constraint still stops a forked chain.
+  - **One active run per task:** new `task_runs` table with a partial unique index on running runs (migration 0008). A message that arrives mid-run sets `rerun` instead of starting a second run; that run then takes another pass, up to 3 passes in all.
+  - **Orphaned runs:** at startup, any run still marked running is set to failed, gets a system note in its task thread, and is audited (`task.run.failed`, actor `system`). This assumes a single API process; #55 replaces it with leases.
+  - **Owner time zone:** `settings.time_zone` (default America/New_York), validated against the zone database and audited on change. Life Admin gets today's date in the owner's zone. The setting has no app UI yet (#59).
+  - Checks: 644 pytest, 82 evals.

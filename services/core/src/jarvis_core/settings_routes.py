@@ -7,10 +7,11 @@ gated toggle could never be turned off again.
 
 from __future__ import annotations
 
+import zoneinfo
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, StringConstraints
+from pydantic import AfterValidator, BaseModel, StringConstraints, model_validator
 from sqlalchemy import select
 
 from jarvis_core import audit
@@ -21,7 +22,11 @@ from jarvis_core.auth.deps import (
     require_principal,
 )
 from jarvis_core.auth.service import require_recent_auth
-from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, UserSettings
+from jarvis_core.db.models import (
+    DEFAULT_ASSISTANT_NAME,
+    DEFAULT_TIME_ZONE,
+    UserSettings,
+)
 
 router = APIRouter(
     prefix="/settings", tags=["settings"], dependencies=[Depends(require_principal)]
@@ -33,6 +38,16 @@ class SettingsOut(BaseModel):
 
     assistant_name: str
     kill_switch: bool
+    time_zone: str = DEFAULT_TIME_ZONE
+
+    @classmethod
+    def of(cls, row: UserSettings) -> SettingsOut:
+        """From the stored row."""
+        return cls(
+            assistant_name=row.assistant_name,
+            kill_switch=row.kill_switch,
+            time_zone=row.time_zone,
+        )
 
 
 class KillSwitchIn(BaseModel):
@@ -66,7 +81,7 @@ def get_settings(principal: CurrentPrincipal, db: DbSession) -> SettingsOut:
     )
     if row is None:
         return SettingsOut(assistant_name=DEFAULT_ASSISTANT_NAME, kill_switch=True)
-    return SettingsOut(assistant_name=row.assistant_name, kill_switch=row.kill_switch)
+    return SettingsOut.of(row)
 
 
 @router.put("/kill-switch")
@@ -98,7 +113,7 @@ def set_kill_switch(
         target="settings:kill_switch",
         details={"previous": previous, "device": str(principal.device_id)},
     )
-    return SettingsOut(assistant_name=row.assistant_name, kill_switch=row.kill_switch)
+    return SettingsOut.of(row)
 
 
 # Letters (any script), digits, spaces and . ' - only: the name is shown to
@@ -113,29 +128,59 @@ def set_kill_switch(
 ASSISTANT_NAME_PATTERN = r"^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} .'-]*[\p{L}\p{M}\p{N}])?$"
 
 
-class SettingsPatch(BaseModel):
-    """Change owner settings. Only the assistant name for now."""
+# IANA zone names only, such as America/New_York or UTC. Checked against
+# the installed time zone database, not just this shape.
+TIME_ZONE_PATTERN = r"^[A-Za-z]+(?:/[A-Za-z0-9_+-]+){0,2}$"
 
-    assistant_name: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True,
-            min_length=1,
-            max_length=64,
-            pattern=ASSISTANT_NAME_PATTERN,
-        ),
-    ]
+
+def _known_zone(name: str | None) -> str | None:
+    if name is None:
+        return None
+    if name not in zoneinfo.available_timezones():
+        msg = "unknown time zone"
+        raise ValueError(msg)
+    return name
+
+
+class SettingsPatch(BaseModel):
+    """Change owner settings: assistant name and/or time zone."""
+
+    assistant_name: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=1,
+                max_length=64,
+                pattern=ASSISTANT_NAME_PATTERN,
+            ),
+        ]
+        | None
+    ) = None
+    time_zone: Annotated[
+        str | None,
+        StringConstraints(max_length=64, pattern=TIME_ZONE_PATTERN),
+        AfterValidator(_known_zone),
+    ] = None
+
+    @model_validator(mode="after")
+    def _something(self) -> SettingsPatch:
+        if self.assistant_name is None and self.time_zone is None:
+            msg = "nothing to change"
+            raise ValueError(msg)
+        return self
 
 
 @router.patch("")
 def update_settings(
     body: SettingsPatch, principal: CurrentPrincipal, db: DbSession
 ) -> SettingsOut:
-    """Rename the assistant. Audited. Never touches the kill switch (a newly
-    created row starts with it ON, as the gate assumes for a missing row)."""
+    """Rename the assistant and/or set the time zone. Each change is
+    audited. Never touches the kill switch (a newly created row starts with
+    it ON, as the gate assumes for a missing row)."""
     row = _settings_row(db, principal)
-    previous = row.assistant_name
-    if body.assistant_name != previous:
+    if body.assistant_name is not None and body.assistant_name != row.assistant_name:
+        previous = row.assistant_name
         row.assistant_name = body.assistant_name
         db.flush()
         audit.append(
@@ -146,4 +191,16 @@ def update_settings(
             target="settings:assistant_name",
             details={"from": previous, "to": body.assistant_name},
         )
-    return SettingsOut(assistant_name=row.assistant_name, kill_switch=row.kill_switch)
+    if body.time_zone is not None and body.time_zone != row.time_zone:
+        previous = row.time_zone
+        row.time_zone = body.time_zone
+        db.flush()
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="settings.time_zone",
+            target="settings:time_zone",
+            details={"from": previous, "to": body.time_zone},
+        )
+    return SettingsOut.of(row)

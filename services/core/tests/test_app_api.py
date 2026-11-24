@@ -385,3 +385,42 @@ def test_rename_leaves_kill_switch_alone(client: TestClient, owners: Any) -> Non
     assert client.get("/settings", headers=a).json()["kill_switch"] is True
     r = client.patch("/settings", json={"assistant_name": "Friday"}, headers=a)
     assert r.json()["kill_switch"] is True
+
+
+# --- settings: time zone (#51 follow-up) ------------------------------------------
+
+
+def test_time_zone_defaults_and_updates(
+    client: TestClient, owners: Any, migrated_engine: Engine
+) -> None:
+    (uid, a), _ = owners
+    client.patch("/settings", json={"assistant_name": "Friday"}, headers=a)
+    assert client.get("/settings", headers=a).json()["time_zone"] == "America/New_York"
+    r = client.patch("/settings", json={"time_zone": "Europe/London"}, headers=a)
+    assert r.status_code == 200, r.text
+    assert r.json()["time_zone"] == "Europe/London"
+    assert r.json()["assistant_name"] == "Friday"  # untouched
+    with Session(migrated_engine) as db:
+        entry = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == uid,
+                AuditLogEntry.action == "settings.time_zone",
+            )
+        ).one()
+    assert entry.details == {"from": "America/New_York", "to": "Europe/London"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"time_zone": "Mars/Olympus_Mons"},
+        {"time_zone": "../etc/passwd"},
+        {"time_zone": "America/New York"},
+        {"time_zone": ""},
+        {"time_zone": "X" * 65},
+        {},
+    ],
+)
+def test_bad_time_zone_is_refused(client: TestClient, owners: Any, body: Any) -> None:
+    (_, a), _ = owners
+    assert client.patch("/settings", json=body, headers=a).status_code == 422

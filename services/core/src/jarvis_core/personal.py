@@ -1,9 +1,11 @@
 """The Personal CEO's turn on a task (#51): plan, department work, L3 review.
 
 Runs after the chat reply is sent (see :mod:`jarvis_core.api.chat`), in its
-own database session. Until the job queue (#55) it runs in the API process
-and is lost if the process stops mid-run; the task then simply has no
-answer yet and the owner can post again.
+own database session. Until the job queue (#55) it runs in the API process.
+Each run is a ``task_runs`` row: at most one is running per task, a message
+that arrives mid-run gets one more pass from that run, and a run cut off by
+a restart is marked failed at startup with a note in the task's thread.
+Relative dates are read in the owner's time zone (a setting).
 
 Order, for one task:
 
@@ -32,9 +34,11 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, date, datetime
 from functools import partial
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
-from sqlalchemy import select
+from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import departments, life_admin, personal_ceo
@@ -45,7 +49,13 @@ from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.thread import ThreadMessage
 from jarvis_core import audit, gate
-from jarvis_core.db.models import Message, Task
+from jarvis_core.db.models import (
+    DEFAULT_TIME_ZONE,
+    Message,
+    Task,
+    TaskRun,
+    UserSettings,
+)
 from jarvis_core.orchestrator import (
     BUDGET_REACHED,
     MODEL_UNAVAILABLE,
@@ -58,6 +68,8 @@ from jarvis_guardian.policy import Decision
 logger = logging.getLogger(__name__)
 
 MAX_REVISIONS = 1
+MAX_PASSES = 3
+SYSTEM_ACTOR = "system"
 
 NO_USABLE_RESULT = (
     "The Personal CEO couldn't get a usable answer for this task. "
@@ -68,6 +80,10 @@ NOT_ACCEPTED = (
     "Try adding detail and posting again."
 )
 FAILED = "Something went wrong while working on this task. Try posting again."
+ORPHANED = (
+    "Work on this task was cut off by a restart, so it has no answer. "
+    "Post again to retry."
+)
 SUGGESTIONS_HEADER = "Suggestions (nothing is saved until you accept it):"
 QUESTIONS_HEADER = "Questions for you:"
 
@@ -185,7 +201,7 @@ class _Run:
             raise _Stop(NO_USABLE_RESULT) from None
 
 
-def _work(run: _Run, task: Task, today: date) -> None:
+def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
     thread = _thread(run.db, task)
@@ -230,6 +246,7 @@ def _work(run: _Run, task: Task, today: date) -> None:
                 brief=plan.brief,
                 thread=thread,
                 today=today,
+                time_zone=time_zone,
                 notes=notes,
             ),
         )
@@ -279,38 +296,225 @@ def _work(run: _Run, task: Task, today: date) -> None:
     raise _Stop(NOT_ACCEPTED)
 
 
+def claim_run(
+    db: Session, *, owner_id: uuid.UUID, task_id: uuid.UUID
+) -> uuid.UUID | None:
+    """Start a run on ``task_id``, or join the one already running.
+
+    In the caller's transaction. Returns the new run's id, which the caller
+    hands to :func:`run_task` once committed. Returns None when a run is
+    already active: it's flagged to take one more pass, so the new message
+    is still answered, by that run.
+    """
+    for _ in range(2):
+        run_id = db.scalar(
+            pg_insert(TaskRun)
+            .values(id=uuid.uuid4(), owner_id=owner_id, task_id=task_id)
+            .on_conflict_do_nothing(
+                index_elements=[TaskRun.task_id],
+                index_where=text("status = 'running'"),
+            )
+            .returning(TaskRun.id)
+        )
+        if run_id is not None:
+            return uuid.UUID(str(run_id))
+        joined = db.scalar(
+            update(TaskRun)
+            .where(
+                TaskRun.task_id == task_id,
+                TaskRun.owner_id == owner_id,
+                TaskRun.status == "running",
+            )
+            .values(rerun=True)
+            .returning(TaskRun.id)
+        )
+        if joined is not None:
+            return None
+        # The active run finished in between: try to start a new one.
+    msg = "could not start or join a run"
+    raise RuntimeError(msg)
+
+
+def _note(
+    db: Session, owner_id: uuid.UUID, task_id: uuid.UUID, body: str, at: datetime
+) -> None:
+    db.add(
+        Message(
+            owner_id=owner_id, task_id=task_id, role="system", body=body, created_at=at
+        )
+    )
+
+
+def _owner_today(db: Session, owner_id: uuid.UUID, now: datetime) -> tuple[date, str]:
+    """Today's date in the owner's time zone, and the zone's name."""
+    name = db.scalar(
+        select(UserSettings.time_zone).where(UserSettings.owner_id == owner_id)
+    )
+    try:
+        zone = ZoneInfo(name or DEFAULT_TIME_ZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = ZoneInfo(DEFAULT_TIME_ZONE)
+    return now.astimezone(zone).date(), zone.key
+
+
+def _one_pass(
+    db: Session,
+    gateway: Gateway[Any],
+    owner_id: uuid.UUID,
+    task_id: uuid.UUID,
+    now: datetime,
+) -> bool:
+    """One CEO turn. False when the run should stop (task gone or closed,
+    or a step stopped with a note)."""
+    task = db.get(Task, task_id)
+    if task is None or task.owner_id != owner_id or task.status != "open":
+        return False
+    today, zone = _owner_today(db, owner_id, now)
+    run = _Run(db, gateway, task, now)
+    try:
+        _work(run, task, today, zone)
+    except _Stop as stop:
+        db.rollback()
+        run.add("system", stop.note)
+        db.commit()
+        return False
+    return True
+
+
+def _start_pass(
+    db: Session, run_id: uuid.UUID, owner_id: uuid.UUID, task_id: uuid.UUID
+) -> bool:
+    row = db.get(TaskRun, run_id, with_for_update=True)
+    if (
+        row is None
+        or row.owner_id != owner_id
+        or row.task_id != task_id
+        or row.status != "running"
+    ):
+        db.rollback()
+        return False
+    row.passes += 1
+    db.commit()
+    return True
+
+
+def _another_pass(db: Session, run_id: uuid.UUID, now: datetime) -> bool:
+    """Take another pass if a message arrived during this one; otherwise
+    finish the run. Under the row lock, so a message posted right now
+    either sets ``rerun`` before this check or starts a new run after it."""
+    row = db.get(TaskRun, run_id, with_for_update=True)
+    if row is None:
+        db.rollback()
+        return False
+    if row.rerun and row.passes < MAX_PASSES:
+        row.rerun = False
+        db.commit()
+        return True
+    row.status = "done"
+    row.finished_at = now
+    db.commit()
+    return False
+
+
+def _close(
+    db: Session,
+    run_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    task_id: uuid.UUID,
+    status: str,
+    now: datetime,
+) -> None:
+    try:
+        db.execute(
+            update(TaskRun)
+            .where(
+                TaskRun.id == run_id,
+                TaskRun.owner_id == owner_id,
+                TaskRun.task_id == task_id,
+                TaskRun.status == "running",
+            )
+            .values(status=status, finished_at=now)
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.error("task run not closed", extra={"run": str(run_id)})
+
+
 def run_task(
     factory: sessionmaker[Session],
     gateway: Gateway[Any],
     *,
     owner_id: uuid.UUID,
     task_id: uuid.UUID,
+    run_id: uuid.UUID,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
-    """The Personal CEO's turn on ``task_id``. Never raises: it runs after
-    the response is sent, so every outcome ends as a message in the task's
-    thread. Only an open task owned by ``owner_id`` is worked on."""
+    """Run ``run_id`` (from :func:`claim_run`) on ``task_id`` to the end.
+
+    Never raises: it runs after the response is sent, so every outcome ends
+    as a message in the task's thread. Only an open task owned by
+    ``owner_id`` is worked on. A message that arrived during a pass gets
+    one more pass, up to :data:`MAX_PASSES` in all.
+    """
     with factory() as db:
-        task = db.get(Task, task_id)
-        if task is None or task.owner_id != owner_id or task.status != "open":
-            return
-        started = now()
-        run = _Run(db, gateway, task, started)
+        status = "done"
         try:
-            _work(run, task, started.date())
-        except _Stop as stop:
-            db.rollback()
-            run.add("system", stop.note)
-            db.commit()
+            while _start_pass(db, run_id, owner_id, task_id):
+                if not _one_pass(db, gateway, owner_id, task_id, now()):
+                    break
+                if not _another_pass(db, run_id, now()):
+                    break
         except Exception as exc:
             db.rollback()
+            status = "failed"
             # Type only: database errors can carry row values in their text.
             logger.error(
                 "personal task failed",
                 extra={"task": f"task:{task_id}", "error": type(exc).__name__},
             )
             try:
-                run.add("system", FAILED)
+                _note(db, owner_id, task_id, FAILED, now())
                 db.commit()
             except Exception:
                 db.rollback()
+        finally:
+            _close(db, run_id, owner_id, task_id, status, now())
+
+
+def fail_orphaned_runs(
+    factory: sessionmaker[Session],
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> int:
+    """At startup: runs still ``running`` were cut off by a restart. Mark
+    each one failed, tell the owner in the task's thread, and audit it.
+
+    Assumes one API process (true until the job queue, #55, which replaces
+    this with leases). Returns how many runs were failed.
+    """
+    with factory() as db:
+        orphans = list(
+            db.scalars(select(TaskRun.id).where(TaskRun.status == "running"))
+        )
+    failed = 0
+    for run_id in orphans:
+        with factory() as db, db.begin():
+            row = db.get(TaskRun, run_id, with_for_update=True)
+            if row is None or row.status != "running":
+                continue
+            at = now()
+            row.status = "failed"
+            row.finished_at = at
+            _note(db, row.owner_id, row.task_id, ORPHANED, at)
+            audit.append(
+                db,
+                owner_id=row.owner_id,
+                actor=SYSTEM_ACTOR,
+                action="task.run.failed",
+                target=f"task:{row.task_id}",
+                details={"run": str(run_id), "reason": "restart"},
+            )
+            failed += 1
+    if failed:
+        logger.warning("orphaned task runs failed", extra={"count": failed})
+    return failed

@@ -171,12 +171,15 @@ async def run[R: Reservation](
     brief: str,
     thread: Sequence[threads.ThreadMessage],
     today: date,
+    time_zone: str = "UTC",
     notes: str = "",
 ) -> DepartmentResult:
-    """Do one brief. ``notes`` are the CEO's revision notes, if any."""
+    """Do one brief. ``today`` is the date in the owner's ``time_zone``;
+    ``notes`` are the CEO's revision notes, if any."""
     prompt = prompts.load(PROMPT)
     parts = [
-        f"Today's date: {today.isoformat()}",
+        f"Today's date: {today.isoformat()} "
+        f"(time zone {clean_text(time_zone, 'time_zone', 64)})",
         quote("scope", scope),
         quote("brief", brief),
     ]

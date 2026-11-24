@@ -43,6 +43,7 @@ NAMING = {
 }
 
 DEFAULT_ASSISTANT_NAME = "Jarvis"
+DEFAULT_TIME_ZONE = "America/New_York"
 
 
 class Base(DeclarativeBase):
@@ -169,6 +170,13 @@ class UserSettings(Base):
     kill_switch: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # IANA name; dates the owner says ("Friday") are read in this zone.
+    time_zone: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default=DEFAULT_TIME_ZONE,
+        server_default=DEFAULT_TIME_ZONE,
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -267,6 +275,49 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = _created_at()
+
+
+TASK_RUN_STATUSES = ("running", "done", "failed")
+
+
+class TaskRun(Base):
+    """One Personal CEO run on a task (#51). Written by service code.
+
+    At most one run per task is ``running`` (partial unique index). A
+    message that arrives while a run is active sets ``rerun`` instead of
+    starting a second run; the active run then takes one more pass with the
+    new message. Runs still ``running`` at startup were cut off by a
+    restart and are marked ``failed``.
+    """
+
+    __tablename__ = "task_runs"
+    __table_args__ = (
+        CheckConstraint(_in("status", TASK_RUN_STATUSES), name="status_valid"),
+        Index(
+            "uq_task_runs_one_running",
+            "task_id",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index("ix_task_runs_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="running", server_default="running"
+    )
+    rerun: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    passes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    started_at: Mapped[datetime] = _created_at()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Approval(Base):

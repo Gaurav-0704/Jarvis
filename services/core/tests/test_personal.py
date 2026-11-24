@@ -6,17 +6,27 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider, StepScript
-from jarvis_agents.gateway import Gateway, ProviderCall, ProviderError
+from jarvis_agents.gateway import (
+    Gateway,
+    ProviderCall,
+    ProviderError,
+    ProviderResult,
+)
 from jarvis_agents.life_admin import DepartmentResult, Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import orchestrator, personal
@@ -27,6 +37,7 @@ from jarvis_core.db.models import (
     LlmUsage,
     Message,
     Task,
+    TaskRun,
     User,
     UserSettings,
 )
@@ -377,6 +388,18 @@ def test_message_in_a_task_thread_reaches_the_ceo_within_its_scope(
         ] == ["Gift"]
 
 
+def _claim(engine: Engine, owner: uuid.UUID, task_id: uuid.UUID) -> uuid.UUID:
+    with Session(engine) as db, db.begin():
+        run_id = personal.claim_run(db, owner_id=owner, task_id=task_id)
+    assert run_id is not None
+    return run_id
+
+
+def _runs(engine: Engine, task_id: uuid.UUID) -> list[TaskRun]:
+    with Session(engine) as db:
+        return list(db.scalars(select(TaskRun).where(TaskRun.task_id == task_id)))
+
+
 def test_run_task_ignores_other_owners_and_closed_tasks(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
@@ -388,14 +411,172 @@ def test_run_task_ignores_other_owners_and_closed_tasks(
     )
     app: Any = client.app
     factory, gateway = app.state.session_factory, app.state.gateway
-    personal.run_task(factory, gateway, owner_id=other, task_id=task_id)
+    run_id = _claim(migrated_engine, owner, task_id)
+    personal.run_task(factory, gateway, owner_id=other, task_id=task_id, run_id=run_id)
+    assert [r.status for r in _runs(migrated_engine, task_id)] == ["running"]
     with Session(migrated_engine) as db, db.begin():
         db.execute(update(Task).where(Task.id == task_id).values(status="done"))
-    personal.run_task(factory, gateway, owner_id=owner, task_id=task_id)
-    personal.run_task(factory, gateway, owner_id=owner, task_id=uuid.uuid4())
+    personal.run_task(factory, gateway, owner_id=owner, task_id=task_id, run_id=run_id)
+    personal.run_task(
+        factory, gateway, owner_id=owner, task_id=uuid.uuid4(), run_id=uuid.uuid4()
+    )
     assert provider.calls == []
     with Session(migrated_engine) as db:
         assert db.scalars(select(Message).where(Message.task_id == task_id)).all() == []
+    assert [r.status for r in _runs(migrated_engine, task_id)] == ["done"]
+
+
+def test_only_one_run_can_be_active_per_task(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = uuid.UUID(
+        client.post("/tasks", headers=h, json={"title": "T"}).json()["id"]
+    )
+    first = _claim(migrated_engine, owner, task_id)
+    with Session(migrated_engine) as db, db.begin():
+        assert personal.claim_run(db, owner_id=owner, task_id=task_id) is None
+    (row,) = _runs(migrated_engine, task_id)
+    assert (row.id, row.status, row.rerun) == (first, "running", True)
+    # The database itself refuses a second running row.
+    with Session(migrated_engine) as db, pytest.raises(IntegrityError):
+        db.add(TaskRun(owner_id=owner, task_id=task_id, status="running"))
+        db.flush()
+
+
+def test_two_quick_messages_produce_one_run(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The owner posts again while the CEO is still planning: no second run
+    starts. The running one takes one more pass, which sees both messages."""
+    planning = threading.Event()
+    second_posted = threading.Event()
+    seen: list[str] = []
+
+    class Gate(FakeProvider):
+        async def complete(self, call: ProviderCall) -> ProviderResult:
+            if StepScript.step_of(call) == "plan":
+                seen.append(call.messages[0].content)
+                if len(seen) == 1:
+                    planning.set()
+                    while not second_posted.is_set():
+                        await anyio.sleep(0.01)
+            return await super().complete(call)
+
+    script = StepScript(
+        router=[handoff(), handoff(reply="Noted.")],
+        plan=[
+            plan(department="none", brief="", reply="Which Maya?"),
+            plan(department="none", brief="", reply="Got it, both noted."),
+        ],
+    )
+    _install(client, Gate(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+
+    first: dict[str, Any] = {}
+
+    def post_first() -> None:
+        first["r"] = client.post("/chat/messages", headers=h, json={"body": ASK})
+
+    t = threading.Thread(target=post_first)
+    t.start()
+    assert planning.wait(10)
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    r = client.post(
+        f"/tasks/{task.id}/messages", headers=h, json={"body": "the gift is a book"}
+    )
+    assert r.status_code == 201
+    second_posted.set()
+    t.join(10)
+    assert first["r"].status_code == 201
+
+    (run,) = _runs(migrated_engine, task.id)
+    assert (run.status, run.passes, run.rerun) == ("done", 2, False)
+    assert len(seen) == 2 and "the gift is a book" in seen[1]
+    bodies = [m.body for m in _thread(migrated_engine, task)]
+    assert bodies[-1] == "Got it, both noted."
+
+
+def test_orphaned_runs_are_failed_at_startup(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_core.app import create_app
+
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        task = Task(owner_id=owner, title="T", scope="S")
+        db.add(task)
+        db.flush()
+        task_id = task.id
+        db.add(TaskRun(owner_id=owner, task_id=task_id, status="running"))
+    app = create_app(app_settings)
+    with TestClient(app):
+        pass
+    app.state.engine.dispose()
+    (run,) = _runs(migrated_engine, task_id)
+    assert run.status == "failed" and run.finished_at is not None
+    with Session(migrated_engine) as db:
+        (note,) = db.scalars(
+            select(Message).where(
+                Message.task_id == task_id, Message.body == personal.ORPHANED
+            )
+        ).all()
+    assert note.role == "system"
+    with Session(migrated_engine) as db:
+        (entry,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "task.run.failed",
+            )
+        ).all()
+    assert (entry.actor, entry.target) == ("system", f"task:{task_id}")
+    # A new message can start a fresh run.
+    with Session(migrated_engine) as db, db.begin():
+        assert personal.claim_run(db, owner_id=owner, task_id=task_id) is not None
+
+
+@pytest.mark.parametrize(
+    ("zone", "expected"),
+    [
+        ("America/New_York", date(2026, 11, 24)),
+        ("Pacific/Kiritimati", date(2026, 11, 25)),
+        ("Not/AZone", date(2026, 11, 24)),  # unreadable: falls back to the default
+    ],
+)
+def test_today_is_read_in_the_owner_time_zone(
+    migrated_engine: Engine, app_settings: Settings, zone: str, expected: date
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(time_zone=zone)
+        )
+    late_evening_utc = datetime(2026, 11, 24, 23, 30, tzinfo=UTC)
+    with Session(migrated_engine) as db:
+        today, used = personal._owner_today(db, owner, late_evening_utc)
+    assert today == expected
+    assert used == (zone if zone != "Not/AZone" else "America/New_York")
+
+
+def test_department_gets_the_owner_date_and_zone(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff()], plan=[plan()], work=[work], review=[review()]
+    )
+    provider = _install(client, FakeProvider(responder=script))
+    _, h = _owner(migrated_engine, app_settings)
+    r = client.patch("/settings", headers=h, json={"time_zone": "Pacific/Kiritimati"})
+    assert r.status_code == 200, r.text
+    client.post("/chat/messages", headers=h, json={"body": ASK})
+    today = datetime.now(ZoneInfo("Pacific/Kiritimati")).date()
+    work_text = provider.calls[2].messages[0].content
+    assert f"Today's date: {today.isoformat()} (time zone Pacific/Kiritimati)" in (
+        work_text
+    )
 
 
 def test_render_marks_results_as_suggestions() -> None:

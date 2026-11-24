@@ -11,12 +11,16 @@ OpenAPI routes are disabled because they'd be served without auth.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
+import anyio.to_thread
 from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
-from jarvis_core import __version__, settings_routes
+from jarvis_core import __version__, personal, settings_routes
 from jarvis_core.api import approvals as approvals_api
 from jarvis_core.api import chat as chat_api
 from jarvis_core.api import records as records_api
@@ -89,6 +93,22 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
     )
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Startup: fail Personal CEO runs a restart cut off (#51)."""
+    factory = getattr(app.state, "session_factory", None)
+    if factory is not None:
+        try:
+            await anyio.to_thread.run_sync(personal.fail_orphaned_runs, factory)
+        except SQLAlchemyError as exc:
+            # No schema yet (local dev before migrating). Deployed apps refuse
+            # to start without the schema, so this doesn't hide a real failure.
+            logger.warning(
+                "orphaned run check skipped", extra={"error": type(exc).__name__}
+            )
+    yield
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
@@ -101,6 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.state.settings = settings
     _register_error_handlers(app)
