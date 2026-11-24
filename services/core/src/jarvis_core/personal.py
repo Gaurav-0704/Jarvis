@@ -48,7 +48,7 @@ from jarvis_agents.life_admin import DepartmentResult
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import audit, gate
+from jarvis_core import audit, commitments, gate
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     Message,
@@ -84,7 +84,7 @@ ORPHANED = (
     "Work on this task was cut off by a restart, so it has no answer. "
     "Post again to retry."
 )
-SUGGESTIONS_HEADER = "Suggestions (nothing is saved until you accept it):"
+SUGGESTIONS_HEADER = "Suggestions (none count until you accept them):"
 QUESTIONS_HEADER = "Questions for you:"
 
 
@@ -104,7 +104,11 @@ def render_result(reply: str, result: DepartmentResult) -> str:
         lines += ["", SUGGESTIONS_HEADER]
         for item in result.items:
             due = f" (by {item.due.isoformat()})" if item.due else ""
-            lines.append(f"- {item.kind.value.capitalize()}: {item.text}{due}")
+            who = ""
+            if item.direction is not None:
+                arrow = "you to" if item.direction.value == "by_me" else "from"
+                who = f" ({arrow} {item.who})"
+            lines.append(f"- {item.kind.value.capitalize()}: {item.text}{who}{due}")
     if result.questions:
         lines += ["", QUESTIONS_HEADER]
         lines += [f"- {q}" for q in result.questions]
@@ -288,6 +292,15 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         )
         if review.verdict is Verdict.ACCEPT:
             run.add("assistant", render_result(review.reply, result))
+            # Commitment items become suggestions for the owner to accept
+            # (#52); same transaction as the message that shows them.
+            commitments.suggest(
+                run.db,
+                owner_id=run.owner_id,
+                task_id=run.task_id,
+                items=result.items,
+                actor=spec.actor,
+            )
             run.db.commit()
             return
         if review.verdict is Verdict.REJECT:

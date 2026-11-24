@@ -119,6 +119,8 @@ def work(call: ProviderCall, *, sources: list[str] | None = None) -> str:
                     "kind": "reminder",
                     "text": "Buy Maya's gift",
                     "due": "2026-11-27",
+                    "who": "",
+                    "direction": "none",
                     "sources": cited[:1],
                 }
             ],

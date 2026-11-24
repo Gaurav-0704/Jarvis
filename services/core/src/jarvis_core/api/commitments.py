@@ -1,0 +1,219 @@
+"""Commitments API (#52): list, edit, accept, complete, dismiss.
+
+Every route needs a session (router dependency) and sees only the
+caller's rows; another owner's commitment is a 404, never a 403, so ids
+can't be probed. Every change is audited by code with field names only;
+the text of a commitment is the owner's data and stays out of the log.
+
+Status moves:
+
+* ``suggested`` -> ``open`` (accept) or ``dismissed``
+* ``open`` -> ``done`` (complete) or ``dismissed``
+
+Anything else is a 409. Only ``suggested`` and ``open`` rows can be edited.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from sqlalchemy import select
+
+from jarvis_core import audit
+from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
+from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.service import Principal
+from jarvis_core.db.models import Commitment
+
+router = APIRouter(
+    prefix="/commitments",
+    tags=["commitments"],
+    dependencies=[Depends(require_principal)],
+)
+
+Status = Literal["suggested", "open", "done", "dismissed"]
+Direction = Literal["by_me", "to_me"]
+Who = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+What = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+]
+
+EDITABLE = ("suggested", "open")
+MOVES: dict[str, tuple[tuple[str, ...], str]] = {
+    "accept": (("suggested",), "open"),
+    "complete": (("open",), "done"),
+    "dismiss": (("suggested", "open"), "dismissed"),
+}
+
+
+class CommitmentOut(BaseModel):
+    """A commitment as the app sees it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    who: str
+    what: str
+    due: date | None
+    direction: Direction
+    status: Status
+    source_ref: str
+    task_id: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+class CommitmentPatch(BaseModel):
+    """Edit a commitment. Send only the fields to change; ``due: null``
+    clears the date."""
+
+    who: Who | None = None
+    what: What | None = None
+    due: date | None = None
+    direction: Direction | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> CommitmentPatch:
+        if not self.model_fields_set:
+            msg = "nothing to change"
+            raise ValueError(msg)
+        for name in ("who", "what", "direction"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                msg = f"{name} can't be empty"
+                raise ValueError(msg)
+        return self
+
+
+def _owned(db: DbSession, principal: Principal, commitment_id: uuid.UUID) -> Commitment:
+    row = db.scalar(
+        select(Commitment)
+        .where(Commitment.id == commitment_id, Commitment.owner_id == principal.user_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise not_found()
+    return row
+
+
+def _conflict(current: str) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, f"not_allowed_when_{current}")
+
+
+def _record(
+    db: DbSession,
+    principal: Principal,
+    row: Commitment,
+    action: str,
+    details: dict[str, Any],
+) -> CommitmentOut:
+    db.flush()
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action=f"commitment.{action}",
+        target=f"commitment:{row.id}",
+        details=details,
+    )
+    db.refresh(row)
+    return CommitmentOut.model_validate(row)
+
+
+@router.get("")
+def list_commitments(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    status_filter: Annotated[Status | None, Query(alias="status")] = None,
+    direction: Direction | None = None,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> Page[CommitmentOut]:
+    """The caller's commitments, newest first, optionally by status and
+    direction."""
+    stmt = select(Commitment).where(Commitment.owner_id == principal.user_id)
+    if status_filter:
+        stmt = stmt.where(Commitment.status == status_filter)
+    if direction:
+        stmt = stmt.where(Commitment.direction == direction)
+    rows = list(
+        db.scalars(
+            keyset_desc(stmt, Commitment.created_at, Commitment.id, cursor, limit)
+        )
+    )
+    return Page[CommitmentOut].model_validate(page_of(rows, limit, CommitmentOut))
+
+
+@router.get("/{commitment_id}")
+def get_commitment(
+    commitment_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> CommitmentOut:
+    """One commitment."""
+    return CommitmentOut.model_validate(_owned(db, principal, commitment_id))
+
+
+@router.patch("/{commitment_id}")
+def edit_commitment(
+    commitment_id: uuid.UUID,
+    body: CommitmentPatch,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> CommitmentOut:
+    """Edit who, what, due or direction. Audited (field names only)."""
+    row = _owned(db, principal, commitment_id)
+    if row.status not in EDITABLE:
+        raise _conflict(row.status)
+    changed = sorted(
+        name
+        for name in body.model_fields_set
+        if getattr(row, name) != getattr(body, name)
+    )
+    for name in changed:
+        setattr(row, name, getattr(body, name))
+    if not changed:
+        return CommitmentOut.model_validate(row)
+    return _record(db, principal, row, "edit", {"fields": changed})
+
+
+def _move(
+    action: str, commitment_id: uuid.UUID, principal: Principal, db: DbSession
+) -> CommitmentOut:
+    allowed, to = MOVES[action]
+    row = _owned(db, principal, commitment_id)
+    if row.status not in allowed:
+        raise _conflict(row.status)
+    previous = row.status
+    row.status = to
+    if to == "done":
+        row.completed_at = datetime.now(UTC)
+    return _record(db, principal, row, action, {"from": previous, "to": to})
+
+
+@router.post("/{commitment_id}/accept")
+def accept_commitment(
+    commitment_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> CommitmentOut:
+    """Accept a suggestion: it becomes an open commitment."""
+    return _move("accept", commitment_id, principal, db)
+
+
+@router.post("/{commitment_id}/complete")
+def complete_commitment(
+    commitment_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> CommitmentOut:
+    """Mark an open commitment done."""
+    return _move("complete", commitment_id, principal, db)
+
+
+@router.post("/{commitment_id}/dismiss")
+def dismiss_commitment(
+    commitment_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> CommitmentOut:
+    """Dismiss a suggestion or an open commitment."""
+    return _move("dismiss", commitment_id, principal, db)

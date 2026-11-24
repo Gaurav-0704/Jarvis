@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #52 (commitments: accept suggestions into stored commitments with sources) on `phase-02/build`.
+Next step: #53 (people cards: suggested facts, important dates, links to open commitments) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -165,3 +165,15 @@ Next step: #52 (commitments: accept suggestions into stored commitments with sou
   - **Orphaned runs:** at startup, any run still marked running is set to failed, gets a system note in its task thread, and is audited (`task.run.failed`, actor `system`). This assumes a single API process; #55 replaces it with leases.
   - **Owner time zone:** `settings.time_zone` (default America/New_York), validated against the zone database and audited on change. Life Admin gets today's date in the owner's zone. The setting has no app UI yet (#59).
   - Checks: 644 pytest, 82 evals.
+- 2026-11-24: **#52 commitments** built:
+  - New `commitments` table (migration 0009): owner_id, who, what, due, direction (by_me/to_me), status (suggested/open/done/dismissed), source_ref, task_id.
+  - Life Admin prompt v2 adds `who` and `direction` to items. Code requires both for a commitment and forbids them on every other kind of item.
+  - Extraction:
+    - When the CEO accepts a result (L3), its commitment items are stored as `suggested` rows. Each cites the owner message it came from and is audited as `commitment.suggest`.
+    - A live duplicate isn't suggested again.
+    - Captures (#54) will use the same `commitments.suggest` path.
+  - API `/commitments`:
+    - list (filter by status and direction), get, PATCH edit (who, what, due, direction), accept, complete, dismiss.
+    - An invalid status move returns 409. Another owner's commitment returns 404. Every route needs a session.
+    - Audit entries hold field names and status moves only, never the commitment text.
+  - Checks: 672 pytest, 82 evals.

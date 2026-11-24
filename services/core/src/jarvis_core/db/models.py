@@ -277,6 +277,51 @@ class Message(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+COMMITMENT_STATUSES = ("suggested", "open", "done", "dismissed")
+COMMITMENT_DIRECTIONS = ("by_me", "to_me")
+
+
+class Commitment(Base):
+    """A promise between the owner and one other person (#52).
+
+    ``by_me``: the owner promised it; ``to_me``: someone promised it to the
+    owner. Rows extracted by agents start ``suggested`` and count for nothing
+    until the owner accepts them (``open``). ``source_ref`` is where it came
+    from, such as ``message:<id>`` (rule 6). Written by service code only.
+    """
+
+    __tablename__ = "commitments"
+    __table_args__ = (
+        CheckConstraint(_in("status", COMMITMENT_STATUSES), name="status_valid"),
+        CheckConstraint(
+            _in("direction", COMMITMENT_DIRECTIONS), name="direction_valid"
+        ),
+        Index("ix_commitments_owner_status_due", "owner_id", "status", "due"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    who: Mapped[str] = mapped_column(String(120), nullable=False)
+    what: Mapped[str] = mapped_column(String(300), nullable=False)
+    due: Mapped[date | None] = mapped_column(Date)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="suggested", server_default="suggested"
+    )
+    source_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 TASK_RUN_STATUSES = ("running", "done", "failed")
 
 

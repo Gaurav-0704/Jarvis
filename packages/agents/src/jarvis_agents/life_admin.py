@@ -35,6 +35,7 @@ MAX_ITEM_CHARS = 300
 MAX_ITEMS = 20
 MAX_QUESTIONS = 5
 MAX_SOURCES = 5
+MAX_WHO_CHARS = 120
 
 
 class ItemKind(StrEnum):
@@ -46,6 +47,15 @@ class ItemKind(StrEnum):
     NOTE = "note"
 
 
+class Direction(StrEnum):
+    """Which way a commitment goes."""
+
+    BY_ME = "by_me"  # the owner promised it
+    TO_ME = "to_me"  # someone promised it to the owner
+
+
+NO_DIRECTION = "none"
+_ITEM_FIELDS = ("kind", "text", "due", "who", "direction", "sources")
 _STRINGS = {"type": "array", "items": {"type": "string"}}
 
 RESULT_SCHEMA: dict[str, Any] = {
@@ -60,9 +70,14 @@ RESULT_SCHEMA: dict[str, Any] = {
                     "kind": {"type": "string", "enum": [k.value for k in ItemKind]},
                     "text": {"type": "string"},
                     "due": {"type": "string"},
+                    "who": {"type": "string"},
+                    "direction": {
+                        "type": "string",
+                        "enum": [*(d.value for d in Direction), NO_DIRECTION],
+                    },
                     "sources": _STRINGS,
                 },
-                "required": ["kind", "text", "due", "sources"],
+                "required": list(_ITEM_FIELDS),
                 "additionalProperties": False,
             },
         },
@@ -75,12 +90,17 @@ RESULT_SCHEMA: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class Item:
-    """One suggestion. ``sources`` are owner message ids from the thread."""
+    """One suggestion. ``sources`` are owner message ids from the thread.
+
+    ``who`` and ``direction`` are set for commitments only.
+    """
 
     kind: ItemKind
     text: str
     due: date | None
     sources: tuple[str, ...]
+    who: str = ""
+    direction: Direction | None = None
 
 
 @dataclass(frozen=True)
@@ -96,7 +116,12 @@ class DepartmentResult:
     def as_data(self) -> str:
         """The result as JSON, for the CEO's review (code-serialised)."""
         items = [
-            {**asdict(i), "due": i.due.isoformat() if i.due else ""} for i in self.items
+            {
+                **asdict(i),
+                "due": i.due.isoformat() if i.due else "",
+                "direction": i.direction.value if i.direction else NO_DIRECTION,
+            }
+            for i in self.items
         ]
         return json.dumps(
             {"summary": self.summary, "items": items, "questions": self.questions},
@@ -106,7 +131,7 @@ class DepartmentResult:
 
 
 def _item(raw: object, known: frozenset[str]) -> Item:
-    if not isinstance(raw, dict) or set(raw) != {"kind", "text", "due", "sources"}:
+    if not isinstance(raw, dict) or set(raw) != set(_ITEM_FIELDS):
         msg = "item has the wrong fields"
         raise AgentOutputError(msg)
     try:
@@ -134,7 +159,25 @@ def _item(raw: object, known: frozenset[str]) -> Item:
     if not set(sources) <= known:
         msg = "item cites a message that isn't the owner's in this thread"
         raise AgentOutputError(msg)
-    return Item(kind=kind, text=text, due=due, sources=sources)
+    who = " ".join(clean_text(raw["who"], "who", MAX_WHO_CHARS).split())
+    if raw["direction"] == NO_DIRECTION:
+        direction = None
+    else:
+        try:
+            direction = Direction(raw["direction"])
+        except ValueError:
+            msg = "unknown direction"
+            raise AgentOutputError(msg) from None
+    if kind is ItemKind.COMMITMENT:
+        if not (who and direction):
+            msg = "a commitment needs who and direction"
+            raise AgentOutputError(msg)
+    elif who or direction:
+        msg = "only a commitment has who and direction"
+        raise AgentOutputError(msg)
+    return Item(
+        kind=kind, text=text, due=due, sources=sources, who=who, direction=direction
+    )
 
 
 def parse_result(text: str, known_sources: frozenset[str]) -> DepartmentResult:

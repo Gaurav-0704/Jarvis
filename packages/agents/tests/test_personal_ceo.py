@@ -51,6 +51,8 @@ def _item(**kw: Any) -> dict[str, Any]:
         "kind": "reminder",
         "text": "Buy Maya's gift",
         "due": "2026-11-27",
+        "who": "",
+        "direction": "none",
         "sources": [M1],
     }
     base.update(kw)
@@ -153,6 +155,40 @@ def test_result_is_parsed() -> None:
     assert item == Item(ItemKind.REMINDER, "Buy Maya's gift", date(2026, 11, 27), (M1,))
 
 
+def test_commitment_needs_who_and_direction() -> None:
+    result = parse_result(
+        _result(
+            items=[
+                _item(
+                    kind="commitment",
+                    text="Lend the drill",
+                    who=" Sam ",
+                    direction="by_me",
+                )
+            ]
+        ),
+        frozenset({M1}),
+    )
+    (item,) = result.items
+    assert (item.who, item.direction) == ("Sam", life_admin.Direction.BY_ME)
+    assert '"direction": "by_me"' in result.as_data()
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"kind": "commitment", "who": "", "direction": "by_me"},
+        {"kind": "commitment", "who": "Sam", "direction": "none"},
+        {"kind": "commitment", "who": "Sam", "direction": "sideways"},
+        {"kind": "reminder", "who": "Sam", "direction": "none"},
+        {"kind": "note", "who": "", "direction": "to_me"},
+    ],
+)
+def test_bad_commitment_fields_are_refused(item: dict[str, str]) -> None:
+    with pytest.raises(AgentOutputError):
+        parse_result(_result(items=[_item(**item)]), frozenset({M1}))
+
+
 def test_result_with_only_questions_is_fine() -> None:
     result = parse_result(
         _result(items=[], questions=["Which Friday?", " "]), frozenset({M1})
@@ -242,7 +278,7 @@ async def test_steps_use_their_roles_prompts_and_schemas() -> None:
     assert review.verdict is Verdict.ACCEPT
     assert (plan.prompt_ref, result.prompt_ref, review.prompt_ref) == (
         "personal_ceo_plan@1",
-        "life_admin@1",
+        "life_admin@2",
         "personal_ceo_review@1",
     )
     plan_call, work_call, review_call = provider.calls

@@ -3,8 +3,8 @@
 # a prompt that does not match its pin.
 
 [life_admin]
-version = 1
-sha256 = "00b770348574b04a42596e488b0d8d263a11ff1beee2d6636ba5e5af44c324b9"
+version = 2
+sha256 = "d54a5ec1fa4c5a067aced2ab82591e696d4b45bc5edb71b56489422578ab2700"
 
 [personal_ceo_plan]
 version = 1
