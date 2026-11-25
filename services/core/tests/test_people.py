@@ -417,6 +417,7 @@ def test_there_is_no_export_route(client: TestClient, route_paths: Any) -> None:
         "/facts/{fact_id}",
         "/facts/{fact_id}/accept",
         "/facts/{fact_id}/dismiss",
+        "/people/{person_id}/forget",
     }
 
 
@@ -453,3 +454,75 @@ def test_migration_links_existing_commitments(
     with Session(migrated_engine) as db:
         rows = db.scalars(select(Commitment).where(Commitment.owner_id == owner)).all()
     assert {r.person_id for r in rows} == {cards["sam"].id, cards["priya"].id}
+
+
+# --- forget this person ------------------------------------------------------------
+
+
+def _stale_auth(engine: Engine, owner: uuid.UUID) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE sessions SET authenticated_at = now() - interval '1 hour'"
+                " WHERE owner_id = :o"
+            ),
+            {"o": owner},
+        )
+
+
+def test_forget_deletes_the_card_and_blanks_the_name(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h = _chat(client, migrated_engine, app_settings)
+    sam = _people(migrated_engine, owner)["sam"]
+    maya = _people(migrated_engine, owner)["maya"]
+    r = client.post(f"/people/{sam.id}/forget", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"facts_deleted": 0, "commitments_blanked": 1}
+    r = client.post(f"/people/{maya.id}/forget", headers=h)
+    assert r.json() == {"facts_deleted": 2, "commitments_blanked": 0}
+
+    assert _people(migrated_engine, owner) == {}
+    assert _facts(migrated_engine, owner) == []
+    with Session(migrated_engine) as db:
+        (c,) = db.scalars(select(Commitment).where(Commitment.owner_id == owner)).all()
+        entries = list(
+            db.scalars(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action == "person.forget",
+                )
+            )
+        )
+    assert (c.who, c.person_id, c.what) == ("", None, "Return the drill")
+    assert [e.target for e in entries] == [f"person:{sam.id}", f"person:{maya.id}"]
+    assert entries[0].details["commitments"] == [f"commitment:{c.id}"]
+    assert len(entries[1].details["facts"]) == 2
+    logged = json.dumps([e.details for e in entries]) + "".join(
+        e.target for e in entries
+    )
+    assert "Sam" not in logged and "Maya" not in logged and "reader" not in logged
+
+
+def test_forget_needs_a_recent_passkey(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h = _owner(migrated_engine, app_settings)
+    person, fact = _card(migrated_engine, owner, app_settings)
+    _stale_auth(migrated_engine, owner)
+    r = client.post(f"/people/{person}/forget", headers=h)
+    assert (r.status_code, r.json()["detail"]) == (403, "step_up_required")
+    assert _people(migrated_engine, owner)["maya"].id == person
+    assert [f.id for f in _facts(migrated_engine, owner)] == [fact]
+
+
+def test_forget_is_per_owner(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner_a, h_a = _owner(migrated_engine, app_settings)
+    _, h_b = _owner(migrated_engine, app_settings)
+    person, _ = _card(migrated_engine, owner_a, app_settings)
+    assert client.post(f"/people/{person}/forget", headers=h_b).status_code == 404
+    assert client.post(f"/people/{person}/forget").status_code == 401
+    assert _people(migrated_engine, owner_a)  # still there
+    assert client.post(f"/people/{person}/forget", headers=h_a).status_code == 200

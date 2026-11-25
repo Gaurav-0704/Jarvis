@@ -8,6 +8,11 @@ entries hold ids, field names and status moves only, never the text.
 
 Facts move ``suggested`` -> ``accepted`` or ``dismissed``, and an accepted
 fact can be dismissed later. Accepting a fact marks its person known.
+
+Two ways to remove someone: ``DELETE /people/{id}`` drops the card and its
+facts and unlinks commitments (names in them stay). ``POST
+/people/{id}/forget`` also blanks their name in those commitments and
+needs a recent passkey check.
 """
 
 from __future__ import annotations
@@ -18,14 +23,19 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from jarvis_core import audit, people
 from jarvis_core.api.commitments import CommitmentOut
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
-from jarvis_core.auth.service import Principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
+from jarvis_core.auth.service import Principal, require_recent_auth
 from jarvis_core.db.models import Commitment, Person, PersonFact
 
 router = APIRouter(tags=["people"], dependencies=[Depends(require_principal)])
@@ -85,6 +95,13 @@ class CardOut(BaseModel):
     person: PersonOut
     facts: list[FactOut]
     commitments: list[CommitmentOut]
+
+
+class ForgetOut(BaseModel):
+    """What forgetting a person removed."""
+
+    facts_deleted: int
+    commitments_blanked: int
 
 
 class PersonIn(BaseModel):
@@ -256,6 +273,62 @@ def delete_person(
     db.flush()
     _audit(db, principal, "person.delete", f"person:{person_id}", None)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+FORGOTTEN_NAME = ""
+
+
+@router.post("/people/{person_id}/forget")
+def forget_person(
+    person_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> ForgetOut:
+    """Forget someone: delete their card and every fact on it, and blank
+    their name in commitments that mention them (the promise itself stays,
+    unlinked, so the owner's own obligations aren't lost).
+
+    Needs a recent passkey check: it can't be undone, and a stolen session
+    token alone must not be able to erase records. Audited with ids and
+    counts only; the name is never written to the log.
+    """
+    require_recent_auth(settings, principal)
+    person = _person(db, principal, person_id)
+    facts = db.execute(
+        delete(PersonFact)
+        .where(
+            PersonFact.owner_id == principal.user_id,
+            PersonFact.person_id == person.id,
+        )
+        .returning(PersonFact.id)
+    ).scalars()
+    fact_ids = sorted(str(f) for f in facts)
+    blanked = db.execute(
+        update(Commitment)
+        .where(
+            Commitment.owner_id == principal.user_id,
+            Commitment.person_id == person.id,
+        )
+        .values(who=FORGOTTEN_NAME, person_id=None)
+        .returning(Commitment.id)
+    ).scalars()
+    commitment_ids = sorted(str(c) for c in blanked)
+    db.delete(person)
+    db.flush()
+    _audit(
+        db,
+        principal,
+        "person.forget",
+        f"person:{person_id}",
+        {
+            "facts": [f"fact:{f}" for f in fact_ids],
+            "commitments": [f"commitment:{c}" for c in commitment_ids],
+        },
+    )
+    return ForgetOut(
+        facts_deleted=len(fact_ids), commitments_blanked=len(commitment_ids)
+    )
 
 
 # --- facts ----------------------------------------------------------------------------

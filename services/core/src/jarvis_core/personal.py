@@ -42,7 +42,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -78,6 +78,9 @@ SYSTEM_ACTOR = "system"
 HEARTBEAT_SECONDS = 15.0
 STALE_AFTER = timedelta(minutes=2)
 SWEEP_SECONDS = 60.0
+# A run is failed after this long even with a fresh heartbeat: a live but
+# stuck process (a hung call, a loop) can't hold a task forever.
+RUN_DEADLINE = timedelta(minutes=10)
 
 NO_USABLE_RESULT = (
     "The Personal CEO couldn't get a usable answer for this task. "
@@ -101,10 +104,18 @@ UNANSWERED_STOPPED = (
     "Your latest message arrived while work on this task was stopping, so it "
     "wasn't picked up. Post again to continue."
 )
+OVERDUE = (
+    "Work on this task took longer than the time limit and was stopped, so "
+    "it has no answer. Try a narrower request, or post again."
+)
 POSSIBLE_DUPLICATE = " (possibly a duplicate of one you already have)"
 ALREADY_SUGGESTED = " (already suggested)"
 SUGGESTIONS_HEADER = "Suggestions (none count until you accept them):"
 QUESTIONS_HEADER = "Questions for you:"
+
+
+class _Abandon(Exception):  # noqa: N818 - control flow, not an error
+    """This run was failed (deadline or sweep): stop without writing more."""
 
 
 class _Stop(Exception):  # noqa: N818 - control flow, not an error
@@ -176,10 +187,16 @@ class _Run:
     """One CEO turn on one task."""
 
     def __init__(
-        self, db: Session, gateway: Gateway[Any], task: Task, now: datetime
+        self,
+        db: Session,
+        gateway: Gateway[Any],
+        task: Task,
+        now: datetime,
+        run_id: uuid.UUID | None = None,
     ) -> None:
         self.db = db
         self.gateway = gateway
+        self.run_id = run_id
         self.owner_id = task.owner_id
         self.task_id = task.id
         self.target = f"task:{task.id}"
@@ -197,6 +214,25 @@ class _Run:
         )
         self.db.flush()
 
+    def alive(self) -> None:
+        """Raise :class:`_Abandon` if this run was failed, or fail it now if
+        it's past :data:`RUN_DEADLINE`. Checked before and after every model
+        call, so a run past its deadline writes nothing more."""
+        if self.run_id is None:
+            return
+        row = self.db.scalar(
+            select(TaskRun).where(TaskRun.id == self.run_id).with_for_update()
+        )
+        if row is None or row.status != "running":
+            self.db.rollback()
+            raise _Abandon
+        overdue = self.db.scalar(select(row.started_at < func.now() - RUN_DEADLINE))
+        if overdue:
+            _mark_failed(self.db, row, self.clock.next(), reason="deadline")
+            self.db.commit()
+            raise _Abandon
+        self.db.commit()
+
     def record(self, actor: str, action: str, details: dict[str, Any]) -> None:
         audit.append(
             self.db,
@@ -211,6 +247,7 @@ class _Run:
     def call[T](self, actor: str, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
         """Gate check for ``actor``, then one model call with no open
         transaction. Failures become a :class:`_Stop` with a plain note."""
+        self.alive()
         verdict = gate.check(
             self.db,
             owner_id=self.owner_id,
@@ -222,7 +259,7 @@ class _Run:
             raise _Stop(PAUSED)
         self.db.commit()
         try:
-            return anyio.from_thread.run(fn)
+            result = anyio.from_thread.run(fn)
         except BudgetExceededError:
             raise _Stop(BUDGET_REACHED) from None
         except ProviderError:
@@ -232,6 +269,8 @@ class _Run:
                 "agent output refused", extra={"actor": actor, "reason": str(exc)}
             )
             raise _Stop(NO_USABLE_RESULT) from None
+        self.alive()  # the deadline may have passed during the call
+        return result
 
 
 def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
@@ -361,19 +400,27 @@ def _stale() -> Any:
     )
 
 
-def _mark_failed(db: Session, row: TaskRun, at: datetime) -> None:
-    """Fail a stale run (in the caller's transaction): note and audit."""
+def _overdue() -> Any:
+    """SQL: this run started more than RUN_DEADLINE ago (heartbeat or not)."""
+    return TaskRun.started_at < func.now() - RUN_DEADLINE
+
+
+def _mark_failed(
+    db: Session, row: TaskRun, at: datetime, *, reason: str = "no_heartbeat"
+) -> None:
+    """Fail a run (in the caller's transaction): note and audit."""
     row.status = "failed"
     row.finished_at = at
     row.rerun = False
-    _note(db, row.owner_id, row.task_id, INTERRUPTED, at)
+    note = OVERDUE if reason == "deadline" else INTERRUPTED
+    _note(db, row.owner_id, row.task_id, note, at)
     audit.append(
         db,
         owner_id=row.owner_id,
         actor=SYSTEM_ACTOR,
         action="task.run.failed",
         target=f"task:{row.task_id}",
-        details={"run": str(row.id), "reason": "no_heartbeat"},
+        details={"run": str(row.id), "reason": reason},
     )
 
 
@@ -399,12 +446,13 @@ def claim_run(
             TaskRun.task_id == task_id,
             TaskRun.owner_id == owner_id,
             TaskRun.status == "running",
-            _stale(),
+            or_(_stale(), _overdue()),
         )
         .with_for_update(skip_locked=True)
     )
     if stale is not None:
-        _mark_failed(db, stale, now())
+        overdue = db.scalar(select(stale.started_at < func.now() - RUN_DEADLINE))
+        _mark_failed(db, stale, now(), reason="deadline" if overdue else "no_heartbeat")
         db.flush()
     for _ in range(2):
         run_id = db.scalar(
@@ -468,6 +516,7 @@ def _one_pass(
     owner_id: uuid.UUID,
     task_id: uuid.UUID,
     now: datetime,
+    run_id: uuid.UUID | None = None,
 ) -> bool:
     """One CEO turn. False when the run should stop (task gone or closed,
     or a step stopped with a note)."""
@@ -475,9 +524,11 @@ def _one_pass(
     if task is None or task.owner_id != owner_id or task.status != "open":
         return False
     today, zone = _owner_today(db, owner_id, now)
-    run = _Run(db, gateway, task, now)
+    run = _Run(db, gateway, task, now, run_id)
     try:
         _work(run, task, today, zone)
+    except _Abandon:
+        return False  # failed by the deadline or a sweep, which left the note
     except _Stop as stop:
         db.rollback()
         run.add("system", stop.note)
@@ -637,7 +688,7 @@ def run_task(
         status = "done"
         try:
             while _start_pass(db, run_id, owner_id, task_id):
-                if not _one_pass(db, gateway, owner_id, task_id, now()):
+                if not _one_pass(db, gateway, owner_id, task_id, now(), run_id):
                     break
                 if not _another_pass(db, run_id, owner_id, task_id, now()):
                     break
@@ -662,7 +713,8 @@ def fail_stale_runs(
     factory: sessionmaker[Session],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
-    """Fail runs whose heartbeat is older than :data:`STALE_AFTER`.
+    """Fail runs whose heartbeat is older than :data:`STALE_AFTER`, or that
+    started more than :data:`RUN_DEADLINE` ago whatever their heartbeat.
 
     Runs at startup and every :data:`SWEEP_SECONDS` (see ``app.py``). A run
     with a fresh heartbeat belongs to a live process (possibly the old
@@ -671,19 +723,30 @@ def fail_stale_runs(
     """
     with factory() as db:
         candidates = list(
-            db.scalars(select(TaskRun.id).where(TaskRun.status == "running", _stale()))
+            db.scalars(
+                select(TaskRun.id).where(
+                    TaskRun.status == "running", or_(_stale(), _overdue())
+                )
+            )
         )
     failed = 0
     for run_id in candidates:
         with factory() as db, db.begin():
             row = db.scalar(
                 select(TaskRun)
-                .where(TaskRun.id == run_id, TaskRun.status == "running", _stale())
+                .where(
+                    TaskRun.id == run_id,
+                    TaskRun.status == "running",
+                    or_(_stale(), _overdue()),
+                )
                 .with_for_update(skip_locked=True)
             )
             if row is None:
                 continue  # it beat again, finished, or another sweep has it
-            _mark_failed(db, row, now())
+            overdue = db.scalar(select(row.started_at < func.now() - RUN_DEADLINE))
+            _mark_failed(
+                db, row, now(), reason="deadline" if overdue else "no_heartbeat"
+            )
             failed += 1
     if failed:
         logger.warning("stale task runs failed", extra={"count": failed})

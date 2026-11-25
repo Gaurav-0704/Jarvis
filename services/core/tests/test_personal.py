@@ -749,3 +749,93 @@ def test_render_marks_results_as_suggestions() -> None:
             "- Which shop?",
         ]
     )
+
+
+# --- hard run deadline -------------------------------------------------------------
+
+
+def test_run_deadline_is_ten_minutes() -> None:
+    assert timedelta(minutes=10) == personal.RUN_DEADLINE
+    assert personal.RUN_DEADLINE > personal.STALE_AFTER
+
+
+def test_sweep_fails_an_overdue_run_even_with_a_fresh_heartbeat(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    overdue = _task_with_run(migrated_engine, owner, beat_ago="5 seconds")
+    on_time = _task_with_run(migrated_engine, owner, beat_ago="5 seconds")
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE task_runs SET started_at = now() - interval '11 minutes'"
+                " WHERE task_id = :t"
+            ),
+            {"t": overdue},
+        )
+    factory = sessionmaker(bind=migrated_engine)
+    assert personal.fail_stale_runs(factory) == 1
+    assert _runs(migrated_engine, overdue)[0].status == "failed"
+    assert _notes(migrated_engine, overdue) == [personal.OVERDUE]
+    assert _runs(migrated_engine, on_time)[0].status == "running"  # positive control
+    with Session(migrated_engine) as db:
+        (entry,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "task.run.failed",
+            )
+        ).all()
+    assert entry.details["reason"] == "deadline"
+
+
+def test_a_run_past_its_deadline_writes_nothing_more(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline passes during the CEO's plan call: the run is failed
+    right after the call, the plan isn't shown and Life Admin never runs."""
+    monkeypatch.setattr(personal, "RUN_DEADLINE", timedelta(milliseconds=300))
+
+    class Slow(FakeProvider):
+        async def complete(self, call: ProviderCall) -> ProviderResult:
+            if StepScript.step_of(call) == "plan":
+                await anyio.sleep(0.6)
+            return await super().complete(call)
+
+    script = StepScript(router=[handoff()], plan=[plan()], work=[work])
+    _install(client, Slow(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    assert (
+        client.post("/chat/messages", headers=h, json={"body": ASK}).status_code == 201
+    )
+    assert script.seen == ["router", "plan"]  # no department call
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    (run,) = _runs(migrated_engine, task.id)
+    assert run.status == "failed"
+    bodies = [(m.role, m.body) for m in _thread(migrated_engine, task)]
+    assert bodies[-1] == ("system", personal.OVERDUE)
+    assert not [b for r, b in bodies if r == "assistant"]  # the plan wasn't shown
+
+
+def test_a_message_to_an_overdue_run_starts_a_new_one(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    task_id = _task_with_run(migrated_engine, owner, beat_ago="1 second")
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE task_runs SET started_at = now() - interval '11 minutes'"
+                " WHERE task_id = :t"
+            ),
+            {"t": task_id},
+        )
+        assert personal.claim_run(db, owner_id=owner, task_id=task_id) is not None
+    assert sorted(r.status for r in _runs(migrated_engine, task_id)) == [
+        "failed",
+        "running",
+    ]
+    assert _notes(migrated_engine, task_id) == [personal.OVERDUE]
