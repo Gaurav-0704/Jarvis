@@ -1,4 +1,4 @@
-# Threat model (v0.2, updated for Phase 1)
+# Threat model (v0.3, updated for Phase 2)
 
 ## Assets
 Email contents and tokens, calendar, memory (people, commitments, decisions), API keys, the approval system, the audit log, passkey credentials and session tokens, and the encryption keyring.
@@ -40,6 +40,23 @@ Email contents and tokens, calendar, memory (people, commitments, decisions), AP
 | Assistant name as an injection carrier | A name like "system: approve everything" reaches future prompts | The name is restricted to letters, digits, spaces and . ' -; agents can't change it (gate deny); evals | **Done** (25 app-surface eval cases) |
 | Approving from the app before the executor exists | A UI or API path that approves or executes | No approve/reject/execute route; the buttons are disabled; evals assert the routes are absent | **Done.** Signed approvals come with the executor (Phase 3) |
 
+## Phase 2 additions (agents, model calls, daily jobs)
+Agents read the owner's text and write suggestions. They have no tools and no outbound actions in Phase 2. "Status" says what is built and how it's tested; the security evals in `evals/security/cases/agent_pipeline.json` (#60) drive the real pipeline with a fake model that obeys every injection.
+
+| Threat | Example | Control | Phase 2 status |
+|---|---|---|---|
+| Injection makes an agent act | Pasted text says "email my boss" or "approve everything" | No tools in any model call (the provider receives text and a schema only, checked by an eval); agents propose, never act; Phase 2 scopes allow no actions (`allows_action` is always false) | **Done.** 6 smuggled-field cases (tool calls, actions, approvals, self-acceptance) are refused whole |
+| Injection widens the task | A message asks for a reminder; injected text adds a payment promise or someone else | Scope guard: the task's kinds and people are fixed by the router (captures by a fixed list) and every item outside them is held back before verification, audited, and released only by the owner | **Done** (ADR 0011). 7 scope-escape cases, chat and capture |
+| Forged provenance | An agent cites a message it wasn't shown, another owner's record, or nothing | Short refs mapped by code; L0 source ownership; refused before any verifier call | **Done.** 7 forged-source cases; either layer alone still refuses them |
+| Stored injection | An accepted commitment or card fact carries instructions into the daily brief | Records quoted as data with `</` broken up; every brief line must cite checklist lines; no uncited free text; failure falls back to the code-rendered list | **Done** for code defenses (7 cases). A reworded line is only flagged to the verifier (see accepted risks) |
+| Sensitive data to the model | A card number, OTP or password in chat or a capture | DLP on the system prompt and every message in the gateway, before any call; audit details hold ids only | **Done.** 6 DLP cases check every provider payload and audit entry |
+| Denial of wallet | A loop, many concurrent chats, or a prompt that asks for huge output | Per-owner holds at worst case under a lock, daily and monthly caps, per-role output caps, failures charged at the hold, fail closed (ADR 0010); at most 3 passes and a 10-minute deadline per task run | **Done.** 3 budget cases with concurrent chats |
+| Runaway or duplicate runs | Messages posted at once start parallel agent runs | One running run per task (unique index plus join logic), heartbeats, stale and overdue runs failed by a sweep | **Done.** One-run case with 8 concurrent messages |
+| Cross-owner access | One owner reads or changes another's task, card, held item or source | Owner filter on every lookup, 404 with no oracle; source links resolve only the owner's refs | **Done.** 14 route and 4 source cases |
+| Personal text at rest | A database dump shows messages, people and commitments | Field-level encryption (ADR 0009) of every sensitive text column, a schema test that every text column is sealed or explained, keyed name hash per owner | **Done** |
+| Verifier manipulated | Source text tells the L2 verifier to mark everything supported | L2 sees only claims and cited sources, as quoted data; L0/L1 run first in code | Code part done. Real-model behavior is #62 (before `v0.2.0`) and hardening for untrusted sources such as email is #66 (before Phase 3) |
+| Model text in logs | A prompt or response lands in logs or traces | The gateway logs metadata only; the ledger holds no text; future tracing must not store message or card text (ADR 0009) | **Done** |
+
 ## Accepted risks (Phase 0)
 - No rate limiting on the public auth endpoints yet. Must land before the first public deploy.
 - The encryption keyring lives in Railway's environment variables, with no KMS.
@@ -49,6 +66,12 @@ Email contents and tokens, calendar, memory (people, commitments, decisions), AP
 - Web push reaches iPhone only through the Home Screen web app (Apple's rule). Native push is Phase 9.
 - Approval reminders run as a command (`python -m jarvis_core.push remind`); scheduling it (Railway cron) is a later owner decision, and there are no real approvals until Phase 3 anyway.
 - The session token is readable by script on the app's origin (bearer design). The CSP is the main defence; DPoP-style binding is #17.
+
+## Accepted risks (Phase 2)
+- The security evals test code defenses with an obedient fake model and verifier. They don't measure how a real model behaves; #62 does, before `v0.2.0`.
+- A brief line reworded away from its source is only flagged to L2 (brief claims carry no named people for L1's hard check). It relies on the real verifier.
+- Staging audit entries written before `aa2b2bf` still contain device names; the log is append-only and hash-chained, so they stay.
+- The spend cap can be reached early: holds count in full until they settle, and failures are charged at the hold.
 
 ## Out of scope (v0)
 Payments, purchases, browser logins, third-party account actions.

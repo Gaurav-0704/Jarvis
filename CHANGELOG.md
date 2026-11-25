@@ -2,7 +2,31 @@
 
 All notable changes are recorded here, one section per phase release.
 
-## [Unreleased] (proposed tag: `v0.1.0`, Phase 1: App Shell)
+## [Unreleased] (proposed tag: `v0.2.0`, Phase 2: Personal CEO)
+
+### Added
+- **Model gateway** (#48, ADR 0007, 0008): the only path to a model, on the official `anthropic` SDK pinned with hashes. DLP before every call, a model and an output cap per role, no tools, explicit key and endpoint, a repo test that nothing goes around it.
+- **Spend guard** (#49, ADR 0010): $5/day and $20/month by default, worst-case holds under a per-owner lock, settled from usage, failing closed, counted in the owner's time zone, with 80% and stop notices.
+- **Jarvis router and orchestrator** (#50): chat routes to an answer or hands off to the Personal CEO as a task with a stated scope (kinds and people). One run per task, heartbeats, a 10-minute deadline and at most 3 passes.
+- **Personal CEO and Life Admin** (#51): plan, department work, L3 review. Results are suggestions the owner accepts.
+- **Commitments** (#52), **people cards** with wants and dates and a passkey-checked "forget this person" (#53), **quick capture** (#54).
+- **Daily jobs** (#55): a Postgres job queue with leases, a code-built checklist in the owner's time zone, model-written morning and evening briefs with a code fallback, and code-only nudges.
+- **Verification desk** (#56, ADR 0011): L0-L1 in code, an independent L2 verifier, L3 CEO review, depth by stakes, results recorded with reject reasons.
+- **Provenance** (#57): every claim carries its sources, resolved to links in the app, owner-scoped.
+- **Scope guard** (#58): out-of-scope items are held back, audited, and released only by the owner.
+- **App views** (#59): verification badges and sources, Commitments and People tabs, person cards, held-back items, spend and time zone in Settings.
+- **Field-level encryption** (#65, ADR 0009) of every sensitive text column, with a keyed name hash and key rotation.
+- **Security evals for agents** (#60): 55 cases against the real pipeline with a compromised fake model (scope escape, forged sources, smuggled fields, DLP, budget, one run per task, cross-owner access, stored injection into briefs). 140 security evals in total.
+- **CI:** migrations already on `main` can't change; unexpected test skips fail the build; the security evals job has its own database.
+
+### Changed
+- The daily brief has no free closing sentence; every line cites the checklist (prompt `daily_brief` v2).
+- Device names are no longer written to audit details.
+
+### Security
+- Captures enforce their scope's item kinds (reminder, commitment, want, date).
+
+## [0.1.0] (Phase 1: App Shell)
 
 ### Added
 - **Expo app** (`apps/mobile`, SDK 58, web first) (#25):

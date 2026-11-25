@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #61 (docs) on `phase-02/build`.
+Next step: #63 (ledger reconciliation) on `phase-02/build`, then the Step C review gate.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -338,4 +338,12 @@ Next step: #61 (docs) on `phase-02/build`.
   - README and phase-02.md state that these test code defenses with an obedient fake model, not real-model behavior (#62, #66).
   - Known gap for #62: brief lines have no named people for L1, so a reworded line is only flagged.
   - Checks: 910 pytest (includes `tests/`), 140 security evals (`evals/security` alone), ruff, mypy, gitleaks clean. The 14-row switch-off sweep ran on this tree.
+- 2026-11-25: **#61 done (docs):**
+  - New ADR 0010 (spend guard) and ADR 0011 (verification desk and scope guard); ADR 0007 amended with per-role models and output caps.
+  - deploy.md: budget periods are in the owner's time zone (it still said UTC). The same fix is in the spend guard's docstring. Every Phase 2 variable was already listed (names only).
+  - Threat model v0.3: Phase 2 table (11 threats, each with its eval coverage) and Phase 2 accepted risks.
+  - CHANGELOG: Phase 1 entry now `[0.1.0]` (it was tagged); new Unreleased entry for `v0.2.0`.
+  - phase-02.md: Results section (built, tests, known gaps). The measured cost per turn needs real calls, so it is filled from the ledger at the staging check after merge (a query is in the section).
+  - **Estimate corrected:** briefs have no L3 review, so a brief is about $0.07, not $0.10; daily jobs about $4/month, not $6.
+  - Checks: 910 pytest, 140 security evals, 139 jest, ruff, mypy, gitleaks clean.
 

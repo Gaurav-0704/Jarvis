@@ -1,6 +1,6 @@
 # Phase 2: Jarvis + Personal CEO + Life Admin
 
-Status: **in progress** (Step A done 2026-11-23).
+Status: **in progress**. Step A done 2026-11-23; #48-#61 and #65 built on the branch (Results below); #63, the review gate and the post-merge checks remain.
 Milestone: `Phase 2 - Personal CEO`
 Branch: `phase-02/build` (one branch, one or more commits per issue, one phase PR), based on `main` at `d6c3023` (`v0.1.0`).
 Release tag at completion: `v0.2.0`
@@ -85,15 +85,15 @@ Per interaction:
 - Phase 2 has no outbound actions, so few results become approval proposals. The high-stakes tier matters more from Phase 3 (drafts, calendar).
 - **Daily jobs:**
   - Midnight build: **built in code, with no model call**, so $0 (owner decision, 2026-11-25). The checklist is drawn from records the owner already accepted (open commitments, accepted dates), so a model would add cost and a way to get facts wrong without adding information.
-  - Morning brief: department + verifier + CEO review, about $0.10.
-  - Evening wrap-up: the same as the morning brief, about $0.10.
+  - Morning brief: department + routine verifier (briefs have no L3 review, ADR 0011), about $0.07. (Corrected 2026-11-25: the first estimate counted a CEO review, about $0.10.)
+  - Evening wrap-up: the same as the morning brief, about $0.07.
   - Nudges every 2-3 hours: rendered by code from the checklist, **with no model call**, so $0.
   - Jobs run hours apart, so their cache is cold.
-  - Total: **about $0.20/day, about $6/month.**
+  - Total: **about $0.13/day, about $4/month** (first estimate: $0.20/day, $6/month).
 
 What fits in $20/month:
-- Daily jobs take about $6. That leaves **about $14 for chat**.
-- With a 60/40 mix of simple and full turns, a chat turn costs about $0.08 on average. $12 covers **about 150 turns a month, about 5 a day.**
+- Daily jobs take about $4. That leaves **about $16 for chat**.
+- With a 60/40 mix of simple and full turns, a chat turn costs about $0.08 on average. $14 covers **about 175 turns a month, about 6 a day.**
 - A heavy test day could spend the full $5 daily cap, which is 25% of the month.
 
 Confidence: moderate, ±2×. Token counts are planning limits, not measurements. The real numbers come from the ledger after the first week on staging, and this section gets updated then.
@@ -242,6 +242,53 @@ CI and the local smoke test use a fake provider and **never call the real API**.
   - Every new route returns 401 without a session.
 - `docs/phases/phase-02.md` has a Results section with the measured cost per turn, which replaces the estimate above.
 - **The owner's click-through on staging has passed** (the checklist below).
+
+## Results (2026-11-25, before merge)
+Measured on the branch. The cost per turn needs real model calls, so it is measured on staging after merge (below) and replaces the estimate then.
+
+### What was built
+| Issue | What | ADR |
+|---|---|---|
+| #48 | Model gateway on the `anthropic` SDK, per-role models and output caps, DLP before every call, no tools | 0007, 0008 |
+| #49 | Spend guard: holds, caps, alerts, owner time zone | 0010 |
+| #50 | Router and orchestrator: task runs, heartbeats, deadline, pass limit | |
+| #51 | Personal CEO plan and review, Life Admin | |
+| #52, #53, #54 | Commitments, people cards (forget with step-up), quick capture | |
+| #55 | Job queue, code-built checklist, briefs, nudges | |
+| #56, #57 | Verification desk L0-L3 and provenance links | 0011 |
+| #58 | Scope guard and held-back items | 0011 |
+| #59 | App views | |
+| #60 | Agent security evals | |
+| #61 | Docs (this section, ADRs 0010-0011, threat model, deploy.md, CHANGELOG) | |
+| #65 | Field-level encryption | 0009 |
+
+### Tests and evals
+- pytest: 910 (services, packages and repo tests). Security evals: 140 (`evals/security`; 82 from Phases 0-1, 58 agent tests in #60). App: 139 jest. All run in CI, with the database required and unexpected skips failing the build.
+- The switch-it-off table for every agent eval kind is under item 13.
+- Gaps found and fixed by the evals: captures didn't enforce their kinds; the brief's closing sentence was uncited free text.
+
+### Cost per turn (to measure on staging)
+After merge, with the real key, one simple turn, one full turn and one brief are run (the staging check in the Definition of done). Their cost is read from the ledger:
+
+```sql
+SELECT role, model, count(*) AS calls, sum(cost_usd) AS usd
+FROM llm_usage
+WHERE owner_id = '<owner id>' AND status = 'settled'
+  AND created_at >= '<start of the check>'
+GROUP BY role, model ORDER BY role;
+```
+
+| Interaction | Estimate | Measured |
+|---|---|---|
+| Simple turn (router only) | $0.013 | after merge |
+| Full turn (router, CEO plan, department, verifier, CEO review) | $0.175 | after merge |
+| Brief (department, verifier) | $0.07 | after merge |
+
+### Known gaps
+- The evals test code defenses with an obedient fake model; real-model behavior is #62 (before `v0.2.0`) and #66 (before Phase 3).
+- A reworded brief line is only flagged to L2 (no named people on brief claims for L1).
+- Ledger reconciliation against the Console is #63 (not built yet).
+- Not yet run: the independent review gate, the local smoke test, the staging check and the owner click-through.
 
 ## Owner click-through on staging (after merge, before `v0.2.0`)
 

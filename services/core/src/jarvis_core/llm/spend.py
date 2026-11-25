@@ -14,7 +14,8 @@ How it works:
 * The first refusal in a period, and the first time spend reaches 80% of a
   cap, each send one fixed push notification and write one audit entry.
 
-Days and months are UTC until owner time zones arrive (#55).
+Days and months are counted in the owner's time zone (``owner_zone``,
+default ``America/New_York``; ADR 0010).
 """
 
 from __future__ import annotations

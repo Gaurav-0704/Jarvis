@@ -28,6 +28,14 @@ We only use one provider today. Model choice per role is already a config value 
 | 8 | **Server-side refusal fallbacks are not enabled.** A refusal returns `stop_reason="refusal"` to the caller | The SDK's `fallbacks` option | A fallback would run and bill a model other than the one configured for the role, which bypasses the role config and the price check |
 | 9 | **No tools are sent to the model**, and the request carries text only | | Agents propose; they never act (rule 1) |
 
+## Amendment: models and output caps per role (owner decisions, 2026-11-23 and 2026-11-24)
+| # | Decision | Why |
+|---|---|---|
+| 10 | **Every call names a role** (router, CEO, department, verifier, high-stakes verifier), and the gateway picks the model from the role (`RoleModels`). Defaults: Sonnet 5.5 for the router, departments and the routine verifier; Opus 5.5 for the CEO and the high-stakes verifier. Each has an override (`JARVIS_MODEL_*`) | Model choice is config, not code, and cost tracks how much judgment a role needs |
+| 11 | **An override must name a model in the price table, or startup fails** | The spend guard (ADR 0010) can't hold a cost it can't price |
+| 12 | **Each role has an output cap** (1024 / 4096 / 4096 / 1536 / 2048, overrides `JARVIS_MAX_TOKENS_*`, hard ceiling 32,000). A caller may ask for less, never more; a request above the cap is refused before any hold. Thinking tokens count toward it | Small worst-case holds (ADR 0010), and no role can ask for an unbounded answer |
+| 13 | **The high-stakes verifier is chosen by code** from what the result becomes (an approval proposal), never by an agent (ADR 0011) | An agent can't pick the cheaper check for itself |
+
 ## Consequences
 - Adding another provider means writing a second `Provider` adapter behind the same gateway and adding its prices to the table. The boundary test then needs that SDK's module added explicitly.
 - SDK 2.x sends the API key as `Authorization: Bearer`, not `x-api-key`. A test checks that exactly one auth header is sent.
