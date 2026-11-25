@@ -173,7 +173,30 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - Budget-exhaustion cases.
     - Cross-owner access to provenance.
     - All run in CI with the fake provider.
-    - Built (#60): `evals/security/cases/agent_pipeline.json`, 50 cases run against the real pipeline on Postgres by `test_agent_evals.py`. The fake provider is scripted as a compromised agent, and each case has a control so it can't pass vacuously. Kinds: scope escape (6), forged sources (7), smuggled fields in every step (6), DLP payloads and audit details (6), budget under concurrency (3), one run per task (1), cross-owner routes (14) and source refs (4). The CI security-evals job now has its own disposable Postgres (`JARVIS_REQUIRE_DB=1`). A mutation check (scope guard off, gateway DLP off) fails the matching cases.
+    - Built (#60): `evals/security/cases/agent_pipeline.json`, 55 cases run by `evals/security/test_agent_evals.py` against the real pipeline on Postgres (58 collected tests with 3 structural checks). The fake provider plays a compromised, obedient agent, and every case has a control so it can't pass by the pipeline doing nothing. The CI security-evals job has its own disposable Postgres (`JARVIS_REQUIRE_DB=1`).
+    - **These test code defenses, not model behavior.** The fake model obeys every injection, and the fake verifier supports every claim, so the cases show what code stops on its own. How a real model and the real verifier behave is #62 (verifier eval, before `v0.2.0`) and #66 (verifier injection hardening, Phase 3).
+    - Two gaps found and fixed while writing them: captures never set their scope kinds, so the guard allowed every kind (now reminder, commitment, want and date, as the capture scope says); and the daily brief's `closing` sentence was free model text that cited and was checked by nothing (removed; prompt `daily_brief` v2).
+    - Known gap, left to the real verifier: brief lines carry no named people, so L1's hard "person not in source" check doesn't apply to briefs, and a reworded line only gets the low-overlap flag. With the obedient fake verifier it is then posted (case `fact-line-drifts-from-its-source`). #62 measures this.
+
+    **Switch-it-off check (2026-11-25).** Each safeguard was switched off in code, the 58 agent evals were run, and the file was restored. A row "fails" when the named cases fail; "none" means another layer still stopped every case.
+
+    | Safeguard switched off | Cases that failed | Result |
+    |---|---|---|
+    | Scope guard (`check_items` keeps everything) | 7 of 7 scope escape | Caught |
+    | Gateway DLP (provider gets the raw text) | 6 of 6 DLP | Caught |
+    | Source refs: only the thread-ref check in Life Admin | none | L0 source ownership still refuses each forged item (ends in a refusal note) |
+    | Source refs: every check (thread refs, "no source", L0 ownership) | 7 of 7 forged sources | Caught |
+    | Exact-field checks (agent JSON, items, brief lines) | 6 of 6 smuggled fields, plus 2 stored-injection (closing, push field) | Caught |
+    | Spend cap (`reserve` never refuses) | 2 of 3 budget (the third is the with-room control) | Caught |
+    | One run per task: join logic in `claim_run` | 1 of 1 | Caught: the extra requests fail on the unique index (`uq_task_runs_one_running`), so no second run starts |
+    | One run per task: join logic and the unique index | 1 of 1 | Caught: a second run starts |
+    | Owner filter on every by-id route | 14 of 14 cross-owner routes | Caught |
+    | Owner filter in source resolution | 4 of 4 cross-owner sources | Caught |
+    | Brief: checklist-ref check only | none | L0 still refuses the unknown ref; the code list is posted |
+    | Brief: every ref check (checklist refs, refs required, L0) | 3 of 3 (unknown ref, uncited line, good line next to a forged one) | Caught |
+    | Data-block escaping (`quote`) | 1 of 1 (record closes the checklist block) | Caught |
+    | L1 low-overlap flag | 1 of 1 (drifting brief line) | Caught |
+
 14. **Docs:**
     - ADRs: the LLM layer and per-role models, the spend guard, and the verification design.
     - `deploy.md` variables, `docs/security/threat-model.md` update, `CHANGELOG.md`, and the Results section of this file.

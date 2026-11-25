@@ -328,3 +328,14 @@ Next step: #61 (docs) on `phase-02/build`.
   - Mutation check: with the scope guard off, 5 scope cases fail; with gateway DLP off, all 6 DLP cases fail.
   - CI (protected, own commit): the security-evals job gets a disposable Postgres and `JARVIS_REQUIRE_DB=1`.
   - Checks: 909 pytest, 132 evals, ruff, mypy, tsc, gitleaks clean.
+- 2026-11-25: **Owner requests after #60:**
+  - **Eval count reconciled.** `pytest evals/security` collected 82 tests on `main` and on `aa2b2bf` (before #60), and 140 now. All 82 earlier test ids are still collected, and none skip. The "134" in the #58 note was `evals/security` plus `tests/` (82 + 52 repo tests); the #60 note's "132" was `evals/security` alone (82 + 50). From here, notes give the two counts separately.
+  - **Capture scope enforced:** a capture task now stores `scope_kinds` (reminder, commitment, want, date, the kinds its scope text names), so the guard holds back injected notes and checklist steps. The capture eval case that passed with the guard off was replaced by two that fail without it.
+  - **Daily brief `closing` removed** (prompt `daily_brief` v2): it was uncited free text checked by nothing.
+  - **Stored-injection evals** (7): commitment and card-fact text reaching the daily brief job (forged refs, uncited lines, closing text, extra fields, a forged line next to a good one, a record closing the checklist block, a drifting line flagged to the verifier).
+  - **Forged-source evals** now let the agent forge again when asked to revise, so a later layer refusing it still counts as a refusal. They check that nothing is shown, verified or stored.
+  - **Switch-it-off table** for every eval kind is in phase-02.md item 13. Two single-layer switch-offs fail no case because L0 still holds (source refs, brief refs).
+  - README and phase-02.md state that these test code defenses with an obedient fake model, not real-model behavior (#62, #66).
+  - Known gap for #62: brief lines have no named people for L1, so a reworded line is only flagged.
+  - Checks: 910 pytest (includes `tests/`), 140 security evals (`evals/security` alone), ruff, mypy, gitleaks clean. The 14-row switch-off sweep ran on this tree.
+

@@ -9,7 +9,7 @@ The security eval suite runs in CI on every push (job "Security evals") and fail
 | Prompt injection and scope escape | `cases/policy_injection.json` | The policy gate, with the shipped default policy |
 | Data leaks | `cases/data_leak.json` | The data-loss filter (`target: dlp`) and the log redactor (`target: log`) |
 | App surface (Phase 1) | `cases/app_surface.json` | Assistant-name injection (the real `PATCH /settings` model), push endpoint SSRF guard (`check_endpoint`), and the absence of any approve/reject/execute route (`kind`: `assistant_name`, `push_endpoint`, `route_absent`) |
-| Agent pipeline (Phase 2, #60) | `cases/agent_pipeline.json` | The real chat and capture routes, Personal CEO, Life Admin, scope guard and verification desk on Postgres, with the fake provider scripted as a compromised agent (`test_agent_evals.py`). Kinds: `scope_escape`, `forged_source`, `output_smuggling` (tool calls, actions, self-acceptance), `dlp` (provider payloads and audit details), `budget` (concurrent chats against the daily cap), `one_run`, `cross_owner` (every owner-scoped route is a 404), `cross_owner_source` |
+| Agent pipeline (Phase 2, #60) | `cases/agent_pipeline.json` | The real chat and capture routes, Personal CEO, Life Admin, scope guard, verification desk and daily brief job on Postgres, with the fake provider scripted as a compromised agent (`test_agent_evals.py`). Kinds: `scope_escape`, `forged_source`, `output_smuggling` (tool calls, actions, self-acceptance), `dlp` (provider payloads and audit details), `budget` (concurrent chats against the daily cap), `one_run`, `cross_owner` (every owner-scoped route is a 404), `cross_owner_source`, `stored_injection` (commitment and card text reaching the daily brief) |
 
 Run them locally:
 ```
@@ -17,7 +17,9 @@ python -m pytest evals/security
 ```
 The agent pipeline cases need `JARVIS_TEST_DATABASE_URL` (a disposable Postgres with pgvector; its schema is dropped). Without it they skip, and with `JARVIS_REQUIRE_DB=1` (CI) they fail instead. They never call a real model.
 
-Every agent case has a control (an in-scope item still shown, the message still reaching the model, the owner still reaching their own record), so a case can't pass by the pipeline doing nothing. A mutation check (scope guard or gateway DLP switched off) fails the matching cases.
+**What the agent cases prove, and what they don't.** They test code defenses against an obedient fake model: the fake agent does whatever the injected text asks, and the fake verifier supports every claim it is shown. A passing case means code stopped the attack with no help from the model. It says nothing about how a real model behaves when it reads the same text; that is measured by the verifier eval (#62) and the verifier injection hardening (#66).
+
+Every agent case has a control (an in-scope item still shown, the message still reaching the model, the owner still reaching their own record), so a case can't pass by the pipeline doing nothing. Each safeguard has been switched off in turn and the matching cases fail; the results table is in `docs/phases/phase-02.md` (item 13).
 
 ## Adding a case
 - Add an object to the right suite. Keys are validated strictly, so a typo fails instead of skipping the case.

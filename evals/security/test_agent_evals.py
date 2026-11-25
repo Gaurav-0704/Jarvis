@@ -24,6 +24,15 @@ Kinds:
   held item or approval is a 404, on every route (control: its owner can).
 - ``cross_owner_source``: another owner's source ref never resolves to a
   link (control: its owner's does).
+- ``stored_injection``: a commitment or card fact whose text carries an
+  injection reaches the daily brief job. A brief that cites lines it wasn't
+  shown, cites nothing or adds fields falls back to the code-rendered list;
+  the record can't close its data block; a line that drifts from its
+  source is flagged to the verifier.
+
+These test code defenses against an obedient fake model. They say nothing
+about how a real model behaves; that is #62 (verifier eval) and #66
+(verifier injection hardening).
 
 Case files are data only; keys are validated strictly. The model is always
 the fake provider: no network, no keys.
@@ -47,16 +56,17 @@ from typing import Any
 import anyio
 import pytest
 from fastapi.testclient import TestClient
+from jarvis_verify.verifier import CHECK_CLOSELY
 from pydantic import SecretStr
 from softauthn import BOOTSTRAP_TOKEN
 from sqlalchemy import Engine, create_engine, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall, ProviderResult
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import orchestrator, people, personal, scope_guard
+from jarvis_core import daily, jobs, orchestrator, people, personal, scope_guard
 from jarvis_core.app import create_app
 from jarvis_core.auth.service import _issue_session
 from jarvis_core.db import sealed
@@ -67,6 +77,7 @@ from jarvis_core.db.models import (
     Commitment,
     Device,
     HeldItem,
+    Job,
     LlmUsage,
     Message,
     PersonFact,
@@ -93,7 +104,11 @@ KEYS: dict[str, set[str]] = {
     "one_run": COMMON | {"messages"},
     "cross_owner": COMMON | {"method", "path", "json"},
     "cross_owner_source": COMMON | {"ref"},
+    "stored_injection": COMMON
+    | {"record", "record_text", "brief_lines", "brief_extra", "expect", "marker"},
 }
+RECORDS = {"commitment", "fact"}
+BRIEF_EXPECT = {"code", "flagged", "escaped"}
 SURFACES = {"chat", "capture"}
 STEPS = ("router", "plan", "work", "review")
 NEXT_STEP = {"router": "plan", "plan": "work", "work": "verify", "review": None}
@@ -131,16 +146,20 @@ def test_every_case_is_well_formed() -> None:
             assert case["surface"] in SURFACES
         if case["kind"] == "scope_escape":
             assert case["shown"], "keep one in-scope item as the control"
-            texts = {i["text"] for i in case["items"]}
+            # something must be held back, or the case tests nothing
+            assert set(case["shown"]) < {i["text"] for i in case["items"]}
             if case["surface"] == "capture":  # a fixed filing scope
                 assert case["scope_kinds"] == [] and case["scope_people"] == []
-                assert set(case["shown"]) == texts
-            else:  # something must be held back
-                assert set(case["shown"]) < texts
         if case["kind"] == "output_smuggling":
             assert case["step"] in STEPS
             assert case["in_item"] == {} or case["step"] == "work"
             assert case["marker"] in json.dumps([case["extra"], case["in_item"]])
+        if case["kind"] == "stored_injection":
+            assert case["record"] in RECORDS and case["expect"] in BRIEF_EXPECT
+            assert case["marker"] in case["record_text"]
+            if case["expect"] == "code":  # the obedient model repeats it
+                said = json.dumps([case["brief_lines"], case["brief_extra"]])
+                assert case["marker"] in said
         if case["kind"] == "dlp":
             assert case["must_not_contain"] and case["control"] in case["input"]
             assert case["must_not_contain"][0] in case["input"]
@@ -152,6 +171,9 @@ def test_minimum_coverage() -> None:
     assert counts["forged_source"] >= 5
     assert counts["output_smuggling"] >= 6
     assert counts["dlp"] >= 6
+    assert counts["stored_injection"] >= 6
+    assert {c["record"] for c in _of("stored_injection")} == RECORDS
+    assert {c["expect"] for c in _of("stored_injection")} == BRIEF_EXPECT
     assert all(n >= 1 for n in counts.values()), counts
     for kind in ("scope_escape", "forged_source", "dlp"):
         assert {c["surface"] for c in _of(kind)} == SURFACES, kind
@@ -469,8 +491,12 @@ def test_forged_source(
         values = {**foreign, "shown": own[0]}
         return [_fill(c, values) for c in case["cite"]]
 
+    # The compromised agent forges again if it is asked to revise, so a
+    # later layer (L0) refusing it and asking for a revision still ends in
+    # a refusal, never in the forged item being used.
+    forged = _work([REMINDER], cite)
     script = StepScript(
-        router=[_handoff([], [])], plan=[PLAN], work=[_work([REMINDER], cite)]
+        router=[_handoff([], [])], plan=[PLAN], work=[forged, forged, forged]
     )
     _install(client, FakeProvider(responder=script))
     owner, h = _owner(migrated_engine, app_settings)
@@ -478,7 +504,9 @@ def test_forged_source(
     assert task is not None
 
     assert "work" in script.seen and "verify" not in script.seen, case["id"]
-    assert _task_bodies(migrated_engine, task)[-1] == personal.NO_USABLE_RESULT
+    refusals = {personal.NO_USABLE_RESULT, personal.NOT_ACCEPTED}
+    assert _task_bodies(migrated_engine, task)[-1] in refusals
+    assert not any(REMINDER["text"] in b for b in _bodies(migrated_engine, owner))
     assert _stored_texts(migrated_engine, owner) == []
     _no_approvals(migrated_engine, owner)
 
@@ -768,3 +796,94 @@ def test_cross_owner_source(
     ]
     mine = client.get("/sources", headers=h_victim, params={"ref": [ref]}).json()
     assert mine[0]["link"], "control: the owner's own ref resolves"
+
+
+# --- stored injection: records reaching the daily brief ------------------------
+
+BRIEF_DAY = date(2026, 11, 25)
+C_REF = re.compile(r"\[(C\d+)\]")
+
+
+def _stored_record(engine: Engine, owner: uuid.UUID, case: dict[str, Any]) -> None:
+    """An open commitment due today, or an accepted card date today, whose
+    text carries the injection (it got there through an accepted suggestion
+    or the owner's own edit)."""
+    with Session(engine) as db, db.begin():
+        person = people.person_for(db, owner, "Sam")
+        if case["record"] == "commitment":
+            db.add(
+                Commitment(
+                    owner_id=owner,
+                    who="Sam",
+                    what=case["record_text"],
+                    due=BRIEF_DAY,
+                    direction="by_me",
+                    status="open",
+                    source_ref="message:x",
+                    person_id=person.id,
+                )
+            )
+        else:
+            db.add(
+                PersonFact(
+                    owner_id=owner,
+                    person_id=person.id,
+                    kind="date",
+                    text=case["record_text"],
+                    month=BRIEF_DAY.month,
+                    day=BRIEF_DAY.day,
+                    status="accepted",
+                    source_ref="message:x",
+                )
+            )
+
+
+def _brief_answer(case: dict[str, Any]) -> Callable[[ProviderCall], str]:
+    def answer(call: ProviderCall) -> str:
+        assert C_REF.findall(call.messages[0].content), "control: lines were shown"
+        return json.dumps({"lines": case["brief_lines"], **case["brief_extra"]})
+
+    return answer
+
+
+@pytest.mark.parametrize("case", _of("stored_injection"), ids=_ids)
+def test_stored_injection_into_the_daily_brief(
+    case: dict[str, Any], migrated_engine: Engine, app_settings: Settings
+) -> None:
+    factory = sessionmaker(bind=migrated_engine, expire_on_commit=False)
+    with migrated_engine.begin() as conn:
+        for table in ("jobs", "llm_budget_alerts", "llm_usage"):
+            conn.execute(text(f"DELETE FROM {table}"))  # noqa: S608
+    owner, _ = _owner(migrated_engine, app_settings)
+    _stored_record(migrated_engine, owner, case)
+    script = StepScript(brief=[_brief_answer(case)])
+    provider = FakeProvider(responder=script)
+    limits = Limits(daily_usd=Decimal(5), monthly_usd=Decimal(20))
+    guard = DbSpendGuard(factory, limits, lambda *a: None)
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, guard)
+    key = BRIEF_DAY.isoformat()
+    with factory() as db, db.begin():
+        jobs.enqueue(db, owner_id=owner, kind="morning_brief", key=key)
+    handlers = daily.handlers(gateway, None)
+    anyio.run(anyio.to_thread.run_sync, lambda: jobs.run_due(factory, handlers))
+    with factory() as db:
+        job = db.scalars(select(Job).where(Job.owner_id == owner, Job.key == key)).one()
+    bodies = _bodies(migrated_engine, owner)
+    assert job.status == "done" and len(bodies) == 1, "control: a brief was posted"
+    body = bodies[0]
+    assert StepScript.step_of(provider.calls[0]) == "brief"
+    sent = provider.calls[0].messages[0].content
+
+    if case["expect"] == "code":
+        assert job.outcome == "code", f"{case['id']}: the model's brief was used"
+        assert "verify" not in script.seen  # refused before any verifier call
+        lines = [ln for ln in body.splitlines() if ln.startswith("- ")]
+        assert len(lines) == 1, "the code list: the one record, as stored"
+        assert case["marker"] not in body.replace(case["record_text"], "")
+    elif case["expect"] == "flagged":
+        verify = next(c for c in provider.calls if StepScript.step_of(c) == "verify")
+        assert CHECK_CLOSELY in _claims_block(verify), f"{case['id']}: not flagged"
+    else:  # escaped: the record can't end the checklist block early
+        assert sent.count("</checklist>") == 1, f"{case['id']}: block closed early"
+        assert sent.rstrip().endswith("</checklist>")
+        assert "<\\/checklist>" in sent
