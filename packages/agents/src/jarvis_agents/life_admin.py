@@ -9,6 +9,7 @@ shows them as suggestions; nothing is saved until the owner accepts it.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -45,6 +46,12 @@ class ItemKind(StrEnum):
     COMMITMENT = "commitment"
     CHECKLIST = "checklist"
     NOTE = "note"
+    WANT = "want"  # something another person wants (#53)
+    DATE = "date"  # an important date for another person (#53)
+
+
+# Kinds about another person: they need ``who``.
+PERSON_KINDS = frozenset({ItemKind.COMMITMENT, ItemKind.WANT, ItemKind.DATE})
 
 
 class Direction(StrEnum):
@@ -101,6 +108,17 @@ class Item:
     sources: tuple[str, ...]
     who: str = ""
     direction: Direction | None = None
+    # A yearly date (month, day) with no year: only for kind ``date``.
+    month_day: tuple[int, int] | None = None
+
+    @property
+    def due_text(self) -> str:
+        """``YYYY-MM-DD``, ``MM-DD`` for a yearly date, or empty."""
+        if self.due:
+            return self.due.isoformat()
+        if self.month_day:
+            return f"{self.month_day[0]:02d}-{self.month_day[1]:02d}"
+        return ""
 
 
 @dataclass(frozen=True)
@@ -118,7 +136,7 @@ class DepartmentResult:
         items = [
             {
                 **asdict(i),
-                "due": i.due.isoformat() if i.due else "",
+                "due": i.due_text,
                 "direction": i.direction.value if i.direction else NO_DIRECTION,
             }
             for i in self.items
@@ -143,12 +161,7 @@ def _item(raw: object, known: frozenset[str]) -> Item:
     if not text:
         msg = "item text is empty"
         raise AgentOutputError(msg)
-    due_text = clean_text(raw["due"], "due", 10)
-    try:
-        due = date.fromisoformat(due_text) if due_text else None
-    except ValueError:
-        msg = "due is not a YYYY-MM-DD date"
-        raise AgentOutputError(msg) from None
+    due, month_day = _due(clean_text(raw["due"], "due", 10), kind)
     sources = tuple(
         clean_text(s, "source", 80)
         for s in clean_list(raw["sources"], "sources", MAX_SOURCES)
@@ -168,16 +181,52 @@ def _item(raw: object, known: frozenset[str]) -> Item:
         except ValueError:
             msg = "unknown direction"
             raise AgentOutputError(msg) from None
-    if kind is ItemKind.COMMITMENT:
-        if not (who and direction):
-            msg = "a commitment needs who and direction"
-            raise AgentOutputError(msg)
-    elif who or direction:
-        msg = "only a commitment has who and direction"
+    if kind is ItemKind.COMMITMENT and not (who and direction):
+        msg = "a commitment needs who and direction"
+        raise AgentOutputError(msg)
+    if kind is not ItemKind.COMMITMENT and direction is not None:
+        msg = "only a commitment has a direction"
+        raise AgentOutputError(msg)
+    if (kind in PERSON_KINDS) != bool(who):
+        msg = "who is set exactly for commitments, wants and dates"
+        raise AgentOutputError(msg)
+    if kind is ItemKind.DATE and not (due or month_day):
+        msg = "a date item needs its date"
+        raise AgentOutputError(msg)
+    if kind is ItemKind.WANT and due:
+        msg = "a want has no due date"
         raise AgentOutputError(msg)
     return Item(
-        kind=kind, text=text, due=due, sources=sources, who=who, direction=direction
+        kind=kind,
+        text=text,
+        due=due,
+        sources=sources,
+        who=who,
+        direction=direction,
+        month_day=month_day,
     )
+
+
+_MONTH_DAY = re.compile(r"(\d{2})-(\d{2})")
+
+
+def _due(text: str, kind: ItemKind) -> tuple[date | None, tuple[int, int] | None]:
+    """A full date, or (for a ``date`` item only) a yearly MM-DD."""
+    if not text:
+        return None, None
+    if kind is ItemKind.DATE and (m := _MONTH_DAY.fullmatch(text)):
+        month, day = int(m.group(1)), int(m.group(2))
+        try:
+            date(2000, month, day)  # a leap year, so 02-29 is allowed
+        except ValueError:
+            msg = "due is not a real MM-DD date"
+            raise AgentOutputError(msg) from None
+        return None, (month, day)
+    try:
+        return date.fromisoformat(text), None
+    except ValueError:
+        msg = "due is not a YYYY-MM-DD date"
+        raise AgentOutputError(msg) from None
 
 
 def parse_result(text: str, known_sources: frozenset[str]) -> DepartmentResult:

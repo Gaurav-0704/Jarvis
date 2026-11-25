@@ -182,11 +182,36 @@ def test_commitment_needs_who_and_direction() -> None:
         {"kind": "commitment", "who": "Sam", "direction": "sideways"},
         {"kind": "reminder", "who": "Sam", "direction": "none"},
         {"kind": "note", "who": "", "direction": "to_me"},
+        {"kind": "want", "who": "", "direction": "none", "due": ""},
+        {"kind": "want", "who": "Maya", "direction": "by_me", "due": ""},
+        {"kind": "want", "who": "Maya", "direction": "none"},  # wants have no date
+        {"kind": "date", "who": "Maya", "direction": "none", "due": ""},
+        {"kind": "date", "who": "Maya", "direction": "none", "due": "02-30"},
+        {"kind": "date", "who": "", "direction": "none", "due": "03-03"},
+        {"kind": "reminder", "who": "", "direction": "none", "due": "03-03"},
     ],
 )
 def test_bad_commitment_fields_are_refused(item: dict[str, str]) -> None:
     with pytest.raises(AgentOutputError):
         parse_result(_result(items=[_item(**item)]), frozenset({M1}))
+
+
+def test_people_facts() -> None:
+    result = parse_result(
+        _result(
+            items=[
+                _item(kind="want", text="A new e-reader", who="Maya", due=""),
+                _item(kind="date", text="Birthday", who="Maya", due="02-29"),
+                _item(kind="date", text="Graduation", who="Maya", due="2027-06-12"),
+            ]
+        ),
+        frozenset({M1}),
+    )
+    want, yearly, once = result.items
+    assert (want.kind, want.who, want.due) == (ItemKind.WANT, "Maya", None)
+    assert (yearly.month_day, yearly.due) == ((2, 29), None)
+    assert (once.month_day, once.due) == (None, date(2027, 6, 12))
+    assert '"due": "02-29"' in result.as_data()
 
 
 def test_result_with_only_questions_is_fine() -> None:
@@ -278,7 +303,7 @@ async def test_steps_use_their_roles_prompts_and_schemas() -> None:
     assert review.verdict is Verdict.ACCEPT
     assert (plan.prompt_ref, result.prompt_ref, review.prompt_ref) == (
         "personal_ceo_plan@1",
-        "life_admin@2",
+        "life_admin@3",
         "personal_ceo_review@1",
     )
     plan_call, work_call, review_call = provider.calls

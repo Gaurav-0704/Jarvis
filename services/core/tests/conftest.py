@@ -9,7 +9,8 @@ so CI can never pass with the database tests silently missing.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -92,3 +93,22 @@ def db(migrated_engine: Engine) -> Iterator[Session]:
         finally:
             session.close()
             outer.rollback()
+
+
+def _route_paths(app: Any) -> set[str]:
+    """Every route path, including those inside included routers (FastAPI
+    0.165 wraps them, so ``app.routes`` alone misses them)."""
+    paths: set[str] = set()
+    for route in app.routes:
+        contexts = getattr(route, "effective_route_contexts", None)
+        if contexts is not None:
+            paths |= {c.path for c in contexts()}
+        elif getattr(route, "path", None):
+            paths.add(route.path)
+    return paths
+
+
+@pytest.fixture
+def route_paths() -> Callable[[Any], set[str]]:
+    """``route_paths(app)``: all route paths of an app."""
+    return _route_paths

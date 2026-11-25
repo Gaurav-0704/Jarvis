@@ -277,6 +277,95 @@ class Message(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+PERSON_STATUSES = ("suggested", "known")
+FACT_KINDS = ("want", "date")
+FACT_STATUSES = ("suggested", "accepted", "dismissed")
+
+
+class Person(Base):
+    """Someone in the owner's life (#53): a card for their facts and the
+    commitments that involve them.
+
+    Third-party personal data: it lives only in the owner's database. There
+    is no export endpoint, the text never goes into logs or the audit log,
+    and the owner can delete a card. A person first named by an agent is
+    ``suggested``; it becomes ``known`` when the owner creates it, accepts
+    one of its facts, or accepts a commitment with them.
+    """
+
+    __tablename__ = "people"
+    __table_args__ = (
+        CheckConstraint(_in("status", PERSON_STATUSES), name="status_valid"),
+        UniqueConstraint("owner_id", "name_key", name="uq_people_owner_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # Lowercased, single-spaced name: one card per person per owner.
+    name_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="suggested", server_default="suggested"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class PersonFact(Base):
+    """One fact on a person's card (#53): something they want, or an
+    important date. Suggested by agents, kept only once the owner accepts.
+
+    A date is ``month``/``day``, with ``year`` when it's a one-off (a
+    yearly date such as a birthday has no year).
+    """
+
+    __tablename__ = "person_facts"
+    __table_args__ = (
+        CheckConstraint(_in("kind", FACT_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", FACT_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "(kind = 'date') = (month IS NOT NULL AND day IS NOT NULL)",
+            name="date_has_day",
+        ),
+        CheckConstraint("month IS NULL OR month BETWEEN 1 AND 12", name="month_range"),
+        CheckConstraint("day IS NULL OR day BETWEEN 1 AND 31", name="day_range"),
+        Index("ix_person_facts_person_status", "person_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    text: Mapped[str] = mapped_column(String(300), nullable=False)
+    month: Mapped[int | None] = mapped_column(Integer)
+    day: Mapped[int | None] = mapped_column(Integer)
+    year: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="suggested", server_default="suggested"
+    )
+    source_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    possible_duplicate_of: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("person_facts.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 COMMITMENT_STATUSES = ("suggested", "open", "done", "dismissed")
 COMMITMENT_DIRECTIONS = ("by_me", "to_me")
 
@@ -316,6 +405,10 @@ class Commitment(Base):
     # the owner to decide; similar suggestions are never silently dropped.
     possible_duplicate_of: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("commitments.id", ondelete="SET NULL")
+    )
+    # The person card this commitment shows on (#53).
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="SET NULL"), index=True
     )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(

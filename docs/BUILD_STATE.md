@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #53 (people cards: suggested facts, important dates, links to open commitments) on `phase-02/build`.
+Next step: #54 (quick capture, text: capture box and endpoint through the same extraction path) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -187,3 +187,17 @@ Next step: #53 (people cards: suggested facts, important dates, links to open co
     - A similar live commitment (same person and direction, word overlap of 0.6 or more) is linked through `possible_duplicate_of` and marked in the reply.
     - Only an identical re-read (same item from the same source message) isn't stored again. It's audited as `commitment.suggest.identical` and marked "already suggested".
   - Checks: 684 pytest, 82 evals.
+- 2026-11-25: **#53 people cards** built:
+  - New `people` table (one card per owner and normalised name) and `person_facts` (want, or date as month/day with an optional year; status suggested/accepted/dismissed; source_ref; `possible_duplicate_of`). `commitments.person_id` links commitments to cards. Migration 0011 links existing commitments by name.
+  - Life Admin prompt v3 adds `want` and `date` items. A date may be yearly (`MM-DD`). Code checks who, direction and date rules for every kind.
+  - Reviewed results:
+    - Facts land as suggestions on `suggested` cards.
+    - A card becomes `known` when the owner adds the person, accepts a fact, or accepts a commitment with them.
+    - Duplicates follow the commitment rule: shown, not dropped.
+  - API (session required, other owners get 404):
+    - `/people`: list and add.
+    - `/people/{id}`: the card with its live facts and suggested or open commitments; rename (409 on a name clash); delete (facts go, commitments stay unlinked).
+    - `/facts/{id}`: edit, accept, dismiss.
+  - There is no export route (tested). Audit entries hold ids and field names only.
+  - Test gap fixed: FastAPI 0.165 wraps included routers, so `app.routes` no longer lists their paths. The existing rule-1 "no approve/execute route" test had been passing without checking anything. A `route_paths` fixture now walks the wrapped routers, and that test asserts it can see the approval route.
+  - Checks: 713 pytest, 82 evals.

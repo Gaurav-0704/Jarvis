@@ -197,7 +197,10 @@ def test_owner_b_cannot_see_or_change_owner_a_data(
 
 
 def test_approvals_are_read_only(
-    client: TestClient, owners: Any, migrated_engine: Engine
+    client: TestClient,
+    owners: Any,
+    migrated_engine: Engine,
+    route_paths: Any,
 ) -> None:
     """Rule 1: no approve/execute route exists until the executor (Phase 3)."""
     (a_id, a), _ = owners
@@ -207,7 +210,8 @@ def test_approvals_are_read_only(
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         r = client.request(method, f"/approvals/{ids['approval']}", headers=a, json={})
         assert r.status_code == 405, method
-    routes = {getattr(r, "path", "") for r in client.app.routes}  # type: ignore[attr-defined]
+    routes = route_paths(client.app)
+    assert "/approvals/{approval_id}" in routes  # the walk really sees them
     assert not [p for p in routes if p.startswith("/approvals") and p.count("/") > 2]
 
 

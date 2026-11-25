@@ -49,11 +49,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_agents import departments, life_admin, personal_ceo
 from jarvis_agents.departments import PERSONAL_CEO_ACTOR
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
-from jarvis_agents.life_admin import DepartmentResult
+from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import audit, commitments, gate
+from jarvis_core import audit, commitments, gate, people
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     Message,
@@ -126,8 +126,12 @@ def render_result(
     if result.items:
         lines += ["", SUGGESTIONS_HEADER]
         for index, item in enumerate(result.items):
-            due = f" (by {item.due.isoformat()})" if item.due else ""
-            who = ""
+            when = item.due_text
+            if item.kind is ItemKind.DATE:
+                due = f" (on {when})"
+            else:
+                due = f" (by {when})" if when else ""
+            who = f" ({item.who})" if item.who else ""
             if item.direction is not None:
                 arrow = "you to" if item.direction.value == "by_me" else "from"
                 who = f" ({arrow} {item.who})"
@@ -318,13 +322,23 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         if review.verdict is Verdict.ACCEPT:
             # Commitment items become suggestions for the owner to accept
             # (#52); same transaction as the message that shows them.
-            stored = commitments.suggest(
-                run.db,
-                owner_id=run.owner_id,
-                task_id=run.task_id,
-                items=result.items,
-                actor=spec.actor,
-            )
+            # Wants and dates become suggested facts on people cards (#53).
+            stored = {
+                **commitments.suggest(
+                    run.db,
+                    owner_id=run.owner_id,
+                    task_id=run.task_id,
+                    items=result.items,
+                    actor=spec.actor,
+                ),
+                **people.suggest_facts(
+                    run.db,
+                    owner_id=run.owner_id,
+                    task_id=run.task_id,
+                    items=result.items,
+                    actor=spec.actor,
+                ),
+            }
             flags = {
                 i: ALREADY_SUGGESTED if s.identical else POSSIBLE_DUPLICATE
                 for i, s in stored.items()

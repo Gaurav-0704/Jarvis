@@ -19,10 +19,8 @@ Captures (#54) go through the same path: same items, same function.
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy import func, select
@@ -31,33 +29,12 @@ from sqlalchemy.orm import Session
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_core import audit
 from jarvis_core.db.models import Commitment
+from jarvis_core.people import person_for
+from jarvis_core.suggestions import Suggested, same_words, similar
+
+__all__ = ["LIVE_STATUSES", "Suggested", "suggest"]
 
 LIVE_STATUSES = ("suggested", "open")
-SIMILARITY = 0.6  # word overlap (Jaccard) at which two promises look the same
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
-_FILLER = frozenset({"a", "an", "the", "to", "my", "his", "her", "their", "for"})
-
-
-def _words(text: str) -> frozenset[str]:
-    words = frozenset(w.lower() for w in _WORD.findall(text))
-    return (words - _FILLER) or words
-
-
-def similar(a: str, b: str) -> bool:
-    """Whether two promise texts read as the same thing."""
-    wa, wb = _words(a), _words(b)
-    if not wa or not wb:
-        return a.strip().lower() == b.strip().lower()
-    return len(wa & wb) / len(wa | wb) >= SIMILARITY
-
-
-@dataclass(frozen=True)
-class Suggested:
-    """What happened to one commitment item."""
-
-    row: Commitment | None  # the stored row; None for an identical re-read
-    duplicate_of: uuid.UUID | None
-    identical: bool = False
 
 
 def _candidates(
@@ -79,9 +56,7 @@ def _candidates(
 
 def _identical(row: Commitment, item: Item, source: str, due: date | None) -> bool:
     return (
-        row.source_ref == source
-        and row.due == due
-        and _words(row.what) == _words(item.text)
+        row.source_ref == source and row.due == due and same_words(row.what, item.text)
     )
 
 
@@ -115,7 +90,7 @@ def suggest(
                 target=f"commitment:{same.id}",
                 details={"source": source, "task": task},
             )
-            outcomes[index] = Suggested(row=None, duplicate_of=same.id, identical=True)
+            outcomes[index] = Suggested(None, duplicate_of=same.id, identical=True)
             continue
         like = next(
             (
@@ -135,6 +110,7 @@ def suggest(
             source_ref=source,
             task_id=task_id,
             possible_duplicate_of=like.id if like else None,
+            person_id=person_for(db, owner_id, item.who).id,
         )
         db.add(row)
         db.flush()
@@ -150,5 +126,5 @@ def suggest(
                 "possible_duplicate_of": f"commitment:{like.id}" if like else None,
             },
         )
-        outcomes[index] = Suggested(row=row, duplicate_of=like.id if like else None)
+        outcomes[index] = Suggested(row.id, duplicate_of=like.id if like else None)
     return outcomes

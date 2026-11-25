@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 from sqlalchemy import select
 
-from jarvis_core import audit
+from jarvis_core import audit, people
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
@@ -66,6 +66,7 @@ class CommitmentOut(BaseModel):
     source_ref: str
     task_id: uuid.UUID | None
     possible_duplicate_of: uuid.UUID | None
+    person_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
@@ -193,6 +194,8 @@ def _move(
     row.status = to
     if to == "done":
         row.completed_at = datetime.now(UTC)
+    if to == "open":
+        people.mark_known(db, row.person_id)  # the owner confirmed this person
     return _record(db, principal, row, action, {"from": previous, "to": to})
 
 

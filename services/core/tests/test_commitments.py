@@ -266,7 +266,7 @@ def test_a_similar_promise_is_shown_as_a_possible_duplicate(
     ],
 )
 def test_similarity(a: str, b: str, same: bool) -> None:
-    from jarvis_core.commitments import similar
+    from jarvis_core.suggestions import similar
 
     assert similar(a, b) is same
 

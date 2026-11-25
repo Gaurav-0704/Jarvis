@@ -1,0 +1,337 @@
+"""People cards API (#53): cards, their facts, and linked commitments.
+
+Every route needs a session and sees only the caller's rows; another
+owner's card or fact is a 404. There is deliberately no export or bulk
+download: these are facts about third parties, kept only in the owner's
+database. Lists are paginated and the card view shows one person. Audit
+entries hold ids, field names and status moves only, never the text.
+
+Facts move ``suggested`` -> ``accepted`` or ``dismissed``, and an accepted
+fact can be dismissed later. Accepting a fact marks its person known.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+
+from jarvis_core import audit, people
+from jarvis_core.api.commitments import CommitmentOut
+from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
+from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.service import Principal
+from jarvis_core.db.models import Commitment, Person, PersonFact
+
+router = APIRouter(tags=["people"], dependencies=[Depends(require_principal)])
+
+PersonStatus = Literal["suggested", "known"]
+FactKind = Literal["want", "date"]
+FactStatus = Literal["suggested", "accepted", "dismissed"]
+Name = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+FactText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+]
+FACT_MOVES: dict[str, tuple[tuple[str, ...], str]] = {
+    "accept": (("suggested",), "accepted"),
+    "dismiss": (("suggested", "accepted"), "dismissed"),
+}
+CARD_COMMITMENTS = ("suggested", "open")
+
+
+class PersonOut(BaseModel):
+    """A person, without their facts."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    status: PersonStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class FactOut(BaseModel):
+    """One fact on a card."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    person_id: uuid.UUID
+    kind: FactKind
+    text: str
+    month: int | None
+    day: int | None
+    year: int | None
+    status: FactStatus
+    source_ref: str
+    task_id: uuid.UUID | None
+    possible_duplicate_of: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CardOut(BaseModel):
+    """A person's card: facts that aren't dismissed, and their open or
+    suggested commitments."""
+
+    person: PersonOut
+    facts: list[FactOut]
+    commitments: list[CommitmentOut]
+
+
+class PersonIn(BaseModel):
+    """Add a person (or confirm a suggested one)."""
+
+    name: Name
+
+
+class FactPatch(BaseModel):
+    """Edit a fact's text or date. A date fact needs month and day."""
+
+    text: FactText | None = None
+    month: Annotated[int, Field(ge=1, le=12)] | None = None
+    day: Annotated[int, Field(ge=1, le=31)] | None = None
+    year: Annotated[int, Field(ge=1900, le=2200)] | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> FactPatch:
+        if not self.model_fields_set:
+            msg = "nothing to change"
+            raise ValueError(msg)
+        if "text" in self.model_fields_set and self.text is None:
+            msg = "text can't be empty"
+            raise ValueError(msg)
+        return self
+
+
+def _person(db: DbSession, principal: Principal, person_id: uuid.UUID) -> Person:
+    row = db.scalar(
+        select(Person).where(
+            Person.id == person_id, Person.owner_id == principal.user_id
+        )
+    )
+    if row is None:
+        raise not_found()
+    return row
+
+
+def _fact(db: DbSession, principal: Principal, fact_id: uuid.UUID) -> PersonFact:
+    row = db.scalar(
+        select(PersonFact)
+        .where(PersonFact.id == fact_id, PersonFact.owner_id == principal.user_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise not_found()
+    return row
+
+
+def _audit(
+    db: DbSession, principal: Principal, action: str, target: str, details: Any
+) -> None:
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action=action,
+        target=target,
+        details=details,
+    )
+
+
+def _valid_day(month: int | None, day: int | None, year: int | None) -> None:
+    if month is None or day is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "date_needs_day")
+    try:
+        date(year or 2000, month, day)  # 2000 is a leap year: 02-29 allowed
+    except ValueError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "not_a_real_date"
+        ) from None
+
+
+# --- people ---------------------------------------------------------------------------
+
+
+@router.get("/people")
+def list_people(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    status_filter: Annotated[PersonStatus | None, Query(alias="status")] = None,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> Page[PersonOut]:
+    """The caller's people, newest first, optionally by status."""
+    stmt = select(Person).where(Person.owner_id == principal.user_id)
+    if status_filter:
+        stmt = stmt.where(Person.status == status_filter)
+    rows = list(
+        db.scalars(keyset_desc(stmt, Person.created_at, Person.id, cursor, limit))
+    )
+    return Page[PersonOut].model_validate(page_of(rows, limit, PersonOut))
+
+
+@router.post("/people", status_code=status.HTTP_201_CREATED)
+def add_person(body: PersonIn, principal: CurrentPrincipal, db: DbSession) -> PersonOut:
+    """Add a person. An existing card with the same name is returned (and
+    marked known) instead of making a second one."""
+    person = people.person_for(db, principal.user_id, body.name, known=True)
+    _audit(db, principal, "person.add", f"person:{person.id}", None)
+    return PersonOut.model_validate(person)
+
+
+@router.get("/people/{person_id}")
+def get_card(
+    person_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> CardOut:
+    """One person's card."""
+    person = _person(db, principal, person_id)
+    facts = db.scalars(
+        select(PersonFact)
+        .where(
+            PersonFact.owner_id == principal.user_id,
+            PersonFact.person_id == person.id,
+            PersonFact.status != "dismissed",
+        )
+        .order_by(PersonFact.created_at)
+    )
+    linked = db.scalars(
+        select(Commitment)
+        .where(
+            Commitment.owner_id == principal.user_id,
+            Commitment.person_id == person.id,
+            Commitment.status.in_(CARD_COMMITMENTS),
+        )
+        .order_by(Commitment.due.nulls_last(), Commitment.created_at)
+    )
+    return CardOut(
+        person=PersonOut.model_validate(person),
+        facts=[FactOut.model_validate(f) for f in facts],
+        commitments=[CommitmentOut.model_validate(c) for c in linked],
+    )
+
+
+@router.patch("/people/{person_id}")
+def rename_person(
+    person_id: uuid.UUID, body: PersonIn, principal: CurrentPrincipal, db: DbSession
+) -> PersonOut:
+    """Rename a card. 409 if another card already has that name."""
+    person = _person(db, principal, person_id)
+    clean = " ".join(body.name.split())
+    if clean != person.name:
+        person.name = clean
+        person.name_key = people.name_key(clean)
+        try:
+            with db.begin_nested():
+                db.flush()
+        except IntegrityError:
+            raise HTTPException(status.HTTP_409_CONFLICT, "name_taken") from None
+        _audit(db, principal, "person.rename", f"person:{person.id}", None)
+        db.refresh(person)
+    return PersonOut.model_validate(person)
+
+
+@router.delete("/people/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_person(
+    person_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> Response:
+    """Delete a card and its facts (the owner's own data about someone).
+    Commitments with them stay, unlinked. Audited by id only."""
+    person = _person(db, principal, person_id)
+    db.execute(
+        delete(PersonFact).where(
+            PersonFact.owner_id == principal.user_id,
+            PersonFact.person_id == person.id,
+        )
+    )
+    db.delete(person)
+    db.flush()
+    _audit(db, principal, "person.delete", f"person:{person_id}", None)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- facts ----------------------------------------------------------------------------
+
+
+@router.patch("/facts/{fact_id}")
+def edit_fact(
+    fact_id: uuid.UUID, body: FactPatch, principal: CurrentPrincipal, db: DbSession
+) -> FactOut:
+    """Edit a fact's text or date. Audited (field names only)."""
+    fact = _fact(db, principal, fact_id)
+    if fact.status == "dismissed":
+        raise HTTPException(status.HTTP_409_CONFLICT, "not_allowed_when_dismissed")
+    changes = {
+        name: getattr(body, name)
+        for name in body.model_fields_set
+        if getattr(fact, name) != getattr(body, name)
+    }
+    if fact.kind == "want" and {"month", "day", "year"} & set(changes):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "want_has_no_date")
+    if fact.kind == "date":
+        _valid_day(
+            changes.get("month", fact.month),
+            changes.get("day", fact.day),
+            changes.get("year", fact.year),
+        )
+    if not changes:
+        return FactOut.model_validate(fact)
+    for name, value in changes.items():
+        setattr(fact, name, value)
+    db.flush()
+    _audit(
+        db,
+        principal,
+        "person.fact.edit",
+        f"fact:{fact.id}",
+        {"fields": sorted(changes)},
+    )
+    db.refresh(fact)
+    return FactOut.model_validate(fact)
+
+
+def _move_fact(
+    action: str, fact_id: uuid.UUID, principal: Principal, db: DbSession
+) -> FactOut:
+    allowed, to = FACT_MOVES[action]
+    fact = _fact(db, principal, fact_id)
+    if fact.status not in allowed:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"not_allowed_when_{fact.status}")
+    previous = fact.status
+    fact.status = to
+    if to == "accepted":
+        people.mark_known(db, fact.person_id)
+    db.flush()
+    _audit(
+        db,
+        principal,
+        f"person.fact.{action}",
+        f"fact:{fact.id}",
+        {"from": previous, "to": to},
+    )
+    db.refresh(fact)
+    return FactOut.model_validate(fact)
+
+
+@router.post("/facts/{fact_id}/accept")
+def accept_fact(
+    fact_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> FactOut:
+    """Accept a suggested fact; its person becomes known."""
+    return _move_fact("accept", fact_id, principal, db)
+
+
+@router.post("/facts/{fact_id}/dismiss")
+def dismiss_fact(
+    fact_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> FactOut:
+    """Dismiss a suggested or accepted fact."""
+    return _move_fact("dismiss", fact_id, principal, db)
