@@ -379,4 +379,5 @@ Next step: owner reviews and merges PR #64. After merge: staging check, #71 (ver
   - Owner-approved fixes 5, 6, 8 and 11 applied.
   - Rules and DoD walk-throughs, gate evidence and both review rounds are in phase-02.md Results.
   - #71 tracks the staging run of the verifier eval. Its proposed pass criteria (at least 17/20 caught, at most 2/15 false alarms, no failed calls) await the owner.
+- 2026-11-25: **Verifier eval pass criteria decided by the owner**, per model, on a complete run (no failed calls): at least 17/20 seeded claims caught, at least 3/4 in each error type, at most 2/15 false alarms. The counts are now stated consistently: 30 fixtures (one request each) holding 35 claims (20 seeded, 15 correct). Recorded in phase-02.md, evals/verifier/README.md, OWNER_ACTIONS #10 and #71.
 

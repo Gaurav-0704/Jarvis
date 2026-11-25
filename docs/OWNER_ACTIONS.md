@@ -104,7 +104,7 @@ Phase 2 closes only when this has run and its results are recorded. It spends re
 4. After about 5 minutes, tap **Refresh**. The report shows, for each verifier model: the catch rate, the false-alarm rate, each error type, and the cost.
 5. Tell Claude Code the run finished. It reads the report through the API with your session and records it in `docs/phases/phase-02.md` (Results).
 
-If a model catches clearly less than the other, or raises many false alarms, that's a decision for you: keep the tiers, change a model, or tune the prompt (a follow-up issue).
+**Pass criteria** (your decision, 2026-11-25), per model, on a complete run with no failed calls: at least 17 of the 20 seeded claims caught, at least 3 of 4 in each error type, and at most 2 false alarms on the 15 correct claims. The run judges 30 fixtures holding 35 claims. If a model misses any of these, `v0.2.0` waits for your decision: change a model, tune the prompt (a follow-up issue), or accept it with a reason.
 
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).

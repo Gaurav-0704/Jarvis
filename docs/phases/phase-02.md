@@ -203,14 +203,14 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - `deploy.md` variables, `docs/security/threat-model.md` update, `CHANGELOG.md`, and the Results section of this file.
 
 15. **Verifier eval** (#62):
-    - About 30 results with seeded errors: a wrong date, an unsupported claim, a missing or wrong source, and scope creep. It also includes clean controls to measure false alarms.
+    - 30 fixtures (35 claims: 20 seeded, 15 correct) with seeded errors: a wrong date, an unsupported claim, a missing or wrong source, and scope creep. It also includes clean controls to measure false alarms.
     - Each result runs against both verifier models.
     - The catch rate per error type, the false-alarm rate and the cost per model are reported in this file's Results section.
     - **It runs on staging only.** An owner-only job, with step-up, runs inside the staging service, so the key never leaves Railway. It refuses to run in any other environment.
-    - Before it starts, it checks that the worst-case total fits inside the remaining **daily** cap. Estimate: 30 × ($0.026 + $0.052) ≈ **$2.35**, under the $5 cap.
+    - Before it starts, it checks that the worst-case total fits inside the remaining **daily** cap. Estimate: 30 fixtures × ($0.026 + $0.052) ≈ **$2.35**, under the $5 cap (as built, the worst case is $2.25).
     - **When (owner decision, 2026-11-25):** after the phase PR merges and staging deploys `main`, and before the `v0.2.0` tag. Staging is never pointed at the phase branch. **Phase 2 closes only when #62 passes.**
     - **Built (2026-11-25).** The pieces are listed in `evals/verifier/README.md`:
-      - 30 fixtures: 20 seeded claims (4 per error type) and 15 correct ones.
+      - 30 fixtures (one verifier request each) holding 35 claims: 20 seeded claims (4 per error type, one per seeded fixture) and 15 correct claims (11 in the 10 clean fixtures, plus 4 that sit alongside a seeded claim).
       - The run goes through the real desk call, with L1 flags as in production.
       - The report gives, per model: catch and false-alarm rates with Wilson 95% intervals, a per-error-type breakdown, failed calls, and cost from the ledger.
       - The CI version runs with the fake provider.
@@ -319,7 +319,7 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | Smoke: a low cap stops further calls | Yes: "budget reached", and no new ledger row |
 | Smoke: logs contain no prompt text | Yes: the core log is grepped for the messages and record texts |
 | CI fails if a migration on `main` changes | Yes (job "Migrations on main unchanged") |
-| #62 run on staging and passed | After merge (#71). Pass criteria proposed, awaiting the owner |
+| #62 run on staging and passed | After merge (#71), against the owner's pass criteria (Verifier eval, above) |
 | Staging check after merge | After merge |
 | Measured cost per turn in Results | After merge (query below) |
 | Owner click-through on staging | After merge |
@@ -354,7 +354,7 @@ Owner-approved fixes:
 
 Documented rather than changed: what the error types do and don't test, and why the intervals are slightly optimistic (`evals/verifier/README.md`).
 
-Open for the owner: the eval's pass criteria (#71).
+Pass criteria decided by the owner (2026-11-25), recorded above and on #71.
 
 ### Cost per turn (to measure on staging)
 After merge, with the real key, one simple turn, one full turn and one brief are run (the staging check in the Definition of done). Their cost is read from the ledger:
@@ -374,16 +374,17 @@ GROUP BY role, model ORDER BY role;
 | Brief (department, verifier; constrained output, so a short answer) | $0.06 | after merge |
 
 ### Verifier eval (#62): to run on staging
-To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits/n with Wilson 95% intervals. **Proposed pass criteria** (per model, on a complete run; awaiting the owner's decision): at least 17/20 seeded claims caught, at most 2/15 false alarms, no failed calls. What the error types do and don't test is in `evals/verifier/README.md`.
+To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits/n with Wilson 95% intervals. **Pass criteria** (owner decision, 2026-11-25), per model, on a complete run (no failed calls): at least 17 of the 20 seeded claims caught; at least 3 of 4 caught in each of the five error types; at most 2 false alarms on the 15 correct claims. A miss holds `v0.2.0` until the owner decides. The run judges 30 fixtures holding 35 claims (20 seeded, 15 correct). What the error types do and don't test is in `evals/verifier/README.md`.
 
 | | Routine verifier | High-stakes verifier |
 |---|---|---|
 | Model | `claude-sonnet-5-5` | `claude-opus-5-5` |
-| Catch rate (20 seeded claims) | after merge | after merge |
-| Wrong date / unsupported / missing source / wrong source / scope creep (4 each) | after merge | after merge |
-| False-alarm rate (15 correct claims) | after merge | after merge |
-| Failed calls | after merge | after merge |
-| Cost (total, per result) | after merge | after merge |
+| Fixtures judged (of 30) | after merge | after merge |
+| Catch rate (20 seeded claims; pass: at least 17) | after merge | after merge |
+| Wrong date / unsupported / missing source / wrong source / scope creep (4 each; pass: at least 3 each) | after merge | after merge |
+| False-alarm rate (15 correct claims; pass: at most 2) | after merge | after merge |
+| Failed calls (pass: none) | after merge | after merge |
+| Cost (total, per fixture) | after merge | after merge |
 
 ### Known gaps
 - The evals test code defenses with an obedient fake model. Real-model behavior is #71 (the verifier eval run, before `v0.2.0`) and #66 (before Phase 3).

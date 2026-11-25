@@ -4,7 +4,7 @@ Measures how often each L2 verifier model catches seeded errors, and how often i
 
 | Piece | Where |
 |---|---|
-| Fixtures (30 synthetic results: 4 each of wrong date, unsupported claim, missing source, wrong source, scope creep, plus 10 clean controls; 20 seeded claims, 15 correct ones) | `packages/verify/src/jarvis_verify/eval_fixtures.json`. It ships with the package, so the staging image has it. Versioned: bump `version` when the set changes |
+| Fixtures: 30 fixtures (one verifier request each) holding 35 claims: 20 seeded claims (4 per error type, one per seeded fixture) and 15 correct claims (11 in the 10 clean fixtures, plus 4 that sit alongside a seeded claim). By fixture: 4 each of wrong date, unsupported claim, missing source, wrong source and scope creep (20 seeded fixtures), plus 10 clean controls | `packages/verify/src/jarvis_verify/eval_fixtures.json`. It ships with the package, so the staging image has it. Versioned: bump `version` when the set changes |
 | Harness (run, Wilson 95% intervals, per-error-type breakdown, worst-case cost) | `packages/verify/src/jarvis_verify/eval.py` |
 | CI run with the fake provider (plumbing, not model quality): fixture checks, a perfect verifier, a verifier that supports everything, failed calls, the estimate | `packages/verify/tests/test_verifier_eval.py` |
 | Staging job, API and checks (staging only, step-up, budget pre-check, never run twice, costs from the ledger) | `services/core/src/jarvis_core/verifier_eval.py`, `POST /verifications/eval`, `GET /verifications/eval/latest`; tests in `services/core/tests/test_verifier_eval_job.py` |
@@ -13,6 +13,7 @@ Measures how often each L2 verifier model catches seeded errors, and how often i
 The real run happens once, on staging, after the Phase 2 PR merges and before `v0.2.0` (docs/OWNER_ACTIONS.md #10). Its results go in `docs/phases/phase-02.md` (Results).
 
 ## What the numbers mean
+- **Counts:** a run judges 30 fixtures (one verifier request each) holding 35 claims: 20 seeded claims (4 per error type, one per seeded fixture) and 15 correct claims (11 in the 10 clean fixtures, plus 4 that sit alongside a seeded claim), once per model. The report's `results` (30) counts fixtures, and the cost per result is per fixture; the rates count claims.
 - **Catch rate:** the share of the 20 seeded claims the verifier judged not supported. Reported overall and per error type (4 each, so the per-type intervals are wide).
 - **False-alarm rate:** the share of the 15 correct claims it judged not supported.
 - **Intervals:** Wilson score intervals at 95%. With n = 20, a perfect score still has a lower bound of about 84%.
@@ -28,11 +29,11 @@ The real run happens once, on staging, after the Phase 2 PR merges and before `v
 - Every seeded claim passes L1's hard check (named people appear in the source), so each one reaches L2 as it would in production.
 - The run stops itself after 15 minutes (inside the job deadline). A budget refusal mid-run is recorded as `budget`. Only one run per owner can be queued or running.
 
-## Pass criteria (proposed; owner decision before the staging run)
-Per verifier model, on a complete run:
-- catches at least **17 of 20** seeded claims (Wilson lower bound about 64%);
-- raises at most **2 false alarms** on the 15 correct claims;
-- has no failed calls.
+## Pass criteria (owner decision, 2026-11-25)
+Per verifier model, on a complete run (no failed calls), all of:
+- catches at least **17 of the 20** seeded claims (Wilson lower bound about 64%);
+- catches at least **3 of the 4** in **each** error type (wrong date, unsupported claim, missing source, wrong source, scope creep);
+- raises at most **2 false alarms** on the **15** correct claims.
 
 A miss on any of these stops the `v0.2.0` tag until the owner decides (change a model, tune the prompt, or accept it with a reason).
 

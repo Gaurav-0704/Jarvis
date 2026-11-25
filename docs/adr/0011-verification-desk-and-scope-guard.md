@@ -20,7 +20,7 @@ Agents write suggestions the owner relies on: reminders, commitments, people fac
 | 10 | **Provenance in the app:** each claim's sources resolve to links (`/sources`), owner-scoped; another owner's ref or a deleted one resolves to nothing | | Rule 6 for the owner, and no cross-owner oracle |
 
 ## Consequences
-- The verifier eval (#62) measures each L2 model on 30 synthetic fixtures: catch and false-alarm rates with Wilson 95% intervals, per error type. It runs on staging only, after merge and before `v0.2.0`.
+- The verifier eval (#62) measures each L2 model on 30 synthetic fixtures holding 35 claims (20 seeded, 15 correct): catch and false-alarm rates with Wilson 95% intervals, per error type. It runs on staging only, after merge and before `v0.2.0`.
 - These are code defenses. The security evals (#60) show they hold against an obedient fake model and an obedient fake verifier. How the real verifier behaves is measured by #62 before `v0.2.0`; hardening it against injection in untrusted sources is #66.
 - Brief claims are code-rendered, so L1 and L2 on a brief now check only that the right records were picked; they could be dropped to save a call (owner decision).
 - A full turn costs one more model call (L2) than it would without the desk. phase-02.md has the estimate; the measured cost comes from the ledger.
