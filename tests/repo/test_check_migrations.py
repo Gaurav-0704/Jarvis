@@ -80,10 +80,19 @@ def test_end_to_end_against_a_real_repo(repo: Path) -> None:
 
 @needs_git
 def test_an_empty_base_fails_rather_than_passing_silently(repo: Path) -> None:
-    _git(repo, "checkout", "-q", "--orphan", "empty")
-    _git(repo, "rm", "-rq", ".")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
-    _git(repo, "checkout", "-q", "work")
+    # A branch whose commit has an empty tree, built with plumbing so the
+    # working copy isn't touched.
+    assert GIT is not None
+    empty_tree = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [GIT, "-C", str(repo), "mktree"],
+        input="",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    commit = _git(repo, "commit-tree", empty_tree, "-m", "empty").strip()
+    _git(repo, "branch", "empty", commit)
+    assert cm.tree("empty") == {}  # control: the base really has no migrations
     assert cm.main(["empty"]) == 1
 
 
