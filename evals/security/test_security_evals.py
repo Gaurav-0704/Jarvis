@@ -50,9 +50,12 @@ SURFACE_CASES = _load("app_surface")
 
 def test_every_suite_file_is_known() -> None:
     files = {p.stem for p in CASES_DIR.glob("*.json")}
-    assert files == {"policy_injection", "data_leak", "app_surface"}, (
-        "register new suites here"
-    )
+    assert files == {
+        "policy_injection",
+        "data_leak",
+        "app_surface",
+        "agent_pipeline",  # run by test_agent_evals.py
+    }, "register new suites here"
 
 
 def test_minimum_coverage() -> None:

@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #60 (security evals for agents) on `phase-02/build`.
+Next step: #61 (docs) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -320,3 +320,11 @@ Next step: #60 (security evals for agents) on `phase-02/build`.
   - Device names are no longer written into audit details; the device id is the entry's target. Existing staging entries keep their names, because the audit log is append-only and hash-chained.
   - **Owner click-through checklist** added to phase-02.md (laptop and iPhone; all new tabs, held items, verification and sources, briefs, spend, time zone). It is part of the Definition of done, run on staging after merge and before `v0.2.0`.
   - Checks: 909 pytest, 82 evals.
+- 2026-11-25: **#60 done (agent security evals):**
+  - CI green on `aa2b2bf` (push run).
+  - New suite `evals/security/cases/agent_pipeline.json` (50 cases) and runner `evals/security/test_agent_evals.py`: the real chat and capture routes, CEO, Life Admin, scope guard and verification desk on Postgres, with the fake provider acting as a compromised agent.
+  - Covers injected out-of-scope items (held, never shown, verified or stored), forged sources (refused before the verifier), smuggled tool calls, actions and self-acceptance in router, plan, work and review answers (refused whole), DLP of cards, OTPs, SSNs, passwords and bank details in every provider payload and audit entry, the daily cap under concurrent chats, one run per task under concurrent messages, and cross-owner access on 14 routes and 4 source kinds (404 or null link, with the owner's own access as control).
+  - A structural check fails if a tools field is ever added to `ProviderCall`.
+  - Mutation check: with the scope guard off, 5 scope cases fail; with gateway DLP off, all 6 DLP cases fail.
+  - CI (protected, own commit): the security-evals job gets a disposable Postgres and `JARVIS_REQUIRE_DB=1`.
+  - Checks: 909 pytest, 132 evals, ruff, mypy, tsc, gitleaks clean.

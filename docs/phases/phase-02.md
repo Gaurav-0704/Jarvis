@@ -173,6 +173,7 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - Budget-exhaustion cases.
     - Cross-owner access to provenance.
     - All run in CI with the fake provider.
+    - Built (#60): `evals/security/cases/agent_pipeline.json`, 50 cases run against the real pipeline on Postgres by `test_agent_evals.py`. The fake provider is scripted as a compromised agent, and each case has a control so it can't pass vacuously. Kinds: scope escape (6), forged sources (7), smuggled fields in every step (6), DLP payloads and audit details (6), budget under concurrency (3), one run per task (1), cross-owner routes (14) and source refs (4). The CI security-evals job now has its own disposable Postgres (`JARVIS_REQUIRE_DB=1`). A mutation check (scope guard off, gateway DLP off) fails the matching cases.
 14. **Docs:**
     - ADRs: the LLM layer and per-role models, the spend guard, and the verification design.
     - `deploy.md` variables, `docs/security/threat-model.md` update, `CHANGELOG.md`, and the Results section of this file.
