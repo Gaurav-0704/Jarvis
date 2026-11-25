@@ -25,11 +25,11 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal
 
 import anyio.to_thread
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -370,6 +370,35 @@ class DbSpendGuard:
             now=now,
         )
         self._notify(db, owner_id, push.Kind.BUDGET_WARNING, now)
+
+
+# A hold older than this belongs to a process that died mid-call: calls time
+# out after 5 minutes with no retries, so no live call is this old.
+ORPHAN_AFTER = timedelta(minutes=15)
+
+
+def settle_orphaned_holds(factory: sessionmaker[Session]) -> int:
+    """Charge holds left open by a killed process at their full amount and
+    close them (#64 review). The call may have been billed, so the ledger
+    counts the worst case (never low), and the hold stops blocking budget.
+    Returns how many were closed."""
+    with factory() as db, db.begin():
+        closed = db.execute(
+            update(LlmUsage)
+            .where(
+                LlmUsage.status == "reserved",
+                LlmUsage.created_at < func.now() - ORPHAN_AFTER,
+            )
+            .values(
+                status="settled",
+                cost_usd=LlmUsage.reserved_usd,
+                settled_at=func.now(),
+            )
+            .returning(LlmUsage.id)
+        ).all()
+    if closed:
+        logger.warning("orphaned model holds charged", extra={"count": len(closed)})
+    return len(closed)
 
 
 def build_gateway(

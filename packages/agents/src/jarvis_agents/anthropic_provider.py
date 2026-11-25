@@ -62,8 +62,13 @@ def _message_param(m: Message) -> UserMessageParam | AssistantMessageParam:
 
 
 API_BASE_URL = "https://api.anthropic.com"
-# Long enough for the largest allowed output; calls are capped by the gateway.
-REQUEST_TIMEOUT_SECONDS = 900.0
+# One attempt per call, bounded well inside the task run deadline (10 min)
+# and the job lease (12 min), so a hung call can't outlive either and be
+# paid for twice (#64 review). A call that times out is charged at its hold.
+REQUEST_TIMEOUT_SECONDS = 300.0
+# No SDK retries: the gateway holds budget for one attempt only, so a retry
+# inside the SDK could be billed without being counted (ADR 0010).
+MAX_RETRIES = 0
 ENV_PREFIX = "ANTHROPIC_"
 
 
@@ -95,7 +100,7 @@ class AnthropicProvider:
         self,
         api_key: str,
         *,
-        max_retries: int = 2,
+        max_retries: int = MAX_RETRIES,
         http_client: httpx2.AsyncClient | None = None,
     ) -> None:
         check_no_anthropic_env()

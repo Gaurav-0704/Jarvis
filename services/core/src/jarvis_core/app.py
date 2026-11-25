@@ -38,7 +38,7 @@ from jarvis_core.auth import service as auth_service
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.llm import routes as llm_routes
-from jarvis_core.llm.spend import build_gateway
+from jarvis_core.llm.spend import build_gateway, settle_orphaned_holds
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
@@ -105,6 +105,7 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
 def _sweep_once(factory: Any) -> None:
     try:
         personal.fail_stale_runs(factory)
+        settle_orphaned_holds(factory)
     except SQLAlchemyError as exc:
         # No schema yet (local dev before migrating). Deployed apps refuse
         # to start without the schema, so this doesn't hide a real failure.

@@ -97,7 +97,7 @@ class Settings(BaseSettings):
         default=None, ge=1, le=MAX_OUTPUT_TOKENS
     )
     # Model spend caps in USD (#49), enforced in code and failing closed.
-    # Days and months are UTC until owner time zones arrive (#55).
+    # Days and months are counted in the owner's time zone (ADR 0010).
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 

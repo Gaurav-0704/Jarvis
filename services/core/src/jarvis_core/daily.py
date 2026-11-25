@@ -214,15 +214,11 @@ def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
 
 
 def ensure_checklist(db: Session, owner_id: uuid.UUID, day: date) -> None:
-    """Build the day's checklist if the midnight job didn't (missed slot,
-    or the owner joined during the day)."""
-    exists = db.scalar(
-        select(ChecklistItem.id)
-        .where(ChecklistItem.owner_id == owner_id, ChecklistItem.day == day)
-        .limit(1)
-    )
-    if exists is None:
-        build_checklist(db, owner_id, day)
+    """Rebuild the day's checklist from the records as they are now, so a
+    commitment accepted or completed during the day shows (or drops out) in
+    the next brief or nudge (#64 review). The midnight job builds the first
+    version; building is idempotent."""
+    build_checklist(db, owner_id, day)
 
 
 def _next_occurrence(fact: PersonFact, day: date) -> date | None:
@@ -386,6 +382,10 @@ def _model_brief(
                 items=lines,
             )
         )
+        shown = {source for source, _ in lines}
+        if any(line.source not in shown for line in brief.lines):
+            msg = "brief names an item that isn't on the checklist"
+            raise AgentOutputError(msg)
         desk = _verify_brief(factory, gateway, job, name, day, brief, lines)
     except (BudgetExceededError, ProviderError, AgentOutputError) as exc:
         logger.info("brief fell back to code", extra={"reason": type(exc).__name__})

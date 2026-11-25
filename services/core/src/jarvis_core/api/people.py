@@ -255,6 +255,9 @@ def rename_person(
     person = _person(db, principal, person_id)
     clean = " ".join(body.name.split())
     if clean != person.name:
+        other = people.find_person(db, principal.user_id, clean)  # any key
+        if other is not None and other.id != person.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "name_taken")
         person.name = clean
         person.name_hash = sealed.name_hash(principal.user_id, clean)
         try:
@@ -269,10 +272,16 @@ def rename_person(
 
 @router.delete("/people/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_person(
-    person_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+    person_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> Response:
     """Delete a card and its facts (the owner's own data about someone).
-    Commitments with them stay, unlinked. Audited by id only."""
+    Commitments with them stay, unlinked. Audited by id only. Irreversible,
+    so it needs a recent passkey, like forget: a stolen session token alone
+    must not erase records."""
+    require_recent_auth(settings, principal)
     person = _person(db, principal, person_id)
     db.execute(
         delete(PersonFact).where(

@@ -192,6 +192,8 @@ def edit_commitment(
     )
     for name in changed:
         setattr(row, name, getattr(body, name))
+    if "who" in changed:  # the promise is now with someone else (#64 review)
+        row.person_id = people.person_for(db, principal.user_id, row.who).id
     if not changed:
         return commitment_out(db, row)
     return _record(db, principal, row, "edit", {"fields": changed})
