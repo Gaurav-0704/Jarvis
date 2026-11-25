@@ -16,7 +16,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis_agents.anthropic_provider import check_no_anthropic_env
 from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
-from jarvis_guardian.crypto import Keyring
+from jarvis_guardian.crypto import CryptoError, Keyring
 
 
 class Environment(StrEnum):
@@ -188,7 +188,7 @@ class Settings(BaseSettings):
         if self.encryption_keys is None:
             msg = "JARVIS_ENCRYPTION_KEYS is not set"
             raise RuntimeError(msg)
-        return Keyring.from_env_value(self.encryption_keys.get_secret_value())
+        return _parse_keyring("JARVIS_ENCRYPTION_KEYS", self.encryption_keys)
 
     def jobs_on(self) -> bool:
         """Whether this process runs the job scheduler and worker."""
@@ -201,7 +201,7 @@ class Settings(BaseSettings):
         if self.name_hash_keys is None:
             msg = "JARVIS_NAME_HASH_KEYS is not set"
             raise RuntimeError(msg)
-        return Keyring.from_env_value(self.name_hash_keys.get_secret_value())
+        return _parse_keyring("JARVIS_NAME_HASH_KEYS", self.name_hash_keys)
 
     def sqlalchemy_url(self) -> str:
         """Return the database URL with the psycopg driver selected."""
@@ -238,6 +238,16 @@ _RAILWAY_MARKERS = (
     "RAILWAY_ENVIRONMENT",
     "RAILWAY_PROJECT_ID",
 )
+
+
+def _parse_keyring(variable: str, value: SecretStr) -> Keyring:
+    """Parse a keyring variable; a parse error names the variable (never the
+    value), so a failed deploy says which one to fix (#72)."""
+    try:
+        return Keyring.from_env_value(value.get_secret_value())
+    except CryptoError as exc:
+        # The guardian's messages carry no key material.
+        raise CryptoError(f"{variable}: {exc}") from None
 
 
 def check_anthropic_key_shape(key: str) -> None:
