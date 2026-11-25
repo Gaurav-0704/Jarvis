@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session
 
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import audit
-from jarvis_core.db.models import Capture, Message, Verification
+from jarvis_core import audit, sources
+from jarvis_core.db.models import Verification
 from jarvis_guardian.dlp import Ref
 
 PERSON_KINDS = {ItemKind.COMMITMENT, ItemKind.WANT, ItemKind.DATE}
@@ -48,29 +48,13 @@ def source_text(thread: Iterable[ThreadMessage]) -> dict[str, str]:
 
 
 def owner_sources(db: Session, owner_id: uuid.UUID) -> Callable[[str], bool]:
-    """``owns(source)``: the source exists and belongs to ``owner_id``."""
+    """``owns(source)``: the source exists and belongs to ``owner_id``
+    (any provenance kind: message, capture, commitment, fact)."""
     cache: dict[str, bool] = {}
 
     def owns(source: str) -> bool:
         if source not in cache:
-            kind, _, raw = source.partition(":")
-            try:
-                row_id = uuid.UUID(raw)
-            except ValueError:
-                cache[source] = False
-                return False
-            if kind == "message":
-                stmt = select(Message.id).where(
-                    Message.id == row_id, Message.owner_id == owner_id
-                )
-            elif kind == "capture":
-                stmt = select(Capture.id).where(
-                    Capture.id == row_id, Capture.owner_id == owner_id
-                )
-            else:
-                cache[source] = False
-                return False
-            cache[source] = db.scalar(stmt) is not None
+            cache[source] = sources.resolve(db, owner_id, source) is not None
         return cache[source]
 
     return owns
@@ -86,6 +70,7 @@ def store(
     task_id: uuid.UUID | None = None,
     round_no: int = 0,
     actor: str = "system",
+    claims: Sequence[Claim] = (),
 ) -> Verification:
     """Record one desk run and audit it. ``message_id`` is the message the
     owner saw, when this run produced one."""
@@ -103,6 +88,7 @@ def store(
         l1_ran=l1 is not None,
         l1_reasons=sorted({reason(p) for p in l1.problems}) if l1 else [],
         l1_flags=sorted({reason(f) for f in l1.flags}) if l1 else [],
+        claims=[{"ref": c.ref, "sources": list(c.sources)} for c in claims],
     )
     db.add(row)
     db.flush()

@@ -25,6 +25,7 @@ from sqlalchemy import select
 
 from jarvis_core import audit, people
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
+from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import Commitment
@@ -68,6 +69,7 @@ class CommitmentOut(BaseModel):
     task_id: uuid.UUID | None
     possible_duplicate_of: uuid.UUID | None
     person_id: uuid.UUID | None
+    source: SourceOut | None = None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
@@ -92,6 +94,13 @@ class CommitmentPatch(BaseModel):
                 msg = f"{name} can't be empty"
                 raise ValueError(msg)
         return self
+
+
+def commitment_out(db: DbSession, row: Commitment) -> CommitmentOut:
+    """A commitment with its source link (#57)."""
+    out = CommitmentOut.model_validate(row)
+    out.source = links(db, row.owner_id, [row.source_ref])[row.source_ref]
+    return out
 
 
 def _owned(db: DbSession, principal: Principal, commitment_id: uuid.UUID) -> Commitment:
@@ -126,7 +135,7 @@ def _record(
         details=details,
     )
     db.refresh(row)
-    return CommitmentOut.model_validate(row)
+    return commitment_out(db, row)
 
 
 @router.get("")
@@ -150,7 +159,11 @@ def list_commitments(
             keyset_desc(stmt, Commitment.created_at, Commitment.id, cursor, limit)
         )
     )
-    return Page[CommitmentOut].model_validate(page_of(rows, limit, CommitmentOut))
+    page = Page[CommitmentOut].model_validate(page_of(rows, limit, CommitmentOut))
+    found = links(db, principal.user_id, (r.source_ref for r in rows))
+    for item in page.items:
+        item.source = found[item.source_ref]
+    return page
 
 
 @router.get("/{commitment_id}")
@@ -158,7 +171,7 @@ def get_commitment(
     commitment_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
 ) -> CommitmentOut:
     """One commitment."""
-    return CommitmentOut.model_validate(_owned(db, principal, commitment_id))
+    return commitment_out(db, _owned(db, principal, commitment_id))
 
 
 @router.patch("/{commitment_id}")
@@ -180,7 +193,7 @@ def edit_commitment(
     for name in changed:
         setattr(row, name, getattr(body, name))
     if not changed:
-        return CommitmentOut.model_validate(row)
+        return commitment_out(db, row)
     return _record(db, principal, row, "edit", {"fields": changed})
 
 

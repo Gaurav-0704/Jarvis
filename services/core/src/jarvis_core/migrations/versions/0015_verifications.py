@@ -59,6 +59,7 @@ def upgrade() -> None:
         sa.Column("l1_ran", sa.Boolean(), nullable=False),
         sa.Column("l1_reasons", JSONB(), nullable=False),
         sa.Column("l1_flags", JSONB(), nullable=False),
+        sa.Column("claims", JSONB(), nullable=False, server_default="[]"),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

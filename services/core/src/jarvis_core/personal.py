@@ -35,14 +35,14 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
-from jarvis_verify import Check, Level, Report, l0, l1, report, verify
+from jarvis_verify import Check, Claim, Level, Report, l0, l1, report, verify
 from jarvis_verify.desk import stakes_for
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -358,6 +358,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         # Verification desk (#56): L0 and L1 in code, then the independent
         # L2 verifier; any failure goes back to the department as notes.
         checks = _verify(run, name, today, thread, result)
+        claims = verification.claims_from_items(result.items)
         desk = report(STAKES, *checks)
         run.record(
             VERIFIER_ACTOR,
@@ -369,7 +370,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             },
         )
         if not desk.passed:
-            _store_round(run, desk, round_no)
+            _store_round(run, desk, round_no, claims)
             notes = "\n".join(n for c in checks for n in c.notes) or "Check the items."
             continue
         review = run.call(
@@ -431,18 +432,21 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 task_id=run.task_id,
                 round_no=round_no,
                 actor=VERIFIER_ACTOR,
+                claims=claims,
             )
             run.db.commit()
             return
         l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
-        _store_round(run, report(STAKES, *checks, l3), round_no)
+        _store_round(run, report(STAKES, *checks, l3), round_no, claims)
         if review.verdict is Verdict.REJECT:
             break
         notes = review.notes
     raise _Stop(NOT_ACCEPTED)
 
 
-def _store_round(run: _Run, desk: Report, round_no: int) -> None:
+def _store_round(
+    run: _Run, desk: Report, round_no: int, claims: Sequence[Claim]
+) -> None:
     """Record a round that didn't produce a result, and commit it now: a
     run that ends unaccepted rolls back what's uncommitted."""
     verification.store(
@@ -453,6 +457,7 @@ def _store_round(run: _Run, desk: Report, round_no: int) -> None:
         task_id=run.task_id,
         round_no=round_no,
         actor=VERIFIER_ACTOR,
+        claims=claims,
     )
     run.db.commit()
 

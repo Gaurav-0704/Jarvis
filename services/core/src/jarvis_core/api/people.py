@@ -27,8 +27,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from jarvis_core import audit, people
-from jarvis_core.api.commitments import CommitmentOut
+from jarvis_core.api.commitments import CommitmentOut, commitment_out
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
+from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
     DbSession,
@@ -86,8 +87,16 @@ class FactOut(BaseModel):
     source_ref: str
     task_id: uuid.UUID | None
     possible_duplicate_of: uuid.UUID | None
+    source: SourceOut | None = None
     created_at: datetime
     updated_at: datetime
+
+
+def fact_out(db: DbSession, fact: PersonFact) -> FactOut:
+    """A fact with its source link (#57)."""
+    out = FactOut.model_validate(fact)
+    out.source = links(db, fact.owner_id, [fact.source_ref])[fact.source_ref]
+    return out
 
 
 class CardOut(BaseModel):
@@ -233,8 +242,8 @@ def get_card(
     )
     return CardOut(
         person=PersonOut.model_validate(person),
-        facts=[FactOut.model_validate(f) for f in facts],
-        commitments=[CommitmentOut.model_validate(c) for c in linked],
+        facts=[fact_out(db, f) for f in facts],
+        commitments=[commitment_out(db, c) for c in linked],
     )
 
 
@@ -359,7 +368,7 @@ def edit_fact(
             changes.get("year", fact.year),
         )
     if not changes:
-        return FactOut.model_validate(fact)
+        return fact_out(db, fact)
     for name, value in changes.items():
         setattr(fact, name, value)
     db.flush()
@@ -371,7 +380,7 @@ def edit_fact(
         {"fields": sorted(changes)},
     )
     db.refresh(fact)
-    return FactOut.model_validate(fact)
+    return fact_out(db, fact)
 
 
 def _move_fact(
@@ -394,7 +403,7 @@ def _move_fact(
         {"from": previous, "to": to},
     )
     db.refresh(fact)
-    return FactOut.model_validate(fact)
+    return fact_out(db, fact)
 
 
 @router.post("/facts/{fact_id}/accept")

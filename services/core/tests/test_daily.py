@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import daily, jobs, people
+from jarvis_core import daily, jobs, people, sources
 from jarvis_core.db.models import (
     ChecklistItem,
     Commitment,
@@ -500,3 +500,22 @@ def test_a_brief_the_verifier_rejects_falls_back_to_code(
         ).all()
     assert (rejected_run.subject, rejected_run.passed) == ("daily_brief", False)
     assert rejected_run.levels[-1]["problems"] == ["I1:unsupported"]
+
+
+def test_code_rendered_lines_link_to_their_records(
+    factory: sessionmaker[Session],
+    app_settings: Settings,
+    pushes: list[tuple[uuid.UUID, push.Kind]],
+) -> None:
+    owner = _owner(factory)
+    first = _commitment(factory, owner, "Return the drill", DAY)
+    second = _commitment(factory, owner, "Call the plumber", DAY)
+    _run(factory, owner, "nudge", None, app_settings, key="2026-11-25T10:00")
+    row = _verification(factory, owner)
+    assert row.claims == [
+        {"ref": "I1", "sources": [f"commitment:{first}"]},
+        {"ref": "I2", "sources": [f"commitment:{second}"]},
+    ]
+    with factory() as db:
+        found = sources.resolve_many(db, owner, [f"commitment:{first}"])
+    assert found[f"commitment:{first}"].link == f"/commitments/{first}"

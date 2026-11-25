@@ -933,6 +933,17 @@ def test_accepted_results_carry_their_verification(
     items = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
     final = items[0]
     assert personal.SUGGESTIONS_HEADER in final["body"]
+    (cited,) = final["verification"].pop("claims")
+    origin = f"message:{task.origin_message_id}"
+    assert cited["ref"] == "I1"
+    assert cited["sources"] == [
+        {
+            "ref": origin,
+            "kind": "message",
+            "link": f"/chat#message-{task.origin_message_id}",
+            "created_at": cited["sources"][0]["created_at"],
+        }
+    ]
     assert final["verification"] == {
         "stakes": "routine",
         "passed": True,

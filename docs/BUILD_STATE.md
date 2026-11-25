@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #57 (provenance: app links each claim to its source) on `phase-02/build`.
+Next step: #58 (scope guard: code checks every agent output against the task scope) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -274,3 +274,11 @@ Next step: #57 (provenance: app links each claim to its source) on `phase-02/bui
     - Order: finish #57-#61 and #63, build the #62 harness (fake provider in CI), then the staging run (about $2.35, within the daily cap).
     - Dependency: staging deploys from `main`, so the run needs this branch's code on staging first. Either Railway staging temporarily deploys `phase-02/build`, or the harness runs after merge but before the release tag. This is an owner decision, to be asked at Step C.
   - Checks: 870 pytest, 132 evals + repo tests.
+- 2026-11-25: **#57 provenance** built:
+  - `jarvis_core/sources.py` resolves `message:`, `capture:`, `commitment:` and `fact:` refs to app links, owner-scoped. Another owner's ref, a malformed ref or a missing source resolves to nothing.
+  - `GET /sources?ref=...` (up to 50 refs) returns unavailable entries for refs it can't show, without revealing whether they exist.
+  - `verifications.claims` stores each claim's ref and source refs (ids only), set in migration 0015 before release.
+  - Verified messages expose `verification.claims[].sources[]` with links. Commitments and facts carry `source`.
+  - Code-rendered briefs and nudges cite the records their lines come from. L0 now resolves every source kind through the same resolver.
+  - Cross-owner refusal tested at L0 and in the API.
+  - Checks: 880 pytest, 132 evals + repo tests.

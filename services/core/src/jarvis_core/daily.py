@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -304,10 +304,11 @@ def _post_and_finish(
     kind: push.Kind | None,
     now: datetime,
     desk: Report | None = None,
+    claims: Sequence[Claim] = (),
 ) -> None:
     """Post to the Daily thread, push, and finish the job: one transaction,
     so a retry never posts twice. ``desk`` is stored as the message's
-    verification (#56)."""
+    verification (#56), with ``claims`` for provenance (#57)."""
     task = daily_task(db, job.owner_id)
     message = Message(
         owner_id=job.owner_id,
@@ -326,6 +327,7 @@ def _post_and_finish(
             subject=BRIEF_SUBJECT,
             message_id=message.id,
             task_id=task.id,
+            claims=claims,
         )
     if not jobs.mark_done(db, job, outcome):
         db.rollback()  # another worker took it over: write nothing
@@ -355,7 +357,7 @@ def _model_brief(
     moment: Moment,
     day: date,
     lines: list[tuple[str, str]],
-) -> tuple[str, str, Report] | None:
+) -> tuple[str, str, Report, list[Claim]] | None:
     """(message, outcome, report) from the model, verified at L0-L2, or
     None to use the code brief."""
     if gateway is None:
@@ -391,7 +393,11 @@ def _model_brief(
     if not desk.passed:
         with factory() as db, db.begin():  # recorded for reject rates
             verification.store(
-                db, owner_id=job.owner_id, report=desk, subject=BRIEF_SUBJECT
+                db,
+                owner_id=job.owner_id,
+                report=desk,
+                subject=BRIEF_SUBJECT,
+                claims=_brief_claims(brief),
             )
         logger.info("brief fell back to code", extra={"reason": "verification"})
         return None
@@ -399,7 +405,23 @@ def _model_brief(
     body = [title, "", *(f"- {line.text}" for line in brief.lines)]
     if brief.closing:
         body += ["", brief.closing]
-    return "\n".join(body), "model", desk
+    return "\n".join(body), "model", desk, _brief_claims(brief)
+
+
+def line_claims(lines: Sequence[tuple[str, str]]) -> list[Claim]:
+    """Code-rendered lines as claims: each is one checklist item and cites
+    the record it was read from."""
+    return [
+        Claim(ref=f"I{i + 1}", kind="checklist", text=line, sources=(source,))
+        for i, (source, line) in enumerate(lines)
+    ]
+
+
+def _brief_claims(brief: daily_brief.Brief) -> list[Claim]:
+    return [
+        Claim(ref=f"I{i + 1}", kind="brief", text=line.text, sources=line.sources)
+        for i, line in enumerate(brief.lines)
+    ]
 
 
 def _verify_brief(
@@ -414,10 +436,7 @@ def _verify_brief(
     """L0, L1 and L2 for a model-written brief (no CEO in the loop, so no
     L3). None if the verifier isn't allowed to run (kill switch)."""
     texts = dict(lines)
-    claims = [
-        Claim(ref=f"I{i + 1}", kind="brief", text=line.text, sources=line.sources)
-        for i, line in enumerate(brief.lines)
-    ]
+    claims = _brief_claims(brief)
     grounding = l1(claims, texts)
     checks = [l0(claims, owns=lambda src: src in texts, today=day), grounding]
     if all(c.passed for c in checks):
@@ -477,13 +496,16 @@ def handlers(
                     )
                 return None
             written = _model_brief(factory, gateway, job, moment, day, lines)
-            body, outcome, desk = written or (
+            body, outcome, desk, claims = written or (
                 _code_brief(moment, lines),
                 "code",
                 CODE_ONLY,  # rendered by code from accepted records
+                line_claims(lines),
             )
             with factory() as db, db.begin():
-                _post_and_finish(db, settings, job, body, outcome, kind, now(), desk)
+                _post_and_finish(
+                    db, settings, job, body, outcome, kind, now(), desk, claims
+                )
             return None
 
         return run
@@ -507,7 +529,15 @@ def handlers(
                 ]
             )
             _post_and_finish(
-                db, settings, job, body, f"items:{len(lines)}", push.Kind.NUDGE, now()
+                db,
+                settings,
+                job,
+                body,
+                f"items:{len(lines)}",
+                push.Kind.NUDGE,
+                now(),
+                CODE_ONLY,
+                line_claims(shown),
             )
         return None
 

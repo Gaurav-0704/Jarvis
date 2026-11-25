@@ -472,6 +472,11 @@ class Verification(Base):
     l1_ran: Mapped[bool] = mapped_column(Boolean, nullable=False)
     l1_reasons: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     l1_flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    # Provenance (#57): each claim's ref and the source refs it cites (ids
+    # only), so the app can link every line of a result to its sources.
+    claims: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
     created_at: Mapped[datetime] = _created_at()
 
 

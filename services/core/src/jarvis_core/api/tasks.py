@@ -20,6 +20,7 @@ from jarvis_core.api.common import (
     not_found,
     page_of,
 )
+from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.db.models import Message, Task
 from jarvis_guardian.dlp import Ref
@@ -55,6 +56,13 @@ class TaskPatch(BaseModel):
     status: TaskStatus
 
 
+class ClaimOut(BaseModel):
+    """One line of a result and the sources it cites, as app links (#57)."""
+
+    ref: str
+    sources: list[SourceOut]
+
+
 class VerificationOut(BaseModel):
     """How the verification desk checked a result (#56): levels run, codes
     of any problems, and the confidence shown to the owner."""
@@ -65,6 +73,7 @@ class VerificationOut(BaseModel):
     passed: bool
     confidence: Literal["low", "medium", "high"]
     levels: list[dict[str, Any]]
+    claims: list[ClaimOut] = []
 
 
 class MessageOut(BaseModel):
@@ -87,10 +96,27 @@ def message_page(
     """A page of messages with their verifications (one extra query)."""
     page = Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
     found = verification.for_messages(db, owner_id, (m.id for m in page.items))
+    cited = links(
+        db,
+        owner_id,
+        (s for row in found.values() for c in row.claims for s in c["sources"]),
+    )
     for item in page.items:
         row = found.get(item.id)
         if row is not None:
-            item.verification = VerificationOut.model_validate(row)
+            out = VerificationOut.model_validate(
+                {
+                    "stakes": row.stakes,
+                    "passed": row.passed,
+                    "confidence": row.confidence,
+                    "levels": row.levels,
+                    "claims": [
+                        ClaimOut(ref=c["ref"], sources=[cited[s] for s in c["sources"]])
+                        for c in row.claims
+                    ],
+                }
+            )
+            item.verification = out
     return page
 
 
