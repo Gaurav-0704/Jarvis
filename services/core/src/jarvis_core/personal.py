@@ -56,6 +56,7 @@ from jarvis_agents.thread import ThreadMessage
 from jarvis_core import audit, commitments, gate, people
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
+    Capture,
     Message,
     Task,
     TaskRun,
@@ -169,13 +170,25 @@ def _thread(db: Session, task: Task) -> list[ThreadMessage]:
             .order_by(Message.created_at, Message.id)
         ).all()
     )
-    if task.origin_message_id is not None:
+    if task.origin_message_id is not None and all(
+        m.id != task.origin_message_id for m in rows
+    ):
         origin = db.get(Message, task.origin_message_id)
         if origin is not None and origin.owner_id == task.owner_id:
             rows.insert(0, origin)
+    # A capture's message is cited as the capture itself (#54).
+    rows_by_message = db.execute(
+        select(Capture.message_id, Capture.id).where(
+            Capture.owner_id == task.owner_id,
+            Capture.message_id.in_([m.id for m in rows]),
+        )
+    ).all()
+    captured = {message_id: capture_id for message_id, capture_id in rows_by_message}
     return [
         ThreadMessage(
-            source_id=f"message:{m.id}",
+            source_id=f"capture:{captured[m.id]}"
+            if m.id in captured
+            else f"message:{m.id}",
             role="user" if m.role == "user" else "assistant",
             text=m.body,
         )

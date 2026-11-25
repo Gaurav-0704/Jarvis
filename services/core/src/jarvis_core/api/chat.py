@@ -47,6 +47,35 @@ def get_session_factory(request: Request) -> sessionmaker[Session]:
 Factory = Annotated[sessionmaker[Session], Depends(get_session_factory)]
 
 
+def queue_ceo_run(
+    db: Session,
+    background: BackgroundTasks,
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any] | None,
+    owner_id: uuid.UUID,
+    task_id: uuid.UUID,
+) -> None:
+    """Have the Personal CEO work on ``task_id`` once the response is sent.
+
+    One active run per task: if one is running, it takes another pass
+    instead. Commits the caller's transaction first, so the background run
+    (its own session) sees everything this request wrote.
+    """
+    if gateway is None:
+        return
+    run_id = personal.claim_run(db, owner_id=owner_id, task_id=task_id)
+    db.commit()
+    if run_id is not None:
+        background.add_task(
+            personal.run_task,
+            factory,
+            gateway,
+            owner_id=owner_id,
+            task_id=task_id,
+            run_id=run_id,
+        )
+
+
 class MessageIn(BaseModel):
     """A message from the owner."""
 
@@ -95,23 +124,11 @@ def _post(
     turn = orchestrator.respond(
         db, principal, task_id=task_id, user_message=mine, gateway=gateway, now=now
     )
-    run_id = None
-    if turn.run_task is not None and gateway is not None:
-        # One active run per task: a second message joins the running one.
-        run_id = personal.claim_run(
-            db, owner_id=principal.user_id, task_id=turn.run_task
+    if turn.run_task is not None:
+        queue_ceo_run(
+            db, background, factory, gateway, principal.user_id, turn.run_task
         )
     db.commit()
-    if run_id is not None and turn.run_task is not None and gateway is not None:
-        # After the response is sent; in its own session (see personal.py).
-        background.add_task(
-            personal.run_task,
-            factory,
-            gateway,
-            owner_id=principal.user_id,
-            task_id=turn.run_task,
-            run_id=run_id,
-        )
     replies = turn.messages
     for row in (mine, *replies):
         db.refresh(row)

@@ -249,6 +249,11 @@ export class ApiClient {
     );
   }
 
+  // Quick capture (#54)
+  capture(body: string) {
+    return this.request<Capture>('POST', '/captures', { body });
+  }
+
   sendTaskMessage(id: string, body: string) {
     return this.request<Posted>('POST', `/tasks/${encodeURIComponent(id)}/messages`, { body });
   }
@@ -307,6 +312,14 @@ export interface Task {
   status: TaskStatus;
   created_at: string;
   updated_at: string;
+}
+
+export interface Capture {
+  id: string;
+  body: string;
+  task_id: string | null;
+  message_id: string | null;
+  created_at: string;
 }
 
 export interface Message {

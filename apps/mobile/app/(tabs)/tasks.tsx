@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Task, TaskStatus } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { CaptureBox } from '@/capture/CaptureBox';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
@@ -45,6 +46,7 @@ export default function TasksScreen() {
 
   const header = (
     <View style={styles.header}>
+      <CaptureBox />
       <View style={styles.row}>
         <TextInput
           accessibilityLabel="New task"

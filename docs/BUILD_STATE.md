@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #54 (quick capture, text: capture box and endpoint through the same extraction path) on `phase-02/build`.
+Next step: #55 (job queue, scheduler, checklist and briefs) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -201,3 +201,20 @@ Next step: #54 (quick capture, text: capture box and endpoint through the same e
   - There is no export route (tested). Audit entries hold ids and field names only.
   - Test gap fixed: FastAPI 0.165 wraps included routers, so `app.routes` no longer lists their paths. The existing rule-1 "no approve/execute route" test had been passing without checking anything. A `route_paths` fixture now walks the wrapped routers, and that test asserts it can see the approval route.
   - Checks: 713 pytest, 82 evals.
+- 2026-11-25: **Owner requests before #54:**
+  - CI green on `67c58fc` and `2239539`.
+  - **Absence-test audit (`1d217a9`):** two tests were vacuous.
+    - `test_workflow_permissions_read_only`: no `re.MULTILINE`, so the scan was empty.
+    - `test_installs_require_hashes[install-dev.sh]`: no line matched.
+    - Both are fixed and probed against bad samples.
+    - Positive controls were added to 9 at-risk checks: the route-absence evals, leak evals, model-boundary scans, log-absence tests, redaction checks, the DB-failure test, the wrong-owner run test and the token dump test.
+  - **Run deadline and forget (`c097d42`):**
+    - `RUN_DEADLINE` of 10 min fails a run even when its heartbeat is fresh. The run checks the deadline before and after every model call.
+    - `POST /people/{id}/forget` (passkey re-check) deletes the card and its facts and blanks the name in linked commitments. It's audited with ids only.
+  - **Field-level encryption:** not built. People, fact, commitment and message text are plain columns. A proposal was given to the owner and is waiting for a decision.
+- 2026-11-25: **#54 quick capture** built:
+  - `captures` table (migration 0012), `POST/GET /captures`, and a capture box on the Tasks tab.
+  - A capture opens a task with a fixed scope, its text becomes the first message in that task, and it runs the same CEO → Life Admin → L3 path as chat. There is no router call.
+  - Agents see the capture as `capture:<id>`, so suggestions cite the capture. Life Admin prompt is now v4.
+  - Without a model key, a "not connected" note is added.
+  - Checks: 733 pytest, 130 evals + repo tests, 121 app tests.

@@ -466,6 +466,32 @@ class TaskRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class Capture(Base):
+    """A quick capture (#54): text the owner jotted down to be filed.
+
+    The source record for anything extracted from it: agents see the
+    capture's message as ``capture:<id>``, so suggestions cite the capture
+    itself (rule 6). The capture opens its own task, and its text is the
+    first message in that task's thread. Written by service code only.
+    """
+
+    __tablename__ = "captures"
+    __table_args__ = (Index("ix_captures_owner_created", "owner_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        unique=True,
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
 class Approval(Base):
     """A proposed outbound action waiting for the owner's decision.
 
