@@ -21,6 +21,8 @@ Times are the database clock, so workers on different hosts agree.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -37,7 +39,14 @@ from jarvis_guardian.dlp import Ref
 
 logger = logging.getLogger(__name__)
 
-LEASE = timedelta(minutes=10)
+# The lease outlives the 10-minute Personal CEO run deadline and is renewed
+# every RENEW_SECONDS while the worker runs the job, so a slow job (one
+# model call can take up to the provider's 15-minute timeout) isn't taken
+# over while it finishes. Renewal stops at JOB_DEADLINE: a hung worker lets
+# the lease lapse and the job is retried.
+LEASE = timedelta(minutes=12)
+RENEW_SECONDS = 60.0
+JOB_DEADLINE = timedelta(minutes=20)
 BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
 SYSTEM_ACTOR = "system"
 
@@ -190,6 +199,62 @@ def _fail(db: Session, job: Claimed, exc: BaseException) -> None:
         )
 
 
+def renew(db: Session, job: Claimed) -> bool:
+    """Extend the lease (fenced). False if this worker no longer holds it."""
+    return (
+        db.scalar(
+            update(Job)
+            .where(_fenced(job))
+            .values(lease_until=func.now() + LEASE)
+            .returning(Job.id)
+        )
+        is not None
+    )
+
+
+class LeaseKeeper:
+    """Renews a job's lease from a daemon thread while the job runs, up to
+    ``deadline`` after it started. Never raises."""
+
+    def __init__(
+        self,
+        factory: sessionmaker[Session],
+        job: Claimed,
+        every: float = RENEW_SECONDS,
+        deadline: timedelta = JOB_DEADLINE,
+    ) -> None:
+        self._factory = factory
+        self._job = job
+        self._every = every
+        self._deadline = deadline.total_seconds()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._loop, name="job-lease", daemon=True
+        )
+
+    def _loop(self) -> None:
+        started = time.monotonic()
+        while not self._stop.wait(self._every):
+            if time.monotonic() - started >= self._deadline:
+                return  # let the lease lapse: the job will be retried
+            try:
+                with self._factory() as db, db.begin():
+                    if not renew(db, self._job):
+                        return  # taken over or finished
+            except Exception as exc:
+                logger.warning(
+                    "job lease renewal failed", extra={"error": type(exc).__name__}
+                )
+
+    def __enter__(self) -> LeaseKeeper:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 def run_one(factory: sessionmaker[Session], handlers: dict[str, Handler]) -> bool:
     """Claim and run one job. False when nothing was due."""
     with factory() as db, db.begin():
@@ -201,7 +266,8 @@ def run_one(factory: sessionmaker[Session], handlers: dict[str, Handler]) -> boo
             if gate.kill_switch_on(db, job.owner_id):
                 mark_done(db, job, "paused", status="skipped")
                 return True
-        outcome = handlers[job.kind](factory, job)
+        with LeaseKeeper(factory, job):
+            outcome = handlers[job.kind](factory, job)
         if outcome is not None:  # the handler didn't finish it itself
             with factory() as db, db.begin():
                 mark_done(db, job, outcome)

@@ -334,3 +334,24 @@ async def test_cancelled_while_reserving_releases_the_hold() -> None:
     assert provider.calls == []
     assert guard.held == [] and guard.settled == []
     assert len(guard.released) == 1
+
+
+async def test_provider_request_id_is_logged_as_a_typed_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from jarvis_guardian.dlp import Ref
+
+    class WithId(FakeProvider):
+        async def complete(self, call: ProviderCall) -> ProviderResult:
+            r = await super().complete(call)
+            return ProviderResult(
+                r.text, r.usage, r.stop_reason, "req_011CUVt8fGq2LbyF9pKz3"
+            )
+
+    with caplog.at_level(logging.INFO, logger="jarvis.agents.gateway"):
+        await _gateway(WithId(), FakeSpendGuard()).complete(_request())
+    (record,) = [r for r in caplog.records if r.getMessage() == "model call"]
+    value = record.__dict__["provider_request_id"]
+    assert (
+        isinstance(value, Ref) and value == "provider_request:req_011CUVt8fGq2LbyF9pKz3"
+    )

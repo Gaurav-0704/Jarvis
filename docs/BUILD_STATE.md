@@ -248,3 +248,10 @@ Next step: #56 (verification desk L0-L3, risk-tiered) on `phase-02/build`.
     - Spend-guard periods are still UTC days.
     - App views come with #59.
   - Checks: 817 pytest, 132 evals + repo tests.
+- 2026-11-25: **Follow-ups to #55 (owner requests):**
+  - CI green on `477b427`.
+  - The checklist stays code-only. phase-02.md now matches, with a revised cost estimate of about $6/month for jobs.
+  - **Job lease:** 12 min, renewed every 60 s by the running worker, with a hard 20 min job deadline. Renewal is fenced on the attempt number.
+  - **Spend guard:** days and months are counted in the owner's time zone (`owner_time.owner_zone`).
+  - **Guardian (`9c942b3`, owner review):** a `provider_request:` Ref kind. It allows no run of 7+ digits, and `Ref.or_text` falls back to filtered text. The gateway now logs the provider request id as that kind.
+  - Checks: 833 pytest, 132 evals + repo tests.

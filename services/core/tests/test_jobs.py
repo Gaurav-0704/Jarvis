@@ -4,7 +4,9 @@ retries, fencing, kill switch."""
 from __future__ import annotations
 
 import logging
+import time
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -209,3 +211,83 @@ def test_kill_switch_skips_without_running(factory: sessionmaker[Session]) -> No
     assert [j.id for j in handler.ran] == [live_job]  # control: live one ran
     row = _job(factory, paused_job)
     assert (row.status, row.outcome) == ("skipped", "paused")
+
+
+def test_the_lease_outlives_the_run_deadline() -> None:
+    from jarvis_core import personal
+
+    assert jobs.LEASE == timedelta(minutes=12) > personal.RUN_DEADLINE
+    assert timedelta(seconds=900) < jobs.JOB_DEADLINE  # the provider timeout
+
+
+def _lease_left(factory: sessionmaker[Session], job_id: uuid.UUID) -> float:
+    with factory() as db:
+        return float(
+            db.scalar(
+                text(
+                    "SELECT extract(epoch FROM lease_until - now())"
+                    " FROM jobs WHERE id = :i"
+                ),
+                {"i": job_id},
+            )
+        )
+
+
+def test_a_slow_job_keeps_its_lease_and_is_not_taken_over(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lease is renewed while the handler runs: another worker that
+    checks mid-run finds nothing to claim, even after the original lease
+    would have lapsed."""
+    monkeypatch.setattr(jobs, "LEASE", timedelta(seconds=1))
+    monkeypatch.setattr(jobs, "RENEW_SECONDS", 0.2)
+    owner = _owner(factory)
+    job_id = _add(factory, owner)
+    seen: list[Claimed | None] = []
+
+    def slow(f: Any, job: Claimed) -> str:
+        time.sleep(1.6)  # longer than the 1 s lease
+        with factory() as db, db.begin():
+            seen.append(jobs.claim(db))  # another worker tries mid-run
+        return "ok"
+
+    original = jobs.LeaseKeeper.__init__
+
+    def keeper(self: Any, f: Any, job: Claimed, every: float = 0.2, **kw: Any) -> None:
+        original(self, f, job, every=every, **kw)
+
+    monkeypatch.setattr(jobs.LeaseKeeper, "__init__", keeper)
+    assert jobs.run_one(factory, {"nudge": slow})
+    assert seen == [None]
+    row = _job(factory, job_id)
+    assert (row.status, row.attempts) == ("done", 1)
+
+
+def test_renewal_stops_at_the_deadline_and_when_fenced_out(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(jobs, "LEASE", timedelta(seconds=30))
+    owner = _owner(factory)
+    job_id = _add(factory, owner)
+    with factory() as db, db.begin():
+        job = jobs.claim(db)
+    assert job is not None
+    with factory() as db, db.begin():  # shorten, then let the keeper renew
+        db.execute(
+            update(Job).where(Job.id == job_id).values(lease_until=text("now()"))
+        )
+    with jobs.LeaseKeeper(factory, job, every=0.1, deadline=timedelta(seconds=10)):
+        time.sleep(0.4)
+    assert _lease_left(factory, job_id) > 20  # renewed (control)
+
+    with factory() as db, db.begin():
+        db.execute(
+            update(Job).where(Job.id == job_id).values(lease_until=text("now()"))
+        )
+    with jobs.LeaseKeeper(factory, job, every=0.1, deadline=timedelta(seconds=0.05)):
+        time.sleep(0.4)
+    assert _lease_left(factory, job_id) <= 0.5  # past its deadline: not renewed
+
+    with factory() as db, db.begin():  # another worker holds attempt 2 now
+        db.execute(update(Job).where(Job.id == job_id).values(attempts=2))
+        assert not jobs.renew(db, job)

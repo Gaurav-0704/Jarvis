@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,7 +27,14 @@ from jarvis_agents.gateway import (
 from jarvis_agents.pricing import Usage
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 from jarvis_core.auth.service import _issue_session
-from jarvis_core.db.models import AuditLogEntry, Device, LlmBudgetAlert, LlmUsage, User
+from jarvis_core.db.models import (
+    AuditLogEntry,
+    Device,
+    LlmBudgetAlert,
+    LlmUsage,
+    User,
+    UserSettings,
+)
 from jarvis_core.llm.spend import DbSpendGuard, Limits, period_starts
 from jarvis_core.push.service import Kind
 from jarvis_core.settings import Settings
@@ -183,7 +191,8 @@ def test_periods_reset(factory: sessionmaker[Session], owner: uuid.UUID) -> None
     guard.settle_sync(hold, Usage(), D("1"))
     with pytest.raises(BudgetExceededError):
         guard.reserve_sync(owner, Role.CEO, "m", D("0.01"))
-    clock.now = datetime(2026, 12, 1, 0, 0, 1, tzinfo=UTC)
+    # 00:00:01 on Dec 1 in the owner's zone (the default, New York).
+    clock.now = datetime(2026, 12, 1, 5, 0, 1, tzinfo=UTC)
     # Rows are timestamped by the database, so move the old one back instead.
     with factory() as db, db.begin():
         db.execute(
@@ -402,9 +411,51 @@ def test_spend_api_requires_auth(client: TestClient) -> None:
     assert client.get("/llm/spend").status_code == 401
 
 
-def test_period_starts_are_utc() -> None:
-    day, month = period_starts(
-        datetime(2026, 11, 23, 23, 30, tzinfo=UTC) + timedelta(hours=2)
-    )
-    assert day == datetime(2026, 11, 24, tzinfo=UTC)
-    assert month == datetime(2026, 11, 1, tzinfo=UTC)
+def test_period_starts_in_a_zone() -> None:
+    ny = ZoneInfo("America/New_York")
+    # 01:30 UTC on Dec 1 is still Nov 30 in New York.
+    day, month = period_starts(datetime(2026, 12, 1, 1, 30, tzinfo=UTC), ny)
+    assert day == datetime(2026, 11, 30, tzinfo=ny)
+    assert month == datetime(2026, 11, 1, tzinfo=ny)
+    assert month.utcoffset() == timedelta(hours=-4)  # Nov 1 was still EDT
+    utc_day, _ = period_starts(datetime(2026, 12, 1, 1, 30, tzinfo=UTC))
+    assert utc_day == datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def _utc(day: int, hour: int) -> datetime:
+    return datetime(2026, 11, day, hour, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("spent_at", "checked_at", "counted"),
+    [
+        # 18:00 and 20:00 on Nov 24 in New York: the same local day, though
+        # UTC has moved to Nov 25.
+        (_utc(24, 23), _utc(25, 1), True),
+        # 22:00 Nov 24 and 01:00 Nov 25 in New York: a new local day, though
+        # it is still Nov 25 in UTC for both.
+        (_utc(25, 3), _utc(25, 6), False),
+    ],
+)
+def test_the_daily_cap_counts_the_owner_day(
+    factory: sessionmaker[Session],
+    spent_at: datetime,
+    checked_at: datetime,
+    counted: bool,
+) -> None:
+    owner = _new_owner(factory)
+    with factory() as db, db.begin():
+        db.add(UserSettings(owner_id=owner, time_zone="America/New_York"))
+    clock = Clock(spent_at)
+    guard = _guard(factory, daily="1", clock=clock)
+    hold = guard.reserve_sync(owner, Role.ROUTER, "m", D("0.60"))
+    guard.settle_sync(hold, Usage(), D("0.60"))
+    with factory() as db, db.begin():  # rows carry the database clock
+        db.execute(
+            text("UPDATE llm_usage SET created_at = :t WHERE owner_id = :o"),
+            {"t": spent_at, "o": owner},
+        )
+    clock.now = checked_at
+    day, month = guard.summary(owner)
+    assert (day.spent_usd == D("0.60")) is counted
+    assert month.spent_usd == D("0.60")  # same local month either way

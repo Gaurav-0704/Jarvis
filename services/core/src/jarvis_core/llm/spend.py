@@ -23,7 +23,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from decimal import Decimal
 
 import anyio.to_thread
@@ -37,6 +37,7 @@ from jarvis_agents.roles import Role
 from jarvis_core import audit
 from jarvis_core.db.locks import lock_owner
 from jarvis_core.db.models import LlmBudgetAlert, LlmUsage
+from jarvis_core.owner_time import owner_zone
 from jarvis_core.push import service as push
 from jarvis_core.settings import Settings
 
@@ -90,11 +91,14 @@ class DbReservation:
     amount_usd: Decimal
 
 
-def period_starts(now: datetime) -> tuple[datetime, datetime]:
-    """Start of the current UTC day and UTC month."""
-    now = now.astimezone(UTC)
-    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return day, day.replace(day=1)
+def period_starts(now: datetime, zone: tzinfo = UTC) -> tuple[datetime, datetime]:
+    """Start of the current day and month in ``zone`` (the owner's time
+    zone), as aware datetimes."""
+    local = now.astimezone(zone)
+    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Rebuild from the date so a DST change since the 1st gets its offset.
+    month = datetime(day.year, day.month, 1, tzinfo=zone)
+    return day, month
 
 
 def _lock_owner(db: Session, owner_id: uuid.UUID) -> None:
@@ -120,8 +124,9 @@ def _spent_since(db: Session, owner_id: uuid.UUID, since: datetime) -> Decimal:
 def current_spend(
     db: Session, owner_id: uuid.UUID, limits: Limits, now: datetime
 ) -> tuple[PeriodSpend, PeriodSpend]:
-    """Today's and this month's spend for ``owner_id``."""
-    day_start, month_start = period_starts(now)
+    """Today's and this month's spend for ``owner_id``, in the owner's
+    time zone."""
+    day_start, month_start = period_starts(now, owner_zone(db, owner_id))
     return (
         PeriodSpend(
             "day",

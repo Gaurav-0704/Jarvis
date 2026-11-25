@@ -84,15 +84,15 @@ Per interaction:
 - **Full turn**, router → CEO → department → verifier → CEO review: **about $0.175**, or **about $0.20** when the result becomes an approval proposal (Opus verifier). Caching the stable system prompts and role instructions cuts this by about 15-25% when turns come close together.
 - Phase 2 has no outbound actions, so few results become approval proposals. The high-stakes tier matters more from Phase 3 (drafts, calendar).
 - **Daily jobs:**
-  - Midnight build: department + verifier, about $0.066.
+  - Midnight build: **built in code, with no model call**, so $0 (owner decision, 2026-11-25). The checklist is drawn from records the owner already accepted (open commitments, accepted dates), so a model would add cost and a way to get facts wrong without adding information.
   - Morning brief: department + verifier + CEO review, about $0.10.
   - Evening wrap-up: the same as the morning brief, about $0.10.
   - Nudges every 2-3 hours: rendered by code from the checklist, **with no model call**, so $0.
   - Jobs run hours apart, so their cache is cold.
-  - Total: **about $0.27/day, about $8/month.**
+  - Total: **about $0.20/day, about $6/month.**
 
 What fits in $20/month:
-- Daily jobs take about $8. That leaves **about $12 for chat**.
+- Daily jobs take about $6. That leaves **about $14 for chat**.
 - With a 60/40 mix of simple and full turns, a chat turn costs about $0.08 on average. $12 covers **about 150 turns a month, about 5 a day.**
 - A heavy test day could spend the full $5 daily cap, which is 25% of the month.
 
@@ -134,8 +134,10 @@ CI and the local smoke test use a fake provider and **never call the real API**.
 7. **Quick capture (text):** a capture box in the app and an endpoint. Captures go through the same extraction path as chat.
 8. **Jobs and scheduler, checklist and briefs:**
    - A Postgres-backed job queue and scheduler (per CLAUDE.md), with a timezone per owner.
-   - The midnight checklist build, morning brief, code-only nudges every 2-3 hours, and evening wrap-up.
-   - Delivered as Web Push plus a thread in the app.
+   - The midnight checklist build (in code, no model), the morning brief, code-only nudges every 2-3 hours, and the evening wrap-up.
+   - The briefs cite checklist items line by line. If the model fails, they fall back to the list rendered by code.
+   - Delivered as Web Push (fixed text) plus the owner's Daily thread in the app.
+   - Spend-guard days and months are counted in the owner's time zone.
 9. **Verification desk L0-L3** (`packages/verify`):
    - **L0** code checks: schema, every claim has a source, dates are valid, the result stays in scope.
    - **L1** self-check.

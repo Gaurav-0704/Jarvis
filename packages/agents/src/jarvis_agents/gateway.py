@@ -287,7 +287,9 @@ class Gateway[R: Reservation]:
             "model call",
             extra={
                 "request_id": Ref(request_id),
-                "provider_request_id": result.provider_request_id,
+                "provider_request_id": Ref.or_text(
+                    "provider_request", result.provider_request_id
+                ),
                 "role": request.role.value,
                 "model": model,
                 "input_tokens": result.usage.input_tokens,
