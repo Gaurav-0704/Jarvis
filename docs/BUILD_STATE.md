@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #59 (app views: routing, verification badge, sources, commitments, people, briefs, spend) on `phase-02/build`.
+Next step: #60 (security evals for agents) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -303,3 +303,13 @@ Next step: #59 (app views: routing, verification badge, sources, commitments, pe
   - **Dev container:** `infra/docker/dev.Dockerfile` with pinned git, rebuilt by `infra/scripts/dev-container.sh`. The local suite runs with 0 skips.
   - **Held-back items:** stored sealed in `held_items` (migration 0018). `GET /tasks/{id}/held` lists them; `POST /held/{id}/release` and `/dismiss` are owner-only and audited. Nothing releases them automatically (tested).
   - Checks: 907 pytest (0 skips, strict), 82 evals.
+- 2026-11-25: **#59 app views** built:
+  - CI green on `c0dd525`, with the strict-skip and full-history jobs.
+  - **Chat and task threads:** a verification badge (levels and confidence), expandable sources that open where each came from (or say "unavailable"), and "Started a task" on owner messages that the router handed off (new `MessageOut.started_task`).
+  - **New Commitments tab:** suggested, open and done, with accept, edit, complete and dismiss, a duplicate marker and a source link.
+  - **New People tab:** list and add. A person screen shows facts (accept, dismiss) and open commitments, with delete and forget (forget goes through the passkey step-up).
+  - **Task screen:** a held-back items section with "add it anyway" and dismiss, nothing automatic.
+  - **Settings:** model spend (today and month against caps) and time zone.
+  - Brief threads show in Tasks as the "Daily" task.
+  - Checks: 139 jest, typecheck, lint, bundle check; 908 pytest.
+  - Not verified in a live browser: sign-in needs a passkey.

@@ -6,6 +6,7 @@ import type { Task } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Thread } from '@/chat/Thread';
 import { Screen } from '@/components/Screen';
+import { HeldItems } from '@/tasks/HeldItems';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -62,6 +63,7 @@ export default function TaskScreen() {
           </Pressable>
         </View>
       )}
+      <HeldItems taskId={id} />
       <Thread
         threadKey={`task:${id}`}
         load={(api, cursor) => api.taskMessages(id, cursor)}

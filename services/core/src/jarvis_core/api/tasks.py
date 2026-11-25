@@ -88,6 +88,9 @@ class MessageOut(BaseModel):
     body: str
     created_at: datetime
     verification: VerificationOut | None = None
+    # Routing (#59): the task this owner message started, when the router
+    # handed it to the Personal CEO.
+    started_task: uuid.UUID | None = None
 
 
 def message_page(
@@ -95,7 +98,16 @@ def message_page(
 ) -> Page[MessageOut]:
     """A page of messages with their verifications (one extra query)."""
     page = Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
-    found = verification.for_messages(db, owner_id, (m.id for m in page.items))
+    ids = [m.id for m in page.items]
+    rows_started = db.execute(
+        select(Task.origin_message_id, Task.id).where(
+            Task.owner_id == owner_id, Task.origin_message_id.in_(ids)
+        )
+    ).all()
+    started = {origin: task_id for origin, task_id in rows_started}
+    for item in page.items:
+        item.started_task = started.get(item.id)
+    found = verification.for_messages(db, owner_id, ids)
     cited = links(
         db,
         owner_id,

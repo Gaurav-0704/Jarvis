@@ -24,6 +24,10 @@ export interface Paged<T> {
   loadMore(): Promise<void>;
   /** Insert items at the top (newest first), e.g. after posting. */
   prepend(items: T[]): void;
+  /** Drop items that match, e.g. after they move to another filter. */
+  remove(match: (item: T) => boolean): void;
+  /** Put ``item`` in place of the first item that matches. */
+  replace(match: (item: T) => boolean, item: T): void;
 }
 
 export function errorText(err: unknown): string {
@@ -106,5 +110,8 @@ export function usePaged<T, C>(
     refresh,
     loadMore,
     prepend,
+    remove: (match: (item: T) => boolean) => setItems((prev) => prev.filter((i) => !match(i))),
+    replace: (match: (item: T) => boolean, item: T) =>
+      setItems((prev) => prev.map((i) => (match(i) ? item : i))),
   };
 }

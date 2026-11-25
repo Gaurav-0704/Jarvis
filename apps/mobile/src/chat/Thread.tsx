@@ -3,6 +3,7 @@
  * threads. Newest messages sit at the bottom (inverted list); scrolling up
  * loads older pages.
  */
+import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
   ActivityIndicator,
@@ -19,6 +20,7 @@ import type { TextInputKeyPressEvent } from 'react-native';
 
 import type { ApiClient, Message, Page, Posted } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { VerificationBadge } from '@/chat/VerificationBadge';
 import { EmptyState } from '@/components/EmptyState';
 import { useTheme } from '@/theme';
 import { errorText, usePaged } from '@/usePaged';
@@ -133,18 +135,34 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody }: ThreadP
 
 function Bubble({ message }: { message: Message }) {
   const t = useTheme();
+  const router = useRouter();
   const mine = message.role === 'user';
+  const who = mine ? 'You' : message.role === 'system' ? 'System' : 'Assistant';
   return (
-    <View
-      style={[
-        styles.bubble,
-        mine
-          ? { alignSelf: 'flex-end', backgroundColor: t.primary }
-          : { alignSelf: 'flex-start', backgroundColor: t.surface, borderColor: t.border, borderWidth: 1 },
-      ]}
-      accessibilityLabel={`${mine ? 'You' : message.role === 'system' ? 'System' : 'Assistant'}: ${message.body}`}
-    >
-      <Text style={{ color: mine ? t.onPrimary : t.text }}>{message.body}</Text>
+    <View style={[styles.item, { alignSelf: mine ? 'flex-end' : 'flex-start' }]}>
+      <View
+        style={[
+          styles.bubble,
+          mine
+            ? { backgroundColor: t.primary }
+            : { backgroundColor: t.surface, borderColor: t.border, borderWidth: 1 },
+        ]}
+        accessibilityLabel={`${who}: ${message.body}`}
+      >
+        <Text style={{ color: mine ? t.onPrimary : t.text }}>{message.body}</Text>
+      </View>
+      {message.verification && <VerificationBadge verification={message.verification} />}
+      {message.started_task && (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel="Open the task this started"
+          onPress={() =>
+            router.push({ pathname: '/task/[id]', params: { id: message.started_task as string } })
+          }
+        >
+          <Text style={{ color: t.primary, fontSize: 13 }}>Started a task. Open it</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -152,7 +170,8 @@ function Bubble({ message }: { message: Message }) {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   list: { padding: 12, gap: 8 },
-  bubble: { maxWidth: '85%', borderRadius: 14, paddingVertical: 8, paddingHorizontal: 12 },
+  item: { maxWidth: '85%', gap: 2 },
+  bubble: { borderRadius: 14, paddingVertical: 8, paddingHorizontal: 12 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 8, borderTopWidth: 1 },
   input: { flex: 1, maxHeight: 140, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   send: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },

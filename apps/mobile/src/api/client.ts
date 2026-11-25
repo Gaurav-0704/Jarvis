@@ -53,6 +53,7 @@ export interface Device {
 export interface UserSettings {
   assistant_name: string;
   kill_switch: boolean;
+  time_zone?: string;
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -288,6 +289,74 @@ export class ApiClient {
       `/activity${qs({ before_seq: beforeSeq == null ? null : String(beforeSeq) })}`,
     );
   }
+
+  // Commitments (#52)
+  commitments(opts: { status?: CommitmentStatus; cursor?: string | null } = {}) {
+    return this.request<Page<Commitment>>('GET', `/commitments${qs(opts)}`);
+  }
+
+  editCommitment(id: string, patch: CommitmentPatch) {
+    return this.request<Commitment>('PATCH', `/commitments/${encodeURIComponent(id)}`, patch);
+  }
+
+  moveCommitment(id: string, action: 'accept' | 'complete' | 'dismiss') {
+    return this.request<Commitment>('POST', `/commitments/${encodeURIComponent(id)}/${action}`);
+  }
+
+  // People cards (#53)
+  people(cursor?: string | null) {
+    return this.request<Page<Person>>('GET', `/people${qs({ cursor })}`);
+  }
+
+  personCard(id: string) {
+    return this.request<PersonCard>('GET', `/people/${encodeURIComponent(id)}`);
+  }
+
+  addPerson(name: string) {
+    return this.request<Person>('POST', '/people', { name });
+  }
+
+  renamePerson(id: string, name: string) {
+    return this.request<Person>('PATCH', `/people/${encodeURIComponent(id)}`, { name });
+  }
+
+  deletePerson(id: string) {
+    return this.request<void>('DELETE', `/people/${encodeURIComponent(id)}`);
+  }
+
+  /** Needs a recent passkey check (step-up). */
+  forgetPerson(id: string) {
+    return this.request<{ facts_deleted: number; commitments_blanked: number }>(
+      'POST',
+      `/people/${encodeURIComponent(id)}/forget`,
+    );
+  }
+
+  editFact(id: string, text: string) {
+    return this.request<Fact>('PATCH', `/facts/${encodeURIComponent(id)}`, { text });
+  }
+
+  moveFact(id: string, action: 'accept' | 'dismiss') {
+    return this.request<Fact>('POST', `/facts/${encodeURIComponent(id)}/${action}`);
+  }
+
+  // Held-back scope items (#58)
+  heldItems(taskId: string) {
+    return this.request<HeldItem[]>('GET', `/tasks/${encodeURIComponent(taskId)}/held`);
+  }
+
+  decideHeld(id: string, action: 'release' | 'dismiss') {
+    return this.request<unknown>('POST', `/held/${encodeURIComponent(id)}/${action}`);
+  }
+
+  // Model spend (#49)
+  spend() {
+    return this.request<Spend>('GET', '/llm/spend');
+  }
+
+  updateTimeZone(timeZone: string) {
+    return this.request<UserSettings>('PATCH', '/settings', { time_zone: timeZone });
+  }
 }
 
 /** Build a query string from defined, non-empty values. */
@@ -328,6 +397,101 @@ export interface Message {
   role: 'user' | 'assistant' | 'system';
   body: string;
   created_at: string;
+  /** How the verification desk checked this result (#56), if it did. */
+  verification?: Verification | null;
+  /** The task this owner message started (routing, #50). */
+  started_task?: string | null;
+}
+
+export interface SourceLink {
+  ref: string;
+  kind: string | null;
+  /** App path, or null when the source can't be shown. */
+  link: string | null;
+  created_at: string | null;
+}
+
+export interface Verification {
+  stakes: 'low' | 'routine' | 'high';
+  passed: boolean;
+  confidence: 'low' | 'medium' | 'high';
+  levels: { level: string; passed: boolean; problems: string[]; flags: string[] }[];
+  claims: { ref: string; sources: SourceLink[] }[];
+}
+
+export type CommitmentStatus = 'suggested' | 'open' | 'done' | 'dismissed';
+
+export interface Commitment {
+  id: string;
+  who: string;
+  what: string;
+  due: string | null;
+  direction: 'by_me' | 'to_me';
+  status: CommitmentStatus;
+  source_ref: string;
+  source: SourceLink | null;
+  possible_duplicate_of: string | null;
+  person_id: string | null;
+  task_id: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface CommitmentPatch {
+  who?: string;
+  what?: string;
+  due?: string | null;
+  direction?: 'by_me' | 'to_me';
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  status: 'suggested' | 'known';
+  created_at: string;
+}
+
+export interface Fact {
+  id: string;
+  person_id: string;
+  kind: 'want' | 'date';
+  text: string;
+  month: number | null;
+  day: number | null;
+  year: number | null;
+  status: 'suggested' | 'accepted' | 'dismissed';
+  source: SourceLink | null;
+  possible_duplicate_of: string | null;
+}
+
+export interface PersonCard {
+  person: Person;
+  facts: Fact[];
+  commitments: Commitment[];
+}
+
+export interface HeldItem {
+  id: string;
+  task_id: string;
+  kind: string;
+  reason: 'kind_not_in_scope' | 'person_not_in_scope';
+  status: 'held' | 'released' | 'dismissed';
+  text: string;
+  who: string;
+  due: string;
+  sources: SourceLink[];
+}
+
+export interface SpendPeriod {
+  start: string;
+  spent_usd: string;
+  limit_usd: string;
+  remaining_usd: string;
+}
+
+export interface Spend {
+  day: SpendPeriod;
+  month: SpendPeriod;
 }
 
 export interface Posted {

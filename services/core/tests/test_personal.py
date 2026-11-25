@@ -1410,3 +1410,18 @@ def test_held_items_are_per_owner_and_need_a_session(
         ("POST", f"/held/{held_id}/dismiss"),
     ]:
         assert client.request(method, path).status_code == 401
+
+
+def test_chat_shows_which_message_started_a_task(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff()],
+        plan=[plan(department="none", brief="", reply="Which Maya?")],
+    )
+    _, h, _, task = _start(client, migrated_engine, app_settings, script)
+    items = client.get("/chat/messages", headers=h).json()["items"]
+    mine = next(m for m in items if m["role"] == "user")
+    reply = next(m for m in items if m["role"] == "assistant")
+    assert mine["started_task"] == str(task.id)
+    assert reply["started_task"] is None  # control: only the owner's message

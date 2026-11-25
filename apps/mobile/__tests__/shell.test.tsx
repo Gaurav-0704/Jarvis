@@ -11,9 +11,11 @@ import { TABS } from '@/navigation';
 import ActivityScreen from '../app/(tabs)/activity';
 import ApprovalsScreen from '../app/(tabs)/approvals';
 import CalendarScreen from '../app/(tabs)/calendar';
+import CommitmentsScreen from '../app/(tabs)/commitments';
 import DecisionsScreen from '../app/(tabs)/decisions';
 import ChatScreen from '../app/(tabs)/index';
 import TabsLayout from '../app/(tabs)/_layout';
+import PeopleScreen from '../app/(tabs)/people';
 import SettingsScreen from '../app/(tabs)/settings';
 import TasksScreen from '../app/(tabs)/tasks';
 
@@ -41,6 +43,8 @@ async function renderShell() {
       '(tabs)/_layout': TabsLayout,
       '(tabs)/index': ChatScreen,
       '(tabs)/tasks': TasksScreen,
+      '(tabs)/commitments': CommitmentsScreen,
+      '(tabs)/people': PeopleScreen,
       '(tabs)/approvals': ApprovalsScreen,
       '(tabs)/decisions': DecisionsScreen,
       '(tabs)/activity': ActivityScreen,
@@ -53,10 +57,12 @@ async function renderShell() {
 }
 
 describe('tab shell', () => {
-  it('defines the seven tabs from the brief, in order', () => {
+  it('defines the tabs from the brief, plus Commitments and People, in order', () => {
     expect(TABS.map((t) => t.title)).toEqual([
       'Chat',
       'Tasks',
+      'Commitments',
+      'People',
       'Approvals',
       'Decision Log',
       'Activity',

@@ -11,6 +11,7 @@ import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
 import { PushSettings } from '@/push/PushSettings';
 import { isValidAssistantName } from '@/settings';
+import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
 
 function messageFor(err: unknown): string {
@@ -127,6 +128,22 @@ export default function SettingsScreen() {
               }
             />
           </View>
+        </Section>
+
+        <Section
+          title="Model spend"
+          help="Model calls stop when a cap is reached. Days and months follow your time zone."
+        >
+          <SpendSummary />
+        </Section>
+
+        <Section
+          title="Time zone"
+          help="Briefs, nudges and due dates follow it. An IANA name, e.g. America/New_York."
+        >
+          {settings && (
+            <TimeZoneSetting key={settings.time_zone} settings={settings} onSaved={setSettings} />
+          )}
         </Section>
 
         <Section title="Devices" help="Each device holds its own passkey. Adding or revoking one needs a passkey check.">

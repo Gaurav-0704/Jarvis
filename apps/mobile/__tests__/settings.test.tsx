@@ -14,6 +14,11 @@ const DEVICES: Device[] = [
   { id: 'd2', name: 'Phone', created_at: '2026-11-22T10:00:00Z', last_used_at: null, revoked_at: null, current: false },
 ];
 
+const SPEND = {
+  day: { start: '2026-11-25', spent_usd: '0.42', limit_usd: '5', remaining_usd: '4.58' },
+  month: { start: '2026-11-01', spent_usd: '3.1', limit_usd: '20', remaining_usd: '16.9' },
+};
+
 async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
   const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false };
@@ -25,6 +30,7 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     stepUpOptions: jest.fn(async () => ({ challenge_id: 'c', options: {} })),
     stepUpVerify: jest.fn(async () => undefined),
     pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+    spend: jest.fn(async () => SPEND),
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };

@@ -1,0 +1,301 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import type { ReactElement } from 'react';
+
+import type {
+  ApiClient,
+  Commitment,
+  HeldItem,
+  Me,
+  Message,
+  PersonCard,
+  UserSettings,
+  Verification,
+} from '@/api/client';
+import { AuthProvider } from '@/auth/AuthContext';
+import type { TokenStore } from '@/auth/tokenStore';
+import { Thread } from '@/chat/Thread';
+import { verificationLabel } from '@/chat/VerificationBadge';
+import { routeFor } from '@/sources';
+import { money, TimeZoneSetting } from '@/spend/SpendAndZone';
+import { HeldItems } from '@/tasks/HeldItems';
+
+import CommitmentsScreen, { promiseLine } from '../app/(tabs)/commitments';
+import PeopleScreen from '../app/(tabs)/people';
+import PersonScreen from '../app/person/[id]';
+
+const mockPush = jest.fn();
+const mockBack = jest.fn();
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush, back: mockBack }),
+  useLocalSearchParams: () => ({ id: 'p1' }),
+  Stack: { Screen: () => null },
+}));
+
+const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
+
+async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest.Mock>>) {
+  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+  const client = { me: jest.fn(async () => ME), setToken: jest.fn(), ...api } as unknown as ApiClient;
+  await render(
+    <AuthProvider store={store} makeClient={() => client}>
+      {ui}
+    </AuthProvider>,
+  );
+}
+
+async function press(label: string) {
+  await act(async () => {
+    fireEvent.press(screen.getByLabelText(label));
+  });
+}
+
+beforeEach(() => {
+  mockPush.mockClear();
+  mockBack.mockClear();
+});
+
+const VERIFIED: Verification = {
+  stakes: 'routine',
+  passed: true,
+  confidence: 'high',
+  levels: ['L0', 'L1', 'L2', 'L3'].map((level) => ({ level, passed: true, problems: [], flags: [] })),
+  claims: [
+    {
+      ref: 'I1',
+      sources: [{ ref: 'message:m1', kind: 'message', link: '/task/t1#message-m1', created_at: null }],
+    },
+    {
+      ref: 'I2',
+      sources: [{ ref: 'message:gone', kind: null, link: null, created_at: null }],
+    },
+  ],
+};
+
+const commitment = (over: Partial<Commitment> = {}): Commitment => ({
+  id: 'c1',
+  who: 'Sam',
+  what: 'Return the drill',
+  due: '2026-11-28',
+  direction: 'by_me',
+  status: 'suggested',
+  source_ref: 'message:m1',
+  source: { ref: 'message:m1', kind: 'message', link: '/chat#message-m1', created_at: null },
+  possible_duplicate_of: null,
+  person_id: 'p1',
+  task_id: null,
+  created_at: '2026-11-25T10:00:00Z',
+  completed_at: null,
+  ...over,
+});
+
+describe('sources and verification', () => {
+  it('maps source links onto app routes', () => {
+    expect(routeFor('/chat#message-1')).toEqual({ pathname: '/' });
+    expect(routeFor('/task/t1#message-1')).toEqual({ pathname: '/task/[id]', params: { id: 't1' } });
+    expect(routeFor('/commitments/c1')).toEqual({ pathname: '/commitments' });
+    expect(routeFor('/people/p1#fact-f1')).toEqual({ pathname: '/person/[id]', params: { id: 'p1' } });
+    expect(routeFor(null)).toBeNull();
+    expect(routeFor('/elsewhere')).toBeNull();
+  });
+
+  it('labels a result by its levels and confidence', () => {
+    expect(verificationLabel(VERIFIED)).toBe('Verified (L0, L1, L2, L3), high confidence');
+    expect(verificationLabel({ ...VERIFIED, passed: false })).toBe('Not verified');
+  });
+
+  it('shows the badge, the sources and the task a message started', async () => {
+    const messages: Message[] = [
+      {
+        id: 'a1',
+        task_id: null,
+        role: 'assistant',
+        body: 'Here is your reminder.',
+        created_at: '2026-11-25T10:01:00Z',
+        verification: VERIFIED,
+      },
+      {
+        id: 'u1',
+        task_id: null,
+        role: 'user',
+        body: 'remind me about the drill',
+        created_at: '2026-11-25T10:00:00Z',
+        started_task: 't9',
+      },
+    ];
+    await mount(
+      <Thread
+        threadKey="main"
+        load={async () => ({ items: messages, next_cursor: null })}
+        send={async () => ({ messages: [] })}
+        emptyTitle="Empty"
+      />,
+      {},
+    );
+    await waitFor(() => expect(screen.getByText('Here is your reminder.')).toBeTruthy());
+    expect(screen.getByText('Verified (L0, L1, L2, L3), high confidence')).toBeTruthy();
+    await press('Show sources (2)');
+    await press('Open source: Your message');
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/task/[id]', params: { id: 't1' } });
+    expect(screen.getByText('Source unavailable')).toBeTruthy(); // not a link
+    await press('Open the task this started');
+    expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/task/[id]', params: { id: 't9' } });
+  });
+});
+
+describe('Commitments', () => {
+  it('describes who promised whom', () => {
+    expect(promiseLine(commitment())).toBe('You promised Sam');
+    expect(promiseLine(commitment({ direction: 'to_me' }))).toBe('Sam promised you');
+    expect(promiseLine(commitment({ who: '' }))).toBe('You promised someone (forgotten)');
+  });
+
+  it('accepts, edits and dismisses suggestions', async () => {
+    const commitments = jest.fn(async () => ({
+      items: [commitment(), commitment({ id: 'c2', what: 'Lend the ladder', possible_duplicate_of: 'c1' })],
+      next_cursor: null,
+    }));
+    const moveCommitment = jest.fn(async () => commitment({ status: 'open' }));
+    const editCommitment = jest.fn(async (_id: string, patch: { what: string }) =>
+      commitment({ what: patch.what }),
+    );
+    await mount(<CommitmentsScreen />, { commitments, moveCommitment, editCommitment });
+    await waitFor(() => expect(screen.getByText('Return the drill')).toBeTruthy());
+    expect(commitments).toHaveBeenCalledWith({ status: 'suggested', cursor: null });
+    expect(screen.getByText('possible duplicate')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(screen.getAllByLabelText('Accept')[1]!);
+    });
+    expect(moveCommitment).toHaveBeenCalledWith('c2', 'accept');
+    expect(screen.queryByText('Lend the ladder')).toBeNull();
+
+    await press('Edit');
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('What was promised'), 'Return the cordless drill');
+    });
+    await press('Save');
+    expect(editCommitment).toHaveBeenCalledWith('c1', { what: 'Return the cordless drill', who: 'Sam' });
+    expect(screen.getByText('Return the cordless drill')).toBeTruthy();
+
+    await press('Dismiss');
+    expect(moveCommitment).toHaveBeenLastCalledWith('c1', 'dismiss');
+  });
+});
+
+describe('People', () => {
+  it('lists people and adds one', async () => {
+    const people = jest.fn(async () => ({
+      items: [{ id: 'p1', name: 'Maya', status: 'suggested' as const, created_at: '' }],
+      next_cursor: null,
+    }));
+    const addPerson = jest.fn(async (name: string) => ({ id: 'p2', name, status: 'known' as const, created_at: '' }));
+    await mount(<PeopleScreen />, { people, addPerson });
+    await waitFor(() => expect(screen.getByText('Maya')).toBeTruthy());
+    expect(screen.getByText('suggested')).toBeTruthy();
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Add a person'), ' Sam ');
+    });
+    await press('Add');
+    expect(addPerson).toHaveBeenCalledWith('Sam');
+    expect(screen.getByText('Sam')).toBeTruthy();
+    await press('Person: Maya');
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/person/[id]', params: { id: 'p1' } });
+  });
+
+  it('shows the card, accepts a fact and forgets the person', async () => {
+    const card: PersonCard = {
+      person: { id: 'p1', name: 'Maya', status: 'known', created_at: '' },
+      facts: [
+        {
+          id: 'f1',
+          person_id: 'p1',
+          kind: 'date',
+          text: 'Birthday',
+          month: 3,
+          day: 3,
+          year: null,
+          status: 'suggested',
+          source: null,
+          possible_duplicate_of: null,
+        },
+      ],
+      commitments: [commitment({ status: 'open', who: 'Maya', what: 'Buy the gift' })],
+    };
+    const personCard = jest.fn(async () => card);
+    const moveFact = jest.fn(async () => ({}));
+    const forgetPerson = jest.fn(async () => ({ facts_deleted: 1, commitments_blanked: 1 }));
+    await mount(<PersonScreen />, { personCard, moveFact, forgetPerson });
+    await waitFor(() => expect(screen.getByText('Birthday on 03-03')).toBeTruthy());
+    expect(screen.getByText('Buy the gift')).toBeTruthy();
+    await press('Accept fact');
+    expect(moveFact).toHaveBeenCalledWith('f1', 'accept');
+    await press('Forget this person');
+    expect(forgetPerson).toHaveBeenCalledWith('p1');
+    expect(mockBack).toHaveBeenCalled();
+  });
+});
+
+describe('Held-back items', () => {
+  const held = (over: Partial<HeldItem> = {}): HeldItem => ({
+    id: 'h1',
+    task_id: 't1',
+    kind: 'commitment',
+    reason: 'kind_not_in_scope',
+    status: 'held',
+    text: 'Pay for the gift',
+    who: 'Maya',
+    due: '',
+    sources: [],
+    ...over,
+  });
+
+  it('lists what was held back and adds it only when asked', async () => {
+    const heldItems = jest
+      .fn()
+      .mockResolvedValueOnce([held()])
+      .mockResolvedValueOnce([held({ status: 'released' })]);
+    const decideHeld = jest.fn(async () => ({}));
+    await mount(<HeldItems taskId="t1" />, { heldItems, decideHeld });
+    await waitFor(() => expect(screen.getByText('Held back (1)')).toBeTruthy());
+    expect(screen.getByText('Pay for the gift (Maya)')).toBeTruthy();
+    expect(decideHeld).not.toHaveBeenCalled(); // nothing on its own
+    await press('Add it anyway: Pay for the gift');
+    expect(decideHeld).toHaveBeenCalledWith('h1', 'release');
+    await waitFor(() => expect(screen.queryByText('Held back (1)')).toBeNull());
+  });
+
+  it('shows nothing when nothing was held back', async () => {
+    await mount(<HeldItems taskId="t1" />, { heldItems: jest.fn(async () => [held({ status: 'dismissed' })]) });
+    await act(async () => {});
+    expect(screen.queryByText(/Held back/)).toBeNull();
+  });
+});
+
+describe('Settings additions', () => {
+  it('formats spend', () => {
+    expect(money('0.4', '5')).toBe('$0.40 of $5.00');
+  });
+
+  it('saves a time zone and explains an unknown one', async () => {
+    const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false, time_zone: 'America/New_York' };
+    const onSaved = jest.fn();
+    const updateTimeZone = jest
+      .fn()
+      .mockResolvedValueOnce({ ...settings, time_zone: 'Europe/London' })
+      .mockRejectedValueOnce(new (jest.requireActual('@/api/client').ApiError)(422, 'bad'));
+    await mount(<TimeZoneSetting settings={settings} onSaved={onSaved} />, { updateTimeZone });
+    const button = screen.getByLabelText('Save time zone');
+    expect(button).toBeDisabled(); // unchanged
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Time zone'), 'Europe/London');
+    });
+    await press('Save time zone');
+    expect(updateTimeZone).toHaveBeenCalledWith('Europe/London');
+    expect(onSaved).toHaveBeenCalledWith({ ...settings, time_zone: 'Europe/London' });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Time zone'), 'Mars/Base');
+    });
+    await press('Save time zone');
+    expect(screen.getByRole('alert')).toHaveTextContent(/isn’t a known time zone/);
+  });
+});
