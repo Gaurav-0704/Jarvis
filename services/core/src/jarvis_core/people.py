@@ -21,11 +21,12 @@ import uuid
 from collections.abc import Sequence
 
 from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_core import audit
+from jarvis_core.db import sealed
 from jarvis_core.db.models import Person, PersonFact
 from jarvis_core.suggestions import Suggested, same_words, similar
 
@@ -33,9 +34,15 @@ LIVE_FACTS = ("suggested", "accepted")
 FACT_KINDS = {ItemKind.WANT: "want", ItemKind.DATE: "date"}
 
 
-def name_key(name: str) -> str:
-    """The matching key for a name: single-spaced, case-folded."""
-    return " ".join(name.split()).casefold()
+def find_person(db: Session, owner_id: uuid.UUID, name: str) -> Person | None:
+    """The owner's card for ``name``, matched by keyed name hash under any
+    name-hash key (so cards are found during a key rotation)."""
+    return db.scalars(
+        select(Person).where(
+            Person.owner_id == owner_id,
+            Person.name_hash.in_(sealed.name_hashes(owner_id, name)),
+        )
+    ).first()
 
 
 def person_for(
@@ -44,21 +51,22 @@ def person_for(
     """The owner's card for ``name``, created (``suggested``) if missing.
     ``known`` marks it known (the owner confirmed this person)."""
     clean = " ".join(name.split())
-    key = name_key(clean)
-    db.execute(
-        pg_insert(Person)
-        .values(
-            id=uuid.uuid4(),
-            owner_id=owner_id,
-            name=clean,
-            name_key=key,
-            status="known" if known else "suggested",
-        )
-        .on_conflict_do_nothing(constraint="uq_people_owner_name")
-    )
-    person = db.scalars(
-        select(Person).where(Person.owner_id == owner_id, Person.name_key == key)
-    ).one()
+    person = find_person(db, owner_id, clean)
+    if person is None:
+        try:
+            with db.begin_nested():
+                person = Person(
+                    owner_id=owner_id,
+                    name=clean,
+                    name_hash=sealed.name_hash(owner_id, clean),
+                    status="known" if known else "suggested",
+                )
+                db.add(person)
+                db.flush()
+        except IntegrityError:
+            person = find_person(db, owner_id, clean)  # created concurrently
+            if person is None:
+                raise
     if known and person.status != "known":
         mark_known(db, person.id)
         db.refresh(person)

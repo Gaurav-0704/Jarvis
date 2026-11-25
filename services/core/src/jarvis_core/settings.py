@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
     # primary. Generate a key with: python -m jarvis_guardian.crypto generate
     encryption_keys: SecretStr | None = None
+    # Keys for the keyed name hash on people cards (ADR 0009). Same format
+    # as encryption_keys, separate keys. Rotate with rehash-names.
+    name_hash_keys: SecretStr | None = None
 
     # --- Auth (passkeys / WebAuthn) ---
     # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
@@ -98,6 +101,7 @@ class Settings(BaseSettings):
     @field_validator(
         "database_url",
         "encryption_keys",
+        "name_hash_keys",
         "bootstrap_token",
         "vapid_private_key",
         "anthropic_api_key",
@@ -129,7 +133,7 @@ class Settings(BaseSettings):
         if self.environment in DEPLOYED_ENVIRONMENTS:
             missing = [
                 f"JARVIS_{name.upper()}"
-                for name in ("database_url", "encryption_keys")
+                for name in ("database_url", "encryption_keys", "name_hash_keys")
                 if getattr(self, name) is None
             ]
             if missing:
@@ -143,6 +147,8 @@ class Settings(BaseSettings):
                 raise RuntimeError(msg)
         if self.encryption_keys is not None:
             self.keyring()  # raises CryptoError if malformed
+        if self.name_hash_keys is not None:
+            self.name_hash_keyring()
         if self.vapid_private_key is not None:
             # Fail fast on a malformed key or subject (lazy import: no cycle).
             from jarvis_core.push.webpush import Vapid
@@ -180,6 +186,13 @@ class Settings(BaseSettings):
             msg = "JARVIS_ENCRYPTION_KEYS is not set"
             raise RuntimeError(msg)
         return Keyring.from_env_value(self.encryption_keys.get_secret_value())
+
+    def name_hash_keyring(self) -> Keyring:
+        """Return the parsed name-hash keyring."""
+        if self.name_hash_keys is None:
+            msg = "JARVIS_NAME_HASH_KEYS is not set"
+            raise RuntimeError(msg)
+        return Keyring.from_env_value(self.name_hash_keys.get_secret_value())
 
     def sqlalchemy_url(self) -> str:
         """Return the database URL with the psycopg driver selected."""

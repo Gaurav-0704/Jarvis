@@ -32,6 +32,7 @@ from jarvis_core.api import records as records_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
+from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.llm import routes as llm_routes
 from jarvis_core.llm.spend import build_gateway
@@ -145,6 +146,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=_lifespan,
     )
     app.state.settings = settings
+    if settings.encryption_keys is not None and settings.name_hash_keys is not None:
+        # Field-level encryption (ADR 0009). Without both keyrings, sealed
+        # reads and writes fail closed; deployed apps refuse to start.
+        sealed.configure(settings.keyring(), settings.name_hash_keyring())
     _register_error_handlers(app)
     _add_cors(app, settings)
     add_security_headers(app)

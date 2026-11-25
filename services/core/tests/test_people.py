@@ -18,6 +18,7 @@ from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core.auth.service import _issue_session
+from jarvis_core.db import sealed
 from jarvis_core.db.models import (
     AuditLogEntry,
     Commitment,
@@ -130,7 +131,7 @@ def _chat(
 def _people(engine: Engine, owner: uuid.UUID) -> dict[str, Person]:
     with Session(engine) as db:
         rows = db.scalars(select(Person).where(Person.owner_id == owner))
-        return {p.name_key: p for p in rows}
+        return {sealed.normalise_name(p.name): p for p in rows}
 
 
 def _facts(engine: Engine, owner: uuid.UUID) -> list[PersonFact]:
@@ -147,7 +148,9 @@ def _facts(engine: Engine, owner: uuid.UUID) -> list[PersonFact]:
 def _card(engine: Engine, owner: uuid.UUID, settings: Settings) -> Any:
     """A person and fact seeded directly: (person id, fact id)."""
     with Session(engine) as db, db.begin():
-        person = Person(owner_id=owner, name="Maya", name_key="maya")
+        person = Person(
+            owner_id=owner, name="Maya", name_hash=sealed.name_hash(owner, "Maya")
+        )
         db.add(person)
         db.flush()
         fact = PersonFact(

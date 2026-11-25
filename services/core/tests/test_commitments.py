@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_core import people
 from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -133,13 +134,8 @@ def _chat(
 
 def _rows(engine: Engine, owner: uuid.UUID) -> list[Commitment]:
     with Session(engine) as db:
-        return list(
-            db.scalars(
-                select(Commitment)
-                .where(Commitment.owner_id == owner)
-                .order_by(Commitment.what)
-            )
-        )
+        rows = db.scalars(select(Commitment).where(Commitment.owner_id == owner))
+        return sorted(rows, key=lambda r: r.what)  # sealed: sort in code
 
 
 def _seed(engine: Engine, owner: uuid.UUID, status: str = "suggested") -> uuid.UUID:
@@ -151,6 +147,7 @@ def _seed(engine: Engine, owner: uuid.UUID, status: str = "suggested") -> uuid.U
             direction="by_me",
             status=status,
             source_ref="message:x",
+            person_id=people.person_for(db, owner, "Sam").id,
         )
         db.add(row)
         db.flush()

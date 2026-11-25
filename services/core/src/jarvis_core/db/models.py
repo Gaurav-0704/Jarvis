@@ -34,6 +34,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from jarvis_core.db import sealed
+
 NAMING = {
     "ix": "ix_%(column_0_label)s",
     "uq": "uq_%(table_name)s_%(column_0_name)s",
@@ -273,7 +275,7 @@ class Message(Base):
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE")
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
-    body: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -296,14 +298,15 @@ class Person(Base):
     __tablename__ = "people"
     __table_args__ = (
         CheckConstraint(_in("status", PERSON_STATUSES), name="status_valid"),
-        UniqueConstraint("owner_id", "name_key", name="uq_people_owner_name"),
+        UniqueConstraint("owner_id", "name_hash", name="uq_people_owner_name"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    name: Mapped[str] = mapped_column(String(120), nullable=False)
-    # Lowercased, single-spaced name: one card per person per owner.
-    name_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # Keyed hash of owner id + normalised name: one card per person per owner
+    # without storing the name in the clear (ADR 0009).
+    name_hash: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="suggested", server_default="suggested"
     )
@@ -343,7 +346,7 @@ class PersonFact(Base):
         UUID(as_uuid=True), ForeignKey("people.id", ondelete="CASCADE"), nullable=False
     )
     kind: Mapped[str] = mapped_column(String(8), nullable=False)
-    text: Mapped[str] = mapped_column(String(300), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     month: Mapped[int | None] = mapped_column(Integer)
     day: Mapped[int | None] = mapped_column(Integer)
     year: Mapped[int | None] = mapped_column(Integer)
@@ -390,8 +393,8 @@ class Commitment(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    who: Mapped[str] = mapped_column(String(120), nullable=False)
-    what: Mapped[str] = mapped_column(String(300), nullable=False)
+    who: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    what: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     due: Mapped[date | None] = mapped_column(Date)
     direction: Mapped[str] = mapped_column(String(8), nullable=False)
     status: Mapped[str] = mapped_column(
@@ -480,7 +483,7 @@ class Capture(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    body: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
     )
@@ -667,3 +670,12 @@ class LlmBudgetAlert(Base):
     period_start: Mapped[date] = mapped_column(Date, nullable=False)
     level: Mapped[str] = mapped_column(String(8), nullable=False)
     created_at: Mapped[datetime] = _created_at()
+
+
+# Field-level encryption (ADR 0009): these columns hold sealed tokens in the
+# database and plain text on loaded objects.
+sealed.register(Message, "body")
+sealed.register(Capture, "body")
+sealed.register(Commitment, "who", "what")
+sealed.register(Person, "name")
+sealed.register(PersonFact, "text")

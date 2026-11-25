@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import date
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jarvis_agents.life_admin import Item, ItemKind
@@ -38,16 +38,17 @@ LIVE_STATUSES = ("suggested", "open")
 
 
 def _candidates(
-    db: Session, owner_id: uuid.UUID, who: str, direction: str
+    db: Session, owner_id: uuid.UUID, person_id: uuid.UUID, direction: str
 ) -> list[Commitment]:
-    """The owner's commitments with the same person and direction."""
+    """The owner's commitments with the same person and direction. Matched
+    by person card (keyed name hash), since names are encrypted."""
     return list(
         db.scalars(
             select(Commitment)
             .where(
                 Commitment.owner_id == owner_id,
+                Commitment.person_id == person_id,
                 Commitment.direction == direction,
-                func.lower(Commitment.who) == who.lower(),
             )
             .order_by(Commitment.created_at)
         )
@@ -79,7 +80,8 @@ def suggest(
         if not item.sources:
             continue
         source = item.sources[0]
-        others = _candidates(db, owner_id, item.who, item.direction.value)
+        person = person_for(db, owner_id, item.who)
+        others = _candidates(db, owner_id, person.id, item.direction.value)
         same = next((r for r in others if _identical(r, item, source, item.due)), None)
         if same is not None:
             audit.append(
@@ -110,7 +112,7 @@ def suggest(
             source_ref=source,
             task_id=task_id,
             possible_duplicate_of=like.id if like else None,
-            person_id=person_for(db, owner_id, item.who).id,
+            person_id=person.id,
         )
         db.add(row)
         db.flush()

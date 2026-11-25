@@ -87,6 +87,15 @@ Status values: `pending`, `deferred`, `done`.
 - Rotating the key: create a new key in `jarvis-staging`, replace the variable, deploy, then revoke the old key in the Console.
 - Not in GitHub secrets: CI uses a fake provider and never calls the API.
 
+### 9. Name-hash key for staging, before merging the Phase 2 PR (#65)
+- Status: open
+- Why: field-level encryption (ADR 0009) adds a second keyring, used for people-card name hashes. From the Phase 2 merge on, staging refuses to start without it, and migration 0013 needs it to encrypt existing rows.
+- Steps:
+  1. Run `python -m jarvis_guardian.crypto generate`. It prints the key to your terminal only.
+  2. On Railway staging (service `faithful-truth`), add `JARVIS_NAME_HASH_KEYS=n1:<that key>`. It must be a **different** key from `JARVIS_ENCRYPTION_KEYS`.
+  3. Keep both keyrings somewhere outside Railway too (for example your password manager). Without `JARVIS_ENCRYPTION_KEYS`, the encrypted text can't be recovered.
+- Claude Code checks the variable name (never the value) before the gate.
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
 - Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).

@@ -20,8 +20,10 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from jarvis_core.app import create_app
+from jarvis_core.db import sealed
 from jarvis_core.migrate import upgrade
 from jarvis_core.settings import Environment, Settings, normalise_database_url
+from jarvis_guardian.crypto import Keyring, generate_key
 
 
 def _test_db_url() -> str | None:
@@ -112,3 +114,18 @@ def _route_paths(app: Any) -> set[str]:
 def route_paths() -> Callable[[Any], set[str]]:
     """``route_paths(app)``: all route paths of an app."""
     return _route_paths
+
+
+# Field-level encryption (ADR 0009): test keyrings for the whole session, so
+# models, migrations and direct Session writes in tests all seal and open.
+TEST_DATA_KEYS = Keyring.from_env_value("t1:" + generate_key())
+TEST_NAME_KEYS = Keyring.from_env_value("n1:" + generate_key())
+sealed.configure(TEST_DATA_KEYS, TEST_NAME_KEYS)
+
+
+@pytest.fixture(autouse=True)
+def _test_sealing_keys() -> Iterator[None]:
+    """create_app configures sealing from its settings; restore the session
+    test keyrings after each test."""
+    yield
+    sealed.configure(TEST_DATA_KEYS, TEST_NAME_KEYS)

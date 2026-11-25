@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #55 (job queue, scheduler, checklist and briefs) on `phase-02/build`.
+Next step: #55 (job queue, scheduler, checklist and briefs) on `phase-02/build`, after the owner reviews #65.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -218,3 +218,15 @@ Next step: #55 (job queue, scheduler, checklist and briefs) on `phase-02/build`.
   - Agents see the capture as `capture:<id>`, so suggestions cite the capture. Life Admin prompt is now v4.
   - Without a model key, a "not connected" note is added.
   - Checks: 733 pytest, 130 evals + repo tests, 121 app tests.
+- 2026-11-25: **Draft phase PR and field-level encryption:**
+  - Draft PR #64 is open so CI runs on every push.
+  - CI on `1d217a9` failed once, at random. Cause: about 0.15% of UUIDs trip the DLP filter (an `aba` hex prefix reads as a routing-number keyword, or a Luhn-valid digit run as a card number), so a redacted message id couldn't be cited. Fixed in `891ae03`: agents cite `S1`/`S2` refs and code maps them back to the real ids. CI is green on `c097d42` and `a0ef4b9`.
+  - **#65 field-level encryption (ADR 0009):**
+    - Encrypted columns: messages, captures, commitments.who/what, people.name, person_facts.text. Each value is bound to its table, column, owner and row.
+    - ORM events encrypt on write and decrypt on load. A repo test forbids Core-level SQL on these columns.
+    - Keyed name hash: HMAC over owner_id and the normalised name, under its own keyring `JARVIS_NAME_HASH_KEYS`.
+    - Migration 0013 encrypts existing rows.
+    - Rotation: `rewrap` for the encryption keys and `rehash-names` for the name-hash keys, documented and tested separately.
+    - The ADR records that tracing (Phase 7) must never store text.
+    - Owner action #9: set `JARVIS_NAME_HASH_KEYS` on staging before merging.
+  - Checks: 748 pytest, 132 evals + repo tests, 121 app tests.

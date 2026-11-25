@@ -23,7 +23,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from jarvis_core import audit, people
@@ -36,6 +36,7 @@ from jarvis_core.auth.deps import (
     require_principal,
 )
 from jarvis_core.auth.service import Principal, require_recent_auth
+from jarvis_core.db import sealed
 from jarvis_core.db.models import Commitment, Person, PersonFact
 
 router = APIRouter(tags=["people"], dependencies=[Depends(require_principal)])
@@ -245,7 +246,7 @@ def rename_person(
     clean = " ".join(body.name.split())
     if clean != person.name:
         person.name = clean
-        person.name_key = people.name_key(clean)
+        person.name_hash = sealed.name_hash(principal.user_id, clean)
         try:
             with db.begin_nested():
                 db.flush()
@@ -304,16 +305,17 @@ def forget_person(
         .returning(PersonFact.id)
     ).scalars()
     fact_ids = sorted(str(f) for f in facts)
-    blanked = db.execute(
-        update(Commitment)
-        .where(
+    # Through the ORM, so the blanked name is sealed like any other value.
+    linked = db.scalars(
+        select(Commitment).where(
             Commitment.owner_id == principal.user_id,
             Commitment.person_id == person.id,
         )
-        .values(who=FORGOTTEN_NAME, person_id=None)
-        .returning(Commitment.id)
-    ).scalars()
-    commitment_ids = sorted(str(c) for c in blanked)
+    ).all()
+    for commitment in linked:
+        commitment.who = FORGOTTEN_NAME
+        commitment.person_id = None
+    commitment_ids = sorted(str(c.id) for c in linked)
     db.delete(person)
     db.flush()
     _audit(
