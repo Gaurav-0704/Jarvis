@@ -15,17 +15,28 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "services/core/src/jarvis_core"
 ALLOWED = {SRC / "db/sealed.py", SRC / "db/models.py"}
 
-MODELS = r"(?:Message|Capture|Commitment|Person|PersonFact|Task)"
+# Built from the sealing registry, so a newly sealed column is covered here
+# without editing this file.
+import jarvis_core.db.models  # noqa: E402, F401  (registers the sealed models)
+from jarvis_core.db.sealed import SEALED  # noqa: E402
+
+_BY_MODEL = {model.__name__: columns for model, columns in SEALED.items()}
+MODELS = "(?:" + "|".join(sorted(_BY_MODEL)) + ")"
 # A sealed column used as a SQL expression: Message.body, Commitment.who ...
 COLUMN_EXPR = re.compile(
-    r"\b(?:Message\.body|Capture\.body|Commitment\.(?:who|what)"
-    r"|Person\.name\b(?!_)|PersonFact\.text"
-    r"|Task\.(?:title|scope\b(?!_)|scope_people))\b"
+    r"\b(?:"
+    + "|".join(
+        rf"{name}\.{column}\b(?!_)"
+        for name, columns in sorted(_BY_MODEL.items())
+        for column in columns
+    )
+    + ")"
 )
+_COLUMNS = sorted({c for columns in _BY_MODEL.values() for c in columns})
 # Core insert/update on a sealed model that sets a sealed column.
 CORE_WRITE = re.compile(
     rf"\b(?:update|insert|pg_insert)\(\s*{MODELS}\s*\)[^;]{{0,600}}?\.values\("
-    r"[^)]*\b(?:body|who|what|name|text|title|scope|scope_people)\s*=",
+    r"[^)]*\b(?:" + "|".join(_COLUMNS) + r")\s*=",
 )
 
 
@@ -59,6 +70,8 @@ def test_the_scan_sees_offences() -> None:
     assert COLUMN_EXPR.search("Task.scope == s")
     assert not COLUMN_EXPR.search("Task.scope_kinds")
     assert CORE_WRITE.search("update(Task).where(x).values(title='t')")
+    assert COLUMN_EXPR.search("select(Approval.summary)")  # registry-driven
+    assert COLUMN_EXPR.search("CalendarEvent.location")
     assert CORE_WRITE.search("update(Commitment).where(x).values(who='')")
     assert CORE_WRITE.search("pg_insert(Person)\n    .values(\n  name=n)")
     assert not CORE_WRITE.search("update(Person).where(x).values(status='known')")

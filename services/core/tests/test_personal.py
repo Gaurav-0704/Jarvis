@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,7 +32,7 @@ from jarvis_agents.gateway import (
 )
 from jarvis_agents.life_admin import DepartmentResult, Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import orchestrator, personal
+from jarvis_core import orchestrator, personal, scope_guard
 from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -1287,3 +1288,125 @@ def test_scope_guard_unit_rules() -> None:
     assert manual.kinds == scope_guard.ALL_KINDS
     assert not scope_guard.allows_action(manual, "email.send")
     assert not scope_guard.allows_action(scope, "email.draft")
+
+
+# --- held-back items: the owner reviews and decides (#58 follow-up) -----------
+
+
+def _held_task(
+    client: TestClient, engine: Engine, settings: Settings
+) -> tuple[uuid.UUID, dict[str, str], Task, list[Any]]:
+    script = StepScript(
+        router=[handoff(kinds=["reminder"])],
+        plan=[plan()],
+        work=[_items(GIFT, INJECTED)],
+        review=[review()],
+    )
+    owner, h, _, task = _start(client, engine, settings, script)
+    held = client.get(f"/tasks/{task.id}/held", headers=h).json()
+    return owner, h, task, held
+
+
+def test_held_items_are_kept_sealed_and_listed(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    _, _, task, held = _held_task(client, migrated_engine, app_settings)
+    (item,) = held
+    assert (item["kind"], item["reason"], item["status"]) == (
+        "commitment",
+        "kind_not_in_scope",
+        "held",
+    )
+    assert (item["text"], item["who"]) == ("Pay for Maya's gift", "Maya")
+    assert item["sources"][0]["link"] == f"/chat#message-{task.origin_message_id}"
+    with migrated_engine.connect() as conn:
+        raw = conn.execute(
+            text("SELECT item FROM held_items WHERE id = :i"), {"i": item["id"]}
+        ).scalar_one()
+    assert raw.startswith("v1:") and "Pay for" not in raw
+
+
+def test_the_owner_can_release_a_held_item(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h, task, held = _held_task(client, migrated_engine, app_settings)
+    r = client.post(f"/held/{held[0]['id']}/release", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["item"]["status"] == "released"
+    with Session(migrated_engine) as db:
+        (stored,) = db.scalars(
+            select(Commitment).where(Commitment.owner_id == owner)
+        ).all()
+        assert (stored.what, stored.status) == ("Pay for Maya's gift", "open")
+        assert str(stored.id) == r.json()["record"]
+        (entry,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner, AuditLogEntry.action == "scope.release"
+            )
+        ).all()
+    assert entry.actor.startswith("user:")
+    assert entry.target == f"held:{held[0]['id']}"
+    assert entry.details["record"] == f"commitment:{stored.id}"
+    assert "Pay" not in json.dumps(entry.details)
+    note = _thread(migrated_engine, task)[-1]
+    assert note.role == "system" and note.body.startswith(scope_guard.RELEASED_NOTE)
+    again = client.post(f"/held/{held[0]['id']}/release", headers=h)
+    assert (again.status_code, again.json()["detail"]) == (409, "already_released")
+
+
+def test_the_owner_can_dismiss_a_held_item(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h, _, held = _held_task(client, migrated_engine, app_settings)
+    r = client.post(f"/held/{held[0]['id']}/dismiss", headers=h)
+    assert (r.status_code, r.json()["status"]) == (200, "dismissed")
+    assert client.post(f"/held/{held[0]['id']}/release", headers=h).status_code == 409
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalars(select(Commitment).where(Commitment.owner_id == owner)).all()
+            == []
+        )
+        assert db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner, AuditLogEntry.action == "scope.dismiss"
+            )
+        ).one()
+
+
+def test_nothing_releases_held_items_on_its_own(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Another run on the task leaves held items held; only the owner's
+    own action changes them."""
+    _, h, task, _ = _held_task(client, migrated_engine, app_settings)
+    script = StepScript(
+        router=[handoff(reply="Noted.")],
+        plan=[plan()],
+        work=[_items(GIFT)],
+        review=[review()],
+    )
+    _install(client, FakeProvider(responder=script))
+    r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": "thanks"})
+    assert r.status_code == 201
+    assert script.seen[-1] == "review"  # control: the run happened
+    after = client.get(f"/tasks/{task.id}/held", headers=h).json()
+    assert [i["status"] for i in after] == ["held"]
+    src = Path(scope_guard.__file__).read_text(encoding="utf-8")
+    assert src.count('row.status = "released"') == 1  # only in release()
+
+
+def test_held_items_are_per_owner_and_need_a_session(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    _, _, task, held = _held_task(client, migrated_engine, app_settings)
+    _, other = _owner(migrated_engine, app_settings)
+    held_id = held[0]["id"]
+    assert client.get(f"/tasks/{task.id}/held", headers=other).status_code == 404
+    assert client.post(f"/held/{held_id}/release", headers=other).status_code == 404
+    assert client.post(f"/held/{held_id}/dismiss", headers=other).status_code == 404
+    for method, path in [
+        ("GET", f"/tasks/{task.id}/held"),
+        ("POST", f"/held/{held_id}/release"),
+        ("POST", f"/held/{held_id}/dismiss"),
+    ]:
+        assert client.request(method, path).status_code == 401

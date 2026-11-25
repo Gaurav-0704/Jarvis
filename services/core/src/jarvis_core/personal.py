@@ -376,6 +376,14 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         kept, blocked = scope_guard.check_items(fence, result.items)
         held = len(blocked)
         if blocked:
+            scope_guard.hold(
+                run.db,
+                owner_id=run.owner_id,
+                task_id=run.task_id,
+                round_no=round_no,
+                items=result.items,
+                blocked=blocked,
+            )
             run.record(
                 SYSTEM_ACTOR,
                 "scope.blocked",

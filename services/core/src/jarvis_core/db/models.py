@@ -487,6 +487,42 @@ class Verification(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+HELD_STATUSES = ("held", "released", "dismissed")
+HELD_REASONS = ("kind_not_in_scope", "person_not_in_scope")
+
+
+class HeldItem(Base):
+    """An item the scope guard held back (#58): outside what the owner asked
+    for, so never shown as a suggestion or stored. It waits here until the
+    owner releases or dismisses it; nothing releases it automatically.
+
+    ``item`` is the department's item as JSON, sealed. Written by service
+    code; only the owner's own action changes ``status``.
+    """
+
+    __tablename__ = "held_items"
+    __table_args__ = (
+        CheckConstraint(_in("status", HELD_STATUSES), name="status_valid"),
+        CheckConstraint(_in("reason", HELD_REASONS), name="reason_valid"),
+        Index("ix_held_items_owner_task", "owner_id", "task_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    item: Mapped[str] = mapped_column(Text, nullable=False)  # sealed JSON
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="held", server_default="held"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up")
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -677,7 +713,7 @@ class Decision(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
     reasoning: Mapped[str] = mapped_column(Text, nullable=False)
     source_ref: Mapped[str | None] = mapped_column(Text)
     approval_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -698,10 +734,10 @@ class CalendarEvent(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    location: Mapped[str | None] = mapped_column(String(300))
+    location: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="proposed", server_default="proposed"
     )
@@ -812,6 +848,10 @@ class LlmBudgetAlert(Base):
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
 sealed.register(Task, "title", "scope", "scope_people")
+sealed.register(Approval, "target", "summary")
+sealed.register(HeldItem, "item")
+sealed.register(Decision, "title", "reasoning")
+sealed.register(CalendarEvent, "title", "location")
 sealed.register(Message, "body")
 sealed.register(Capture, "body")
 sealed.register(Commitment, "who", "what")
