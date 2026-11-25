@@ -165,13 +165,14 @@ def _daily_messages(factory: sessionmaker[Session], owner: uuid.UUID) -> list[st
 
 
 def _brief(cite: Callable[[list[str]], list[str]] = lambda refs: refs[:1]) -> Any:
+    """A constrained brief answer: the first cited ref, labelled "first"; a
+    cite that returns no ref gives an empty (refused) brief."""
+
     def answer(call: ProviderCall) -> str:
         refs = _REFS.findall(call.messages[0].content)
         return json.dumps(
             {
-                "lines": [
-                    {"text": "Return the drill to Sam first.", "refs": cite(refs)}
-                ],
+                "lines": [{"ref": r, "label": "first"} for r in cite(refs)],
             }
         )
 
@@ -295,7 +296,9 @@ def test_morning_brief_is_cited_posted_and_pushed(
     )
     assert (job.status, job.outcome) == ("done", "model")
     (body,) = _daily_messages(factory, owner)
-    assert body.startswith("Morning brief") and "Return the drill to Sam first." in body
+    assert body.startswith("Morning brief")
+    # rendered by code from the record, with the model's fixed label
+    assert "- Do first: Return the drill (you to Sam), due today" in body
     assert pushes == [(owner, push.Kind.MORNING_BRIEF)]
     sent = provider.calls[0].messages[0].content
     assert "[C1] Return the drill (you to Sam), due today" in sent
@@ -485,7 +488,7 @@ def test_a_brief_the_verifier_rejects_falls_back_to_code(
     )
     assert job.outcome == "code"
     (body,) = _daily_messages(factory, owner)
-    assert "Return the drill to Sam first." not in body  # the model's text isn't used
+    assert "Do first:" not in body  # the model's choice isn't used
     row = _verification(factory, owner)
     assert (row.stakes, row.passed, row.confidence) == ("low", True, "medium")
     assert [lvl["level"] for lvl in row.levels] == ["L0"]

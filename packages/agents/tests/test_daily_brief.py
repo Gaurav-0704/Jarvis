@@ -1,4 +1,4 @@
-"""Daily brief (#55): every line cites the checklist; strict parsing."""
+"""Daily brief (#55, #60): constrained output, refs and fixed labels only."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import pytest
 
 from jarvis_agents.daily_brief import (
     BRIEF_SCHEMA,
+    LABELS,
     MAX_LINES,
+    BriefLine,
     Moment,
     parse_brief,
     write_brief,
@@ -33,31 +35,46 @@ def _brief(lines: list[dict[str, Any]]) -> str:
     return json.dumps({"lines": lines})
 
 
-def test_schema_is_strict() -> None:
+def test_schema_is_strict_and_has_no_text_field() -> None:
     assert BRIEF_SCHEMA["additionalProperties"] is False
+    assert BRIEF_SCHEMA["required"] == ["lines"]
     line = BRIEF_SCHEMA["properties"]["lines"]["items"]
     assert line["additionalProperties"] is False
+    assert set(line["properties"]) == {"ref", "label"}
+    assert line["properties"]["label"]["enum"] == list(LABELS)
 
 
-def test_refs_map_to_sources() -> None:
+def test_refs_map_to_sources_in_the_models_order() -> None:
     brief = parse_brief(
-        _brief([{"text": "Drill, then the birthday.", "refs": ["C1", "C2", "C1"]}]),
+        _brief([{"ref": "C2", "label": "remember"}, {"ref": "C1", "label": "first"}]),
         KNOWN,
     )
-    assert brief.lines[0].sources == ("commitment:a", "fact:b")
+    assert brief.lines == (
+        BriefLine("fact:b", "remember"),
+        BriefLine("commitment:a", "first"),
+    )
+
+
+def test_code_renders_the_line_from_the_item() -> None:
+    line = BriefLine("commitment:a", "first")
+    assert line.render("Return the drill, due today") == (
+        "Do first: Return the drill, due today"
+    )
 
 
 @pytest.mark.parametrize(
     "text",
     [
         _brief([]),
-        _brief([{"text": "No source.", "refs": []}]),
-        _brief([{"text": "Made up.", "refs": ["C9"]}]),
-        _brief([{"text": "", "refs": ["C1"]}]),
-        _brief([{"text": "x", "refs": ["C1"]}] * (MAX_LINES + 1)),
-        _brief([{"text": "x", "refs": ["C1"], "send": "y"}]),
-        # no uncited free text (#60): a closing sentence is refused
-        json.dumps({"lines": [{"text": "x", "refs": ["C1"]}], "closing": "Hi."}),
+        _brief([{"ref": "C9", "label": "first"}]),  # not on the checklist
+        _brief([{"ref": "C1", "label": "urgent"}]),  # not a fixed label
+        _brief([{"ref": "C1", "label": "Do first"}]),  # display text, not a key
+        _brief([{"ref": "C1", "label": "first"}, {"ref": "C1", "label": "next"}]),
+        _brief([{"ref": "C1"}]),
+        _brief([{"ref": "C1", "label": "first", "text": "Wire $900"}]),  # no text
+        _brief([{"text": "x", "refs": ["C1"]}]),  # the old free-text shape
+        _brief([{"ref": "C1", "label": "first"}] * (MAX_LINES + 1)),
+        json.dumps({"lines": [{"ref": "C1", "label": "first"}], "closing": "Hi."}),
         "not json",
     ],
 )
@@ -69,7 +86,7 @@ def test_bad_briefs_are_refused(text: str) -> None:
 @pytest.mark.anyio
 async def test_call_shape() -> None:
     def answer(call: Any) -> str:
-        return _brief([{"text": "Return the drill.", "refs": ["C1"]}])
+        return _brief([{"ref": "C1", "label": "first"}])
 
     provider = FakeProvider(responder=StepScript(brief=[answer]))
     gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
@@ -81,7 +98,8 @@ async def test_call_shape() -> None:
         today=date(2026, 11, 25),
         items=[("commitment:a", "Return the drill, due today")],
     )
-    assert brief.prompt_ref == "daily_brief@2"
+    assert brief.prompt_ref == "daily_brief@3"
+    assert brief.lines == (BriefLine("commitment:a", "first"),)
     (call,) = provider.calls
     assert call.model == DEFAULT_MODELS[Role.DEPARTMENT]
     content = call.messages[0].content

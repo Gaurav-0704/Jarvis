@@ -23,7 +23,9 @@ text is read from those records when it's shown. A brief that can't be
 written by the model (budget, kill switch on the agent's gate check, model
 error, or output that cites something not on the checklist) falls back
 to the same list rendered by code, so the owner always gets it. The
-verification desk (#56) will add L2/L3 to the model-written brief.
+model-written brief is constrained output (#60): the model picks checklist
+lines, their order and a fixed label; code renders every line from its
+record. It is verified at L0-L2 (no CEO review).
 
 Everything is posted to the owner's "Daily" task thread. Push text is
 fixed per kind (``push.Kind``) and never includes checklist content.
@@ -397,13 +399,18 @@ def _model_brief(
                 owner_id=job.owner_id,
                 report=desk,
                 subject=BRIEF_SUBJECT,
-                claims=_brief_claims(brief),
+                claims=_brief_claims(brief, lines),
             )
         logger.info("brief fell back to code", extra={"reason": "verification"})
         return None
     title = "Morning brief" if moment is Moment.MORNING else "Evening wrap-up"
-    body = [title, "", *(f"- {line.text}" for line in brief.lines)]
-    return "\n".join(body), "model", desk, _brief_claims(brief)
+    texts = dict(lines)
+    body = [
+        title,
+        "",
+        *(f"- {line.render(texts[line.source])}" for line in brief.lines),
+    ]
+    return "\n".join(body), "model", desk, _brief_claims(brief, lines)
 
 
 def line_claims(lines: Sequence[tuple[str, str]]) -> list[Claim]:
@@ -415,9 +422,19 @@ def line_claims(lines: Sequence[tuple[str, str]]) -> list[Claim]:
     ]
 
 
-def _brief_claims(brief: daily_brief.Brief) -> list[Claim]:
+def _brief_claims(
+    brief: daily_brief.Brief, lines: Sequence[tuple[str, str]]
+) -> list[Claim]:
+    """Each brief line as a claim: the code-rendered text of the item it
+    shows, citing that item."""
+    texts = dict(lines)
     return [
-        Claim(ref=f"I{i + 1}", kind="brief", text=line.text, sources=line.sources)
+        Claim(
+            ref=f"I{i + 1}",
+            kind="brief",
+            text=line.render(texts[line.source]),
+            sources=(line.source,),
+        )
         for i, line in enumerate(brief.lines)
     ]
 
@@ -434,7 +451,7 @@ def _verify_brief(
     """L0, L1 and L2 for a model-written brief (no CEO in the loop, so no
     L3). None if the verifier isn't allowed to run (kill switch)."""
     texts = dict(lines)
-    claims = _brief_claims(brief)
+    claims = _brief_claims(brief, lines)
     grounding = l1(claims, texts)
     checks = [l0(claims, owns=lambda src: src in texts, today=day), grounding]
     if all(c.passed for c in checks):

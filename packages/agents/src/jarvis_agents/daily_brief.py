@@ -1,12 +1,14 @@
 """The daily brief (#55): morning brief and evening wrap-up from the checklist.
 
 One model call with the department role. The checklist is shown as lines
-tagged ``[C1]``, ``[C2]``...; every line of the brief must cite at least
-one of them, and code refuses anything else (rule 6). There is no free
-text outside the cited lines (#60): a closing sentence would cite nothing
-and be checked by nothing, so a stored injection could ride out in it. The service falls
-back to a code-rendered brief when this fails, so the owner always gets
-the list. The checklist itself is built by code, not by a model.
+tagged ``[C1]``, ``[C2]``... The model's answer is **constrained output**
+(#60): it picks checklist lines by ref, in the order to show them, and gives
+each a label from a fixed set. It writes no text at all. Code renders every
+line from the record it cites, so the brief can't reword, invent or carry
+injected text: the only thing the model decides is which records to show,
+in what order, and how urgent each is. The service falls back to a
+code-rendered brief when the answer is refused. The checklist itself is
+built by code, not by a model.
 """
 
 from __future__ import annotations
@@ -32,8 +34,16 @@ from jarvis_agents.roles import Role
 
 PROMPT = "daily_brief"
 MAX_LINES = 8
-MAX_LINE_CHARS = 240
-MAX_REFS = 6
+
+# The fixed labels the model may choose: urgency only, never a fact (dates
+# and who are in the code-rendered line itself).
+LABELS: dict[str, str] = {
+    "first": "Do first",
+    "next": "Next",
+    "later": "When you can",
+    "tomorrow": "For tomorrow",
+    "remember": "Remember",
+}
 
 
 class Moment(StrEnum):
@@ -53,10 +63,10 @@ BRIEF_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string"},
-                    "refs": {"type": "array", "items": {"type": "string"}},
+                    "ref": {"type": "string"},
+                    "label": {"type": "string", "enum": list(LABELS)},
                 },
-                "required": ["text", "refs"],
+                "required": ["ref", "label"],
                 "additionalProperties": False,
             },
         },
@@ -68,10 +78,15 @@ BRIEF_SCHEMA: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class BriefLine:
-    """One line of the brief, citing checklist items by their source refs."""
+    """One line of the brief: the checklist item it shows (its source ref)
+    and the label the model chose. The text comes from the item."""
 
-    text: str
-    sources: tuple[str, ...]
+    source: str
+    label: str
+
+    def render(self, item_text: str) -> str:
+        """The line as shown: the fixed label, then the item's own text."""
+        return f"{LABELS[self.label]}: {item_text}"
 
 
 @dataclass(frozen=True)
@@ -95,24 +110,26 @@ def render_checklist(items: Sequence[str]) -> str:
 
 
 def parse_brief(text: str, known: dict[str, str]) -> Brief:
-    """Check the model's JSON. ``known`` maps ``C1``... to source refs."""
+    """Check the model's JSON. ``known`` maps ``C1``... to source refs. Each
+    line is exactly a known ref and a fixed label; each item appears once."""
     data = load_object(text, BRIEF_SCHEMA["required"], "daily brief")
-    lines = []
+    lines: list[BriefLine] = []
     for raw in clean_list(data["lines"], "lines", MAX_LINES):
-        if not isinstance(raw, dict) or set(raw) != {"text", "refs"}:
+        if not isinstance(raw, dict) or set(raw) != {"ref", "label"}:
             msg = "brief line has the wrong fields"
             raise AgentOutputError(msg)
-        body = clean_text(raw["text"], "line", MAX_LINE_CHARS)
-        refs = [
-            clean_text(r, "ref", 8) for r in clean_list(raw["refs"], "refs", MAX_REFS)
-        ]
-        if not body or not refs:
-            msg = "a brief line needs text and at least one ref"
-            raise AgentOutputError(msg)
-        if not set(refs) <= set(known):
+        ref = clean_text(raw["ref"], "ref", 8)
+        label = clean_text(raw["label"], "label", 16)
+        if ref not in known:
             msg = "a brief line cites something not on the checklist"
             raise AgentOutputError(msg)
-        lines.append(BriefLine(body, tuple(dict.fromkeys(known[r] for r in refs))))
+        if label not in LABELS:
+            msg = "a brief line has a label outside the fixed set"
+            raise AgentOutputError(msg)
+        if any(line.source == known[ref] for line in lines):
+            msg = "a brief line repeats a checklist item"
+            raise AgentOutputError(msg)
+        lines.append(BriefLine(known[ref], label))
     if not lines:
         msg = "the brief is empty"
         raise AgentOutputError(msg)
