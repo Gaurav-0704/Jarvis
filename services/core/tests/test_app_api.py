@@ -323,7 +323,8 @@ def test_chat_text_never_logged_or_audited(
     # Positive control: records from this request were captured.
     assert any("POST" in rec.getMessage() for rec in caplog.records)
     assert "plum-orchard" not in caplog.text
-    assert "4111" not in caplog.text and "492817" not in caplog.text
+    # Whole phrases: ids in the logs are random hex and can contain "4111".
+    assert "4111 1111" not in caplog.text and "code 492817" not in caplog.text
     with Session(migrated_engine) as db:
         entry = db.scalars(
             select(AuditLogEntry)
@@ -332,8 +333,10 @@ def test_chat_text_never_logged_or_audited(
             )
             .order_by(AuditLogEntry.seq.desc())
         ).first()
-    assert entry is not None and entry.target.startswith("message:")
-    assert "4111" not in str(entry.details) and "4111" not in entry.target
+    user_message = next(m for m in r.json()["messages"] if m["role"] == "user")
+    assert entry is not None and entry.target == f"message:{user_message['id']}"
+    recorded = f"{entry.target} {entry.details}"
+    assert "plum-orchard" not in recorded and "4111 1111" not in recorded
 
 
 # --- settings: assistant name (#31) ---------------------------------------------
