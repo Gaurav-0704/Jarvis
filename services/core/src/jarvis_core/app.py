@@ -13,7 +13,9 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
+import anyio
 import anyio.to_thread
 from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -94,20 +96,36 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
     )
 
 
+def _sweep_once(factory: Any) -> None:
+    try:
+        personal.fail_stale_runs(factory)
+    except SQLAlchemyError as exc:
+        # No schema yet (local dev before migrating). Deployed apps refuse
+        # to start without the schema, so this doesn't hide a real failure.
+        logger.warning("stale run sweep skipped", extra={"error": type(exc).__name__})
+    except Exception as exc:
+        logger.error("stale run sweep failed", extra={"error": type(exc).__name__})
+
+
+async def _sweep_forever(factory: Any) -> None:
+    while True:
+        await anyio.sleep(personal.SWEEP_SECONDS)
+        await anyio.to_thread.run_sync(_sweep_once, factory)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Startup: fail Personal CEO runs a restart cut off (#51)."""
+    """Fail Personal CEO runs whose process is gone (#51): once at startup,
+    then every ``SWEEP_SECONDS``. Only runs with a stale heartbeat."""
     factory = getattr(app.state, "session_factory", None)
-    if factory is not None:
-        try:
-            await anyio.to_thread.run_sync(personal.fail_orphaned_runs, factory)
-        except SQLAlchemyError as exc:
-            # No schema yet (local dev before migrating). Deployed apps refuse
-            # to start without the schema, so this doesn't hide a real failure.
-            logger.warning(
-                "orphaned run check skipped", extra={"error": type(exc).__name__}
-            )
-    yield
+    if factory is None:
+        yield
+        return
+    await anyio.to_thread.run_sync(_sweep_once, factory)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_sweep_forever, factory)
+        yield
+        tg.cancel_scope.cancel()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

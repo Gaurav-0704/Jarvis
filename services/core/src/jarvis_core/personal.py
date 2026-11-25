@@ -2,9 +2,13 @@
 
 Runs after the chat reply is sent (see :mod:`jarvis_core.api.chat`), in its
 own database session. Until the job queue (#55) it runs in the API process.
-Each run is a ``task_runs`` row: at most one is running per task, a message
-that arrives mid-run gets one more pass from that run, and a run cut off by
-a restart is marked failed at startup with a note in the task's thread.
+Each run is a ``task_runs`` row: at most one is running per task, and a
+message that arrives mid-run gets one more pass from that run (or a note,
+past the pass limit; a message is never dropped silently). The running
+process refreshes the row's heartbeat every :data:`HEARTBEAT_SECONDS`; a
+sweep at startup and every :data:`SWEEP_SECONDS` fails only runs whose
+heartbeat is older than :data:`STALE_AFTER`, so overlapping instances
+during a deploy don't fail each other's live runs.
 Relative dates are read in the owner's time zone (a setting).
 
 Order, for one task:
@@ -29,15 +33,16 @@ until the owner accepts it (#52, #59).
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
-from collections.abc import Callable, Coroutine
-from datetime import UTC, date, datetime
+from collections.abc import Callable, Coroutine, Mapping
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -70,6 +75,9 @@ logger = logging.getLogger(__name__)
 MAX_REVISIONS = 1
 MAX_PASSES = 3
 SYSTEM_ACTOR = "system"
+HEARTBEAT_SECONDS = 15.0
+STALE_AFTER = timedelta(minutes=2)
+SWEEP_SECONDS = 60.0
 
 NO_USABLE_RESULT = (
     "The Personal CEO couldn't get a usable answer for this task. "
@@ -80,10 +88,21 @@ NOT_ACCEPTED = (
     "Try adding detail and posting again."
 )
 FAILED = "Something went wrong while working on this task. Try posting again."
-ORPHANED = (
-    "Work on this task was cut off by a restart, so it has no answer. "
-    "Post again to retry."
+INTERRUPTED = (
+    "Work on this task stopped unexpectedly (most likely a restart), so it "
+    "has no answer. Post again to retry."
 )
+UNANSWERED_LIMIT = (
+    "More messages arrived while this task was being worked on. Work stops "
+    f"after {MAX_PASSES} rounds to keep costs bounded, so your latest message "
+    "wasn't picked up. Post again to continue."
+)
+UNANSWERED_STOPPED = (
+    "Your latest message arrived while work on this task was stopping, so it "
+    "wasn't picked up. Post again to continue."
+)
+POSSIBLE_DUPLICATE = " (possibly a duplicate of one you already have)"
+ALREADY_SUGGESTED = " (already suggested)"
 SUGGESTIONS_HEADER = "Suggestions (none count until you accept them):"
 QUESTIONS_HEADER = "Questions for you:"
 
@@ -96,19 +115,25 @@ class _Stop(Exception):  # noqa: N818 - control flow, not an error
         self.note = note
 
 
-def render_result(reply: str, result: DepartmentResult) -> str:
+def render_result(
+    reply: str, result: DepartmentResult, flags: Mapping[int, str] | None = None
+) -> str:
     """The accepted result as the owner sees it. Built by code, after L3,
-    so nothing can change between the CEO's review and the owner."""
+    so nothing can change between the CEO's review and the owner.
+    ``flags`` adds a marker to an item by index (possible duplicates)."""
+    flags = flags or {}
     lines = [reply]
     if result.items:
         lines += ["", SUGGESTIONS_HEADER]
-        for item in result.items:
+        for index, item in enumerate(result.items):
             due = f" (by {item.due.isoformat()})" if item.due else ""
             who = ""
             if item.direction is not None:
                 arrow = "you to" if item.direction.value == "by_me" else "from"
                 who = f" ({arrow} {item.who})"
-            lines.append(f"- {item.kind.value.capitalize()}: {item.text}{who}{due}")
+            flag = flags.get(index, "")
+            kind = item.kind.value.capitalize()
+            lines.append(f"- {kind}: {item.text}{who}{due}{flag}")
     if result.questions:
         lines += ["", QUESTIONS_HEADER]
         lines += [f"- {q}" for q in result.questions]
@@ -291,16 +316,21 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             },
         )
         if review.verdict is Verdict.ACCEPT:
-            run.add("assistant", render_result(review.reply, result))
             # Commitment items become suggestions for the owner to accept
             # (#52); same transaction as the message that shows them.
-            commitments.suggest(
+            stored = commitments.suggest(
                 run.db,
                 owner_id=run.owner_id,
                 task_id=run.task_id,
                 items=result.items,
                 actor=spec.actor,
             )
+            flags = {
+                i: ALREADY_SUGGESTED if s.identical else POSSIBLE_DUPLICATE
+                for i, s in stored.items()
+                if s.duplicate_of is not None
+            }
+            run.add("assistant", render_result(review.reply, result, flags))
             run.db.commit()
             return
         if review.verdict is Verdict.REJECT:
@@ -309,20 +339,68 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     raise _Stop(NOT_ACCEPTED)
 
 
+def _stale() -> Any:
+    """SQL: this running row's last sign of life is older than STALE_AFTER.
+    Uses the database clock, so instances with skewed clocks agree."""
+    return func.coalesce(TaskRun.heartbeat_at, TaskRun.started_at) < (
+        func.now() - STALE_AFTER
+    )
+
+
+def _mark_failed(db: Session, row: TaskRun, at: datetime) -> None:
+    """Fail a stale run (in the caller's transaction): note and audit."""
+    row.status = "failed"
+    row.finished_at = at
+    row.rerun = False
+    _note(db, row.owner_id, row.task_id, INTERRUPTED, at)
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=SYSTEM_ACTOR,
+        action="task.run.failed",
+        target=f"task:{row.task_id}",
+        details={"run": str(row.id), "reason": "no_heartbeat"},
+    )
+
+
 def claim_run(
-    db: Session, *, owner_id: uuid.UUID, task_id: uuid.UUID
+    db: Session,
+    *,
+    owner_id: uuid.UUID,
+    task_id: uuid.UUID,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> uuid.UUID | None:
     """Start a run on ``task_id``, or join the one already running.
 
     In the caller's transaction. Returns the new run's id, which the caller
-    hands to :func:`run_task` once committed. Returns None when a run is
-    already active: it's flagged to take one more pass, so the new message
-    is still answered, by that run.
+    hands to :func:`run_task` once committed. Returns None when a live run
+    is active: it's flagged to take one more pass, so the new message is
+    answered by that run (or gets a note if it can't be). A running row
+    whose heartbeat has stopped is failed first, so a dead run never
+    swallows the message.
     """
+    stale = db.scalar(
+        select(TaskRun)
+        .where(
+            TaskRun.task_id == task_id,
+            TaskRun.owner_id == owner_id,
+            TaskRun.status == "running",
+            _stale(),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    if stale is not None:
+        _mark_failed(db, stale, now())
+        db.flush()
     for _ in range(2):
         run_id = db.scalar(
             pg_insert(TaskRun)
-            .values(id=uuid.uuid4(), owner_id=owner_id, task_id=task_id)
+            .values(
+                id=uuid.uuid4(),
+                owner_id=owner_id,
+                task_id=task_id,
+                heartbeat_at=func.now(),
+            )
             .on_conflict_do_nothing(
                 index_elements=[TaskRun.task_id],
                 index_where=text("status = 'running'"),
@@ -394,9 +472,10 @@ def _one_pass(
     return True
 
 
-def _start_pass(
+def _locked_run(
     db: Session, run_id: uuid.UUID, owner_id: uuid.UUID, task_id: uuid.UUID
-) -> bool:
+) -> TaskRun | None:
+    """The run's row under lock, if it's this run and still running."""
     row = db.get(TaskRun, run_id, with_for_update=True)
     if (
         row is None
@@ -405,31 +484,57 @@ def _start_pass(
         or row.status != "running"
     ):
         db.rollback()
+        return None
+    return row
+
+
+def _settle(db: Session, row: TaskRun, status: str, now: datetime, why: str) -> None:
+    """Close a locked running row. A message that arrived and won't get a
+    pass is answered with a note: it's never dropped silently."""
+    row.status = status
+    row.finished_at = now
+    if row.rerun:
+        row.rerun = False
+        if status == "done":  # a failed run already says to post again
+            note = UNANSWERED_LIMIT if why == "limit" else UNANSWERED_STOPPED
+            _note(db, row.owner_id, row.task_id, note, now)
+
+
+def _start_pass(
+    db: Session, run_id: uuid.UUID, owner_id: uuid.UUID, task_id: uuid.UUID
+) -> bool:
+    row = _locked_run(db, run_id, owner_id, task_id)
+    if row is None:
         return False
     row.passes += 1
     db.commit()
     return True
 
 
-def _another_pass(db: Session, run_id: uuid.UUID, now: datetime) -> bool:
+def _another_pass(
+    db: Session,
+    run_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    task_id: uuid.UUID,
+    now: datetime,
+) -> bool:
     """Take another pass if a message arrived during this one; otherwise
-    finish the run. Under the row lock, so a message posted right now
-    either sets ``rerun`` before this check or starts a new run after it."""
-    row = db.get(TaskRun, run_id, with_for_update=True)
+    finish the run, in the same locked transaction, so a message posted
+    right now either sets ``rerun`` before this check or starts a new run
+    after it. Past :data:`MAX_PASSES`, the waiting message gets a note."""
+    row = _locked_run(db, run_id, owner_id, task_id)
     if row is None:
-        db.rollback()
         return False
     if row.rerun and row.passes < MAX_PASSES:
         row.rerun = False
         db.commit()
         return True
-    row.status = "done"
-    row.finished_at = now
+    _settle(db, row, "done", now, "limit")
     db.commit()
     return False
 
 
-def _close(
+def _finish(
     db: Session,
     run_id: uuid.UUID,
     owner_id: uuid.UUID,
@@ -437,21 +542,64 @@ def _close(
     status: str,
     now: datetime,
 ) -> None:
+    """Close the run if it's still running (it stopped early or failed)."""
     try:
-        db.execute(
-            update(TaskRun)
-            .where(
-                TaskRun.id == run_id,
-                TaskRun.owner_id == owner_id,
-                TaskRun.task_id == task_id,
-                TaskRun.status == "running",
-            )
-            .values(status=status, finished_at=now)
-        )
+        row = _locked_run(db, run_id, owner_id, task_id)
+        if row is None:
+            return
+        _settle(db, row, status, now, "stopped")
         db.commit()
     except Exception:
         db.rollback()
         logger.error("task run not closed", extra={"run": str(run_id)})
+
+
+class Heartbeat:
+    """Keeps a running row's ``heartbeat_at`` fresh from a daemon thread,
+    in its own sessions, while this process works on the run. The sweep
+    only fails runs whose heartbeat has stopped, so an old instance still
+    finishing its runs during a deploy isn't cut off by the new one."""
+
+    def __init__(
+        self,
+        factory: sessionmaker[Session],
+        run_id: uuid.UUID,
+        every: float = HEARTBEAT_SECONDS,
+    ) -> None:
+        self._factory = factory
+        self._run_id = run_id
+        self._every = every
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._loop, name="task-run-heartbeat", daemon=True
+        )
+
+    def beat(self) -> None:
+        """Touch the heartbeat once. Never raises."""
+        try:
+            with self._factory() as db, db.begin():
+                db.execute(
+                    update(TaskRun)
+                    .where(TaskRun.id == self._run_id, TaskRun.status == "running")
+                    .values(heartbeat_at=func.now())
+                )
+        except Exception as exc:
+            logger.warning(
+                "task run heartbeat failed", extra={"error": type(exc).__name__}
+            )
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._every):
+            self.beat()
+
+    def __enter__(self) -> Heartbeat:
+        self.beat()
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
 
 
 def run_task(
@@ -468,15 +616,16 @@ def run_task(
     Never raises: it runs after the response is sent, so every outcome ends
     as a message in the task's thread. Only an open task owned by
     ``owner_id`` is worked on. A message that arrived during a pass gets
-    one more pass, up to :data:`MAX_PASSES` in all.
+    one more pass, up to :data:`MAX_PASSES` in all; after that it gets a
+    note asking the owner to post again.
     """
-    with factory() as db:
+    with factory() as db, Heartbeat(factory, run_id):
         status = "done"
         try:
             while _start_pass(db, run_id, owner_id, task_id):
                 if not _one_pass(db, gateway, owner_id, task_id, now()):
                     break
-                if not _another_pass(db, run_id, now()):
+                if not _another_pass(db, run_id, owner_id, task_id, now()):
                     break
         except Exception as exc:
             db.rollback()
@@ -492,42 +641,36 @@ def run_task(
             except Exception:
                 db.rollback()
         finally:
-            _close(db, run_id, owner_id, task_id, status, now())
+            _finish(db, run_id, owner_id, task_id, status, now())
 
 
-def fail_orphaned_runs(
+def fail_stale_runs(
     factory: sessionmaker[Session],
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
-    """At startup: runs still ``running`` were cut off by a restart. Mark
-    each one failed, tell the owner in the task's thread, and audit it.
+    """Fail runs whose heartbeat is older than :data:`STALE_AFTER`.
 
-    Assumes one API process (true until the job queue, #55, which replaces
-    this with leases). Returns how many runs were failed.
+    Runs at startup and every :data:`SWEEP_SECONDS` (see ``app.py``). A run
+    with a fresh heartbeat belongs to a live process (possibly the old
+    instance during a deploy) and is left alone. Each failed run gets a
+    note in its task's thread and an audit entry. Returns how many failed.
     """
     with factory() as db:
-        orphans = list(
-            db.scalars(select(TaskRun.id).where(TaskRun.status == "running"))
+        candidates = list(
+            db.scalars(select(TaskRun.id).where(TaskRun.status == "running", _stale()))
         )
     failed = 0
-    for run_id in orphans:
+    for run_id in candidates:
         with factory() as db, db.begin():
-            row = db.get(TaskRun, run_id, with_for_update=True)
-            if row is None or row.status != "running":
-                continue
-            at = now()
-            row.status = "failed"
-            row.finished_at = at
-            _note(db, row.owner_id, row.task_id, ORPHANED, at)
-            audit.append(
-                db,
-                owner_id=row.owner_id,
-                actor=SYSTEM_ACTOR,
-                action="task.run.failed",
-                target=f"task:{row.task_id}",
-                details={"run": str(run_id), "reason": "restart"},
+            row = db.scalar(
+                select(TaskRun)
+                .where(TaskRun.id == run_id, TaskRun.status == "running", _stale())
+                .with_for_update(skip_locked=True)
             )
+            if row is None:
+                continue  # it beat again, finished, or another sweep has it
+            _mark_failed(db, row, now())
             failed += 1
     if failed:
-        logger.warning("orphaned task runs failed", extra={"count": failed})
+        logger.warning("stale task runs failed", extra={"count": failed})
     return failed

@@ -177,3 +177,13 @@ Next step: #53 (people cards: suggested facts, important dates, links to open co
     - An invalid status move returns 409. Another owner's commitment returns 404. Every route needs a session.
     - Audit entries hold field names and status moves only, never the commitment text.
   - Checks: 672 pytest, 82 evals.
+- 2026-11-25: **Run heartbeat and no-drop rules (owner request):**
+  - CI green on `fdaebdf` (which includes `0bb9118`, pushed together) and on `8857912`.
+  - `task_runs.heartbeat_at` (migration 0010). The working process refreshes it every 15 s from a daemon thread.
+  - The sweep runs at startup and every 60 s. It fails only runs whose last heartbeat (or start time, if there's none) is older than 2 minutes on the database clock. A deploy's old instance keeps its live runs.
+  - A message to a task whose run has gone stale fails that run right away and starts a new one.
+  - A message that won't get a pass, because the run hit its 3-pass limit or stopped early, now gets a system note. It used to be dropped silently.
+  - Duplicate commitments are now shown, not dropped:
+    - A similar live commitment (same person and direction, word overlap of 0.6 or more) is linked through `possible_duplicate_of` and marked in the reply.
+    - Only an identical re-read (same item from the same source message) isn't stored again. It's audited as `commitment.suggest.identical` and marked "already suggested".
+  - Checks: 684 pytest, 82 evals.

@@ -312,6 +312,11 @@ class Commitment(Base):
     task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
     )
+    # A similar live commitment found when this one was suggested. Shown to
+    # the owner to decide; similar suggestions are never silently dropped.
+    possible_duplicate_of: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("commitments.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -362,6 +367,9 @@ class TaskRun(Base):
         Integer, nullable=False, default=0, server_default="0"
     )
     started_at: Mapped[datetime] = _created_at()
+    # Refreshed by the process working on the run; a stale one means the
+    # process is gone (see personal.fail_stale_runs).
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

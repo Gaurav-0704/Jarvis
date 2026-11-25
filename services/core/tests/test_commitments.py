@@ -210,9 +210,11 @@ def test_rejected_results_store_nothing(
     assert _rows(migrated_engine, owner) == []
 
 
-def test_the_same_promise_is_not_suggested_twice(
+def test_a_rerun_of_the_same_message_is_not_stored_twice(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
+    """The same item from the same source message: identical, shown as
+    "already suggested" and audited, not stored again."""
     owner, h = _chat(client, migrated_engine, app_settings)
     with Session(migrated_engine) as db:
         (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
@@ -221,6 +223,52 @@ def test_the_same_promise_is_not_suggested_twice(
     r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": "again"})
     assert r.status_code == 201
     assert len(_rows(migrated_engine, owner)) == 2
+    thread = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
+    assert (
+        "Return the drill (you to Sam) (by 2026-11-28) (already suggested)"
+        in (thread[0]["body"])
+    )
+    identical = _audit(migrated_engine, owner, "commitment.suggest.identical")
+    assert len(identical) == 2
+
+
+def test_a_similar_promise_is_shown_as_a_possible_duplicate(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Same person and direction, nearly the same words, a different message:
+    stored and flagged for the owner, never dropped."""
+    owner, h = _owner(migrated_engine, app_settings)
+    earlier = _seed(migrated_engine, owner, "open")  # Sam / by_me / Return the drill
+    script = StepScript(router=[ROUTER], plan=[PLAN], work=[_work], review=[_review()])
+    _install(client, FakeProvider(responder=script))
+    assert (
+        client.post("/chat/messages", headers=h, json={"body": ASK}).status_code == 201
+    )
+    rows = {r.what: r for r in _rows(migrated_engine, owner) if r.id != earlier}
+    assert rows["Return the drill"].possible_duplicate_of == earlier
+    assert rows["Send the notes"].possible_duplicate_of is None
+    listed = client.get("/commitments?status=suggested", headers=h).json()["items"]
+    flagged = [c for c in listed if c["possible_duplicate_of"]]
+    assert [c["possible_duplicate_of"] for c in flagged] == [str(earlier)]
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    thread = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
+    assert "(possibly a duplicate of one you already have)" in thread[0]["body"]
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [
+        ("Return the drill", "return his drill", True),
+        ("Return the drill", "Return the drill to Sam's garage", False),
+        ("Send the notes", "send notes", True),
+        ("Lend the ladder", "Return the drill", False),
+    ],
+)
+def test_similarity(a: str, b: str, same: bool) -> None:
+    from jarvis_core.commitments import similar
+
+    assert similar(a, b) is same
 
 
 # --- API ----------------------------------------------------------------------------

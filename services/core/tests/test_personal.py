@@ -7,8 +7,9 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import (
@@ -500,31 +501,63 @@ def test_two_quick_messages_produce_one_run(
     assert bodies[-1] == "Got it, both noted."
 
 
-def test_orphaned_runs_are_failed_at_startup(
-    migrated_engine: Engine, app_settings: Settings
-) -> None:
-    from jarvis_core.app import create_app
-
-    owner, _ = _owner(migrated_engine, app_settings)
-    with Session(migrated_engine) as db, db.begin():
+def _task_with_run(
+    engine: Engine, owner: uuid.UUID, *, beat_ago: str | None, **run: Any
+) -> uuid.UUID:
+    """A task with a running run whose heartbeat is ``beat_ago`` old (SQL
+    interval text, e.g. '3 minutes'); None means no heartbeat yet."""
+    with Session(engine) as db, db.begin():
         task = Task(owner_id=owner, title="T", scope="S")
         db.add(task)
         db.flush()
-        task_id = task.id
-        db.add(TaskRun(owner_id=owner, task_id=task_id, status="running"))
+        row = TaskRun(owner_id=owner, task_id=task.id, status="running", **run)
+        db.add(row)
+        db.flush()
+        if beat_ago is not None:
+            db.execute(
+                text(
+                    "UPDATE task_runs SET heartbeat_at = now() - CAST(:a AS interval),"
+                    " started_at = now() - CAST(:a AS interval) WHERE id = :id"
+                ),
+                {"a": beat_ago, "id": row.id},
+            )
+        return task.id
+
+
+def _notes(engine: Engine, task_id: uuid.UUID) -> list[str]:
+    with Session(engine) as db:
+        return [
+            m.body
+            for m in db.scalars(
+                select(Message)
+                .where(Message.task_id == task_id, Message.role == "system")
+                .order_by(Message.created_at)
+            )
+        ]
+
+
+def test_startup_sweep_fails_only_runs_with_a_stale_heartbeat(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """During a deploy the old instance is still finishing runs: their
+    heartbeat is fresh, so the new instance's startup sweep leaves them."""
+    from jarvis_core.app import create_app
+
+    owner, _ = _owner(migrated_engine, app_settings)
+    live = _task_with_run(migrated_engine, owner, beat_ago="10 seconds")
+    dead = _task_with_run(migrated_engine, owner, beat_ago="3 minutes")
     app = create_app(app_settings)
     with TestClient(app):
         pass
     app.state.engine.dispose()
-    (run,) = _runs(migrated_engine, task_id)
-    assert run.status == "failed" and run.finished_at is not None
-    with Session(migrated_engine) as db:
-        (note,) = db.scalars(
-            select(Message).where(
-                Message.task_id == task_id, Message.body == personal.ORPHANED
-            )
-        ).all()
-    assert note.role == "system"
+
+    (live_run,) = _runs(migrated_engine, live)
+    assert live_run.status == "running"
+    assert _notes(migrated_engine, live) == []
+
+    (dead_run,) = _runs(migrated_engine, dead)
+    assert dead_run.status == "failed" and dead_run.finished_at is not None
+    assert _notes(migrated_engine, dead) == [personal.INTERRUPTED]
     with Session(migrated_engine) as db:
         (entry,) = db.scalars(
             select(AuditLogEntry).where(
@@ -532,10 +565,128 @@ def test_orphaned_runs_are_failed_at_startup(
                 AuditLogEntry.action == "task.run.failed",
             )
         ).all()
-    assert (entry.actor, entry.target) == ("system", f"task:{task_id}")
-    # A new message can start a fresh run.
+    assert (entry.actor, entry.target) == ("system", f"task:{dead}")
+    assert entry.details["reason"] == "no_heartbeat"
+
+
+def test_a_run_without_heartbeats_is_judged_by_its_start(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    just_claimed = _task_with_run(migrated_engine, owner, beat_ago=None)
+    factory = sessionmaker(bind=migrated_engine)
+    assert personal.fail_stale_runs(factory) == 0
+    assert [r.status for r in _runs(migrated_engine, just_claimed)] == ["running"]
+
+
+def test_periodic_sweep_catches_a_run_that_dies_later(
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from jarvis_core.app import create_app
+
+    monkeypatch.setattr(personal, "SWEEP_SECONDS", 0.05)
+    owner, _ = _owner(migrated_engine, app_settings)
+    app = create_app(app_settings)
+    with TestClient(app):
+        dead = _task_with_run(migrated_engine, owner, beat_ago="5 minutes")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if _runs(migrated_engine, dead)[0].status == "failed":
+                break
+            time.sleep(0.05)
+    app.state.engine.dispose()
+    assert _runs(migrated_engine, dead)[0].status == "failed"
+
+
+def test_heartbeat_keeps_the_row_fresh(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    task_id = _task_with_run(migrated_engine, owner, beat_ago="5 minutes")
+    (row,) = _runs(migrated_engine, task_id)
+    factory = sessionmaker(bind=migrated_engine)
+    with personal.Heartbeat(factory, row.id, every=0.05):
+        time.sleep(0.3)
+        assert personal.fail_stale_runs(factory) == 0  # it's alive
+    (after,) = _runs(migrated_engine, task_id)
+    assert after.heartbeat_at is not None and after.heartbeat_at > (
+        datetime.now(UTC) - timedelta(seconds=30)
+    )
+    assert after.status == "running"
+
+
+def test_heartbeat_interval_is_well_inside_the_stale_limit() -> None:
+    assert personal.HEARTBEAT_SECONDS == 15
+    assert timedelta(minutes=2) == personal.STALE_AFTER
+    assert personal.STALE_AFTER.total_seconds() >= 6 * personal.HEARTBEAT_SECONDS
+
+
+def test_a_message_to_a_dead_run_starts_a_new_one(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    task_id = _task_with_run(migrated_engine, owner, beat_ago="3 minutes")
     with Session(migrated_engine) as db, db.begin():
-        assert personal.claim_run(db, owner_id=owner, task_id=task_id) is not None
+        new_run = personal.claim_run(db, owner_id=owner, task_id=task_id)
+    assert new_run is not None
+    statuses = sorted(r.status for r in _runs(migrated_engine, task_id))
+    assert statuses == ["failed", "running"]
+    assert _notes(migrated_engine, task_id) == [personal.INTERRUPTED]
+
+
+def test_a_message_past_the_pass_limit_gets_a_note(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The 4th message (rerun still set after the last pass) is answered
+    with a note, never dropped."""
+    owner, _ = _owner(migrated_engine, app_settings)
+    task_id = _task_with_run(
+        migrated_engine,
+        owner,
+        beat_ago="1 second",
+        passes=personal.MAX_PASSES,
+        rerun=True,
+    )
+    (row,) = _runs(migrated_engine, task_id)
+    factory = sessionmaker(bind=migrated_engine)
+    with factory() as db:
+        again = personal._another_pass(db, row.id, owner, task_id, datetime.now(UTC))
+    assert again is False
+    (after,) = _runs(migrated_engine, task_id)
+    assert (after.status, after.rerun) == ("done", False)
+    assert _notes(migrated_engine, task_id) == [personal.UNANSWERED_LIMIT]
+
+
+def test_a_message_waiting_on_a_stopped_run_gets_a_note(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(kill_switch=True)
+        )
+    task_id = _task_with_run(migrated_engine, owner, beat_ago="1 second", rerun=True)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(Message(owner_id=owner, task_id=task_id, role="user", body="hi"))
+    (row,) = _runs(migrated_engine, task_id)
+    app: Any = client.app
+    _install(client, FakeProvider(responder=StepScript()))
+    personal.run_task(
+        app.state.session_factory,
+        app.state.gateway,
+        owner_id=owner,
+        task_id=task_id,
+        run_id=row.id,
+    )
+    assert _notes(migrated_engine, task_id) == [
+        orchestrator.PAUSED,
+        personal.UNANSWERED_STOPPED,
+    ]
+    assert _runs(migrated_engine, task_id)[0].status == "done"
 
 
 @pytest.mark.parametrize(

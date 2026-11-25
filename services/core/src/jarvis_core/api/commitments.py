@@ -65,6 +65,7 @@ class CommitmentOut(BaseModel):
     status: Status
     source_ref: str
     task_id: uuid.UUID | None
+    possible_duplicate_of: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
