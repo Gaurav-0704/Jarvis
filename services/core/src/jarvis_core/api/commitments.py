@@ -28,6 +28,7 @@ from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, 
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import Commitment
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
     prefix="/commitments",
@@ -121,7 +122,7 @@ def _record(
         owner_id=principal.user_id,
         actor=principal.actor,
         action=f"commitment.{action}",
-        target=f"commitment:{row.id}",
+        target=Ref.of("commitment", row.id),
         details=details,
     )
     db.refresh(row)

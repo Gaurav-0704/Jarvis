@@ -1,9 +1,11 @@
 """Audit log writer and verifier (Postgres-backed).
 
 Only services code calls :func:`append` (core endpoints, and later the
-executor). Agents get no handle to it. Appends for one owner are serialised
-with a transaction-scoped advisory lock, so concurrent writers can't fork the
-chain. The ``(owner_id, seq)`` unique constraint backs this up.
+executor). The target is a typed id (:class:`~jarvis_guardian.dlp.Ref`);
+id fields in details are ``Ref`` values too, and every other string goes
+through the data-loss filter. Agents get no handle to it. Appends for one
+owner are serialised with a transaction-scoped advisory lock, so concurrent
+writers can't fork the chain. The ``(owner_id, seq)`` unique constraint backs this up.
 
 The lock wait is bounded (:data:`LOCK_TIMEOUT`). If the entry can't be
 written, :func:`append` raises :class:`AuditWriteError` and the caller's
@@ -23,7 +25,7 @@ from sqlalchemy.orm import Session
 from jarvis_core.db.locks import LockTimeoutError, lock_owner
 from jarvis_core.db.models import AuditLogEntry
 from jarvis_guardian.audit import AuditRecord, VerifyResult, next_record, verify_chain
-from jarvis_guardian.dlp import redact_obj, redact_text
+from jarvis_guardian.dlp import Ref, redact_obj
 
 # Seed for advisory lock keys, so audit locks can't collide with others.
 _LOCK_NAMESPACE = 0x4A41  # "JA"
@@ -68,10 +70,13 @@ def append(
 ) -> AuditLogEntry:
     """Append one entry to ``owner_id``'s chain (in the caller's transaction).
 
-    ``target`` and ``details`` pass through the data-loss filter first, so the
-    permanent record never holds card numbers, OTPs, passwords, etc.
+    ``target`` must be a typed id such as ``task:<uuid>`` (``ValueError``
+    otherwise): it's never free text, so it isn't filtered and can't be
+    mangled. In ``details``, :class:`Ref` values pass unchanged and every
+    other string goes through the data-loss filter, so the permanent record
+    never holds card numbers, OTPs, passwords, etc.
     """
-    target = redact_text(target)
+    target = Ref(target)
     details = redact_obj(dict(details or {}))
     _lock_owner(session, owner_id)
     last = session.scalars(
@@ -115,3 +120,9 @@ def verify(
         .order_by(AuditLogEntry.seq)
     ).all()
     return verify_chain([_to_record(r) for r in rows], expected_head=expected_head)
+
+
+def ref(value: object) -> Ref | None:
+    """A typed id field for audit details and log extras (``None`` stays
+    ``None``): ``ref(row.id)``, ``ref(response.request_id)``."""
+    return None if value is None else Ref(str(value))

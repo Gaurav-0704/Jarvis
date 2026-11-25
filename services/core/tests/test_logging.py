@@ -122,3 +122,16 @@ def test_dlp_applied_to_logs() -> None:
 def test_raw_session_token_redacted() -> None:
     token = "jvs" + "_" + "A" * 43
     assert token not in redact(f"looked up {token} in cache")
+
+
+def test_typed_ids_in_log_extras_are_kept_and_free_text_is_filtered() -> None:
+    from jarvis_core.logging import RedactingFilter
+    from jarvis_guardian.dlp import Ref
+
+    risky = "aba63182-8ff2-4b56-96fa-f5a87f44e109"
+    record = logging.LogRecord("t", logging.INFO, __file__, 1, "msg", None, None)
+    record.__dict__["task"] = Ref.of("task", risky)
+    record.__dict__["note"] = f"routing {risky}"
+    RedactingFilter().filter(record)
+    assert record.__dict__["task"] == f"task:{risky}"
+    assert risky not in record.__dict__["note"]  # control: plain strings are filtered

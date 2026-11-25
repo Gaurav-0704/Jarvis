@@ -15,6 +15,7 @@ from pydantic import AfterValidator, BaseModel, StringConstraints, model_validat
 from sqlalchemy import select
 
 from jarvis_core import audit
+from jarvis_core.audit import ref
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
     DbSession,
@@ -111,7 +112,7 @@ def set_kill_switch(
         if body.enabled
         else "settings.kill_switch.off",
         target="settings:kill_switch",
-        details={"previous": previous, "device": str(principal.device_id)},
+        details={"previous": previous, "device": ref(principal.device_id)},
     )
     return SettingsOut.of(row)
 

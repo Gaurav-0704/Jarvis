@@ -42,8 +42,10 @@ from jarvis_agents.router import (
     route_message,
 )
 from jarvis_core import audit, gate
+from jarvis_core.audit import ref
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, Message, Task, UserSettings
+from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
 logger = logging.getLogger(__name__)
@@ -151,13 +153,13 @@ def respond(
     if gateway is None:
         return Turn([add("system", NOT_CONNECTED)])
 
-    thread = f"task:{task_id}" if task_id else "main"
+    thread = Ref.of("task", task_id) if task_id else Ref("main")
     verdict = gate.check(
         db,
         owner_id=owner_id,
         actor=ROUTER_ACTOR,
         action="chat.read",
-        target=f"thread:{thread}",
+        target=Ref.of("thread", thread),
     )
     if verdict.decision is not Decision.ALLOW:
         return Turn([add("system", PAUSED)])
@@ -182,7 +184,7 @@ def respond(
     details: dict[str, Any] = {
         "route": decision.route.value,
         "thread": thread,
-        "model_request_id": str(decision.request_id),
+        "model_request_id": ref(decision.request_id),
     }
     if decision.route is Route.REPLY:
         written.append(add("assistant", decision.reply))
@@ -203,14 +205,14 @@ def respond(
         written.append(add("assistant", decision.reply, thread=None))
         # Opens the task's own thread; not part of this thread's answer.
         add("system", f"Task started. Scope: {decision.scope}", task.id)
-        details["task"] = f"task:{task.id}"
+        details["task"] = Ref.of("task", task.id)
         turn.run_task = task.id
     audit.append(
         db,
         owner_id=owner_id,
         actor=ROUTER_ACTOR,
         action="agent.route",
-        target=f"message:{user_message.id}",
+        target=Ref.of("message", user_message.id),
         details=details,
     )
     return turn

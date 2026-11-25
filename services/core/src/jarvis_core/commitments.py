@@ -31,6 +31,7 @@ from jarvis_core import audit
 from jarvis_core.db.models import Commitment
 from jarvis_core.people import person_for
 from jarvis_core.suggestions import Suggested, same_words, similar
+from jarvis_guardian.dlp import Ref
 
 __all__ = ["LIVE_STATUSES", "Suggested", "suggest"]
 
@@ -73,7 +74,7 @@ def suggest(
     transaction, and audit it. Returns the outcome by item index; other
     kinds of item are ignored here."""
     outcomes: dict[int, Suggested] = {}
-    task = f"task:{task_id}" if task_id else None
+    task = Ref.of("task", task_id) if task_id else None
     for index, item in enumerate(items):
         if item.kind is not ItemKind.COMMITMENT or item.direction is None:
             continue
@@ -89,8 +90,8 @@ def suggest(
                 owner_id=owner_id,
                 actor=actor,
                 action="commitment.suggest.identical",
-                target=f"commitment:{same.id}",
-                details={"source": source, "task": task},
+                target=Ref.of("commitment", same.id),
+                details={"source": Ref(source), "task": task},
             )
             outcomes[index] = Suggested(None, duplicate_of=same.id, identical=True)
             continue
@@ -121,11 +122,13 @@ def suggest(
             owner_id=owner_id,
             actor=actor,
             action="commitment.suggest",
-            target=f"commitment:{row.id}",
+            target=Ref.of("commitment", row.id),
             details={
-                "source": source,
+                "source": Ref(source),
                 "task": task,
-                "possible_duplicate_of": f"commitment:{like.id}" if like else None,
+                "possible_duplicate_of": Ref.of("commitment", like.id)
+                if like
+                else None,
             },
         )
         outcomes[index] = Suggested(row.id, duplicate_of=like.id if like else None)

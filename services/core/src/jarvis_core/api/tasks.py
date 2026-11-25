@@ -22,6 +22,7 @@ from jarvis_core.api.common import (
 )
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.db.models import Message, Task
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
     prefix="/tasks", tags=["tasks"], dependencies=[Depends(require_principal)]
@@ -103,7 +104,7 @@ def create_task(body: TaskIn, principal: CurrentPrincipal, db: DbSession) -> Tas
         owner_id=principal.user_id,
         actor=principal.actor,
         action="task.create",
-        target=f"task:{task.id}",
+        target=Ref.of("task", task.id),
     )
     db.refresh(task)
     return TaskOut.model_validate(task)
@@ -130,7 +131,7 @@ def update_task(
             owner_id=principal.user_id,
             actor=principal.actor,
             action="task.update",
-            target=f"task:{task.id}",
+            target=Ref.of("task", task.id),
             details={"status": {"from": old, "to": body.status}},
         )
         db.refresh(task)

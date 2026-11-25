@@ -54,6 +54,7 @@ from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.thread import ThreadMessage
 from jarvis_core import audit, commitments, gate, people
+from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     Capture,
@@ -69,6 +70,7 @@ from jarvis_core.orchestrator import (
     Clock,
     assistant_name,
 )
+from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
 logger = logging.getLogger(__name__)
@@ -186,9 +188,9 @@ def _thread(db: Session, task: Task) -> list[ThreadMessage]:
     captured = {message_id: capture_id for message_id, capture_id in rows_by_message}
     return [
         ThreadMessage(
-            source_id=f"capture:{captured[m.id]}"
+            source_id=Ref.of("capture", captured[m.id])
             if m.id in captured
-            else f"message:{m.id}",
+            else Ref.of("message", m.id),
             role="user" if m.role == "user" else "assistant",
             text=m.body,
         )
@@ -212,7 +214,7 @@ class _Run:
         self.run_id = run_id
         self.owner_id = task.owner_id
         self.task_id = task.id
-        self.target = f"task:{task.id}"
+        self.target = Ref.of("task", task.id)
         self.clock = Clock(now)
 
     def add(self, role: str, body: str) -> None:
@@ -311,7 +313,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         {
             "department": plan.department.value if plan.department else "none",
             "prompt": plan.prompt_ref,
-            "model_request_id": str(plan.request_id),
+            "model_request_id": ref(plan.request_id),
         },
     )
     if plan.department is None:
@@ -341,7 +343,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             {
                 "round": round_no,
                 "prompt": result.prompt_ref,
-                "model_request_id": str(result.request_id),
+                "model_request_id": ref(result.request_id),
                 "items": len(result.items),
                 "questions": len(result.questions),
                 "kinds": sorted({i.kind.value for i in result.items}),
@@ -368,7 +370,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 "level": "L3",
                 "verdict": review.verdict.value,
                 "prompt": review.prompt_ref,
-                "model_request_id": str(review.request_id),
+                "model_request_id": ref(review.request_id),
             },
         )
         if review.verdict is Verdict.ACCEPT:
@@ -432,8 +434,8 @@ def _mark_failed(
         owner_id=row.owner_id,
         actor=SYSTEM_ACTOR,
         action="task.run.failed",
-        target=f"task:{row.task_id}",
-        details={"run": str(row.id), "reason": reason},
+        target=Ref.of("task", row.task_id),
+        details={"run": ref(row.id), "reason": reason},
     )
 
 
@@ -629,7 +631,7 @@ def _finish(
         db.commit()
     except Exception:
         db.rollback()
-        logger.error("task run not closed", extra={"run": str(run_id)})
+        logger.error("task run not closed", extra={"run": ref(run_id)})
 
 
 class Heartbeat:
@@ -711,7 +713,7 @@ def run_task(
             # Type only: database errors can carry row values in their text.
             logger.error(
                 "personal task failed",
-                extra={"task": f"task:{task_id}", "error": type(exc).__name__},
+                extra={"task": Ref.of("task", task_id), "error": type(exc).__name__},
             )
             try:
                 _note(db, owner_id, task_id, FAILED, now())

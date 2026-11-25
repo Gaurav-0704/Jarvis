@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from jarvis_guardian.dlp import Ref
 from jarvis_guardian.dlp import redact_text as dlp_redact_text
 
 REDACTED = "[REDACTED]"
@@ -98,6 +99,8 @@ def _mask_match(match: re.Match[str]) -> str:
 
 
 def _redact_value(value: Any) -> Any:
+    if isinstance(value, Ref):
+        return value  # a typed id (ADR 0009 follow-up): not free text
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, dict):

@@ -26,6 +26,7 @@ from jarvis_core.api.tasks import MessageOut, owned_task
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import Message
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_principal)])
 
@@ -114,8 +115,8 @@ def _post(
         owner_id=principal.user_id,
         actor=principal.actor,
         action="chat.message",
-        target=f"message:{mine.id}",
-        details={"thread": f"task:{task_id}" if task_id else "main"},
+        target=Ref.of("message", mine.id),
+        details={"thread": Ref.of("task", task_id) if task_id else Ref("main")},
     )
     # Commit before any model call: the owner's message is saved whatever
     # happens next, and no transaction (or the audit lock it holds) stays

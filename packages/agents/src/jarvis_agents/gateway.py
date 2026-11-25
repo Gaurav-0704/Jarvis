@@ -37,7 +37,7 @@ from jarvis_agents.pricing import (
     worst_case_cost,
 )
 from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
-from jarvis_guardian.dlp import redact
+from jarvis_guardian.dlp import Ref, redact
 
 log = logging.getLogger("jarvis.agents.gateway")
 
@@ -270,7 +270,7 @@ class Gateway[R: Reservation]:
             log.warning(
                 "model call failed",
                 extra={
-                    "request_id": str(request_id),
+                    "request_id": Ref(request_id),
                     "role": request.role.value,
                     "model": model,
                     "error": type(exc).__name__,
@@ -286,7 +286,7 @@ class Gateway[R: Reservation]:
         log.info(
             "model call",
             extra={
-                "request_id": str(request_id),
+                "request_id": Ref(request_id),
                 "provider_request_id": result.provider_request_id,
                 "role": request.role.value,
                 "model": model,

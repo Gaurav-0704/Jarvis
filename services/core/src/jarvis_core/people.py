@@ -29,6 +29,7 @@ from jarvis_core import audit
 from jarvis_core.db import sealed
 from jarvis_core.db.models import Person, PersonFact
 from jarvis_core.suggestions import Suggested, same_words, similar
+from jarvis_guardian.dlp import Ref
 
 LIVE_FACTS = ("suggested", "accepted")
 FACT_KINDS = {ItemKind.WANT: "want", ItemKind.DATE: "date"}
@@ -104,7 +105,7 @@ def suggest_facts(
     person's card, in the caller's transaction, and audit it. Returns the
     outcome by item index."""
     outcomes: dict[int, Suggested] = {}
-    task = f"task:{task_id}" if task_id else None
+    task = Ref.of("task", task_id) if task_id else None
     for index, item in enumerate(items):
         kind = FACT_KINDS.get(item.kind)
         if kind is None or not item.who or not item.sources:
@@ -139,8 +140,8 @@ def suggest_facts(
                 owner_id=owner_id,
                 actor=actor,
                 action="person.fact.suggest.identical",
-                target=f"fact:{same.id}",
-                details={"source": source, "task": task},
+                target=Ref.of("fact", same.id),
+                details={"source": Ref(source), "task": task},
             )
             outcomes[index] = Suggested(None, duplicate_of=same.id, identical=True)
             continue
@@ -177,13 +178,13 @@ def suggest_facts(
             owner_id=owner_id,
             actor=actor,
             action="person.fact.suggest",
-            target=f"fact:{fact.id}",
+            target=Ref.of("fact", fact.id),
             details={
-                "person": f"person:{person.id}",
+                "person": Ref.of("person", person.id),
                 "kind": kind,
-                "source": source,
+                "source": Ref(source),
                 "task": task,
-                "possible_duplicate_of": f"fact:{like.id}" if like else None,
+                "possible_duplicate_of": Ref.of("fact", like.id) if like else None,
             },
         )
         outcomes[index] = Suggested(fact.id, duplicate_of=like.id if like else None)

@@ -38,6 +38,7 @@ from jarvis_core.auth.deps import (
 from jarvis_core.auth.service import Principal, require_recent_auth
 from jarvis_core.db import sealed
 from jarvis_core.db.models import Commitment, Person, PersonFact
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(tags=["people"], dependencies=[Depends(require_principal)])
 
@@ -202,7 +203,7 @@ def add_person(body: PersonIn, principal: CurrentPrincipal, db: DbSession) -> Pe
     """Add a person. An existing card with the same name is returned (and
     marked known) instead of making a second one."""
     person = people.person_for(db, principal.user_id, body.name, known=True)
-    _audit(db, principal, "person.add", f"person:{person.id}", None)
+    _audit(db, principal, "person.add", Ref.of("person", person.id), None)
     return PersonOut.model_validate(person)
 
 
@@ -252,7 +253,7 @@ def rename_person(
                 db.flush()
         except IntegrityError:
             raise HTTPException(status.HTTP_409_CONFLICT, "name_taken") from None
-        _audit(db, principal, "person.rename", f"person:{person.id}", None)
+        _audit(db, principal, "person.rename", Ref.of("person", person.id), None)
         db.refresh(person)
     return PersonOut.model_validate(person)
 
@@ -272,7 +273,7 @@ def delete_person(
     )
     db.delete(person)
     db.flush()
-    _audit(db, principal, "person.delete", f"person:{person_id}", None)
+    _audit(db, principal, "person.delete", Ref.of("person", person_id), None)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -322,10 +323,10 @@ def forget_person(
         db,
         principal,
         "person.forget",
-        f"person:{person_id}",
+        Ref.of("person", person_id),
         {
-            "facts": [f"fact:{f}" for f in fact_ids],
-            "commitments": [f"commitment:{c}" for c in commitment_ids],
+            "facts": [Ref.of("fact", f) for f in fact_ids],
+            "commitments": [Ref.of("commitment", c) for c in commitment_ids],
         },
     )
     return ForgetOut(
@@ -366,7 +367,7 @@ def edit_fact(
         db,
         principal,
         "person.fact.edit",
-        f"fact:{fact.id}",
+        Ref.of("fact", fact.id),
         {"fields": sorted(changes)},
     )
     db.refresh(fact)
@@ -389,7 +390,7 @@ def _move_fact(
         db,
         principal,
         f"person.fact.{action}",
-        f"fact:{fact.id}",
+        Ref.of("fact", fact.id),
         {"from": previous, "to": to},
     )
     db.refresh(fact)

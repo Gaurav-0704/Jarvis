@@ -36,6 +36,7 @@ from jarvis_core.api.common import (
 )
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.db.models import Capture, Message, Task
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
     prefix="/captures", tags=["captures"], dependencies=[Depends(require_principal)]
@@ -109,8 +110,11 @@ def create_capture(
         owner_id=owner_id,
         actor=principal.actor,
         action="capture.create",
-        target=f"capture:{capture.id}",
-        details={"task": f"task:{task.id}", "message": f"message:{message.id}"},
+        target=Ref.of("capture", capture.id),
+        details={
+            "task": Ref.of("task", task.id),
+            "message": Ref.of("message", message.id),
+        },
     )
     if gateway is None:
         db.add(
