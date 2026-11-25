@@ -270,7 +270,10 @@ def checklist_lines(
 def _commitment_line(c: Commitment, section: str) -> str:
     who = ""
     if c.who:
-        who = f" (you to {c.who})" if c.direction == "by_me" else f" (from {c.who})"
+        who = {
+            "by_me": f" (you to {c.who})",
+            "to_me": f" (from {c.who})",
+        }.get(c.direction, f" ({c.who})")  # a reminder about someone (#74)
     when = {
         "overdue": f", overdue since {c.due}",
         "today": ", due today",

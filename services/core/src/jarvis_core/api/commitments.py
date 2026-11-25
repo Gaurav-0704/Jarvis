@@ -1,5 +1,9 @@
 """Commitments API (#52): list, edit, accept, complete, dismiss.
 
+Reminders are commitments with direction ``self`` (#74); ``who`` is the
+person a reminder is about, or empty. A promise (``by_me``, ``to_me``)
+always has a ``who``.
+
 Every route needs a session (router dependency) and sees only the
 caller's rows; another owner's commitment is a 404, never a 403, so ids
 can't be probed. Every change is audited by code with field names only;
@@ -38,7 +42,7 @@ router = APIRouter(
 )
 
 Status = Literal["suggested", "open", "done", "dismissed"]
-Direction = Literal["by_me", "to_me"]
+Direction = Literal["by_me", "to_me", "self"]  # self: a reminder (#74)
 Who = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
 ]
@@ -190,6 +194,11 @@ def edit_commitment(
         for name in body.model_fields_set
         if getattr(row, name) != getattr(body, name)
     )
+    if (body.direction or row.direction) != "self" and not (
+        body.who if "who" in body.model_fields_set else row.who
+    ):
+        # A promise is with someone; only a reminder can name nobody (#74).
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "who_needed")
     for name in changed:
         setattr(row, name, getattr(body, name))
     if "who" in changed:  # the promise is now with someone else (#64 review)

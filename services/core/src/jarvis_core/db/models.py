@@ -395,16 +395,19 @@ class PersonFact(Base):
 
 
 COMMITMENT_STATUSES = ("suggested", "open", "done", "dismissed")
-COMMITMENT_DIRECTIONS = ("by_me", "to_me")
+COMMITMENT_DIRECTIONS = ("by_me", "to_me", "self")
 
 
 class Commitment(Base):
-    """A promise between the owner and one other person (#52).
+    """A promise between the owner and one other person (#52), or a
+    reminder for the owner (#74).
 
     ``by_me``: the owner promised it; ``to_me``: someone promised it to the
-    owner. Rows extracted by agents start ``suggested`` and count for nothing
-    until the owner accepts them (``open``). ``source_ref`` is where it came
-    from, such as ``message:<id>`` (rule 6). Written by service code only.
+    owner; ``self``: a reminder for the owner, where ``who`` is the person
+    it's about, or empty. Rows extracted by agents start ``suggested`` and
+    count for nothing until the owner accepts them (``open``). ``source_ref``
+    is where it came from, such as ``message:<id>`` (rule 6). Written by
+    service code only.
     """
 
     __tablename__ = "commitments"
