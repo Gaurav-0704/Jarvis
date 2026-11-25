@@ -12,7 +12,7 @@ Produce:
     - "date": an important date for another person (birthday, anniversary, an event).
   - text: short. Leave the person's name out of it. For a want, the thing ("a new e-reader"); for a date, what it is ("Birthday").
   - due: YYYY-MM-DD if the owner gave or clearly implied a date, otherwise empty. For a "date" item, use MM-DD when it repeats every year and the year isn't known; a "date" item always has one.
-  - who: for a commitment, want or date, the other person (as the owner names them). Empty for other kinds.
+  - who: for a commitment, want or date, the other person (as the owner names them). For a reminder or checklist entry, the person it's about if it names one ("call Niha" has who "Niha"), otherwise empty. Always empty for a note.
   - direction: for a commitment, "by_me" if the owner promised it to someone, or "to_me" if someone promised it to the owner. "none" for every other kind.
   - sources: the references of the owner's thread messages it comes from, like "S1".
 - questions: anything you need the owner to answer before the items are right. Empty if nothing.

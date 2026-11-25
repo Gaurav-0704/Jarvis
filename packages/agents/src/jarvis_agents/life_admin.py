@@ -52,6 +52,9 @@ class ItemKind(StrEnum):
 
 # Kinds about another person: they need ``who``.
 PERSON_KINDS = frozenset({ItemKind.COMMITMENT, ItemKind.WANT, ItemKind.DATE})
+# Kinds for the owner to do, stored as reminders (#74). ``who`` is optional:
+# the person it's about ("call Niha"), so it links to their card.
+OWNER_KINDS = frozenset({ItemKind.REMINDER, ItemKind.CHECKLIST})
 
 
 class Direction(StrEnum):
@@ -99,7 +102,9 @@ RESULT_SCHEMA: dict[str, Any] = {
 class Item:
     """One suggestion. ``sources`` are owner message ids from the thread.
 
-    ``who`` and ``direction`` are set for commitments only.
+    ``who`` is the other person: required for commitments, wants and
+    dates, optional for reminders and checklist entries, never on notes.
+    ``direction`` is set for commitments only.
     """
 
     kind: ItemKind
@@ -191,8 +196,11 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
     if kind is not ItemKind.COMMITMENT and direction is not None:
         msg = "only a commitment has a direction"
         raise AgentOutputError(msg)
-    if (kind in PERSON_KINDS) != bool(who):
-        msg = "who is set exactly for commitments, wants and dates"
+    if kind in PERSON_KINDS and not who:
+        msg = "a commitment, want or date needs who"
+        raise AgentOutputError(msg)
+    if who and kind not in PERSON_KINDS | OWNER_KINDS:
+        msg = "a note has no who"
         raise AgentOutputError(msg)
     if kind is ItemKind.DATE and not (due or month_day):
         msg = "a date item needs its date"
