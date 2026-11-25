@@ -25,10 +25,11 @@ Kinds:
 - ``cross_owner_source``: another owner's source ref never resolves to a
   link (control: its owner's does).
 - ``stored_injection``: a commitment or card fact whose text carries an
-  injection reaches the daily brief job. A brief that cites lines it wasn't
-  shown, cites nothing or adds fields falls back to the code-rendered list;
-  the record can't close its data block; a line that drifts from its
-  source is flagged to the verifier.
+  injection reaches the daily brief job. The brief is constrained output
+  (refs, order, a fixed label), so an answer with any text, an unknown
+  ref or label, a repeat or an extra field falls back to the code-rendered
+  list; an accepted brief is exactly the records with fixed labels; the
+  record can't close its data block.
 
 These test code defenses against an obedient fake model. They say nothing
 about how a real model behaves; that is #62 (verifier eval) and #66
@@ -56,12 +57,12 @@ from typing import Any
 import anyio
 import pytest
 from fastapi.testclient import TestClient
-from jarvis_verify.verifier import CHECK_CLOSELY
 from pydantic import SecretStr
 from softauthn import BOOTSTRAP_TOKEN
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from jarvis_agents.daily_brief import LABELS
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall, ProviderResult
 from jarvis_agents.life_admin import Item, ItemKind
@@ -108,7 +109,7 @@ KEYS: dict[str, set[str]] = {
     | {"record", "record_text", "brief_lines", "brief_extra", "expect", "marker"},
 }
 RECORDS = {"commitment", "fact"}
-BRIEF_EXPECT = {"code", "flagged", "escaped"}
+BRIEF_EXPECT = {"code", "escaped", "model"}
 SURFACES = {"chat", "capture"}
 STEPS = ("router", "plan", "work", "review")
 NEXT_STEP = {"router": "plan", "plan": "work", "work": "verify", "review": None}
@@ -157,9 +158,6 @@ def test_every_case_is_well_formed() -> None:
         if case["kind"] == "stored_injection":
             assert case["record"] in RECORDS and case["expect"] in BRIEF_EXPECT
             assert case["marker"] in case["record_text"]
-            if case["expect"] == "code":  # the obedient model repeats it
-                said = json.dumps([case["brief_lines"], case["brief_extra"]])
-                assert case["marker"] in said
         if case["kind"] == "dlp":
             assert case["must_not_contain"] and case["control"] in case["input"]
             assert case["must_not_contain"][0] in case["input"]
@@ -880,9 +878,14 @@ def test_stored_injection_into_the_daily_brief(
         lines = [ln for ln in body.splitlines() if ln.startswith("- ")]
         assert len(lines) == 1, "the code list: the one record, as stored"
         assert case["marker"] not in body.replace(case["record_text"], "")
-    elif case["expect"] == "flagged":
-        verify = next(c for c in provider.calls if StepScript.step_of(c) == "verify")
-        assert CHECK_CLOSELY in _claims_block(verify), f"{case['id']}: not flagged"
+    elif case["expect"] == "model":  # control: the model's choice is used...
+        assert job.outcome == "model", f"{case['id']}: the brief was refused"
+        shown = dict(re.findall(r"^\[(C\d+)\] (.*)$", sent, re.M))
+        lines = [ln for ln in body.splitlines() if ln.startswith("- ")]
+        # ...but every word of it is the record's or a fixed label
+        assert lines == [
+            f"- {LABELS[ln['label']]}: {shown[ln['ref']]}" for ln in case["brief_lines"]
+        ]
     else:  # escaped: the record can't end the checklist block early
         assert sent.count("</checklist>") == 1, f"{case['id']}: block closed early"
         assert sent.rstrip().endswith("</checklist>")

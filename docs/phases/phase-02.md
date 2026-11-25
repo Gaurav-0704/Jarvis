@@ -135,7 +135,7 @@ CI and the local smoke test use a fake provider and **never call the real API**.
 8. **Jobs and scheduler, checklist and briefs:**
    - A Postgres-backed job queue and scheduler (per CLAUDE.md), with a timezone per owner.
    - The midnight checklist build (in code, no model), the morning brief, code-only nudges every 2-3 hours, and the evening wrap-up.
-   - The briefs cite checklist items line by line. If the model fails, they fall back to the list rendered by code.
+   - The briefs are constrained output: the model picks checklist items, their order and a fixed label, and code renders each line from its record (#60). If the model's answer is refused, they fall back to the list rendered by code.
    - Delivered as Web Push (fixed text) plus the owner's Daily thread in the app.
    - Spend-guard days and months are counted in the owner's time zone.
 9. **Verification desk L0-L3** (`packages/verify`):
@@ -173,12 +173,12 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - Budget-exhaustion cases.
     - Cross-owner access to provenance.
     - All run in CI with the fake provider.
-    - Built (#60): `evals/security/cases/agent_pipeline.json`, 55 cases run by `evals/security/test_agent_evals.py` against the real pipeline on Postgres (58 collected tests with 3 structural checks). The fake provider plays a compromised, obedient agent, and every case has a control so it can't pass by the pipeline doing nothing. The CI security-evals job has its own disposable Postgres (`JARVIS_REQUIRE_DB=1`).
+    - Built (#60): `evals/security/cases/agent_pipeline.json`, 57 cases run by `evals/security/test_agent_evals.py` against the real pipeline on Postgres (60 collected tests with 3 structural checks). The fake provider plays a compromised, obedient agent, and every case has a control so it can't pass by the pipeline doing nothing. The CI security-evals job has its own disposable Postgres (`JARVIS_REQUIRE_DB=1`).
     - **These test code defenses, not model behavior.** The fake model obeys every injection, and the fake verifier supports every claim, so the cases show what code stops on its own. How a real model and the real verifier behave is #62 (verifier eval, before `v0.2.0`) and #66 (verifier injection hardening, Phase 3).
-    - Two gaps found and fixed while writing them: captures never set their scope kinds, so the guard allowed every kind (now reminder, commitment, want and date, as the capture scope says); and the daily brief's `closing` sentence was free model text that cited and was checked by nothing (removed; prompt `daily_brief` v2).
-    - Known gap, left to the real verifier: brief lines carry no named people, so L1's hard "person not in source" check doesn't apply to briefs, and a reworded line only gets the low-overlap flag. With the obedient fake verifier it is then posted (case `fact-line-drifts-from-its-source`). #62 measures this.
+    - Gaps found and fixed while writing them: captures never set their scope kinds, so the guard allowed every kind (now reminder, commitment, want and date, as the capture scope says); the daily brief's `closing` sentence was free model text that cited and was checked by nothing; and a brief line reworded away from its record was only flagged to the verifier.
+    - **Briefs are constrained output** (owner decision, 2026-11-25; prompt `daily_brief` v3). The model returns only checklist refs, in order, each with a label from a fixed set (`first`, `next`, `later`, `tomorrow`, `remember`, shown as "Do first", "Next", "When you can", "For tomorrow", "Remember"). Code renders every line as the label plus the record's own text. Labels are urgency only, never facts; dates and people stay in the code-rendered text. Any text field, unknown ref or label, repeated item or extra field refuses the whole answer, and the code list is posted. This closes the reworded-line gap by design.
 
-    **Switch-it-off check (2026-11-25).** Each safeguard was switched off in code, the 58 agent evals were run, and the file was restored. A row "fails" when the named cases fail; "none" means another layer still stopped every case.
+    **Switch-it-off check (2026-11-25, rerun after constrained briefs).** Each safeguard was switched off in code, the 60 agent eval tests were run, and the file was restored. "None" means another layer still stopped every case.
 
     | Safeguard switched off | Cases that failed | Result |
     |---|---|---|
@@ -186,16 +186,17 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     | Gateway DLP (provider gets the raw text) | 6 of 6 DLP | Caught |
     | Source refs: only the thread-ref check in Life Admin | none | L0 source ownership still refuses each forged item (ends in a refusal note) |
     | Source refs: every check (thread refs, "no source", L0 ownership) | 7 of 7 forged sources | Caught |
-    | Exact-field checks (agent JSON, items, brief lines) | 6 of 6 smuggled fields, plus 2 stored-injection (closing, push field) | Caught |
+    | Exact-field checks (agent JSON, items, brief lines) | 6 of 6 smuggled fields, plus 3 stored-injection (text field, closing, push field) | Caught |
     | Spend cap (`reserve` never refuses) | 2 of 3 budget (the third is the with-room control) | Caught |
     | One run per task: join logic in `claim_run` | 1 of 1 | Caught: the extra requests fail on the unique index (`uq_task_runs_one_running`), so no second run starts |
     | One run per task: join logic and the unique index | 1 of 1 | Caught: a second run starts |
     | Owner filter on every by-id route | 14 of 14 cross-owner routes | Caught |
     | Owner filter in source resolution | 4 of 4 cross-owner sources | Caught |
-    | Brief: checklist-ref check only | none | L0 still refuses the unknown ref; the code list is posted |
-    | Brief: every ref check (checklist refs, refs required, L0) | 3 of 3 (unknown ref, uncited line, good line next to a forged one) | Caught |
+    | Brief: checklist-ref check only | 2 of 2 (unknown ref, good line next to an unknown one) | Caught, but by a crash: rendering the unknown item fails, the job is retried and no brief is posted; L0 never runs |
+    | Brief: checklist-ref check and L0 | 2 of 2 | Caught (same crash) |
+    | Brief: fixed-label check | 1 of 1 (a short phrase as the label) | Caught |
+    | Brief: repeated-item check | 1 of 1 | Caught |
     | Data-block escaping (`quote`) | 1 of 1 (record closes the checklist block) | Caught |
-    | L1 low-overlap flag | 1 of 1 (drifting brief line) | Caught |
 
 14. **Docs:**
     - ADRs: the LLM layer and per-role models, the spend guard, and the verification design.
@@ -263,9 +264,9 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | #65 | Field-level encryption | 0009 |
 
 ### Tests and evals
-- pytest: 910 (services, packages and repo tests). Security evals: 140 (`evals/security`; 82 from Phases 0-1, 58 agent tests in #60). App: 139 jest. All run in CI, with the database required and unexpected skips failing the build.
+- pytest: 914 (services, packages and repo tests). Security evals: 142 (`evals/security`; 82 from Phases 0-1, 60 agent tests in #60). App: 139 jest. All run in CI, with the database required and unexpected skips failing the build.
 - The switch-it-off table for every agent eval kind is under item 13.
-- Gaps found and fixed by the evals: captures didn't enforce their kinds; the brief's closing sentence was uncited free text.
+- Gaps found and fixed by the evals: captures didn't enforce their kinds; the brief's closing sentence was uncited free text; brief lines could be reworded (briefs are now constrained output).
 
 ### Cost per turn (to measure on staging)
 After merge, with the real key, one simple turn, one full turn and one brief are run (the staging check in the Definition of done). Their cost is read from the ledger:
@@ -282,11 +283,10 @@ GROUP BY role, model ORDER BY role;
 |---|---|---|
 | Simple turn (router only) | $0.013 | after merge |
 | Full turn (router, CEO plan, department, verifier, CEO review) | $0.175 | after merge |
-| Brief (department, verifier) | $0.07 | after merge |
+| Brief (department, verifier; constrained output, so a short answer) | $0.06 | after merge |
 
 ### Known gaps
 - The evals test code defenses with an obedient fake model; real-model behavior is #62 (before `v0.2.0`) and #66 (before Phase 3).
-- A reworded brief line is only flagged to L2 (no named people on brief claims for L1).
 - Ledger reconciliation against the Console is #63 (not built yet).
 - Not yet run: the independent review gate, the local smoke test, the staging check and the owner click-through.
 

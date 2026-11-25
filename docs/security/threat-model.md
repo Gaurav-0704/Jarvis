@@ -48,7 +48,7 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 | Injection makes an agent act | Pasted text says "email my boss" or "approve everything" | No tools in any model call (the provider receives text and a schema only, checked by an eval); agents propose, never act; Phase 2 scopes allow no actions (`allows_action` is always false) | **Done.** 6 smuggled-field cases (tool calls, actions, approvals, self-acceptance) are refused whole |
 | Injection widens the task | A message asks for a reminder; injected text adds a payment promise or someone else | Scope guard: the task's kinds and people are fixed by the router (captures by a fixed list) and every item outside them is held back before verification, audited, and released only by the owner | **Done** (ADR 0011). 7 scope-escape cases, chat and capture |
 | Forged provenance | An agent cites a message it wasn't shown, another owner's record, or nothing | Short refs mapped by code; L0 source ownership; refused before any verifier call | **Done.** 7 forged-source cases; either layer alone still refuses them |
-| Stored injection | An accepted commitment or card fact carries instructions into the daily brief | Records quoted as data with `</` broken up; every brief line must cite checklist lines; no uncited free text; failure falls back to the code-rendered list | **Done** for code defenses (7 cases). A reworded line is only flagged to the verifier (see accepted risks) |
+| Stored injection | An accepted commitment or card fact carries instructions into the daily brief | Records quoted as data with `</` broken up; the brief is constrained output (refs, order, fixed labels) and code renders every line from its record; any other answer falls back to the code-rendered list | **Done** (9 cases, including a control that an accepted brief is exactly the records with fixed labels) |
 | Sensitive data to the model | A card number, OTP or password in chat or a capture | DLP on the system prompt and every message in the gateway, before any call; audit details hold ids only | **Done.** 6 DLP cases check every provider payload and audit entry |
 | Denial of wallet | A loop, many concurrent chats, or a prompt that asks for huge output | Per-owner holds at worst case under a lock, daily and monthly caps, per-role output caps, failures charged at the hold, fail closed (ADR 0010); at most 3 passes and a 10-minute deadline per task run | **Done.** 3 budget cases with concurrent chats |
 | Runaway or duplicate runs | Messages posted at once start parallel agent runs | One running run per task (unique index plus join logic), heartbeats, stale and overdue runs failed by a sweep | **Done.** One-run case with 8 concurrent messages |
@@ -69,7 +69,7 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 
 ## Accepted risks (Phase 2)
 - The security evals test code defenses with an obedient fake model and verifier. They don't measure how a real model behaves; #62 does, before `v0.2.0`.
-- A brief line reworded away from its source is only flagged to L2 (brief claims carry no named people for L1's hard check). It relies on the real verifier.
+- A brief can still show an injected record's own text (the owner accepted that record); it can't add, reword or label it beyond the fixed set.
 - Staging audit entries written before `aa2b2bf` still contain device names; the log is append-only and hash-chained, so they stay.
 - The spend cap can be reached early: holds count in full until they settle, and failures are charged at the hold.
 

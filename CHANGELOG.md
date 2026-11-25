@@ -16,11 +16,11 @@ All notable changes are recorded here, one section per phase release.
 - **Scope guard** (#58): out-of-scope items are held back, audited, and released only by the owner.
 - **App views** (#59): verification badges and sources, Commitments and People tabs, person cards, held-back items, spend and time zone in Settings.
 - **Field-level encryption** (#65, ADR 0009) of every sensitive text column, with a keyed name hash and key rotation.
-- **Security evals for agents** (#60): 55 cases against the real pipeline with a compromised fake model (scope escape, forged sources, smuggled fields, DLP, budget, one run per task, cross-owner access, stored injection into briefs). 140 security evals in total.
+- **Security evals for agents** (#60): 57 cases against the real pipeline with a compromised fake model (scope escape, forged sources, smuggled fields, DLP, budget, one run per task, cross-owner access, stored injection into briefs). 142 security evals in total.
 - **CI:** migrations already on `main` can't change; unexpected test skips fail the build; the security evals job has its own database.
 
 ### Changed
-- The daily brief has no free closing sentence; every line cites the checklist (prompt `daily_brief` v2).
+- The daily brief is constrained output: the model picks checklist items, their order and a fixed label, and code renders each line from its record. No closing sentence (prompt `daily_brief` v3).
 - Device names are no longer written to audit details.
 
 ### Security

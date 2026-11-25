@@ -346,4 +346,5 @@ Next step: #63 (ledger reconciliation) on `phase-02/build`, then the Step C revi
   - phase-02.md: Results section (built, tests, known gaps). The measured cost per turn needs real calls, so it is filled from the ledger at the staging check after merge (a query is in the section).
   - **Estimate corrected:** briefs have no L3 review, so a brief is about $0.07, not $0.10; daily jobs about $4/month, not $6.
   - Checks: 910 pytest, 140 security evals, 139 jest, ruff, mypy, gitleaks clean.
+- 2026-11-25: **Constrained briefs (owner decision):** the daily brief model returns only checklist refs, their order and a label from a fixed set (`first`, `next`, `later`, `tomorrow`, `remember`); code renders each line as the label plus the record's text (prompt `daily_brief` v3). The reworded-line gap is closed by design. The stored-injection cases now expect that: 9 cases, including a control that an accepted brief is exactly the records with fixed labels. Switch-off table rerun. Checks: 914 pytest, 142 security evals.
 
