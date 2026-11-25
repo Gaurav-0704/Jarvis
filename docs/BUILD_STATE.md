@@ -293,3 +293,13 @@ Next step: #59 (app views: routing, verification badge, sources, commitments, pe
   - Tested: an injected extra commitment, someone outside the scope, everything out of scope, unit rules.
   - **Encryption gap fixed:** `tasks.title` and `tasks.scope` held personal text and weren't in #65. Migration 0016 seals them (ADR 0009 amendment), and the sealed-column repo guard and the at-rest test now cover tasks.
   - Checks: 892 pytest, 134 evals + repo tests.
+- 2026-11-25: **Owner requests after #58:**
+  - CI green on `753fd24`. The `c31fbf5` run was cancelled when `753fd24` superseded it; `753fd24` contains it.
+  - **Schema sensitivity test:** every String, Text and JSONB column is sealed or listed in `NOT_SENSITIVE` with a reason.
+    - It found six Phase 1 columns with personal text, now sealed (migration 0017): approvals target and summary, decisions title and reasoning, calendar event title and location.
+    - Owner decision pending: `users.display_name` and `devices.name`.
+    - The sealed-column repo guard is now built from the sealing registry.
+  - **Strict skips:** `skip_guard` fails CI on any skip not in `ALLOWED_SKIPS` (empty). The Python job uses full history, so its one skip (origin/main not fetched) now runs.
+  - **Dev container:** `infra/docker/dev.Dockerfile` with pinned git, rebuilt by `infra/scripts/dev-container.sh`. The local suite runs with 0 skips.
+  - **Held-back items:** stored sealed in `held_items` (migration 0018). `GET /tasks/{id}/held` lists them; `POST /held/{id}/release` and `/dismiss` are owner-only and audited. Nothing releases them automatically (tested).
+  - Checks: 907 pytest (0 skips, strict), 82 evals.
