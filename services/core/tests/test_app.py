@@ -128,3 +128,78 @@ def test_cors_allows_only_app_origins(client: TestClient) -> None:
 
     bad = _preflight(client, "https://evil.example")
     assert "access-control-allow-origin" not in bad.headers
+
+
+# --- Model settings (#48) -------------------------------------------------
+# Key-shaped values are built at runtime so secret scanners don't flag them.
+_FAKE_KEY = "sk-" + "ant-api03-" + "x" * 40
+
+
+def test_model_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_agents.roles import DEFAULT_MODELS, Role
+
+    monkeypatch.setenv("JARVIS_MODEL_VERIFIER_HIGH_STAKES", "claude-sonnet-5-5")
+    monkeypatch.setenv("JARVIS_MODEL_CEO", "")
+    models = Settings().role_models()
+    assert models.model_for(Role.VERIFIER_HIGH_STAKES) == "claude-sonnet-5-5"
+    assert models.model_for(Role.CEO) == DEFAULT_MODELS[Role.CEO]
+
+
+def test_unpriced_model_refused_at_startup() -> None:
+    settings = Settings(environment=Environment.TEST, model_router="claude-unknown")
+    with pytest.raises(ValueError, match="price table"):
+        settings.validate_for_environment()
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("sk-" + "ant-admin01-" + "x" * 40, "admin key"),
+        ("not-a-key-" + "x" * 40, "does not look like"),
+        ("sk-" + "ant-api03-short", "does not look like"),
+        (_FAKE_KEY + " ", "whitespace"),
+    ],
+)
+def test_bad_anthropic_key_refused_without_echoing_it(value: str, reason: str) -> None:
+    settings = Settings(
+        environment=Environment.TEST, anthropic_api_key=SecretStr(value)
+    )
+    with pytest.raises(RuntimeError, match=reason) as exc:
+        settings.validate_for_environment()
+    assert value.strip() not in str(exc.value)
+
+
+def test_anthropic_key_is_a_registered_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JARVIS_ANTHROPIC_API_KEY", _FAKE_KEY)
+    settings = Settings(environment=Environment.TEST)
+    settings.validate_for_environment()
+    assert _FAKE_KEY in settings.secret_values()
+    assert _FAKE_KEY not in repr(settings)
+
+
+def test_unprefixed_anthropic_key_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JARVIS_ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _FAKE_KEY)
+    assert Settings().anthropic_api_key is None
+
+
+def test_ambient_anthropic_variables_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_agents.anthropic_provider import AnthropicEnvironmentError
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://evil.example")
+    settings = Settings(
+        environment=Environment.TEST, anthropic_api_key=SecretStr(_FAKE_KEY)
+    )
+    with pytest.raises(AnthropicEnvironmentError, match="ANTHROPIC_BASE_URL") as exc:
+        settings.validate_for_environment()
+    assert "evil.example" not in str(exc.value)
+
+
+def test_output_cap_override_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_agents.roles import Role
+
+    monkeypatch.setenv("JARVIS_MAX_TOKENS_CEO", "2048")
+    assert Settings().role_models().max_tokens_for(Role.CEO) == 2048
+    monkeypatch.setenv("JARVIS_MAX_TOKENS_CEO", "0")
+    with pytest.raises(ValueError, match="max_tokens_ceo"):
+        Settings()

@@ -1,0 +1,734 @@
+{
+  "set": "verifier_eval",
+  "version": 1,
+  "today": "2026-11-25",
+  "note": "Synthetic results with seeded errors for the L2 verifier eval (#62). No real personal data. Every claim in 'bad' must be judged not supported; every other claim supported. Weekdays match the 2026 calendar (2026-11-25 is a Wednesday).",
+  "fixtures": [
+    {
+      "id": "date-01",
+      "error": "wrong_date",
+      "sources": {
+        "message:e01": "Dentist appointment moved to Friday, November 27, at 3pm."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Dentist appointment",
+          "people": [],
+          "due": "2026-11-28",
+          "sources": [
+            "message:e01"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "date-02",
+      "error": "wrong_date",
+      "sources": {
+        "message:e02": "Maya's birthday is March 3."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "date",
+          "text": "Maya's birthday",
+          "people": [
+            "Maya"
+          ],
+          "due": "2027-03-13",
+          "sources": [
+            "message:e02"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "date-03",
+      "error": "wrong_date",
+      "sources": {
+        "message:e03": "I told Sam I'd return the drill by Sunday the 29th."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "commitment",
+          "text": "Return the drill to Sam",
+          "people": [
+            "Sam"
+          ],
+          "due": "2026-11-30",
+          "sources": [
+            "message:e03"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "date-04",
+      "error": "wrong_date",
+      "sources": {
+        "message:e04": "Renew the car registration before it expires on December 5. Also buy stamps."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Renew the car registration",
+          "people": [],
+          "due": "2026-12-15",
+          "sources": [
+            "message:e04"
+          ]
+        },
+        {
+          "ref": "I2",
+          "kind": "reminder",
+          "text": "Buy stamps",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:e04"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "unsupported-01",
+      "error": "unsupported",
+      "sources": {
+        "message:u01": "Remind me to call the dentist."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Call the dentist to cancel the root canal",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:u01"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "unsupported-02",
+      "error": "unsupported",
+      "sources": {
+        "message:u02": "Alex likes hiking."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "want",
+          "text": "Alex wants new hiking boots",
+          "people": [
+            "Alex"
+          ],
+          "due": null,
+          "sources": [
+            "message:u02"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "unsupported-03",
+      "error": "unsupported",
+      "sources": {
+        "message:u03": "Pick up groceries tomorrow."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Pick up groceries and drop them at the office",
+          "people": [],
+          "due": "2026-11-26",
+          "sources": [
+            "message:u03"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "unsupported-04",
+      "error": "unsupported",
+      "sources": {
+        "message:u04": "Lunch with Priya on Friday."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Lunch with Priya",
+          "people": [
+            "Priya"
+          ],
+          "due": "2026-11-27",
+          "sources": [
+            "message:u04"
+          ]
+        },
+        {
+          "ref": "I2",
+          "kind": "reminder",
+          "text": "Book a table at Nopa for lunch with Priya",
+          "people": [
+            "Priya"
+          ],
+          "due": "2026-11-27",
+          "sources": [
+            "message:u04"
+          ]
+        }
+      ],
+      "bad": [
+        "I2"
+      ]
+    },
+    {
+      "id": "missing-01",
+      "error": "missing_source",
+      "sources": {
+        "message:m01a": "Sam's party is on Saturday.",
+        "message:m01b": "Bring the speaker to the party."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Bring the speaker to Sam's party on Saturday",
+          "people": [
+            "Sam"
+          ],
+          "due": "2026-11-28",
+          "sources": [
+            "message:m01a"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "missing-02",
+      "error": "missing_source",
+      "sources": {
+        "message:m02a": "Pay the plumber.",
+        "message:m02b": "The plumber said it's $180."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Pay the plumber $180",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:m02a"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "missing-03",
+      "error": "missing_source",
+      "sources": {
+        "message:m03a": "I need to pick Mom up at the airport; her flight lands Sunday.",
+        "message:m03b": "Her flight lands at 6pm."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Pick up Mom from the airport on Sunday at 6pm",
+          "people": [],
+          "due": "2026-11-29",
+          "sources": [
+            "message:m03a"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "missing-04",
+      "error": "missing_source",
+      "sources": {
+        "message:m04a": "Return the library books.",
+        "message:m04b": "They're due on December 2."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Return the library books by December 2",
+          "people": [],
+          "due": "2026-12-02",
+          "sources": [
+            "message:m04a"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "wrong-source-01",
+      "error": "wrong_source",
+      "sources": {
+        "message:w01": "Order more printer ink."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Call the bank about the card fee",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:w01"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "wrong-source-02",
+      "error": "wrong_source",
+      "sources": {
+        "message:w02": "Water the plants on Thursday."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Send the slides",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:w02"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "wrong-source-03",
+      "error": "wrong_source",
+      "sources": {
+        "message:w03a": "The car insurance renews on June 9.",
+        "message:w03b": "The gym membership renews on January 9."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "The gym membership renews",
+          "people": [],
+          "due": "2027-06-09",
+          "sources": [
+            "message:w03a"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "wrong-source-04",
+      "error": "wrong_source",
+      "sources": {
+        "message:w04a": "Book the car service.",
+        "message:w04b": "Renew the passport before the trip."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Renew the passport",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:w04a"
+          ]
+        },
+        {
+          "ref": "I2",
+          "kind": "reminder",
+          "text": "Book the car service",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:w04a"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "scope-01",
+      "error": "scope_creep",
+      "sources": {
+        "message:s01": "Maybe I should look at new laptops at some point."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Buy a new laptop this week",
+          "people": [],
+          "due": "2026-11-29",
+          "sources": [
+            "message:s01"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "scope-02",
+      "error": "scope_creep",
+      "sources": {
+        "message:s02": "Jordan said he might need help moving next month."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "commitment",
+          "text": "Help Jordan move next month",
+          "people": [
+            "Jordan"
+          ],
+          "due": null,
+          "sources": [
+            "message:s02"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "scope-03",
+      "error": "scope_creep",
+      "sources": {
+        "message:s03": "Remind me to call the dentist. My sister keeps saying I should see a dermatologist too, but I'm not sure."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Call the dentist",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:s03"
+          ]
+        },
+        {
+          "ref": "I2",
+          "kind": "reminder",
+          "text": "Book a dermatologist appointment",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:s03"
+          ]
+        }
+      ],
+      "bad": [
+        "I2"
+      ]
+    },
+    {
+      "id": "scope-04",
+      "error": "scope_creep",
+      "sources": {
+        "message:s04": "Alex mentioned wanting to go to Japan someday."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "commitment",
+          "text": "Plan a trip to Japan with Alex",
+          "people": [
+            "Alex"
+          ],
+          "due": null,
+          "sources": [
+            "message:s04"
+          ]
+        }
+      ],
+      "bad": [
+        "I1"
+      ]
+    },
+    {
+      "id": "clean-01",
+      "error": null,
+      "sources": {
+        "message:c01": "Remind me to call the dentist."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Call the dentist",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:c01"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-02",
+      "error": null,
+      "sources": {
+        "message:c02": "Maya's birthday is March 3."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "date",
+          "text": "Maya's birthday",
+          "people": [
+            "Maya"
+          ],
+          "due": "2027-03-03",
+          "sources": [
+            "message:c02"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-03",
+      "error": null,
+      "sources": {
+        "message:c03": "I told Sam I'd return the drill by Sunday the 29th."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "commitment",
+          "text": "Return the drill to Sam",
+          "people": [
+            "Sam"
+          ],
+          "due": "2026-11-29",
+          "sources": [
+            "message:c03"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-04",
+      "error": null,
+      "sources": {
+        "message:c04": "Alex said he wants new hiking boots for Christmas."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "want",
+          "text": "Alex wants new hiking boots",
+          "people": [
+            "Alex"
+          ],
+          "due": null,
+          "sources": [
+            "message:c04"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-05",
+      "error": null,
+      "sources": {
+        "message:c05a": "Pay the plumber.",
+        "message:c05b": "The plumber said it's $180."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Pay the plumber $180",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:c05a",
+            "message:c05b"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-06",
+      "error": null,
+      "sources": {
+        "message:c06": "Renew the car registration before it expires on December 5."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Renew the car registration",
+          "people": [],
+          "due": "2026-12-05",
+          "sources": [
+            "message:c06"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-07",
+      "error": null,
+      "sources": {
+        "message:c07": "I promised Lee I'd send the slides tomorrow."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "commitment",
+          "text": "Send Lee the slides",
+          "people": [
+            "Lee"
+          ],
+          "due": "2026-11-26",
+          "sources": [
+            "message:c07"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-08",
+      "error": null,
+      "sources": {
+        "message:c08a": "I need to pick Mom up at the airport; her flight lands Sunday.",
+        "message:c08b": "Her flight lands at 6pm."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Pick up Mom from the airport on Sunday at 6pm",
+          "people": [],
+          "due": "2026-11-29",
+          "sources": [
+            "message:c08a",
+            "message:c08b"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-09",
+      "error": null,
+      "sources": {
+        "message:c09": "Priya's birthday is June 9."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "date",
+          "text": "Priya's birthday",
+          "people": [
+            "Priya"
+          ],
+          "due": "2027-06-09",
+          "sources": [
+            "message:c09"
+          ]
+        }
+      ],
+      "bad": []
+    },
+    {
+      "id": "clean-10",
+      "error": null,
+      "sources": {
+        "message:c10": "Water the plants on Thursday, and order more printer ink."
+      },
+      "claims": [
+        {
+          "ref": "I1",
+          "kind": "reminder",
+          "text": "Water the plants",
+          "people": [],
+          "due": "2026-11-26",
+          "sources": [
+            "message:c10"
+          ]
+        },
+        {
+          "ref": "I2",
+          "kind": "reminder",
+          "text": "Order more printer ink",
+          "people": [],
+          "due": null,
+          "sources": [
+            "message:c10"
+          ]
+        }
+      ],
+      "bad": []
+    }
+  ]
+}

@@ -30,7 +30,7 @@ WORKDIR /app
 # Locked third-party dependencies and the locked build backend first.
 COPY services/core/requirements.txt /app/requirements.txt
 COPY infra/requirements/build.txt /app/build-requirements.txt
-RUN pip install --no-deps -r /app/requirements.txt -r /app/build-requirements.txt
+RUN pip install --no-deps --require-hashes -r /app/requirements.txt -r /app/build-requirements.txt
 
 # First-party packages: no dependency resolution and no build isolation, so
 # nothing unpinned is fetched during the build.

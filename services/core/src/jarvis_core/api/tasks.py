@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
-from jarvis_core import audit
+from jarvis_core import audit, verification
 from jarvis_core.api.common import (
     Cursor,
     Limit,
@@ -20,8 +20,10 @@ from jarvis_core.api.common import (
     not_found,
     page_of,
 )
+from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.db.models import Message, Task
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
     prefix="/tasks", tags=["tasks"], dependencies=[Depends(require_principal)]
@@ -54,8 +56,29 @@ class TaskPatch(BaseModel):
     status: TaskStatus
 
 
+class ClaimOut(BaseModel):
+    """One line of a result and the sources it cites, as app links (#57)."""
+
+    ref: str
+    sources: list[SourceOut]
+
+
+class VerificationOut(BaseModel):
+    """How the verification desk checked a result (#56): levels run, codes
+    of any problems, and the confidence shown to the owner."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    stakes: Literal["low", "routine", "high"]
+    passed: bool
+    confidence: Literal["low", "medium", "high"]
+    levels: list[dict[str, Any]]
+    claims: list[ClaimOut] = []
+
+
 class MessageOut(BaseModel):
-    """One message in a thread."""
+    """One message in a thread. ``verification`` is set on results the
+    verification desk checked."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -64,6 +87,49 @@ class MessageOut(BaseModel):
     role: Literal["user", "assistant", "system"]
     body: str
     created_at: datetime
+    verification: VerificationOut | None = None
+    # Routing (#59): the task this owner message started, when the router
+    # handed it to the Personal CEO.
+    started_task: uuid.UUID | None = None
+
+
+def message_page(
+    db: DbSession, owner_id: uuid.UUID, rows: list[Message], limit: int
+) -> Page[MessageOut]:
+    """A page of messages with their verifications (one extra query)."""
+    page = Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
+    ids = [m.id for m in page.items]
+    rows_started = db.execute(
+        select(Task.origin_message_id, Task.id).where(
+            Task.owner_id == owner_id, Task.origin_message_id.in_(ids)
+        )
+    ).all()
+    started = {origin: task_id for origin, task_id in rows_started}
+    for item in page.items:
+        item.started_task = started.get(item.id)
+    found = verification.for_messages(db, owner_id, ids)
+    cited = links(
+        db,
+        owner_id,
+        (s for row in found.values() for c in row.claims for s in c["sources"]),
+    )
+    for item in page.items:
+        row = found.get(item.id)
+        if row is not None:
+            out = VerificationOut.model_validate(
+                {
+                    "stakes": row.stakes,
+                    "passed": row.passed,
+                    "confidence": row.confidence,
+                    "levels": row.levels,
+                    "claims": [
+                        ClaimOut(ref=c["ref"], sources=[cited[s] for s in c["sources"]])
+                        for c in row.claims
+                    ],
+                }
+            )
+            item.verification = out
+    return page
 
 
 def owned_task(db: DbSession, principal: CurrentPrincipal, task_id: uuid.UUID) -> Task:
@@ -103,7 +169,7 @@ def create_task(body: TaskIn, principal: CurrentPrincipal, db: DbSession) -> Tas
         owner_id=principal.user_id,
         actor=principal.actor,
         action="task.create",
-        target=f"task:{task.id}",
+        target=Ref.of("task", task.id),
     )
     db.refresh(task)
     return TaskOut.model_validate(task)
@@ -130,7 +196,7 @@ def update_task(
             owner_id=principal.user_id,
             actor=principal.actor,
             action="task.update",
-            target=f"task:{task.id}",
+            target=Ref.of("task", task.id),
             details={"status": {"from": old, "to": body.status}},
         )
         db.refresh(task)
@@ -153,4 +219,4 @@ def list_task_messages(
     rows = list(
         db.scalars(keyset_desc(stmt, Message.created_at, Message.id, cursor, limit))
     )
-    return Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
+    return message_page(db, principal.user_id, rows, limit)

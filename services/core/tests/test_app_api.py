@@ -197,7 +197,10 @@ def test_owner_b_cannot_see_or_change_owner_a_data(
 
 
 def test_approvals_are_read_only(
-    client: TestClient, owners: Any, migrated_engine: Engine
+    client: TestClient,
+    owners: Any,
+    migrated_engine: Engine,
+    route_paths: Any,
 ) -> None:
     """Rule 1: no approve/execute route exists until the executor (Phase 3)."""
     (a_id, a), _ = owners
@@ -207,7 +210,8 @@ def test_approvals_are_read_only(
     for method in ("POST", "PUT", "PATCH", "DELETE"):
         r = client.request(method, f"/approvals/{ids['approval']}", headers=a, json={})
         assert r.status_code == 405, method
-    routes = {getattr(r, "path", "") for r in client.app.routes}  # type: ignore[attr-defined]
+    routes = route_paths(client.app)
+    assert "/approvals/{approval_id}" in routes  # the walk really sees them
     assert not [p for p in routes if p.startswith("/approvals") and p.count("/") > 2]
 
 
@@ -309,10 +313,18 @@ def test_chat_text_never_logged_or_audited(
     """Rule 9: message text (here a card number and an OTP) stays out of logs
     and the audit log; the audit entry carries only the message id."""
     (uid, a), _ = owners
-    sensitive = "card 4111 1111 1111 1111 and code 492817"
+    # "plum-orchard" is a marker the log filter leaves alone: the log
+    # filter would rewrite a card number before caplog saw it, so "4111"
+    # alone can't show the text was never logged.
+    sensitive = "plum-orchard card 4111 1111 1111 1111 and code 492817"
     with caplog.at_level("DEBUG"):
-        client.post("/chat/messages", json={"body": sensitive}, headers=a)
-    assert "4111" not in caplog.text and "492817" not in caplog.text
+        r = client.post("/chat/messages", json={"body": sensitive}, headers=a)
+    assert r.status_code == 201
+    # Positive control: records from this request were captured.
+    assert any("POST" in rec.getMessage() for rec in caplog.records)
+    assert "plum-orchard" not in caplog.text
+    # Whole phrases: ids in the logs are random hex and can contain "4111".
+    assert "4111 1111" not in caplog.text and "code 492817" not in caplog.text
     with Session(migrated_engine) as db:
         entry = db.scalars(
             select(AuditLogEntry)
@@ -321,8 +333,10 @@ def test_chat_text_never_logged_or_audited(
             )
             .order_by(AuditLogEntry.seq.desc())
         ).first()
-    assert entry is not None and entry.target.startswith("message:")
-    assert "4111" not in str(entry.details) and "4111" not in entry.target
+    user_message = next(m for m in r.json()["messages"] if m["role"] == "user")
+    assert entry is not None and entry.target == f"message:{user_message['id']}"
+    recorded = f"{entry.target} {entry.details}"
+    assert "plum-orchard" not in recorded and "4111 1111" not in recorded
 
 
 # --- settings: assistant name (#31) ---------------------------------------------
@@ -385,3 +399,42 @@ def test_rename_leaves_kill_switch_alone(client: TestClient, owners: Any) -> Non
     assert client.get("/settings", headers=a).json()["kill_switch"] is True
     r = client.patch("/settings", json={"assistant_name": "Friday"}, headers=a)
     assert r.json()["kill_switch"] is True
+
+
+# --- settings: time zone (#51 follow-up) ------------------------------------------
+
+
+def test_time_zone_defaults_and_updates(
+    client: TestClient, owners: Any, migrated_engine: Engine
+) -> None:
+    (uid, a), _ = owners
+    client.patch("/settings", json={"assistant_name": "Friday"}, headers=a)
+    assert client.get("/settings", headers=a).json()["time_zone"] == "America/New_York"
+    r = client.patch("/settings", json={"time_zone": "Europe/London"}, headers=a)
+    assert r.status_code == 200, r.text
+    assert r.json()["time_zone"] == "Europe/London"
+    assert r.json()["assistant_name"] == "Friday"  # untouched
+    with Session(migrated_engine) as db:
+        entry = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == uid,
+                AuditLogEntry.action == "settings.time_zone",
+            )
+        ).one()
+    assert entry.details == {"from": "America/New_York", "to": "Europe/London"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"time_zone": "Mars/Olympus_Mons"},
+        {"time_zone": "../etc/passwd"},
+        {"time_zone": "America/New York"},
+        {"time_zone": ""},
+        {"time_zone": "X" * 65},
+        {},
+    ],
+)
+def test_bad_time_zone_is_refused(client: TestClient, owners: Any, body: Any) -> None:
+    (_, a), _ = owners
+    assert client.patch("/settings", json=body, headers=a).status_code == 422

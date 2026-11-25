@@ -52,6 +52,7 @@ from webauthn.helpers.structs import (
 )
 
 from jarvis_core import audit
+from jarvis_core.audit import ref
 from jarvis_core.auth.tokens import hash_token, new_session_token, tokens_equal
 from jarvis_core.db.models import (
     AuthChallenge,
@@ -62,6 +63,7 @@ from jarvis_core.db.models import (
     UserSettings,
 )
 from jarvis_core.settings import Settings
+from jarvis_guardian.dlp import Ref
 
 PURPOSE_BOOTSTRAP = "register.bootstrap"
 PURPOSE_ADD_DEVICE = "register.device"
@@ -307,8 +309,8 @@ def bootstrap_verify(
         owner_id=user_id,
         actor=f"user:{user_id}",
         action="auth.owner.bootstrap",
-        target=f"device:{device.id}",
-        details={"device_name": device.name},
+        target=Ref.of("device", device.id),
+        details={},
     )
     return session
 
@@ -365,8 +367,8 @@ def add_device_verify(
         owner_id=principal.user_id,
         actor=principal.actor,
         action="auth.device.add",
-        target=f"device:{device.id}",
-        details={"device_name": device.name, "from_device": str(principal.device_id)},
+        target=Ref.of("device", device.id),
+        details={"from_device": ref(principal.device_id)},
     )
     return device
 
@@ -444,7 +446,7 @@ def login_verify(
         owner_id=device.owner_id,
         actor=f"user:{device.owner_id}",
         action="auth.login",
-        target=f"device:{device.id}",
+        target=Ref.of("device", device.id),
     )
     return session
 
@@ -489,7 +491,7 @@ def _verify_assertion(
             owner_id=device.owner_id,
             actor="system",
             action=failed_action,
-            target=f"device:{device.id}",
+            target=Ref.of("device", device.id),
             details={"reason": "assertion rejected"},
         )
         raise AuthError("assertion verification failed") from exc
@@ -571,8 +573,8 @@ def step_up_verify(
         owner_id=principal.user_id,
         actor=principal.actor,
         action="auth.step_up",
-        target=f"session:{principal.session_id}",
-        details={"device": str(device.id)},
+        target=Ref.of("session", principal.session_id),
+        details={"device": ref(device.id)},
     )
 
 
@@ -621,7 +623,7 @@ def logout(db: Session, principal: Principal) -> None:
         owner_id=principal.user_id,
         actor=principal.actor,
         action="auth.logout",
-        target=f"session:{principal.session_id}",
+        target=Ref.of("session", principal.session_id),
     )
 
 
@@ -679,7 +681,7 @@ def revoke_device(
         owner_id=principal.user_id,
         actor=principal.actor,
         action="auth.device.revoke",
-        target=f"device:{device.id}",
-        details={"device_name": device.name, "from_device": str(principal.device_id)},
+        target=Ref.of("device", device.id),
+        details={"from_device": ref(principal.device_id)},
     )
     return True

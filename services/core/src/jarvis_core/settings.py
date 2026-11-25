@@ -7,12 +7,15 @@ secret value is also registered with the log redactor at startup.
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from jarvis_agents.anthropic_provider import check_no_anthropic_env
+from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
 from jarvis_guardian.crypto import Keyring
 
 
@@ -38,6 +41,12 @@ class Settings(BaseSettings):
     # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
     # primary. Generate a key with: python -m jarvis_guardian.crypto generate
     encryption_keys: SecretStr | None = None
+    # Keys for the keyed name hash on people cards (ADR 0009). Same format
+    # as encryption_keys, separate keys. Rotate with rehash-names.
+    name_hash_keys: SecretStr | None = None
+    # The job scheduler and worker (#55). Unset: on, except in tests (which
+    # drive jobs directly).
+    run_jobs: bool | None = None
 
     # --- Auth (passkeys / WebAuthn) ---
     # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
@@ -68,11 +77,42 @@ class Settings(BaseSettings):
     # Contact URI sent to push services: mailto: or https:// (e.g. the app URL).
     vapid_subject: str | None = None
 
+    # --- Models (Phase 2). Calls are refused while the key is unset. ---
+    # Anthropic Console API key, passed explicitly to the provider adapter.
+    # Never read from an unprefixed ANTHROPIC_API_KEY.
+    anthropic_api_key: SecretStr | None = None
+    # Per-role model overrides; unset means the default in jarvis_agents.roles.
+    # Every model must be in the price table (jarvis_agents.pricing).
+    model_router: str | None = None
+    model_ceo: str | None = None
+    model_department: str | None = None
+    model_verifier: str | None = None
+    model_verifier_high_stakes: str | None = None
+    # Per-role output caps; unset means DEFAULT_MAX_TOKENS (jarvis_agents.roles).
+    max_tokens_router: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_ceo: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_department: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_verifier: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_verifier_high_stakes: int | None = Field(
+        default=None, ge=1, le=MAX_OUTPUT_TOKENS
+    )
+    # Model spend caps in USD (#49), enforced in code and failing closed.
+    # Days and months are counted in the owner's time zone (ADR 0010).
+    llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
+    llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
+
     @field_validator(
         "database_url",
         "encryption_keys",
+        "name_hash_keys",
         "bootstrap_token",
         "vapid_private_key",
+        "anthropic_api_key",
+        "model_router",
+        "model_ceo",
+        "model_department",
+        "model_verifier",
+        "model_verifier_high_stakes",
         mode="before",
     )
     @classmethod
@@ -96,7 +136,7 @@ class Settings(BaseSettings):
         if self.environment in DEPLOYED_ENVIRONMENTS:
             missing = [
                 f"JARVIS_{name.upper()}"
-                for name in ("database_url", "encryption_keys")
+                for name in ("database_url", "encryption_keys", "name_hash_keys")
                 if getattr(self, name) is None
             ]
             if missing:
@@ -110,11 +150,38 @@ class Settings(BaseSettings):
                 raise RuntimeError(msg)
         if self.encryption_keys is not None:
             self.keyring()  # raises CryptoError if malformed
+        if self.name_hash_keys is not None:
+            self.name_hash_keyring()
         if self.vapid_private_key is not None:
             # Fail fast on a malformed key or subject (lazy import: no cycle).
             from jarvis_core.push.webpush import Vapid
 
             Vapid(self.vapid_private_key.get_secret_value(), self.vapid_subject or "")
+        if self.anthropic_api_key is not None:
+            check_anthropic_key_shape(self.anthropic_api_key.get_secret_value())
+        if self.anthropic_api_key is not None or self.is_deployed():
+            # The SDK reads ANTHROPIC_* variables on its own (ADR 0007).
+            check_no_anthropic_env()
+        self.role_models()  # raises ValueError for an unpriced or empty model
+
+    def role_models(self) -> RoleModels:
+        """Model and output cap for every role: defaults plus any overrides."""
+        return RoleModels.with_overrides(
+            {
+                Role.ROUTER: self.model_router,
+                Role.CEO: self.model_ceo,
+                Role.DEPARTMENT: self.model_department,
+                Role.VERIFIER: self.model_verifier,
+                Role.VERIFIER_HIGH_STAKES: self.model_verifier_high_stakes,
+            },
+            {
+                Role.ROUTER: self.max_tokens_router,
+                Role.CEO: self.max_tokens_ceo,
+                Role.DEPARTMENT: self.max_tokens_department,
+                Role.VERIFIER: self.max_tokens_verifier,
+                Role.VERIFIER_HIGH_STAKES: self.max_tokens_verifier_high_stakes,
+            },
+        )
 
     def keyring(self) -> Keyring:
         """Return the parsed encryption keyring."""
@@ -122,6 +189,19 @@ class Settings(BaseSettings):
             msg = "JARVIS_ENCRYPTION_KEYS is not set"
             raise RuntimeError(msg)
         return Keyring.from_env_value(self.encryption_keys.get_secret_value())
+
+    def jobs_on(self) -> bool:
+        """Whether this process runs the job scheduler and worker."""
+        if self.run_jobs is not None:
+            return self.run_jobs
+        return self.environment is not Environment.TEST
+
+    def name_hash_keyring(self) -> Keyring:
+        """Return the parsed name-hash keyring."""
+        if self.name_hash_keys is None:
+            msg = "JARVIS_NAME_HASH_KEYS is not set"
+            raise RuntimeError(msg)
+        return Keyring.from_env_value(self.name_hash_keys.get_secret_value())
 
     def sqlalchemy_url(self) -> str:
         """Return the database URL with the psycopg driver selected."""
@@ -158,6 +238,23 @@ _RAILWAY_MARKERS = (
     "RAILWAY_ENVIRONMENT",
     "RAILWAY_PROJECT_ID",
 )
+
+
+def check_anthropic_key_shape(key: str) -> None:
+    """Refuse a value that can't be a standard Anthropic API key.
+
+    Admin keys (``sk-ant-admin...``) manage the whole organization and are
+    refused outright. The message never includes the value.
+    """
+    if key != key.strip() or any(c.isspace() for c in key):
+        msg = "JARVIS_ANTHROPIC_API_KEY contains whitespace"
+        raise RuntimeError(msg)
+    if key.startswith("sk-ant-admin"):
+        msg = "JARVIS_ANTHROPIC_API_KEY is an admin key; use a standard API key"
+        raise RuntimeError(msg)
+    if not key.startswith("sk-ant-") or len(key) < 40:
+        msg = "JARVIS_ANTHROPIC_API_KEY does not look like an Anthropic API key"
+        raise RuntimeError(msg)
 
 
 def running_on_railway() -> bool:

@@ -13,4 +13,15 @@ Owner decision, 2026-11-22. These are the Phase 0 security follow-ups (label `be
 | #17 | Bind sessions cryptographically (DPoP or similar), plus an idle timeout | A stolen bearer token would reach real email |
 | #18 | Audit log: keyed hashes, a least-privilege DB role, an external head anchor | The activity log must be trustworthy once real actions exist |
 
+### Untrusted-content and outbound hardening (owner decisions, 2026-11-25)
+Created during Phase 2 from known incidents (milestone "Phase 3 - Google"). Each must be done before the work it names:
+
+| Issue | What | Before |
+|---|---|---|
+| #66 | Verifier prompt-injection hardening and an eval for untrusted sources | Any email reaches an agent or the verifier |
+| #67 | Email HTML to visible text only; hidden text dropped and flagged (ShadowLeak, Gemini sidebar injection) | Any email body reaches an agent, the verifier or a summary |
+| #68 | Never fetch a URL from untrusted content without the owner's approval | Any agent can cause a fetch |
+| #69 | Egress allowlist for the core service | The core talks to Google |
+| #70 | Executor outbound rate limits per recipient and per hour, and a "stop all outbound" control | The executor runs its first outbound action |
+
 Phase 3 Step A must check that all four are closed (merged) before it creates any issue that touches Gmail OAuth or mailbox data. If any is still open, Phase 3 starts with these issues first.

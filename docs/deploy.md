@@ -47,11 +47,18 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_ENVIRONMENT` | no | `staging` | Staging (and later production) refuses to start without the two required secrets below, or with a `localhost` RP id or non-https origins |
 | `JARVIS_DATABASE_URL` | **yes** | `postgresql://jarvis:${{pgvector.POSTGRES_PASSWORD}}@${{pgvector.RAILWAY_PRIVATE_DOMAIN}}:5432/jarvis` | Use Railway reference variables so the value is never copied by hand. Required |
 | `JARVIS_ENCRYPTION_KEYS` | **yes** | `k1:<key>` | Generate with `python -m jarvis_guardian.crypto generate`. Use **different keys** for staging and production. Required. See [security/encryption.md](security/encryption.md) |
+| `JARVIS_NAME_HASH_KEYS` | **yes** | `n1:<key>` | Keys for the keyed name hash on people cards (ADR 0009). Same format and generator as `JARVIS_ENCRYPTION_KEYS`, but **different keys**. Required from Phase 2 (#65): staging refuses to start without it, and migration 0013 needs it. |
+| `JARVIS_RUN_JOBS` | no | `true` | The job scheduler and worker (#55): daily checklist, briefs, nudges. On by default when deployed; set `false` to stop jobs without the kill switch. Jobs are claimed with SKIP LOCKED, so it is safe on more than one instance. |
 | `JARVIS_RP_ID` | no | `jarvis-staging.up.railway.app` | The app's domain. Passkeys are bound to it |
 | `JARVIS_ALLOWED_ORIGINS` | no | `["https://jarvis-staging.up.railway.app"]` | A JSON list of exact origins the app is served from |
 | `JARVIS_BOOTSTRAP_TOKEN` | **yes** | A long random string | Only needed to register the first owner. **Delete it after bootstrap** |
 | `JARVIS_VAPID_PRIVATE_KEY` | **yes** | base64url, 32 bytes | Web Push signing key. Generate with `python -m jarvis_core.push generate-vapid` on your own machine. Push is off when unset (#32) |
 | `JARVIS_VAPID_SUBJECT` | no | `https://<staging-domain>` | Contact URI sent to the browser push services. `mailto:` or `https://` |
+| `JARVIS_ANTHROPIC_API_KEY` | **yes** | `sk-ant-…` (standard API key) | Phase 2. From the Console workspace for this environment (staging: `jarvis-staging`). Admin keys and malformed values stop startup. Model calls are refused while it's unset. An unprefixed `ANTHROPIC_API_KEY` is ignored |
+| `JARVIS_LLM_MONTHLY_BUDGET_USD` | no | `20` | Phase 2 (#49). A monthly model-spend cap, enforced in code. Months are counted in the owner's time zone (Settings, default `America/New_York`). It fails closed: calls stop when the next one could pass the cap. Default 20 |
+| `JARVIS_LLM_DAILY_BUDGET_USD` | no | `5` | Phase 2 (#49). A daily cap, in the owner's time zone. Optional; default 5. See ADR 0010 |
+| `JARVIS_MODEL_ROUTER`, `JARVIS_MODEL_CEO`, `JARVIS_MODEL_DEPARTMENT`, `JARVIS_MODEL_VERIFIER`, `JARVIS_MODEL_VERIFIER_HIGH_STAKES` | no | `claude-sonnet-5-5` | Optional per-role model overrides. Defaults are in `packages/agents/src/jarvis_agents/roles.py`. A model missing from the price table stops startup |
+| `JARVIS_MAX_TOKENS_ROUTER`, `JARVIS_MAX_TOKENS_CEO`, `JARVIS_MAX_TOKENS_DEPARTMENT`, `JARVIS_MAX_TOKENS_VERIFIER`, `JARVIS_MAX_TOKENS_VERIFIER_HIGH_STAKES` | no | `4096` | Optional per-role output caps, 1-32000. Defaults (1024 / 4096 / 4096 / 1536 / 2048) are in `jarvis_agents/roles.py`. Lower caps mean smaller budget holds |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy |
@@ -93,6 +100,21 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<domain>/    # 
 curl -s -D - -o /dev/null https://<domain>/app/tasks | grep -i '^content-security-policy'
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/tasks              # 401
 ```
+
+## Weekly spend reconciliation (#63)
+The spend cap is only as good as the ledger. Once a week, compare the ledger with what Anthropic counted. The core never holds an Admin API key (it refuses `sk-ant-admin…` keys), so this is done by hand, outside the service.
+
+1. **Export the ledger.** Signed in to the app on staging, open `https://<staging-domain>/llm/usage/daily?from=YYYY-MM-DD&to=YYYY-MM-DD` with your session (for example from the browser's developer console with `fetch` and the Authorization header the app uses), for the last 7 UTC days. At most 92 days per request. It returns, per **UTC** day and model: settled calls, calls charged at their hold (`charged_at_hold`: timeouts and dropped connections, with no token counts), tokens by type and cost in USD. It holds no prompt text.
+2. **Open the Console.** Console → Usage, and Console → Cost, for workspace **`jarvis-staging`**, grouped by day and model, for the same UTC days. Usage data can take up to 24 hours to land, so leave out today and yesterday.
+3. **Compare per day and per model:** input, cache-write, cache-read and output tokens, and cost.
+4. **Tolerance:** the ledger may read **higher** than the Console (calls charged at their hold cost the worst case). It must **never read lower by more than $0.01 per day**. If it does:
+   - Open a GitHub issue labelled `blocked` with the day, the model and both figures (no prompt text).
+   - Lower `JARVIS_LLM_DAILY_BUDGET_USD` and `JARVIS_LLM_MONTHLY_BUDGET_USD` on staging until it's explained.
+5. **One call at a time:** every settled call keeps the provider's request id (`llm_usage.provider_request_id`, `req_…`), so a single call can be found in Console → Logs.
+
+The first reconciliation, after the first live week on staging, is recorded in `docs/phases/phase-02.md` (Results).
+
+A local script that reads the Usage and Cost API with an admin key from your own shell was optional in #63 and isn't built. The Console steps above cover the acceptance criteria. Ask for the script if the weekly check becomes a chore.
 
 ## The web app (same origin, ADR 0005)
 The image builds the Expo web app in a pinned Node stage, checks the bundle for secrets and environment values (`apps/mobile/scripts/check-bundle.mjs`), and the core serves it at **`/app/`**. `GET /` redirects there. Nothing to configure: `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS` already name the core's domain, which is now also the app's. Open `https://<domain>/` in a browser and sign in with a passkey (first time: **First-time setup** with the bootstrap token).

@@ -7,6 +7,14 @@ Exercises the Phase 0 main path (health, auth-required everywhere, first-owner
 passkey bootstrap, passkey login, kill switch on and off, device list, logout)
 and the Phase 1 main path (rename, tasks, chat, approvals, decisions,
 activity, push config, and the same-origin web app at /app/).
+
+With ``SMOKE_PHASE2=1`` it also runs the Phase 2 main path against a core
+started by ``infra/scripts/smoke_core.py`` (the real app with a scripted fake
+model): a full chat turn through router, CEO, Life Admin, verifier and CEO
+review; the suggested commitment accepted and shown in the morning brief;
+spend and the usage export; the budget stop. That part needs
+``SMOKE_DATABASE_URL`` (to enqueue the brief job and to simulate spend) and
+sets ``SMOKE_EXPECT_WEB=0`` behaviour when the web app isn't built.
 Uses the test software authenticator, so run it only against an empty
 deployment (it registers the first owner). It prints no secrets: session
 tokens are never printed.
@@ -16,8 +24,13 @@ from __future__ import annotations
 
 import os
 import sys
+import time
+import uuid
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx2 as httpx
 
@@ -30,6 +43,8 @@ BASE = os.environ.get("SMOKE_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 BOOT = os.environ["SMOKE_BOOTSTRAP_TOKEN"]
 ORIGIN = os.environ.get("SMOKE_ORIGIN", "http://localhost:8081")
 RP_ID = os.environ.get("SMOKE_RP_ID", "localhost")
+PHASE2 = os.environ.get("SMOKE_PHASE2") == "1"
+EXPECT_WEB = os.environ.get("SMOKE_EXPECT_WEB", "1") == "1"
 
 results: list[tuple[str, bool, str]] = []
 
@@ -59,6 +74,17 @@ def main() -> int:
         ("GET", "/settings"),
         ("PUT", "/settings/kill-switch"),
         ("POST", "/auth/logout"),
+        ("GET", "/commitments"),
+        ("GET", "/people"),
+        ("GET", "/captures"),
+        ("GET", "/sources?ref=message:x"),
+        ("GET", "/llm/spend"),
+        ("GET", "/llm/usage/daily?from=2026-11-01&to=2026-11-02"),
+        ("GET", "/verifications/l1"),
+        ("GET", "/tasks/00000000-0000-0000-0000-000000000000/held"),
+        ("POST", "/held/00000000-0000-0000-0000-000000000000/release"),
+        ("POST", "/verifications/eval"),
+        ("GET", "/verifications/eval/latest"),
     ]:
         r = c.request(method, path, json={})
         check(
@@ -138,6 +164,8 @@ def main() -> int:
     check("other session still valid", r.status_code == 200)
 
     _phase1(c, bearer)
+    if PHASE2:
+        _phase2(c, bearer)
     return _summary()
 
 
@@ -161,7 +189,9 @@ def _phase1(c: httpx.Client, bearer: dict[str, str]) -> None:
     check("task message 201", r.status_code == 201, str(r.status_code))
     r = c.post("/chat/messages", json={"body": "hello"}, headers=bearer)
     roles = [m["role"] for m in r.json().get("messages", [])] if r.is_success else []
-    check("chat stores message + reply", roles == ["user", "system"], str(roles))
+    # Without a model the reply is a system note; with one, the router's answer.
+    reply = "assistant" if PHASE2 else "system"
+    check("chat stores message + reply", roles == ["user", reply], str(roles))
     r = c.get("/chat/messages", headers=bearer)
     check("chat thread lists 2", r.is_success and len(r.json()["items"]) == 2)
 
@@ -174,6 +204,8 @@ def _phase1(c: httpx.Client, bearer: dict[str, str]) -> None:
     r = c.get("/push/config", headers=bearer)
     check("push config 200", r.status_code == 200, str(r.status_code))
 
+    if not EXPECT_WEB:
+        return
     # Same-origin web app (only when the image ships it).
     r = c.get("/", follow_redirects=False)
     check("GET / -> 307 /app/", r.status_code == 307, str(r.status_code))
@@ -182,6 +214,153 @@ def _phase1(c: httpx.Client, bearer: dict[str, str]) -> None:
     check("web app shell with CSP", r.status_code == 200 and "script-src 'self'" in csp)
     r = c.get("/tasks")
     check("API /tasks still 401 without auth", r.status_code == 401, str(r.status_code))
+
+
+def _wait(fetch: Any, ok: Any, seconds: float) -> Any:
+    """Poll ``fetch()`` until ``ok(value)`` or the time is up; the last value."""
+    deadline = time.monotonic() + seconds
+    while True:
+        value = fetch()
+        if ok(value) or time.monotonic() > deadline:
+            return value
+        time.sleep(1)
+
+
+def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
+    """Phase 2 main path, with the scripted fake model (smoke_core.py)."""
+    from sqlalchemy import create_engine, func, select
+    from sqlalchemy.orm import Session
+
+    from jarvis_core import jobs, orchestrator
+    from jarvis_core.db.models import LlmUsage
+    from jarvis_core.settings import normalise_database_url
+
+    engine = create_engine(normalise_database_url(os.environ["SMOKE_DATABASE_URL"]))
+    owner = uuid.UUID(c.get("/auth/me", headers=bearer).json()["user_id"])
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+
+    # 1. A full turn: router -> CEO plan -> Life Admin -> verifier -> CEO review.
+    r = c.post(
+        "/chat/messages",
+        json={"body": "I promised Sam I'd return the drill today"},
+        headers=bearer,
+    )
+    check("phase 2 chat 201", r.status_code == 201, str(r.status_code))
+
+    def task_final() -> dict[str, Any] | None:
+        tasks = c.get("/tasks", headers=bearer).json()["items"]
+        task = next((t for t in tasks if t["title"] == "A promise to keep"), None)
+        if task is None:
+            return None
+        msgs = c.get(f"/tasks/{task['id']}/messages", headers=bearer).json()["items"]
+        return next((m for m in msgs if m.get("verification")), None)
+
+    final = _wait(task_final, lambda m: m is not None, 30)
+    ver = (final or {}).get("verification") or {}
+    levels = [lv["level"] for lv in ver.get("levels", []) if lv["passed"]]
+    check(
+        "full turn verified L0-L3",
+        ver.get("passed") is True and levels == ["L0", "L1", "L2", "L3"],
+        str(levels),
+    )
+    links = [s["link"] for cl in ver.get("claims", []) for s in cl["sources"]]
+    check("result cites its source with a link", bool(links) and all(links), str(links))
+    check(
+        "result is a suggestion",
+        "Return the drill" in (final or {}).get("body", ""),
+    )
+
+    # 2. The suggested commitment, accepted by the owner.
+    r = c.get("/commitments", params={"status": "suggested"}, headers=bearer)
+    items = r.json().get("items", []) if r.is_success else []
+    com = next((i for i in items if i["what"] == "Return the drill"), None)
+    check("commitment suggested with a source", bool(com and com["source"]["link"]))
+    r = c.post(f"/commitments/{(com or {}).get('id')}/accept", headers=bearer)
+    check(
+        "commitment accepted",
+        r.status_code == 200 and r.json().get("status") == "open",
+        str(r.status_code),
+    )
+
+    # 3. The morning brief job: checklist built in code, brief from the model
+    # (constrained output), verified L0-L2, posted to the Daily thread.
+    with Session(engine) as db, db.begin():
+        jobs.enqueue(db, owner_id=owner, kind="morning_brief", key=today.isoformat())
+
+    def daily_brief() -> dict[str, Any] | None:
+        tasks = c.get("/tasks", headers=bearer).json()["items"]
+        task = next((t for t in tasks if t["title"] == "Daily"), None)
+        if task is None:
+            return None
+        msgs = c.get(f"/tasks/{task['id']}/messages", headers=bearer).json()["items"]
+        return next((m for m in msgs if m["body"].startswith("Morning brief")), None)
+
+    brief = _wait(daily_brief, lambda m: m is not None, 75)
+    body = (brief or {}).get("body", "")
+    check(
+        "morning brief lists the commitment (code-rendered line)",
+        "- Do first: Return the drill (you to Sam), due today" in body,
+        repr(body[:80]),
+    )
+    bver = (brief or {}).get("verification") or {}
+    blevels = [lv["level"] for lv in bver.get("levels", [])]
+    check(
+        "brief verified L0-L2",
+        bver.get("passed") is True and blevels == ["L0", "L1", "L2"],
+        str(blevels),
+    )
+
+    # 4. Spend and the reconciliation export.
+    r = c.get("/llm/spend", headers=bearer)
+    spent = r.json()["day"]["spent_usd"] if r.is_success else "0"
+    check("spend recorded today", float(spent) > 0, spent)
+    day = today.isoformat()
+    r = c.get("/llm/usage/daily", params={"from": day, "to": day}, headers=bearer)
+    rows = r.json().get("days", []) if r.is_success else []
+    calls = sum(row["calls"] for row in rows)
+    check("usage export lists the calls", calls >= 7, f"{calls} calls")
+
+    # 5. The verifier eval (#62) is staging-only: refused here, nothing queued.
+    r = c.post("/verifications/eval", headers=bearer)
+    detail = r.json().get("detail") if r.status_code >= 400 else ""
+    check("verifier eval refused off staging", detail == "staging_only", str(detail))
+    r = c.get("/verifications/eval/latest", headers=bearer)
+    check("no eval run queued", r.status_code == 200 and r.json() is None)
+
+    # 6. Budget stop: simulate a day's spend at the cap, then chat again.
+    with Session(engine) as db, db.begin():
+        db.add(
+            LlmUsage(
+                owner_id=owner,
+                role="router",
+                model="claude-sonnet-5-5",
+                status="settled",
+                reserved_usd=Decimal(5),
+                cost_usd=Decimal(5),
+            )
+        )
+
+    def ledger_rows() -> int:
+        with Session(engine) as db:
+            return int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(LlmUsage)
+                    .where(LlmUsage.owner_id == owner)
+                )
+                or 0
+            )
+
+    before = ledger_rows()
+    r = c.post(
+        "/chat/messages", json={"body": "I promised Sam a ladder"}, headers=bearer
+    )
+    bodies = [m["body"] for m in r.json().get("messages", [])] if r.is_success else []
+    check(
+        "budget stop says so", orchestrator.BUDGET_REACHED in bodies, str(len(bodies))
+    )
+    check("budget stop made no model call", ledger_rows() == before)
+    engine.dispose()
 
 
 def _summary() -> int:

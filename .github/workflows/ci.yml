@@ -43,9 +43,13 @@ jobs:
       JARVIS_TEST_DATABASE_URL: postgresql://jarvis:jarvis-ci@localhost:5432/jarvis_test
       # Fail, don't skip, if database tests can't run.
       JARVIS_REQUIRE_DB: "1"
+      # Any skip not listed in skip_guard.ALLOWED_SKIPS fails the run.
+      JARVIS_STRICT_SKIPS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history: the migration tests compare with origin/main.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -131,6 +135,20 @@ jobs:
       - name: Scan full git history
         run: ./gitleaks git --redact --no-banner --exit-code 1 .
 
+  migrations-immutable:
+    # A migration already on main has run (or will run) on staging and
+    # production; it must never be edited or removed. Fix forward instead.
+    name: Migrations on main unchanged
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare migrations with origin/main
+        run: python3 infra/scripts/check_migrations.py origin/main
+
   dependency-audit:
     name: Dependency audit (pip-audit, npm audit)
     runs-on: ubuntu-24.04
@@ -143,7 +161,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install pip-audit
-        run: python -m pip install -r infra/requirements/audit.txt
+        run: python -m pip install --require-hashes -r infra/requirements/audit.txt
       - name: Audit Python requirements
         # pip-audit reports no severity, so any known vulnerability fails the job.
         run: |
@@ -165,6 +183,20 @@ jobs:
     name: Security evals
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        # Agent pipeline evals (#60) run the real pipeline against a disposable
+        # DB, with the fake provider (no network, no keys). Same digest as above.
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis-ci
+          POSTGRES_DB: jarvis_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jarvis -d jarvis_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,4 +211,8 @@ jobs:
       - name: Install locked deps and first-party packages
         run: bash infra/scripts/install-dev.sh
       - name: Run security evals (any failing case fails the build)
+        env:
+          JARVIS_TEST_DATABASE_URL: postgresql://jarvis:jarvis-ci@localhost:5432/jarvis_test
+          JARVIS_REQUIRE_DB: "1"
+          JARVIS_STRICT_SKIPS: "1"
         run: pytest evals/security

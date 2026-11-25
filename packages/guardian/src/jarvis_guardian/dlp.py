@@ -15,6 +15,14 @@ Only the sensitive value is replaced (``[REDACTED:KIND]``); the keyword stays
 so the text remains readable. Findings record kind and position, never the
 value. Regex-based: it errs toward redacting. Known gaps are in
 docs/security/dlp.md.
+
+Free text only. Typed identifiers are :class:`Ref` values, which
+:func:`redact_obj` passes through unchanged: an id like ``task:<uuid>``
+isn't text that could hold a secret, and filtering it could turn part of
+it into ``[REDACTED:...]`` and break provenance. ``Ref`` is a type, not a
+text shape: callers mark id fields explicitly, and the constructor only
+accepts grammars that can't carry a card, SSN, account number or OTP (no
+free text, no digit runs outside UUIDs and dates).
 """
 
 from __future__ import annotations
@@ -23,6 +31,56 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_NAME = r"[a-z][a-z_]{0,63}"
+_DATE = r"\d{4}-\d{2}(?:-\d{2})?"
+_REF = re.compile(rf"(?:{_NAME}:)*(?:{_UUID}|{_NAME}|{_DATE})")
+# A model provider's request id (Anthropic: ``req_`` + base62). Mixed case
+# and digits, so it gets its own kind and an extra rule: no run of 7+
+# digits (a card is 13+, an SSN 9), so it can't carry those either.
+_PROVIDER_REQUEST = re.compile(r"provider_request:req_[A-Za-z0-9]{8,64}")
+_DIGIT_RUN = re.compile(r"\d{7,}")
+
+
+class Ref(str):
+    """A typed identifier field, such as ``task:<uuid>``, ``thread:main``,
+    ``settings:kill_switch``, ``day:2026-11-25`` or a bare UUID.
+
+    Accepted grammar: zero or more ``kind:`` prefixes (lowercase letters
+    and ``_``), then a lowercase UUID, a lowercase name, or an ISO date; or
+    ``provider_request:req_<8-64 letters and digits>`` with no run of 7 or
+    more digits. Anything else raises ``ValueError``. That leaves no room for free text
+    or the digit runs DLP looks for, so passing a ``Ref`` through
+    unfiltered can't leak them.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, value: object) -> Ref:
+        text = str(value)
+        provider = _PROVIDER_REQUEST.fullmatch(text) and not _DIGIT_RUN.search(text)
+        if not (provider or _REF.fullmatch(text)):
+            msg = "not a typed identifier"
+            raise ValueError(msg)
+        return super().__new__(cls, text)
+
+    @classmethod
+    def of(cls, kind: str, value: object) -> Ref:
+        """``Ref(f"{kind}:{value}")``."""
+        return cls(f"{kind}:{value}")
+
+    @classmethod
+    def or_text(cls, kind: str, value: str | None) -> Ref | str | None:
+        """A ``Ref`` when ``value`` fits the grammar, else the plain string
+        (which DLP then filters as free text). For ids from outside, such as
+        provider request ids, that usually but not always fit."""
+        if value is None:
+            return None
+        try:
+            return cls.of(kind, value)
+        except ValueError:
+            return value
 
 
 @dataclass(frozen=True)
@@ -196,7 +254,12 @@ def redact_text(text: str) -> str:
 
 
 def redact_obj(value: Any) -> Any:
-    """Recursively redact strings in dicts/lists/tuples (e.g. audit details)."""
+    """Recursively redact strings in dicts/lists/tuples (e.g. audit details).
+
+    :class:`Ref` values are typed ids, not free text: they pass unchanged.
+    """
+    if isinstance(value, Ref):
+        return value
     if isinstance(value, str):
         return redact_text(value)
     if isinstance(value, Mapping):

@@ -7,14 +7,17 @@ table in the metadata and in the migrated database.
 
 from __future__ import annotations
 
+import json
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Identity,
@@ -22,6 +25,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -30,6 +34,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from jarvis_core.db import sealed
 
 NAMING = {
     "ix": "ix_%(column_0_label)s",
@@ -40,6 +46,7 @@ NAMING = {
 }
 
 DEFAULT_ASSISTANT_NAME = "Jarvis"
+DEFAULT_TIME_ZONE = "America/New_York"
 
 
 class Base(DeclarativeBase):
@@ -75,7 +82,7 @@ class User(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    display_name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -86,7 +93,7 @@ class Device(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     credential_id: Mapped[bytes] = mapped_column(
         LargeBinary, nullable=False, unique=True
     )
@@ -137,12 +144,24 @@ class AuthChallenge(Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     purpose: Mapped[str] = mapped_column(String(32), nullable=False)
     challenge: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    # Ceremony state as JSON, sealed: a registration holds the owner's name
+    # and the device name until it completes. Read and set it via ``data``.
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """The ceremony state."""
+        value: dict[str, Any] = json.loads(self.payload)
+        return value
+
+    @data.setter
+    def data(self, value: dict[str, Any]) -> None:
+        self.payload = json.dumps(value, separators=(",", ":"))
 
 
 class UserSettings(Base):
@@ -165,6 +184,18 @@ class UserSettings(Base):
     )
     kill_switch: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # IANA name; dates the owner says ("Friday") are read in this zone.
+    time_zone: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        default=DEFAULT_TIME_ZONE,
+        server_default=DEFAULT_TIME_ZONE,
+    )
+    # The owner's "Daily" task thread, where checklists and briefs go (#55).
+    daily_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="SET NULL", use_alter=True),
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -227,9 +258,23 @@ class Task(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="open", server_default="open"
+    )
+    # What the owner asked for, fixed when the task starts (scope guard, #58).
+    scope: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Structured scope, fixed with it: the item kinds the request covers
+    # (empty: any kind, for tasks the owner made by hand) and the people it
+    # is about, one per line (empty: anyone the owner names).
+    scope_kinds: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    scope_people: Mapped[str | None] = mapped_column(Text)  # sealed
+    # The chat message the task was started from (provenance).
+    origin_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL", use_alter=True),
     )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
@@ -255,7 +300,384 @@ class Message(Base):
         UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE")
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
-    body: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    created_at: Mapped[datetime] = _created_at()
+
+
+PERSON_STATUSES = ("suggested", "known")
+FACT_KINDS = ("want", "date")
+FACT_STATUSES = ("suggested", "accepted", "dismissed")
+
+
+class Person(Base):
+    """Someone in the owner's life (#53): a card for their facts and the
+    commitments that involve them.
+
+    Third-party personal data: it lives only in the owner's database. There
+    is no export endpoint, the text never goes into logs or the audit log,
+    and the owner can delete a card. A person first named by an agent is
+    ``suggested``; it becomes ``known`` when the owner creates it, accepts
+    one of its facts, or accepts a commitment with them.
+    """
+
+    __tablename__ = "people"
+    __table_args__ = (
+        CheckConstraint(_in("status", PERSON_STATUSES), name="status_valid"),
+        UniqueConstraint("owner_id", "name_hash", name="uq_people_owner_name"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # Keyed hash of owner id + normalised name: one card per person per owner
+    # without storing the name in the clear (ADR 0009).
+    name_hash: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="suggested", server_default="suggested"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class PersonFact(Base):
+    """One fact on a person's card (#53): something they want, or an
+    important date. Suggested by agents, kept only once the owner accepts.
+
+    A date is ``month``/``day``, with ``year`` when it's a one-off (a
+    yearly date such as a birthday has no year).
+    """
+
+    __tablename__ = "person_facts"
+    __table_args__ = (
+        CheckConstraint(_in("kind", FACT_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", FACT_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "(kind = 'date') = (month IS NOT NULL AND day IS NOT NULL)",
+            name="date_has_day",
+        ),
+        CheckConstraint("month IS NULL OR month BETWEEN 1 AND 12", name="month_range"),
+        CheckConstraint("day IS NULL OR day BETWEEN 1 AND 31", name="day_range"),
+        Index("ix_person_facts_person_status", "person_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    month: Mapped[int | None] = mapped_column(Integer)
+    day: Mapped[int | None] = mapped_column(Integer)
+    year: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="suggested", server_default="suggested"
+    )
+    source_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    possible_duplicate_of: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("person_facts.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+COMMITMENT_STATUSES = ("suggested", "open", "done", "dismissed")
+COMMITMENT_DIRECTIONS = ("by_me", "to_me")
+
+
+class Commitment(Base):
+    """A promise between the owner and one other person (#52).
+
+    ``by_me``: the owner promised it; ``to_me``: someone promised it to the
+    owner. Rows extracted by agents start ``suggested`` and count for nothing
+    until the owner accepts them (``open``). ``source_ref`` is where it came
+    from, such as ``message:<id>`` (rule 6). Written by service code only.
+    """
+
+    __tablename__ = "commitments"
+    __table_args__ = (
+        CheckConstraint(_in("status", COMMITMENT_STATUSES), name="status_valid"),
+        CheckConstraint(
+            _in("direction", COMMITMENT_DIRECTIONS), name="direction_valid"
+        ),
+        Index("ix_commitments_owner_status_due", "owner_id", "status", "due"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    who: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    what: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    due: Mapped[date | None] = mapped_column(Date)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="suggested", server_default="suggested"
+    )
+    source_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    # A similar live commitment found when this one was suggested. Shown to
+    # the owner to decide; similar suggestions are never silently dropped.
+    possible_duplicate_of: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("commitments.id", ondelete="SET NULL")
+    )
+    # The person card this commitment shows on (#53).
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="SET NULL"), index=True
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+VERIFICATION_STAKES = ("low", "routine", "high")
+CONFIDENCES = ("low", "medium", "high")
+
+
+class Verification(Base):
+    """One run of the verification desk (#56): every round is recorded,
+    passed or not, so reject rates can be measured. ``message_id`` is the
+    message the owner saw, for the run that produced it; rejected rounds
+    have none.
+
+    ``levels`` is a list of ``{"level", "passed", "problems", "flags"}``
+    with codes only (``I2:no_source``), never free text. ``l1_reasons`` and
+    ``l1_flags`` repeat L1's reasons (without item refs) for counting.
+    Written by service code.
+    """
+
+    __tablename__ = "verifications"
+    __table_args__ = (
+        CheckConstraint(_in("stakes", VERIFICATION_STAKES), name="stakes_valid"),
+        CheckConstraint(_in("confidence", CONFIDENCES), name="confidence_valid"),
+        Index("ix_verifications_owner_subject", "owner_id", "subject", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="CASCADE"),
+        unique=True,
+    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    stakes: Mapped[str] = mapped_column(String(16), nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(8), nullable=False)
+    levels: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    subject: Mapped[str] = mapped_column(String(32), nullable=False)
+    round: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    l1_ran: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    l1_reasons: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    l1_flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    # Provenance (#57): each claim's ref and the source refs it cites (ids
+    # only), so the app can link every line of a result to its sources.
+    claims: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
+HELD_STATUSES = ("held", "released", "dismissed")
+HELD_REASONS = ("kind_not_in_scope", "person_not_in_scope")
+
+
+class HeldItem(Base):
+    """An item the scope guard held back (#58): outside what the owner asked
+    for, so never shown as a suggestion or stored. It waits here until the
+    owner releases or dismisses it; nothing releases it automatically.
+
+    ``item`` is the department's item as JSON, sealed. Written by service
+    code; only the owner's own action changes ``status``.
+    """
+
+    __tablename__ = "held_items"
+    __table_args__ = (
+        CheckConstraint(_in("status", HELD_STATUSES), name="status_valid"),
+        CheckConstraint(_in("reason", HELD_REASONS), name="reason_valid"),
+        Index("ix_held_items_owner_task", "owner_id", "task_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    round: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    item: Mapped[str] = mapped_column(Text, nullable=False)  # sealed JSON
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="held", server_default="held"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up", "verifier_eval")
+JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
+
+
+class Job(Base):
+    """A background job (#55): Postgres-backed queue, claimed with SKIP LOCKED.
+
+    ``(owner_id, kind, key)`` is unique, so enqueueing is idempotent: the
+    scheduler can ask for "the morning brief for 2026-11-25" any number of
+    times and it runs once. A claimed job holds a lease; a worker that dies
+    lets the lease lapse and another worker reclaims it. Failures retry
+    with backoff up to ``max_attempts``, then the job is ``dead``. Only the
+    error's type name is stored, never its message.
+    """
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(_in("kind", JOB_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", JOB_STATUSES), name="status_valid"),
+        UniqueConstraint("owner_id", "kind", "key", name="uq_jobs_owner_kind_key"),
+        Index("ix_jobs_status_run_at", "status", "run_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    key: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    run_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default="3"
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(80))
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created_at()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+CHECKLIST_SECTIONS = ("overdue", "today", "soon", "open", "date")
+
+
+class ChecklistItem(Base):
+    """One line of an owner's daily checklist (#55), built at local midnight.
+
+    Holds only a reference (``commitment:<id>`` or ``fact:<id>``) and where
+    it sits; the text is read from the referenced record when the checklist
+    is shown, so nothing personal is copied here in the clear.
+    """
+
+    __tablename__ = "checklist_items"
+    __table_args__ = (
+        CheckConstraint(_in("section", CHECKLIST_SECTIONS), name="section_valid"),
+        UniqueConstraint("owner_id", "day", "ref", name="uq_checklist_owner_day_ref"),
+        Index("ix_checklist_owner_day", "owner_id", "day"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    day: Mapped[date] = mapped_column(Date, nullable=False)  # owner's local date
+    ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    section: Mapped[str] = mapped_column(String(16), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+TASK_RUN_STATUSES = ("running", "done", "failed")
+
+
+class TaskRun(Base):
+    """One Personal CEO run on a task (#51). Written by service code.
+
+    At most one run per task is ``running`` (partial unique index). A
+    message that arrives while a run is active sets ``rerun`` instead of
+    starting a second run; the active run then takes one more pass with the
+    new message. Runs still ``running`` at startup were cut off by a
+    restart and are marked ``failed``.
+    """
+
+    __tablename__ = "task_runs"
+    __table_args__ = (
+        CheckConstraint(_in("status", TASK_RUN_STATUSES), name="status_valid"),
+        Index(
+            "uq_task_runs_one_running",
+            "task_id",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index("ix_task_runs_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="running", server_default="running"
+    )
+    rerun: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    passes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    started_at: Mapped[datetime] = _created_at()
+    # Refreshed by the process working on the run; a stale one means the
+    # process is gone (see personal.fail_stale_runs).
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Capture(Base):
+    """A quick capture (#54): text the owner jotted down to be filed.
+
+    The source record for anything extracted from it: agents see the
+    capture's message as ``capture:<id>``, so suggestions cite the capture
+    itself (rule 6). The capture opens its own task, and its text is the
+    first message in that task's thread. Written by service code only.
+    """
+
+    __tablename__ = "captures"
+    __table_args__ = (Index("ix_captures_owner_created", "owner_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        unique=True,
+    )
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -304,7 +726,7 @@ class Decision(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
     reasoning: Mapped[str] = mapped_column(Text, nullable=False)
     source_ref: Mapped[str | None] = mapped_column(Text)
     approval_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -325,10 +747,10 @@ class CalendarEvent(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    location: Mapped[str | None] = mapped_column(String(300))
+    location: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="proposed", server_default="proposed"
     )
@@ -364,3 +786,129 @@ class PushSubscription(Base):
     failure_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+
+
+USD = Numeric(12, 6)
+
+
+class LlmUsage(Base):
+    """One model call in the spend ledger (#49). Written by the spend guard.
+
+    A row starts ``reserved`` with the call's worst-case cost, then becomes
+    ``settled`` (actual cost from the provider's usage) or ``released`` (the
+    provider certainly didn't bill). Reserved and settled rows both count
+    against the budget, so concurrent calls can't overshoot it.
+    """
+
+    __tablename__ = "llm_usage"
+    __table_args__ = (
+        CheckConstraint("status IN ('reserved', 'settled', 'released')", name="status"),
+        CheckConstraint("reserved_usd >= 0", name="reserved_non_negative"),
+        CheckConstraint("cost_usd IS NULL OR cost_usd >= 0", name="cost_non_negative"),
+        Index("ix_llm_usage_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    created_at: Mapped[datetime] = _created_at()
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reserved_usd: Mapped[Decimal] = mapped_column(USD, nullable=False)
+    cost_usd: Mapped[Decimal | None] = mapped_column(USD)
+    input_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_write_5m_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_write_1h_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cache_read_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    output_tokens: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # The provider's request id (``req_…``), for tracing one call in the
+    # Console (#63). Null for holds, releases and failures charged at the hold.
+    provider_request_id: Mapped[str | None] = mapped_column(String(128))
+
+
+class LlmBudgetAlert(Base):
+    """A budget alert already sent for one period, so each is sent once (#49)."""
+
+    __tablename__ = "llm_budget_alerts"
+    __table_args__ = (
+        CheckConstraint("period IN ('day', 'month')", name="period"),
+        CheckConstraint("level IN ('warn', 'stop')", name="level"),
+        UniqueConstraint(
+            "owner_id",
+            "period",
+            "period_start",
+            "level",
+            name="uq_llm_budget_alerts_once",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    period: Mapped[str] = mapped_column(String(8), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    level: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+EVAL_STATUSES = ("queued", "running", "done", "failed")
+
+
+class VerifierEvalRun(Base):
+    """One run of the verifier eval (#62): synthetic fixtures through both
+    verifier models, on staging only. The report holds counts, rates and
+    costs, never fixture text or verifier notes. Written by service code."""
+
+    __tablename__ = "verifier_eval_runs"
+    __table_args__ = (
+        CheckConstraint(_in("status", EVAL_STATUSES), name="status_valid"),
+        Index("ix_verifier_eval_runs_owner_created", "owner_id", "created_at"),
+        # One run at a time per owner, so two starts can't both be paid for.
+        Index(
+            "uq_verifier_eval_runs_one_active",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    created_at: Mapped[datetime] = _created_at()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    fixtures_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    estimate_usd: Mapped[Decimal] = mapped_column(USD, nullable=False)
+    cost_usd: Mapped[Decimal | None] = mapped_column(USD)
+    failure: Mapped[str | None] = mapped_column(String(64))
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+
+
+# Field-level encryption (ADR 0009): these columns hold sealed tokens in the
+# database and plain text on loaded objects.
+sealed.register(Task, "title", "scope", "scope_people")
+sealed.register(Approval, "target", "summary")
+sealed.register(User, "display_name")
+sealed.register(Device, "name")
+sealed.register(AuthChallenge, "payload")
+sealed.register(HeldItem, "item")
+sealed.register(Decision, "title", "reasoning")
+sealed.register(CalendarEvent, "title", "location")
+sealed.register(Message, "body")
+sealed.register(Capture, "body")
+sealed.register(Commitment, "who", "what")
+sealed.register(Person, "name")
+sealed.register(PersonFact, "text")

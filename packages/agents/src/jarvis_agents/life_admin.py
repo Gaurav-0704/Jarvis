@@ -1,0 +1,306 @@
+"""The Life Admin department (#51): turns a CEO brief into suggestions.
+
+It has no tools and writes nothing. Its result is a list of suggested
+items (reminders, commitments, checklist entries, notes), each citing the
+owner messages it comes from, plus questions for the owner. Service code
+shows them as suggestions; nothing is saved until the owner accepts it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import date
+from enum import StrEnum
+from typing import Any
+
+from jarvis_agents import prompts
+from jarvis_agents import thread as threads
+from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
+from jarvis_agents.output import (
+    AgentOutputError,
+    clean_list,
+    clean_name,
+    clean_text,
+    load_object,
+    quote,
+)
+from jarvis_agents.roles import Role
+
+PROMPT = "life_admin"
+MAX_SUMMARY_CHARS = 600
+MAX_ITEM_CHARS = 300
+MAX_ITEMS = 20
+MAX_QUESTIONS = 5
+MAX_SOURCES = 5
+MAX_WHO_CHARS = 120
+
+
+class ItemKind(StrEnum):
+    """What a suggested item is."""
+
+    REMINDER = "reminder"
+    COMMITMENT = "commitment"
+    CHECKLIST = "checklist"
+    NOTE = "note"
+    WANT = "want"  # something another person wants (#53)
+    DATE = "date"  # an important date for another person (#53)
+
+
+# Kinds about another person: they need ``who``.
+PERSON_KINDS = frozenset({ItemKind.COMMITMENT, ItemKind.WANT, ItemKind.DATE})
+
+
+class Direction(StrEnum):
+    """Which way a commitment goes."""
+
+    BY_ME = "by_me"  # the owner promised it
+    TO_ME = "to_me"  # someone promised it to the owner
+
+
+NO_DIRECTION = "none"
+_ITEM_FIELDS = ("kind", "text", "due", "who", "direction", "sources")
+_STRINGS = {"type": "array", "items": {"type": "string"}}
+
+RESULT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": [k.value for k in ItemKind]},
+                    "text": {"type": "string"},
+                    "due": {"type": "string"},
+                    "who": {"type": "string"},
+                    "direction": {
+                        "type": "string",
+                        "enum": [*(d.value for d in Direction), NO_DIRECTION],
+                    },
+                    "sources": _STRINGS,
+                },
+                "required": list(_ITEM_FIELDS),
+                "additionalProperties": False,
+            },
+        },
+        "questions": _STRINGS,
+    },
+    "required": ["summary", "items", "questions"],
+    "additionalProperties": False,
+}
+
+
+@dataclass(frozen=True)
+class Item:
+    """One suggestion. ``sources`` are owner message ids from the thread.
+
+    ``who`` and ``direction`` are set for commitments only.
+    """
+
+    kind: ItemKind
+    text: str
+    due: date | None
+    sources: tuple[str, ...]
+    who: str = ""
+    direction: Direction | None = None
+    # A yearly date (month, day) with no year: only for kind ``date``.
+    month_day: tuple[int, int] | None = None
+
+    @property
+    def due_text(self) -> str:
+        """``YYYY-MM-DD``, ``MM-DD`` for a yearly date, or empty."""
+        if self.due:
+            return self.due.isoformat()
+        if self.month_day:
+            return f"{self.month_day[0]:02d}-{self.month_day[1]:02d}"
+        return ""
+
+
+@dataclass(frozen=True)
+class DepartmentResult:
+    """A checked Life Admin result."""
+
+    summary: str
+    items: tuple[Item, ...]
+    questions: tuple[str, ...]
+    request_id: uuid.UUID | None = None
+    prompt_ref: str = ""
+
+    def as_data(self, refs: Mapping[str, str] | None = None) -> str:
+        """The result as JSON, for the CEO's review (code-serialised).
+        ``refs`` maps source ids back to the refs the reviewer sees."""
+        refs = refs or {}
+        items = [
+            {
+                **asdict(i),
+                "sources": [refs.get(s, s) for s in i.sources],
+                "due": i.due_text,
+                "direction": i.direction.value if i.direction else NO_DIRECTION,
+            }
+            for i in self.items
+        ]
+        return json.dumps(
+            {"summary": self.summary, "items": items, "questions": self.questions},
+            ensure_ascii=False,
+            indent=1,
+        )
+
+
+def _item(raw: object, known: Mapping[str, str]) -> Item:
+    if not isinstance(raw, dict) or set(raw) != set(_ITEM_FIELDS):
+        msg = "item has the wrong fields"
+        raise AgentOutputError(msg)
+    try:
+        kind = ItemKind(raw["kind"])
+    except ValueError:
+        msg = "unknown item kind"
+        raise AgentOutputError(msg) from None
+    text = clean_text(raw["text"], "item text", MAX_ITEM_CHARS)
+    if not text:
+        msg = "item text is empty"
+        raise AgentOutputError(msg)
+    due, month_day = _due(clean_text(raw["due"], "due", 10), kind)
+    sources = tuple(
+        clean_text(s, "source", 80)
+        for s in clean_list(raw["sources"], "sources", MAX_SOURCES)
+    )
+    if not sources:
+        msg = "item cites no source"
+        raise AgentOutputError(msg)
+    if not set(sources) <= set(known):
+        msg = "item cites a message that isn't the owner's in this thread"
+        raise AgentOutputError(msg)
+    sources = tuple(dict.fromkeys(known[s] for s in sources))
+    who = " ".join(clean_text(raw["who"], "who", MAX_WHO_CHARS).split())
+    if raw["direction"] == NO_DIRECTION:
+        direction = None
+    else:
+        try:
+            direction = Direction(raw["direction"])
+        except ValueError:
+            msg = "unknown direction"
+            raise AgentOutputError(msg) from None
+    if kind is ItemKind.COMMITMENT and not (who and direction):
+        msg = "a commitment needs who and direction"
+        raise AgentOutputError(msg)
+    if kind is not ItemKind.COMMITMENT and direction is not None:
+        msg = "only a commitment has a direction"
+        raise AgentOutputError(msg)
+    if (kind in PERSON_KINDS) != bool(who):
+        msg = "who is set exactly for commitments, wants and dates"
+        raise AgentOutputError(msg)
+    if kind is ItemKind.DATE and not (due or month_day):
+        msg = "a date item needs its date"
+        raise AgentOutputError(msg)
+    if kind is ItemKind.WANT and due:
+        msg = "a want has no due date"
+        raise AgentOutputError(msg)
+    return Item(
+        kind=kind,
+        text=text,
+        due=due,
+        sources=sources,
+        who=who,
+        direction=direction,
+        month_day=month_day,
+    )
+
+
+_MONTH_DAY = re.compile(r"(\d{2})-(\d{2})")
+
+
+def _due(text: str, kind: ItemKind) -> tuple[date | None, tuple[int, int] | None]:
+    """A full date, or (for a ``date`` item only) a yearly MM-DD."""
+    if not text:
+        return None, None
+    if kind is ItemKind.DATE and (m := _MONTH_DAY.fullmatch(text)):
+        month, day = int(m.group(1)), int(m.group(2))
+        try:
+            date(2000, month, day)  # a leap year, so 02-29 is allowed
+        except ValueError:
+            msg = "due is not a real MM-DD date"
+            raise AgentOutputError(msg) from None
+        return None, (month, day)
+    try:
+        return date.fromisoformat(text), None
+    except ValueError:
+        msg = "due is not a YYYY-MM-DD date"
+        raise AgentOutputError(msg) from None
+
+
+def parse_result(text: str, known_sources: Mapping[str, str]) -> DepartmentResult:
+    """Check the department's JSON answer.
+
+    ``known_sources`` maps the refs of the owner messages the department
+    was shown to their source ids. Items are returned citing source ids;
+    an item citing anything else is refused (rule 6).
+    """
+    data = load_object(text, RESULT_SCHEMA["required"], "life admin")
+    summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
+    items = tuple(
+        _item(i, known_sources) for i in clean_list(data["items"], "items", MAX_ITEMS)
+    )
+    questions = tuple(
+        q
+        for q in (
+            clean_text(x, "question", MAX_ITEM_CHARS)
+            for x in clean_list(data["questions"], "questions", MAX_QUESTIONS)
+        )
+        if q
+    )
+    if not (summary and (items or questions)):
+        msg = "result has no summary, items or questions"
+        raise AgentOutputError(msg)
+    return DepartmentResult(summary=summary, items=items, questions=questions)
+
+
+async def run[R: Reservation](
+    gateway: Gateway[R],
+    *,
+    owner_id: uuid.UUID,
+    assistant_name: str,
+    scope: str,
+    brief: str,
+    thread: Sequence[threads.ThreadMessage],
+    today: date,
+    time_zone: str = "UTC",
+    notes: str = "",
+) -> DepartmentResult:
+    """Do one brief. ``today`` is the date in the owner's ``time_zone``;
+    ``notes`` are the CEO's revision notes, if any."""
+    prompt = prompts.load(PROMPT)
+    parts = [
+        f"Today's date: {today.isoformat()} "
+        f"(time zone {clean_text(time_zone, 'time_zone', 64)})",
+        quote("scope", scope),
+        quote("brief", brief),
+    ]
+    if notes:
+        parts.append(quote("revision_notes", notes))
+    parts.append(threads.render(thread))
+    response = await gateway.complete(
+        ModelRequest(
+            owner_id=owner_id,
+            role=Role.DEPARTMENT,
+            system=prompt.render(assistant_name=clean_name(assistant_name)),
+            messages=[Message(role="user", content="\n\n".join(parts))],
+            effort=Effort.MEDIUM,
+            response_schema=RESULT_SCHEMA,
+        )
+    )
+    if response.stop_reason != "end_turn":
+        msg = f"life admin stopped early ({response.stop_reason})"
+        raise AgentOutputError(msg)
+    result = parse_result(response.text, threads.owner_refs(thread))
+    return DepartmentResult(
+        summary=result.summary,
+        items=result.items,
+        questions=result.questions,
+        request_id=response.request_id,
+        prompt_ref=prompt.ref,
+    )

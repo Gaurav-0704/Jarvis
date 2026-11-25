@@ -18,6 +18,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine
 
+from jarvis_core.db import sealed
 from jarvis_core.settings import Settings
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
@@ -83,6 +84,10 @@ def main(argv: list[str]) -> None:
     if argv[:1] == ["downgrade"] and settings.is_deployed():
         sys.exit(f"refusing to downgrade in {settings.environment.value} (deployed)")
     url = settings.sqlalchemy_url()
+    if settings.encryption_keys is not None and settings.name_hash_keys is not None:
+        # Migration 0013 seals existing rows (ADR 0009); it refuses to run
+        # on a database with rows when no keys are configured.
+        sealed.configure(settings.keyring(), settings.name_hash_keyring())
     match argv:
         case [] | ["upgrade"]:
             upgrade(url)

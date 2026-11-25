@@ -11,19 +11,34 @@ OpenAPI routes are disabled because they'd be served without auth.
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
+import anyio
+import anyio.to_thread
 from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
-from jarvis_core import __version__, settings_routes
+from jarvis_core import __version__, daily, personal, settings_routes
 from jarvis_core.api import approvals as approvals_api
+from jarvis_core.api import captures as captures_api
 from jarvis_core.api import chat as chat_api
+from jarvis_core.api import commitments as commitments_api
+from jarvis_core.api import held as held_api
+from jarvis_core.api import people as people_api
 from jarvis_core.api import records as records_api
+from jarvis_core.api import sources as sources_api
 from jarvis_core.api import tasks as tasks_api
+from jarvis_core.api import verifications as verifications_api
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
+from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
+from jarvis_core.llm import routes as llm_routes
+from jarvis_core.llm.spend import build_gateway, settle_orphaned_holds
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
@@ -87,6 +102,63 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
     )
 
 
+def _sweep_once(factory: Any) -> None:
+    try:
+        personal.fail_stale_runs(factory)
+        settle_orphaned_holds(factory)
+    except SQLAlchemyError as exc:
+        # No schema yet (local dev before migrating). Deployed apps refuse
+        # to start without the schema, so this doesn't hide a real failure.
+        logger.warning("stale run sweep skipped", extra={"error": type(exc).__name__})
+    except Exception as exc:
+        logger.error("stale run sweep failed", extra={"error": type(exc).__name__})
+
+
+async def _sweep_forever(factory: Any) -> None:
+    while True:
+        await anyio.sleep(personal.SWEEP_SECONDS)
+        await anyio.to_thread.run_sync(_sweep_once, factory)
+
+
+JOB_POLL_SECONDS = 30.0
+
+
+def _jobs_once(app: FastAPI) -> None:
+    try:
+        daily.tick(app.state.session_factory, app.state.gateway, app.state.settings)
+    except Exception as exc:
+        logger.error("job tick failed", extra={"error": type(exc).__name__})
+
+
+async def _jobs_forever(app: FastAPI) -> None:
+    while True:
+        await anyio.to_thread.run_sync(_jobs_once, app)
+        await anyio.sleep(JOB_POLL_SECONDS)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Background work in this process:
+
+    * fail Personal CEO runs whose process is gone (#51): once at startup,
+      then every ``SWEEP_SECONDS``;
+    * the job scheduler and worker (#55), every ``JOB_POLL_SECONDS``, when
+      ``settings.jobs_on()``. Several instances can run it: jobs are claimed
+      with SKIP LOCKED and enqueued idempotently.
+    """
+    factory = getattr(app.state, "session_factory", None)
+    if factory is None:
+        yield
+        return
+    await anyio.to_thread.run_sync(_sweep_once, factory)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_sweep_forever, factory)
+        if app.state.settings.jobs_on():
+            tg.start_soon(_jobs_forever, app)
+        yield
+        tg.cancel_scope.cancel()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
@@ -99,8 +171,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.state.settings = settings
+    if settings.encryption_keys is not None and settings.name_hash_keys is not None:
+        # Field-level encryption (ADR 0009). Without both keyrings, sealed
+        # reads and writes fail closed; deployed apps refuse to start.
+        sealed.configure(settings.keyring(), settings.name_hash_keyring())
     _register_error_handlers(app)
     _add_cors(app, settings)
     add_security_headers(app)
@@ -111,6 +188,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             require_schema_at_head(engine)
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
+    app.state.gateway = build_gateway(
+        settings, getattr(app.state, "session_factory", None)
+    )
 
     # Public: health + passkey ceremonies only.
     app.include_router(health_router)
@@ -120,9 +200,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(settings_routes.router)
     app.include_router(tasks_api.router)
     app.include_router(chat_api.router)
+    app.include_router(captures_api.router)
+    app.include_router(commitments_api.router)
+    app.include_router(people_api.router)
+    app.include_router(verifications_api.router)
+    app.include_router(sources_api.router)
+    app.include_router(held_api.router)
     app.include_router(approvals_api.router)
     app.include_router(records_api.router)
     app.include_router(push_routes.router)
+    app.include_router(llm_routes.router)
     # Static web app at /app/ (public, no data) plus GET / redirect (#33).
     mount_web_app(app, settings.web_dir)
 

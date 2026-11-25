@@ -1,0 +1,117 @@
+"""Every text column is encrypted or explicitly not sensitive (ADR 0009).
+
+A new String, Text or JSONB column fails this test until it is either
+registered as sealed (``jarvis_core.db.models``: ``sealed.register``) or
+added to ``NOT_SENSITIVE`` below with the reason it can't hold personal
+text. Reviewers check the reason.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import String, Text
+from sqlalchemy.dialects.postgresql import JSONB
+
+from jarvis_core.db import sealed
+from jarvis_core.db.models import Base
+
+CODE = "a fixed set of codes (checked by a constraint or enum)"
+REF = "typed ids only (Ref grammar: kind:uuid, names, dates)"
+
+NOT_SENSITIVE: dict[str, str] = {
+    "approvals.action": "an action name from the policy vocabulary (email.draft)",
+    "approvals.risk": CODE,
+    "approvals.status": CODE,
+    "audit_log.actor": "an actor id (user:<uuid>, agent:<name>, system)",
+    "audit_log.action": "an action name",
+    "audit_log.target": REF + "; audit targets must be a Ref",
+    "audit_log.details": "ids, counts and codes; strings pass the DLP filter; "
+    "hash-chained, so it can't be sealed without breaking verification",
+    "audit_log.prev_hash": "the SHA-256 hash of the previous entry",
+    "audit_log.hash": "this entry's SHA-256 chain hash",
+    "auth_challenges.purpose": CODE,
+    "calendar_events.status": CODE,
+    "calendar_events.source_ref": REF,
+    "checklist_items.ref": REF,
+    "checklist_items.section": CODE,
+    "commitments.direction": CODE,
+    "commitments.status": CODE,
+    "commitments.source_ref": REF,
+    "decisions.source_ref": REF,
+    "held_items.kind": CODE,
+    "held_items.reason": CODE,
+    "held_items.status": CODE,
+    "jobs.kind": CODE,
+    "jobs.key": "a date or date-time slot key (2026-11-25T10:00)",
+    "jobs.status": CODE,
+    "jobs.last_error": "an exception type name only, never its message",
+    "jobs.outcome": "a short outcome code (items:5, paused)",
+    "llm_budget_alerts.period": CODE,
+    "llm_budget_alerts.level": CODE,
+    "llm_usage.role": CODE,
+    "llm_usage.model": "a model id from the price table",
+    "llm_usage.status": CODE,
+    "verifier_eval_runs.status": CODE,
+    "verifier_eval_runs.failure": "an error code or class name, never text",
+    "verifier_eval_runs.report": "counts, rates and costs for synthetic "
+    "fixtures; no owner data, fixture text or verifier notes",
+    "llm_usage.provider_request_id": "the provider's request id (req_...), "
+    "shape-checked before it is stored; no content",
+    "messages.role": CODE,
+    "people.name_hash": "a keyed HMAC of owner id + name (ADR 0009)",
+    "people.status": CODE,
+    "person_facts.kind": CODE,
+    "person_facts.status": CODE,
+    "person_facts.source_ref": REF,
+    "push_subscriptions.data_enc": "already envelope-encrypted by the push service "
+    "(AES-256-GCM, bound to owner and device)",
+    "settings.assistant_name": "the assistant's name, a user setting; restricted "
+    "characters, no personal data expected",
+    "settings.time_zone": "an IANA zone name",
+    "task_runs.status": CODE,
+    "tasks.status": CODE,
+    "tasks.scope_kinds": "item kind codes",
+    "verifications.stakes": CODE,
+    "verifications.confidence": CODE,
+    "verifications.levels": "levels with problem and flag codes only",
+    "verifications.subject": CODE,
+    "verifications.l1_reasons": "reason codes",
+    "verifications.l1_flags": "flag codes",
+    "verifications.claims": "claim refs and source refs (ids only)",
+}
+
+
+def _text_columns() -> set[str]:
+    return {
+        f"{table.name}.{column.name}"
+        for table in Base.metadata.tables.values()
+        for column in table.columns
+        if isinstance(column.type, String | Text | JSONB)
+    }
+
+
+def _sealed() -> set[str]:
+    return {f"{m.__tablename__}.{c}" for m, cols in sealed.SEALED.items() for c in cols}
+
+
+def test_every_text_column_is_sealed_or_explained() -> None:
+    columns = _text_columns()
+    assert len(columns) > 40  # control: the scan sees the schema
+    unexplained = sorted(columns - _sealed() - set(NOT_SENSITIVE))
+    assert unexplained == [], (
+        f"seal these columns or add them to NOT_SENSITIVE with a reason: {unexplained}"
+    )
+
+
+def test_the_allowlist_has_no_stale_or_contradictory_entries() -> None:
+    columns = _text_columns()
+    assert sorted(set(NOT_SENSITIVE) - columns) == []  # no stale names
+    assert sorted(set(NOT_SENSITIVE) & _sealed()) == []  # sealed or listed, not both
+    assert all(len(reason) >= 10 for reason in NOT_SENSITIVE.values())
+
+
+def test_sealed_columns_are_text() -> None:
+    """Ciphertext is longer than the plain value: no length-capped column."""
+    tables = Base.metadata.tables
+    for name in _sealed():
+        table, column = name.split(".")
+        assert isinstance(tables[table].c[column].type, Text), name

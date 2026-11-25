@@ -148,7 +148,15 @@ def test_other_endpoints_rejected(endpoint: str) -> None:
 
 def test_payloads_are_fixed_and_contentless() -> None:
     """Pushes cross third-party services: only fixed titles, no data."""
-    assert {k.value for k in service.Kind} == {"approval_waiting", "test"}
+    assert {k.value for k in service.Kind} == {
+        "approval_waiting",
+        "test",
+        "budget_warning",
+        "budget_stopped",
+        "morning_brief",
+        "nudge",
+        "evening_wrap_up",
+    }
     for kind in service.Kind:
         body = json.loads(service.payload(kind))
         assert set(body) == {"title", "body", "url"}

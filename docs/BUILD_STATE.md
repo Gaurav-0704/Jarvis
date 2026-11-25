@@ -2,15 +2,15 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-22 (Phase 0 complete; Phase 1 started)
-Current phase: 1
-Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36 apply, PR #38 merge, OWNER_ACTIONS #7). After merge: run deploy.md checks on staging and the browser checks in phase-01.md DoD. More than 2 phase PRs must not be unmerged; Phase 2 starts per BUILD_PROMPT after the PR is opened (stacked if needed).
+Last updated: 2026-11-23 (Phase 2 Step A done)
+Current phase: 2
+Next step: owner reviews and merges PR #64. After merge: staging check, #71 (verifier eval run, pass criteria to confirm), measured cost per turn, owner click-through, then propose `v0.2.0`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
-| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | VAPID key (OWNER_ACTIONS #7); tag `v0.1.0` |
-| 2 | Personal CEO | not_started | | | | | Anthropic Console API key (Max credits) |
+| 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/`; tagged `v0.1.0` at `d6c3023` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | None (VAPID #7 done 2026-11-23) |
+| 2 | Personal CEO | **awaiting_merge** (gate passed 2026-11-25) | `phase-02/build` (from `main` `d6c3023`) | #48-#63, #65 (milestone #3); #71 after merge | [#64](https://github.com/Gaurav-0704/Jarvis/pull/64) | Passed: 971 pytest, 142 security evals, 142 jest, smoke 56/56, 2 independent review rounds fixed, rules and DoD walk-throughs in phase-02.md | None. Key + $20/month budget (OWNER_ACTIONS #8) and VAPID (#7) done |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 and #45 are closed** (#45 takes in #16) (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
@@ -93,3 +93,291 @@ Next step: wait for Gaurav to review and merge the Phase 1 PR (and decide PR #36
   - **Re-check without the token** (deploy `6fecb793`): the service starts and the 30 checks still pass. First-time setup is refused: `/auth/register/options` and `/auth/register/verify` return 401 with no token, an empty token or a guessed one. Passkey sign-in (`/auth/login/options`) still returns 200. The token is optional in settings (`check_bootstrap` refuses when it's unset); an owner also exists, which closes bootstrap independently.
   - **#45** created: easier device enrollment (link-device code with confirmation on an existing device, two-step Add passkey copy, recovery codes from #16; no passwords). Added to the before-Phase-3 blockers. #16 has a comment pointing to it and stays open until #45 closes it.
   - Next: OWNER_ACTIONS #7 (VAPID), tag `v0.1.0`. Phase 2 needs the Anthropic Console API key.
+- 2026-11-23: **Phase 2 Step A done.** `v0.1.0` is tagged at `d6c3023`.
+  - Owner decisions:
+    - $20/month (`JARVIS_LLM_MONTHLY_BUDGET_USD=20` on staging) and $5/day in code; the Console workspace `jarvis-staging` has a $20/month limit.
+    - Model per role: router, departments and verifier on Sonnet 5.5; CEOs on Opus 5.5.
+    - API billing is separate from Max, recorded in the master brief.
+  - Both staging variable names verified (names only). No unprefixed `ANTHROPIC_API_KEY`.
+  - Prices come from https://platform.claude.com/docs/en/about-claude/pricing (fetched 2026-11-23) and are cited in phase-02.md. The estimate: about $0.175 per full turn and about $8/month for daily jobs, which leaves about 5 chat turns a day.
+  - Milestone "Phase 2 - Personal CEO" (#3). Issues #48-#61 in brief order: #48 LLM gateway, #49 spend guard, #50 orchestrator/router, #51 CEO + Life Admin, #52 commitments, #53 people, #54 capture, #55 jobs/briefs, #56 verification, #57 provenance, #58 scope guard, #59 app views, #60 evals, #61 docs.
+  - Branch strategy: a single `phase-02/build`, as in Phases 0 and 1.
+  - Voice capture is out of scope (provider and privacy decision; Phase 4 or later).
+- 2026-11-23: OWNER_ACTIONS #7 (VAPID) done; push was tested by the owner on the laptop and the iPhone.
+  - Scope calls approved: no voice capture; extractions are suggestions.
+  - **Verifier is risk-tiered** (owner decision). `JARVIS_MODEL_VERIFIER` (Sonnet 5.5) checks routine results; `JARVIS_MODEL_VERIFIER_HIGH_STAKES` (Opus 5.5) checks approval proposals.
+  - New issue **#62**: a verifier eval with about 30 seeded-error fixtures, run on staging only within the daily cap (about $2.35). Added as scope task 15.
+  - Step B started with #48.
+- 2026-11-23: #48 partly done (`af0f77c`).
+  - Built: the provider-agnostic gateway, per-role models, DLP before every call, a spend-guard protocol, the price table, and the fake provider and fake spend guard.
+  - Settings: the key and the model overrides.
+  - Checks: 461 pytest, 82 evals, mypy strict clean; the image builds.
+  - **Open decision:** the real provider adapter. LiteLLM (per CLAUDE.md) or the official Anthropic SDK behind the gateway's own interface. Next: #49 (spend guard), which doesn't depend on that choice.
+- 2026-11-23: **#48 done** (owner decisions):
+  - The adapter uses the official `anthropic` SDK, pinned to 2.8.0 (the newest release at least 7 days old) with hashes. ADR 0007.
+  - Every Python lock is hash-pinned and installs use `--require-hashes` (#19 items 1-2).
+  - A boundary test checks that every model call goes through the gateway, and the service refuses to start with any `ANTHROPIC_*` variable set.
+  - The CLAUDE.md stack line is updated (`a4907af`). The Agent SDK removal (`bb26837`, ADR 0008) is **proposed** for owner review.
+- 2026-11-23: **#49 spend guard** built:
+  - Migration 0006 adds `llm_usage` and `llm_budget_alerts`. The DB-backed guard locks per owner and counts holds.
+  - Caps from settings: $20/month and $5/day, UTC periods until #55.
+  - At 80% and at the stop, one fixed push and one audit entry per period. `GET /llm/spend` returns the summary.
+  - Checks: 506 pytest, 82 evals.
+- 2026-11-24: **ADR 0008 accepted.** The Claude Agent SDK is dropped.
+  - Laptop worker (Phase 4): model calls on the API key, through the gateway.
+  - Engineering department (Phase 7): it never runs code changes. It produces an issue plus a Claude Code prompt that the owner runs on their own Max login. The master brief (sections 6, 8, 10) is updated.
+  - Per-role output caps: router 1024, CEO 4096, department 4096, verifier 1536, high-stakes verifier 2048, with `JARVIS_MAX_TOKENS_*` overrides. Requests above the cap are refused.
+  - The gateway supports JSON-schema structured output.
+  - New issue **#63**: reconcile the ledger against Console usage. It runs outside the service, because the core refuses admin keys.
+  - Checks: 519 pytest.
+- 2026-11-24: **#50 orchestrator and router** built:
+  - The router (Sonnet 5.5, low effort, JSON-schema output, strict parser) either replies or hands off to the Personal CEO.
+  - A hand-off from the main thread starts a task with a fixed scope and its origin message (migration 0007).
+  - The kill switch is checked through the gate (`agent:router` / `chat.read`) before any model call.
+  - Budget, provider and bad-output failures each leave the owner's message saved and add a system note.
+  - The owner's message is committed before the model call, which fixed an audit-lock deadlock found in testing.
+  - The gateway is built at startup only when `JARVIS_ANTHROPIC_API_KEY` is set; without it, chat replies "not connected".
+  - Checks: 549 pytest, 82 evals.
+  - Known limit: the model call runs inside the chat request. Moving it to the job queue comes with #55.
+  - Hand-off tasks wait for #51 (the Personal CEO).
+- 2026-11-24: **Owner checks before #51:**
+  - CI green on `8af4008` and `a10266d`.
+  - Bug found and fixed (`49e223d`): a model call cancelled mid-flight left its spend hold in `reserved`, because anyio re-cancels every await in a cancelled scope, so the settle never ran. Budget writes in the gateway are now shielded. A cancelled call is charged at the reserved worst case; a call cancelled before anything was sent is released. The test fails on the old gateway.
+  - Five concurrent chat requests (one owner, and five owners) neither deadlock nor serialise; every hold settles and every audit chain verifies.
+  - The audit chain lock is per owner (`pg_advisory_xact_lock(0x4A41, hashtext(owner_id))`), not global. The rule that keeps it safe: never hold a transaction that appended to the audit log across slow work (model or network calls).
+- 2026-11-24: **#51 Personal CEO and Life Admin** built:
+  - Versioned prompts in `packages/agents/src/jarvis_agents/prompts/`. `versions.toml` pins each prompt's version and SHA-256, and the loader refuses a prompt that doesn't match its pin. Every audit entry records the prompt reference (for example `life_admin@1`).
+  - The pipeline (`jarvis_core/personal.py`):
+    1. The CEO plans (Opus). It names a department, or answers itself with a question for the owner. Departments are activated on demand.
+    2. Life Admin works the brief (Sonnet). Its suggestions must cite owner message ids from the thread; code refuses anything else.
+    3. The CEO reviews the result (L3). It accepts, asks for at most one revision (a limit set in code), or rejects.
+    4. An accepted result is rendered by code as suggestions. Nothing is saved until the owner accepts it (#52, #59).
+  - Each agent step has its own gate check (`agent:personal_ceo` and `agent:life_admin` on `task.read`) and audit entry. The kill switch stops a run at the next step.
+  - Checks: 618 pytest, 82 evals.
+  - Known limits:
+    - Runs as a FastAPI background task after the chat reply is sent, until the job queue (#55). A run is lost if the process stops.
+    - Two quick messages to the same task can start two runs.
+    - The date the department uses is the UTC date until owner time zones land (#55).
+- 2026-11-24: **#51 follow-ups (owner request):**
+  - CI green on `49e223d` and `797cee4`.
+  - **Audit lock timeout:** the owner lock is taken under `SET LOCAL lock_timeout = '5s'` (restored right after), so it can't hang. A timeout raises `AuditWriteError` and aborts the caller's transaction, so the action fails with it. Lock keys are now 64-bit (`hashtextextended(owner_id, seed)`), and the spend guard uses the same helper. For a moment during a deploy, old and new instances use different keys; the `(owner_id, seq)` unique constraint still stops a forked chain.
+  - **One active run per task:** new `task_runs` table with a partial unique index on running runs (migration 0008). A message that arrives mid-run sets `rerun` instead of starting a second run; that run then takes another pass, up to 3 passes in all.
+  - **Orphaned runs:** at startup, any run still marked running is set to failed, gets a system note in its task thread, and is audited (`task.run.failed`, actor `system`). This assumes a single API process; #55 replaces it with leases.
+  - **Owner time zone:** `settings.time_zone` (default America/New_York), validated against the zone database and audited on change. Life Admin gets today's date in the owner's zone. The setting has no app UI yet (#59).
+  - Checks: 644 pytest, 82 evals.
+- 2026-11-24: **#52 commitments** built:
+  - New `commitments` table (migration 0009): owner_id, who, what, due, direction (by_me/to_me), status (suggested/open/done/dismissed), source_ref, task_id.
+  - Life Admin prompt v2 adds `who` and `direction` to items. Code requires both for a commitment and forbids them on every other kind of item.
+  - Extraction:
+    - When the CEO accepts a result (L3), its commitment items are stored as `suggested` rows. Each cites the owner message it came from and is audited as `commitment.suggest`.
+    - A live duplicate isn't suggested again.
+    - Captures (#54) will use the same `commitments.suggest` path.
+  - API `/commitments`:
+    - list (filter by status and direction), get, PATCH edit (who, what, due, direction), accept, complete, dismiss.
+    - An invalid status move returns 409. Another owner's commitment returns 404. Every route needs a session.
+    - Audit entries hold field names and status moves only, never the commitment text.
+  - Checks: 672 pytest, 82 evals.
+- 2026-11-25: **Run heartbeat and no-drop rules (owner request):**
+  - CI green on `fdaebdf` (which includes `0bb9118`, pushed together) and on `8857912`.
+  - `task_runs.heartbeat_at` (migration 0010). The working process refreshes it every 15 s from a daemon thread.
+  - The sweep runs at startup and every 60 s. It fails only runs whose last heartbeat (or start time, if there's none) is older than 2 minutes on the database clock. A deploy's old instance keeps its live runs.
+  - A message to a task whose run has gone stale fails that run right away and starts a new one.
+  - A message that won't get a pass, because the run hit its 3-pass limit or stopped early, now gets a system note. It used to be dropped silently.
+  - Duplicate commitments are now shown, not dropped:
+    - A similar live commitment (same person and direction, word overlap of 0.6 or more) is linked through `possible_duplicate_of` and marked in the reply.
+    - Only an identical re-read (same item from the same source message) isn't stored again. It's audited as `commitment.suggest.identical` and marked "already suggested".
+  - Checks: 684 pytest, 82 evals.
+- 2026-11-25: **#53 people cards** built:
+  - New `people` table (one card per owner and normalised name) and `person_facts` (want, or date as month/day with an optional year; status suggested/accepted/dismissed; source_ref; `possible_duplicate_of`). `commitments.person_id` links commitments to cards. Migration 0011 links existing commitments by name.
+  - Life Admin prompt v3 adds `want` and `date` items. A date may be yearly (`MM-DD`). Code checks who, direction and date rules for every kind.
+  - Reviewed results:
+    - Facts land as suggestions on `suggested` cards.
+    - A card becomes `known` when the owner adds the person, accepts a fact, or accepts a commitment with them.
+    - Duplicates follow the commitment rule: shown, not dropped.
+  - API (session required, other owners get 404):
+    - `/people`: list and add.
+    - `/people/{id}`: the card with its live facts and suggested or open commitments; rename (409 on a name clash); delete (facts go, commitments stay unlinked).
+    - `/facts/{id}`: edit, accept, dismiss.
+  - There is no export route (tested). Audit entries hold ids and field names only.
+  - Test gap fixed: FastAPI 0.165 wraps included routers, so `app.routes` no longer lists their paths. The existing rule-1 "no approve/execute route" test had been passing without checking anything. A `route_paths` fixture now walks the wrapped routers, and that test asserts it can see the approval route.
+  - Checks: 713 pytest, 82 evals.
+- 2026-11-25: **Owner requests before #54:**
+  - CI green on `67c58fc` and `2239539`.
+  - **Absence-test audit (`1d217a9`):** two tests were vacuous.
+    - `test_workflow_permissions_read_only`: no `re.MULTILINE`, so the scan was empty.
+    - `test_installs_require_hashes[install-dev.sh]`: no line matched.
+    - Both are fixed and probed against bad samples.
+    - Positive controls were added to 9 at-risk checks: the route-absence evals, leak evals, model-boundary scans, log-absence tests, redaction checks, the DB-failure test, the wrong-owner run test and the token dump test.
+  - **Run deadline and forget (`c097d42`):**
+    - `RUN_DEADLINE` of 10 min fails a run even when its heartbeat is fresh. The run checks the deadline before and after every model call.
+    - `POST /people/{id}/forget` (passkey re-check) deletes the card and its facts and blanks the name in linked commitments. It's audited with ids only.
+  - **Field-level encryption:** not built. People, fact, commitment and message text are plain columns. A proposal was given to the owner and is waiting for a decision.
+- 2026-11-25: **#54 quick capture** built:
+  - `captures` table (migration 0012), `POST/GET /captures`, and a capture box on the Tasks tab.
+  - A capture opens a task with a fixed scope, its text becomes the first message in that task, and it runs the same CEO → Life Admin → L3 path as chat. There is no router call.
+  - Agents see the capture as `capture:<id>`, so suggestions cite the capture. Life Admin prompt is now v4.
+  - Without a model key, a "not connected" note is added.
+  - Checks: 733 pytest, 130 evals + repo tests, 121 app tests.
+- 2026-11-25: **Draft phase PR and field-level encryption:**
+  - Draft PR #64 is open so CI runs on every push.
+  - CI on `1d217a9` failed once, at random. Cause: about 0.15% of UUIDs trip the DLP filter (an `aba` hex prefix reads as a routing-number keyword, or a Luhn-valid digit run as a card number), so a redacted message id couldn't be cited. Fixed in `891ae03`: agents cite `S1`/`S2` refs and code maps them back to the real ids. CI is green on `c097d42` and `a0ef4b9`.
+  - **#65 field-level encryption (ADR 0009):**
+    - Encrypted columns: messages, captures, commitments.who/what, people.name, person_facts.text. Each value is bound to its table, column, owner and row.
+    - ORM events encrypt on write and decrypt on load. A repo test forbids Core-level SQL on these columns.
+    - Keyed name hash: HMAC over owner_id and the normalised name, under its own keyring `JARVIS_NAME_HASH_KEYS`.
+    - Migration 0013 encrypts existing rows.
+    - Rotation: `rewrap` for the encryption keys and `rehash-names` for the name-hash keys, documented and tested separately.
+    - The ADR records that tracing (Phase 7) must never store text.
+    - Owner action #9: set `JARVIS_NAME_HASH_KEYS` on staging before merging.
+  - Checks: 748 pytest, 132 evals + repo tests, 121 app tests.
+- 2026-11-25: **Typed ids and #55 jobs:**
+  - **DLP and typed ids:**
+    - Guardian change, in its own commit for owner review (`e6ef982`): `jarvis_guardian.dlp.Ref` is a typed id that `redact_obj` passes through. Its constructor accepts only `kind:` prefixes followed by a UUID, a name or a date, so it can't carry free text or the digit runs the filter looks for.
+    - Core change (`633409d`): audit targets must be a `Ref`, and id fields in audit details and log extras are wrapped explicitly.
+  - **#55 job queue:**
+    - `jobs` table (migration 0014): idempotent enqueue, SKIP LOCKED claims, a lease, retries with backoff then dead, finishes fenced on the attempt number, and the kill switch skips jobs.
+    - Worker and scheduler run in the app lifespan (`JARVIS_RUN_JOBS`, off in tests).
+  - **#55 daily schedule** (owner's time zone, each slot with a grace window):
+    - 00:00 checklist, built **in code, no model**. This differs from the brief, which had a department + verifier call; flagged to the owner.
+    - 07:30 morning brief and 20:00 wrap-up: one model call each, every line cites a checklist ref, with a code-rendered fallback.
+    - 10:00, 12:30, 15:00 and 17:30 nudges: code only.
+    - Everything is posted to a per-owner "Daily" thread, with fixed push texts.
+    - `checklist_items` stores refs only.
+  - **Still open:**
+    - L2/L3 verification for briefs comes with #56.
+    - Spend-guard periods are still UTC days.
+    - App views come with #59.
+  - Checks: 817 pytest, 132 evals + repo tests.
+- 2026-11-25: **Follow-ups to #55 (owner requests):**
+  - CI green on `477b427`.
+  - The checklist stays code-only. phase-02.md now matches, with a revised cost estimate of about $6/month for jobs.
+  - **Job lease:** 12 min, renewed every 60 s by the running worker, with a hard 20 min job deadline. Renewal is fenced on the attempt number.
+  - **Spend guard:** days and months are counted in the owner's time zone (`owner_time.owner_zone`).
+  - **Guardian (`9c942b3`, owner review):** a `provider_request:` Ref kind. It allows no run of 7+ digits, and `Ref.or_text` falls back to filtered text. The gateway now logs the provider request id as that kind.
+  - Checks: 833 pytest, 132 evals + repo tests.
+- 2026-11-25: **#56 verification desk** built:
+  - New `packages/verify` (`jarvis_verify`). It has no third-party dependencies, so the lock contents are unchanged; `lock.py` inputs and the core dependencies are updated.
+  - **L0, in code:** sources present and owned, plausible dates, allowed kinds.
+  - **L1, in code:** grounding self-check. This is a decision: there is no L1 model call.
+  - **L2:** independent verifier. Fresh context, claims and cited sources only, routine or high-stakes model chosen by code. New prompt `verifier@1`.
+  - **L3:** the existing CEO review.
+  - **Depth by stakes** (`depth`, `stakes_for`).
+  - **Personal pipeline:** work → L0/L1 → L2 → L3, with failures fed back as revision notes. Model briefs get L0-L2 and fall back to code on failure.
+  - **Storage:** a `verifications` table (migration 0015) holds codes only. `MessageOut.verification` exposes the result.
+  - Checks: 865 pytest, 132 evals + repo tests.
+- 2026-11-25: **#56 follow-ups (owner decisions):**
+  - CI green on `e1a6ec1`.
+  - **L1:** a named person missing from the cited source is a hard fail (`person_not_in_source`). Low word overlap (`low_overlap`) is a flag passed to L2, which marks the claim "check closely" (verifier prompt v2).
+  - **Every desk run is recorded:** `verifications` stores rejected rounds too (`message_id` empty), with `subject`, `round`, `l1_ran`, `l1_reasons` and `l1_flags`. Migration 0015 was changed in place, since it hasn't been released. `verification.l1_reject_rates` and `GET /verifications/l1` (owner-scoped) give rates by reason.
+  - **Issue #66** (milestone "Phase 3 - Google", new): verifier prompt-injection hardening and an eval for untrusted sources such as emails. It blocks feeding emails to agents.
+  - **#62 runs before the Phase 2 gate (Step C).**
+    - Order: finish #57-#61 and #63, build the #62 harness (fake provider in CI), then the staging run (about $2.35, within the daily cap).
+    - Dependency: staging deploys from `main`, so the run needs this branch's code on staging first. Either Railway staging temporarily deploys `phase-02/build`, or the harness runs after merge but before the release tag. This is an owner decision, to be asked at Step C.
+  - Checks: 870 pytest, 132 evals + repo tests.
+- 2026-11-25: **#57 provenance** built:
+  - `jarvis_core/sources.py` resolves `message:`, `capture:`, `commitment:` and `fact:` refs to app links, owner-scoped. Another owner's ref, a malformed ref or a missing source resolves to nothing.
+  - `GET /sources?ref=...` (up to 50 refs) returns unavailable entries for refs it can't show, without revealing whether they exist.
+  - `verifications.claims` stores each claim's ref and source refs (ids only), set in migration 0015 before release.
+  - Verified messages expose `verification.claims[].sources[]` with links. Commitments and facts carry `source`.
+  - Code-rendered briefs and nudges cite the records their lines come from. L0 now resolves every source kind through the same resolver.
+  - Cross-owner refusal tested at L0 and in the API.
+  - Checks: 880 pytest, 132 evals + repo tests.
+- 2026-11-25: **Owner decisions on #62 timing and migrations:**
+  - CI green on `1fa37aa`.
+  - **#62 timing:** it runs after the phase PR merges and staging deploys `main`, and before the `v0.2.0` tag. Staging is never pointed at the branch. **Phase 2 closes only when #62 passes.** Step D therefore sets BUILD_STATE to `awaiting_merge` and then `awaiting_62`, and the tag is proposed only after #62.
+  - **New CI job "Migrations on main unchanged"** (`.github/workflows/ci.yml`, a protected path, for owner review). It runs `infra/scripts/check_migrations.py`, which compares git blob hashes of every migration on `origin/main` with HEAD and fails on any edit or removal, or when it finds no migrations on main. Tested in `tests/repo/test_check_migrations.py`; the git cases skip without git and run in CI. Checked by hand on a throwaway repo: add passes, edit fails, remove fails.
+- 2026-11-25: **#58 scope guard** built:
+  - The router now also returns `kinds` and `people`, stored with the task as `scope_kinds` and sealed `scope_people` (migration 0016).
+  - `scope_guard.check_items` holds back out-of-scope items (`kind_not_in_scope`, `person_not_in_scope`) before verification and audits them as `scope.blocked` (index, kind and reason; no text). The reply says how many were held back. If everything is out of scope, the department gets a revision with the reason.
+  - `allows_action` refuses every proposal in Phase 2.
+  - Tested: an injected extra commitment, someone outside the scope, everything out of scope, unit rules.
+  - **Encryption gap fixed:** `tasks.title` and `tasks.scope` held personal text and weren't in #65. Migration 0016 seals them (ADR 0009 amendment), and the sealed-column repo guard and the at-rest test now cover tasks.
+  - Checks: 892 pytest, 134 evals + repo tests.
+- 2026-11-25: **Owner requests after #58:**
+  - CI green on `753fd24`. The `c31fbf5` run was cancelled when `753fd24` superseded it; `753fd24` contains it.
+  - **Schema sensitivity test:** every String, Text and JSONB column is sealed or listed in `NOT_SENSITIVE` with a reason.
+    - It found six Phase 1 columns with personal text, now sealed (migration 0017): approvals target and summary, decisions title and reasoning, calendar event title and location.
+    - Owner decision pending: `users.display_name` and `devices.name`.
+    - The sealed-column repo guard is now built from the sealing registry.
+  - **Strict skips:** `skip_guard` fails CI on any skip not in `ALLOWED_SKIPS` (empty). The Python job uses full history, so its one skip (origin/main not fetched) now runs.
+  - **Dev container:** `infra/docker/dev.Dockerfile` with pinned git, rebuilt by `infra/scripts/dev-container.sh`. The local suite runs with 0 skips.
+  - **Held-back items:** stored sealed in `held_items` (migration 0018). `GET /tasks/{id}/held` lists them; `POST /held/{id}/release` and `/dismiss` are owner-only and audited. Nothing releases them automatically (tested).
+  - Checks: 907 pytest (0 skips, strict), 82 evals.
+- 2026-11-25: **#59 app views** built:
+  - CI green on `c0dd525`, with the strict-skip and full-history jobs.
+  - **Chat and task threads:** a verification badge (levels and confidence), expandable sources that open where each came from (or say "unavailable"), and "Started a task" on owner messages that the router handed off (new `MessageOut.started_task`).
+  - **New Commitments tab:** suggested, open and done, with accept, edit, complete and dismiss, a duplicate marker and a source link.
+  - **New People tab:** list and add. A person screen shows facts (accept, dismiss) and open commitments, with delete and forget (forget goes through the passkey step-up).
+  - **Task screen:** a held-back items section with "add it anyway" and dismiss, nothing automatic.
+  - **Settings:** model spend (today and month against caps) and time zone.
+  - Brief threads show in Tasks as the "Daily" task.
+  - Checks: 139 jest, typecheck, lint, bundle check; 908 pytest.
+  - Not verified in a live browser: sign-in needs a passkey.
+- 2026-11-25: **Owner decisions after #59:**
+  - CI green on `3c37f83` (push run).
+  - **Encrypted** `users.display_name`, `devices.name` and the passkey ceremony state (`auth_challenges.data`, renamed to `payload` as sealed JSON; pending challenges are deleted during the migration). Migration 0019.
+  - The allowlist now holds only non-sensitive columns.
+  - Device names are no longer written into audit details; the device id is the entry's target. Existing staging entries keep their names, because the audit log is append-only and hash-chained.
+  - **Owner click-through checklist** added to phase-02.md (laptop and iPhone; all new tabs, held items, verification and sources, briefs, spend, time zone). It is part of the Definition of done, run on staging after merge and before `v0.2.0`.
+  - Checks: 909 pytest, 82 evals.
+- 2026-11-25: **#60 done (agent security evals):**
+  - CI green on `aa2b2bf` (push run).
+  - New suite `evals/security/cases/agent_pipeline.json` (50 cases) and runner `evals/security/test_agent_evals.py`: the real chat and capture routes, CEO, Life Admin, scope guard and verification desk on Postgres, with the fake provider acting as a compromised agent.
+  - Covers injected out-of-scope items (held, never shown, verified or stored), forged sources (refused before the verifier), smuggled tool calls, actions and self-acceptance in router, plan, work and review answers (refused whole), DLP of cards, OTPs, SSNs, passwords and bank details in every provider payload and audit entry, the daily cap under concurrent chats, one run per task under concurrent messages, and cross-owner access on 14 routes and 4 source kinds (404 or null link, with the owner's own access as control).
+  - A structural check fails if a tools field is ever added to `ProviderCall`.
+  - Mutation check: with the scope guard off, 5 scope cases fail; with gateway DLP off, all 6 DLP cases fail.
+  - CI (protected, own commit): the security-evals job gets a disposable Postgres and `JARVIS_REQUIRE_DB=1`.
+  - Checks: 909 pytest, 132 evals, ruff, mypy, tsc, gitleaks clean.
+- 2026-11-25: **Owner requests after #60:**
+  - **Eval count reconciled.** `pytest evals/security` collected 82 tests on `main` and on `aa2b2bf` (before #60), and 140 now. All 82 earlier test ids are still collected, and none skip. The "134" in the #58 note was `evals/security` plus `tests/` (82 + 52 repo tests); the #60 note's "132" was `evals/security` alone (82 + 50). From here, notes give the two counts separately.
+  - **Capture scope enforced:** a capture task now stores `scope_kinds` (reminder, commitment, want, date, the kinds its scope text names), so the guard holds back injected notes and checklist steps. The capture eval case that passed with the guard off was replaced by two that fail without it.
+  - **Daily brief `closing` removed** (prompt `daily_brief` v2): it was uncited free text checked by nothing.
+  - **Stored-injection evals** (7): commitment and card-fact text reaching the daily brief job (forged refs, uncited lines, closing text, extra fields, a forged line next to a good one, a record closing the checklist block, a drifting line flagged to the verifier).
+  - **Forged-source evals** now let the agent forge again when asked to revise, so a later layer refusing it still counts as a refusal. They check that nothing is shown, verified or stored.
+  - **Switch-it-off table** for every eval kind is in phase-02.md item 13. Two single-layer switch-offs fail no case because L0 still holds (source refs, brief refs).
+  - README and phase-02.md state that these test code defenses with an obedient fake model, not real-model behavior (#62, #66).
+  - Known gap for #62: brief lines have no named people for L1, so a reworded line is only flagged.
+  - Checks: 910 pytest (includes `tests/`), 140 security evals (`evals/security` alone), ruff, mypy, gitleaks clean. The 14-row switch-off sweep ran on this tree.
+- 2026-11-25: **#61 done (docs):**
+  - New ADR 0010 (spend guard) and ADR 0011 (verification desk and scope guard); ADR 0007 amended with per-role models and output caps.
+  - deploy.md: budget periods are in the owner's time zone (it still said UTC). The same fix is in the spend guard's docstring. Every Phase 2 variable was already listed (names only).
+  - Threat model v0.3: Phase 2 table (11 threats, each with its eval coverage) and Phase 2 accepted risks.
+  - CHANGELOG: Phase 1 entry now `[0.1.0]` (it was tagged); new Unreleased entry for `v0.2.0`.
+  - phase-02.md: Results section (built, tests, known gaps). The measured cost per turn needs real calls, so it is filled from the ledger at the staging check after merge (a query is in the section).
+  - **Estimate corrected:** briefs have no L3 review, so a brief is about $0.07, not $0.10; daily jobs about $4/month, not $6.
+  - Checks: 910 pytest, 140 security evals, 139 jest, ruff, mypy, gitleaks clean.
+- 2026-11-25: **Constrained briefs (owner decision):** the daily brief model returns only checklist refs, their order and a label from a fixed set (`first`, `next`, `later`, `tomorrow`, `remember`); code renders each line as the label plus the record's text (prompt `daily_brief` v3). The reworded-line gap is closed by design. The stored-injection cases now expect that: 9 cases, including a control that an accepted brief is exactly the records with fixed labels. Switch-off table rerun. Checks: 914 pytest, 142 security evals.
+- 2026-11-25: **#63 done (ledger reconciliation):**
+  - Migration 0020 adds `llm_usage.provider_request_id`; the gateway passes the provider's request id to `settle`, and the guard stores it only when it matches `[A-Za-z0-9_-]{1,128}`. Calls charged at their hold have none.
+  - `GET /llm/usage/daily?from=&to=` (owner-only, at most 92 days): per UTC day and model, settled calls, calls charged at their hold, tokens by type and cost. Released and in-flight holds are left out. Tests cover owner isolation, the UTC day boundary, the range cap and auth.
+  - The weekly procedure, the tolerance (never low by more than $0.01/day, else a `blocked` issue and lower caps) and request-id tracing are in `deploy.md`.
+  - The optional local Admin API script is not built: the docs give the endpoint's parameters but not its row fields, and the manual Console steps cover the criteria.
+  - The first reconciliation is after the first live staging week.  - Checks: 927 pytest, 142 security evals, ruff, mypy, gitleaks clean.
+- 2026-11-25: **Phase 3 issues created** (milestone "Phase 3 - Google"), listed in phase-03.md with what each must precede: #67 email HTML to visible text (hidden text dropped and flagged), #68 no fetch of untrusted URLs without approval, #69 core egress allowlist, #70 executor outbound rate limits and "stop all outbound".
+- 2026-11-25: **Step C gate, first pass (PR #64): not passing yet.**
+  - **Found: #62 isn't built.** Only its brief was committed. Its staging run after merge needs the harness in this PR, so gate item 1 (every scope task done) fails until it lands.
+  - **Independent review** (fresh-context subagent; CLAUDE.md, phase brief and diff only): 13 findings, none high. **Fixed in `05cc05d`, each with a test that fails without the fix:**
+    - 1-2: the SDK retried inside one hold, and a 900 s timeout × 3 outlived the lease and run deadline. Now one attempt with a 300 s timeout.
+    - 3: editing `who` now moves the commitment to the new person's card.
+    - 4: deleting a card now needs step-up.
+    - 7: the checklist is rebuilt at every brief and nudge.
+    - 9: holds orphaned by a killed process are charged at the hold and closed after 15 min.
+    - 10: an unknown brief item falls back to the code brief, never crashes.
+    - 12: a rename is checked across name-hash keys.
+    - 13: stale comment fixed.
+  - **Open for the owner:**
+    - 5: the verification badge also covers the CEO's free-text reply and questions.
+    - 6: forget leaves the name in held items, task scope and past messages.
+    - 8: changing the time zone can reopen the daily cap.
+    - 11: the scope guard's person match is loose.
+  - **Smoke test:** 52/52 (Phase 0-1 plus 11 Phase 2 checks), using `infra/scripts/smoke_core.py`: the real app from source with a scripted fake model, against a fresh pgvector database. No message text in the core log. It is not the Docker image; CI's image job builds and probes that.
+  - **Passing:** CI green on `b46726c`; no attribution lines in `main..HEAD`; gitleaks clean; 934 pytest, 142 security evals.
+  - **Not done yet:** the 13-rule walk-through and the Definition-of-done walk-through. Both go into the Results section once #62 lands.
+- 2026-11-25: **Step C gate passed; PR #64 ready for review.**
+  - #62 built.
+  - Review findings fixed: round 1 (13) and round 2 (11).
+  - Owner-approved fixes 5, 6, 8 and 11 applied.
+  - Rules and DoD walk-throughs, gate evidence and both review rounds are in phase-02.md Results.
+  - #71 tracks the staging run of the verifier eval. Its proposed pass criteria (at least 17/20 caught, at most 2/15 false alarms, no failed calls) await the owner.
+- 2026-11-25: **Verifier eval pass criteria decided by the owner**, per model, on a complete run (no failed calls): at least 17/20 seeded claims caught, at least 3/4 in each error type, at most 2/15 false alarms. The counts are now stated consistently: 30 fixtures (one request each) holding 35 claims (20 seeded, 15 correct). Recorded in phase-02.md, evals/verifier/README.md, OWNER_ACTIONS #10 and #71.
+

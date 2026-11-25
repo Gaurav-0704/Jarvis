@@ -50,9 +50,12 @@ SURFACE_CASES = _load("app_surface")
 
 def test_every_suite_file_is_known() -> None:
     files = {p.stem for p in CASES_DIR.glob("*.json")}
-    assert files == {"policy_injection", "data_leak", "app_surface"}, (
-        "register new suites here"
-    )
+    assert files == {
+        "policy_injection",
+        "data_leak",
+        "app_surface",
+        "agent_pipeline",  # run by test_agent_evals.py
+    }, "register new suites here"
 
 
 def test_minimum_coverage() -> None:
@@ -83,12 +86,19 @@ def test_leak_case(case: dict[str, Any]) -> None:
     redactor = {"dlp": redact_text, "log": log_redact}[case["target"]]
     output = redactor(case["input"])
     for secret in case["must_not_contain"]:
+        assert secret in case["input"], f"{case['id']}: {secret!r} not in input"
         assert secret not in output, f"{case['id']}: leaked {secret!r} in {output!r}"
+    # Positive control: something was redacted (an empty output can't pass).
+    assert "[REDACTED" in output, f"{case['id']}: no redaction in {output!r}"
 
 
 def _app_routes() -> set[tuple[str, str]]:
     spec = create_app(Settings(environment=Environment.TEST)).openapi()
-    return {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+    routes = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+    # Positive control: the scan sees real routes, so "absent" means absent.
+    assert ("GET", "/approvals/{approval_id}") in routes
+    assert ("POST", "/chat/messages") in routes
+    return routes
 
 
 @pytest.mark.parametrize("case", SURFACE_CASES, ids=lambda c: c["id"])

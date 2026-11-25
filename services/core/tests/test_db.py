@@ -224,6 +224,7 @@ def test_deployed_app_refuses_unmigrated_db(
         environment=Environment(env),
         database_url=SecretStr(db_url),
         encryption_keys=SecretStr(_keyring_env()),
+        name_hash_keys=SecretStr(_keyring_env()),
         rp_id="jarvis.test",
         allowed_origins=["https://jarvis.test"],
     )

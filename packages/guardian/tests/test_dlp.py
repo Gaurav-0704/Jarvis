@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from jarvis_guardian.dlp import (
+    Ref,
     iban_valid,
     luhn_valid,
     marker,
@@ -126,3 +127,107 @@ def test_iban() -> None:
     assert iban_valid("GB82 WEST 1234 5698 7654 32")
     assert not iban_valid("GB00 WEST 1234 5698 7654 32")
     assert not iban_valid("GB82")
+
+
+# --- typed ids ------------------------------------------------------------------
+
+# Real ids that the free-text filter mangles: an "aba" hex prefix reads as a
+# routing-number keyword, and this UUID holds a Luhn-valid digit run.
+RISKY = [
+    "aba63182-8ff2-4b56-96fa-f5a87f44e109",
+    "87b72408-1333-4991-8b00-e474cece944e",
+]
+
+
+@pytest.mark.parametrize("uuid", RISKY)
+def test_free_text_filter_mangles_some_ids(uuid: str) -> None:
+    """Why ids need a type: as free text these are (wrongly) redacted."""
+    assert redact_text(f"task:{uuid}") != f"task:{uuid}"
+
+
+@pytest.mark.parametrize("uuid", RISKY)
+def test_refs_pass_through_redact_obj(uuid: str) -> None:
+    ref = Ref.of("task", uuid)
+    out = redact_obj({"task": ref, "ids": [Ref(uuid)], "nested": {"t": ref}})
+    assert out == {"task": f"task:{uuid}", "ids": [uuid], "nested": {"t": ref}}
+
+
+def test_free_text_next_to_refs_is_still_redacted() -> None:
+    """Positive control: the filter still runs on plain strings."""
+    card = "4111" + " 1111" * 3
+    out = redact_obj({"task": Ref("task:main"), "note": f"card {card}"})
+    assert out["task"] == "task:main"
+    assert "4111" not in out["note"] and "[REDACTED:CARD]" in out["note"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "thread:main",
+        "settings:kill_switch",
+        "thread:task:aba63182-8ff2-4b56-96fa-f5a87f44e109",
+        "aba63182-8ff2-4b56-96fa-f5a87f44e109",
+        "day:2026-11-25",
+        "month:2026-11",
+    ],
+)
+def test_ref_accepts_typed_ids(value: str) -> None:
+    assert Ref(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "card:4111111111111111",  # a digit run is not an id
+        "otp:482913",
+        "ssn:123-45-6789",
+        "note:hello world",  # free text
+        "Task:ABA63182-8FF2-4B56-96FA-F5A87F44E109",  # not canonical
+        "task:aba63182-8ff2-4b56-96fa-f5a87f44e109 card 4111111111111111",
+        "to:alex@example.com",
+        "task:",
+        "a" * 65,
+    ],
+)
+def test_ref_refuses_anything_that_could_hold_a_secret(value: str) -> None:
+    with pytest.raises(ValueError, match="typed identifier"):
+        Ref(value)
+
+
+# --- provider request ids --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["provider_request:req_011CUVt8fGq2LbyF9pKz3", "provider_request:req_ABCdef12"],
+)
+def test_provider_request_ids_are_refs(value: str) -> None:
+    assert Ref(value) == value
+    assert redact_obj({"id": Ref(value)}) == {"id": value}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "provider_request:req_4111111111111111",  # a card-length digit run
+        "provider_request:req_ab123456789cd",  # an SSN-length digit run
+        "provider_request:req_Ab1",  # too short
+        "provider_request:req_has space here",
+        "provider_request:req_semi;colon00",
+        "provider_request:abc_011CUVt8fGq2LbyF9pKz3",  # not a req_ id
+        "other:req_011CUVt8fGq2LbyF9pKz3",  # mixed case only for this kind
+    ],
+)
+def test_provider_request_refs_refuse_secrets_and_other_shapes(value: str) -> None:
+    with pytest.raises(ValueError, match="typed identifier"):
+        Ref(value)
+
+
+def test_or_text_falls_back_to_filtered_text() -> None:
+    ok = Ref.or_text("provider_request", "req_011CUVt8fGq2LbyF9pKz3")
+    assert isinstance(ok, Ref)
+    odd = Ref.or_text("provider_request", "req_4111111111111111")
+    assert type(odd) is str  # not a Ref: DLP filters it
+    assert "4111111111111111" not in redact_obj({"id": odd})["id"]  # control
+    assert Ref.or_text("provider_request", None) is None

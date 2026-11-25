@@ -1,0 +1,324 @@
+"""The model gateway: the only path from agent code to a model provider.
+
+Every call goes through :meth:`Gateway.complete`, which, in order:
+
+1. picks the model for the caller's role (per-role config),
+2. runs the data-loss filter over the system prompt and every message
+   (CLAUDE.md rule 9: redaction happens before the model sees anything),
+3. reserves the worst-case cost with the spend guard, which refuses the
+   call if a budget would be exceeded (fail closed),
+4. calls the provider,
+5. settles the actual cost from the provider's usage report (budget writes
+   are shielded from cancellation, so a hold is never left open), and
+6. logs metadata only: role, model, token counts, cost, request id and the
+   kinds of data redacted. Prompt and response text are never logged.
+
+Agents get no tools through this gateway. A provider receives only text.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any, Literal, Protocol
+
+import anyio
+import anyio.lowlevel
+
+from jarvis_agents.pricing import (
+    Usage,
+    cost_of,
+    estimate_input_tokens,
+    worst_case_cost,
+)
+from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
+from jarvis_guardian.dlp import Ref, redact
+
+log = logging.getLogger("jarvis.agents.gateway")
+
+__all__ = [
+    "MAX_OUTPUT_TOKENS",
+    "BudgetExceededError",
+    "Effort",
+    "Gateway",
+    "Message",
+    "ModelRequest",
+    "ModelResponse",
+    "Provider",
+    "ProviderCall",
+    "ProviderError",
+    "ProviderResult",
+    "Reservation",
+    "SpendGuard",
+]
+
+JsonSchema = Mapping[str, Any]
+
+
+class Effort(StrEnum):
+    """How hard the model should think. Lower is cheaper."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+@dataclass(frozen=True)
+class Message:
+    """One chat turn sent to the model. Text only."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
+class ModelRequest:
+    """What agent code asks for. Model and output cap come from ``role``.
+
+    ``max_tokens`` may lower the role's cap for one call, never raise it.
+    ``response_schema`` (a JSON Schema) asks for structured JSON output.
+    """
+
+    owner_id: uuid.UUID
+    role: Role
+    system: str
+    messages: Sequence[Message]
+    max_tokens: int | None = None
+    effort: Effort = Effort.MEDIUM
+    response_schema: JsonSchema | None = None
+
+    def __post_init__(self) -> None:
+        if not self.messages:
+            msg = "a request needs at least one message"
+            raise ValueError(msg)
+        if self.messages[0].role != "user":
+            msg = "the first message must be from the user"
+            raise ValueError(msg)
+        if self.max_tokens is not None and not (
+            1 <= self.max_tokens <= MAX_OUTPUT_TOKENS
+        ):
+            msg = f"max_tokens must be between 1 and {MAX_OUTPUT_TOKENS}"
+            raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class ProviderCall:
+    """What a provider receives: already redacted, model already chosen."""
+
+    model: str
+    system: str
+    messages: tuple[Message, ...]
+    max_tokens: int
+    effort: Effort
+    response_schema: JsonSchema | None = None
+
+
+@dataclass(frozen=True)
+class ProviderResult:
+    """What a provider returns."""
+
+    text: str
+    usage: Usage
+    stop_reason: str
+    provider_request_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ModelResponse:
+    """What agent code gets back."""
+
+    text: str
+    model: str
+    role: Role
+    usage: Usage
+    cost_usd: Decimal
+    stop_reason: str
+    request_id: uuid.UUID
+    redacted_kinds: tuple[str, ...] = field(default=())
+
+
+class Provider(Protocol):
+    """A model provider adapter. It must not log prompt or response text."""
+
+    async def complete(self, call: ProviderCall) -> ProviderResult:
+        """Run one model call."""
+        ...
+
+
+class Reservation(Protocol):
+    """A hold on budget for one call, returned by :class:`SpendGuard`."""
+
+    @property
+    def amount_usd(self) -> Decimal:
+        """The amount held."""
+        ...
+
+
+class SpendGuard[R: Reservation](Protocol):
+    """Budget enforcement (#49). Must fail closed.
+
+    Generic over its own reservation type, which only it needs to understand.
+    """
+
+    async def reserve(
+        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+    ) -> R:
+        """Hold ``amount_usd``, or raise :class:`BudgetExceededError`."""
+        ...
+
+    async def settle(
+        self,
+        reservation: R,
+        usage: Usage,
+        cost_usd: Decimal,
+        provider_request_id: str | None = None,
+    ) -> None:
+        """Replace the hold with the actual cost and record the usage, with
+        the provider's request id when the provider answered (#63)."""
+        ...
+
+    async def release(self, reservation: R) -> None:
+        """Drop the hold (the call failed and was not billed)."""
+        ...
+
+
+class BudgetExceededError(RuntimeError):
+    """A call was refused because it could push spend past a budget."""
+
+
+class ProviderError(RuntimeError):
+    """A provider call failed.
+
+    ``may_be_billed`` is False only when the provider certainly did not bill
+    the call (it answered with an error status). Otherwise the gateway
+    charges the full reservation, so the ledger never under-counts. The
+    message must not contain prompt or response text.
+    """
+
+    def __init__(self, message: str, *, may_be_billed: bool) -> None:
+        super().__init__(message)
+        self.may_be_billed = may_be_billed
+
+
+class Gateway[R: Reservation]:
+    """The single, guarded path to a model provider."""
+
+    def __init__(
+        self, models: RoleModels, provider: Provider, guard: SpendGuard[R]
+    ) -> None:
+        self._models = models
+        self._provider = provider
+        self._guard = guard
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        """Redact, reserve budget, call the model, settle, log metadata."""
+        model = self._models.model_for(request.role)
+        cap = self._models.max_tokens_for(request.role)
+        if request.max_tokens is not None and request.max_tokens > cap:
+            msg = f"max_tokens {request.max_tokens} is above the {request.role} cap"
+            raise ValueError(msg)
+        max_tokens = request.max_tokens or cap
+        request_id = uuid.uuid4()
+
+        kinds: set[str] = set()
+        system_r = redact(request.system)
+        kinds.update(f.kind for f in system_r.findings)
+        messages: list[Message] = []
+        for m in request.messages:
+            r = redact(m.content)
+            kinds.update(f.kind for f in r.findings)
+            messages.append(Message(role=m.role, content=r.text))
+        call = ProviderCall(
+            model=model,
+            system=system_r.text,
+            messages=tuple(messages),
+            max_tokens=max_tokens,
+            effort=request.effort,
+            response_schema=request.response_schema,
+        )
+
+        estimate = estimate_input_tokens(
+            call.system + "".join(m.content for m in call.messages)
+        )
+        worst = worst_case_cost(model, estimate, call.max_tokens)
+        # Shielded: a cancellation that lands while the hold is being written
+        # waits for it, so the hold is never written but lost.
+        with anyio.CancelScope(shield=True):
+            reservation = await self._guard.reserve(
+                request.owner_id, request.role, model, worst
+            )
+        try:
+            await anyio.lowlevel.checkpoint_if_cancelled()
+        except BaseException:
+            # Cancelled before anything was sent: nothing can be billed.
+            with anyio.CancelScope(shield=True):
+                await self._guard.release(reservation)
+            raise
+
+        started = time.monotonic()
+        try:
+            result = await self._provider.complete(call)
+        except BaseException as exc:
+            # Release the hold only when the provider certainly didn't bill;
+            # anything else (timeouts, dropped connections, cancellation,
+            # bugs) is charged at the reserved worst case. Shielded, so a
+            # cancelled call (client gone, shutdown) still closes its hold.
+            billed = not (isinstance(exc, ProviderError) and not exc.may_be_billed)
+            with anyio.CancelScope(shield=True):
+                if billed:
+                    await self._guard.settle(reservation, Usage(), worst)
+                else:
+                    await self._guard.release(reservation)
+            log.warning(
+                "model call failed",
+                extra={
+                    "request_id": Ref(request_id),
+                    "role": request.role.value,
+                    "model": model,
+                    "error": type(exc).__name__,
+                    "charged_usd": str(worst) if billed else "0",
+                },
+            )
+            raise
+        cost = cost_of(model, result.usage)
+        with anyio.CancelScope(shield=True):
+            await self._guard.settle(
+                reservation, result.usage, cost, result.provider_request_id
+            )
+
+        redacted_kinds = tuple(sorted(kinds))
+        log.info(
+            "model call",
+            extra={
+                "request_id": Ref(request_id),
+                "provider_request_id": Ref.or_text(
+                    "provider_request", result.provider_request_id
+                ),
+                "role": request.role.value,
+                "model": model,
+                "input_tokens": result.usage.input_tokens,
+                "cache_write_tokens": result.usage.cache_write_5m_tokens
+                + result.usage.cache_write_1h_tokens,
+                "cache_read_tokens": result.usage.cache_read_tokens,
+                "output_tokens": result.usage.output_tokens,
+                "cost_usd": str(cost),
+                "stop_reason": result.stop_reason,
+                "redacted_kinds": list(redacted_kinds),
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            },
+        )
+        return ModelResponse(
+            text=result.text,
+            model=model,
+            role=request.role,
+            usage=result.usage,
+            cost_usd=cost,
+            stop_reason=result.stop_reason,
+            request_id=request_id,
+            redacted_kinds=redacted_kinds,
+        )

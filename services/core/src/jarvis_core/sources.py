@@ -1,0 +1,110 @@
+"""Provenance (#57): turning source refs into links the app can open.
+
+Every claim carries a source ref (rule 6):
+
+==============  =========================================  ======================
+Ref             What it is                                  App link
+==============  =========================================  ======================
+message:<id>    a chat or task message                      /chat or /task/<id>
+capture:<id>    a quick capture                             /task/<capture task>
+commitment:<id> a stored commitment (checklist, briefs)     /commitments/<id>
+fact:<id>       a fact on a person's card                   /people/<person id>
+==============  =========================================  ======================
+
+Resolution is owner-scoped: a ref to another owner's data, or to nothing,
+resolves to ``None`` (rule 10), so the app shows "source unavailable"
+rather than another person's data. Links carry ids only, never text.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from jarvis_core.db.models import Capture, Commitment, Message, PersonFact
+
+KINDS = ("message", "capture", "commitment", "fact")
+
+
+@dataclass(frozen=True)
+class SourceLink:
+    """Where a source ref points, for the app."""
+
+    ref: str
+    kind: str
+    link: str
+    created_at: datetime
+
+
+def _parse(ref: str) -> tuple[str, uuid.UUID] | None:
+    kind, _, raw = ref.partition(":")
+    if kind not in KINDS:
+        return None
+    try:
+        return kind, uuid.UUID(raw)
+    except ValueError:
+        return None
+
+
+def resolve_many(
+    db: Session, owner_id: uuid.UUID, refs: Iterable[str]
+) -> dict[str, SourceLink]:
+    """Links for the refs that exist and belong to ``owner_id``. Others are
+    simply absent from the result."""
+    wanted: dict[str, list[uuid.UUID]] = {k: [] for k in KINDS}
+    for ref in dict.fromkeys(refs):
+        parsed = _parse(ref)
+        if parsed is not None:
+            wanted[parsed[0]].append(parsed[1])
+    out: dict[str, SourceLink] = {}
+    if wanted["message"]:
+        for m in db.execute(
+            select(Message.id, Message.task_id, Message.created_at).where(
+                Message.owner_id == owner_id, Message.id.in_(wanted["message"])
+            )
+        ):
+            where = f"/task/{m.task_id}" if m.task_id else "/chat"
+            ref = f"message:{m.id}"
+            out[ref] = SourceLink(
+                ref, "message", f"{where}#message-{m.id}", m.created_at
+            )
+    if wanted["capture"]:
+        for c in db.execute(
+            select(Capture.id, Capture.task_id, Capture.created_at).where(
+                Capture.owner_id == owner_id, Capture.id.in_(wanted["capture"])
+            )
+        ):
+            ref = f"capture:{c.id}"
+            where = f"/task/{c.task_id}" if c.task_id else "/tasks"
+            out[ref] = SourceLink(ref, "capture", where, c.created_at)
+    if wanted["commitment"]:
+        for k in db.execute(
+            select(Commitment.id, Commitment.created_at).where(
+                Commitment.owner_id == owner_id, Commitment.id.in_(wanted["commitment"])
+            )
+        ):
+            ref = f"commitment:{k.id}"
+            out[ref] = SourceLink(
+                ref, "commitment", f"/commitments/{k.id}", k.created_at
+            )
+    if wanted["fact"]:
+        for f in db.execute(
+            select(PersonFact.id, PersonFact.person_id, PersonFact.created_at).where(
+                PersonFact.owner_id == owner_id, PersonFact.id.in_(wanted["fact"])
+            )
+        ):
+            ref = f"fact:{f.id}"
+            out[ref] = SourceLink(
+                ref, "fact", f"/people/{f.person_id}#fact-{f.id}", f.created_at
+            )
+    return out
+
+
+def resolve(db: Session, owner_id: uuid.UUID, ref: str) -> SourceLink | None:
+    """One ref's link, or None when it isn't the owner's."""
+    return resolve_many(db, owner_id, [ref]).get(ref)

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-agents"
+version = "0.0.1"
+description = "Agents: model gateway, roles, router, CEOs, departments, prompts."
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = [
+  "jarvis-guardian==0.0.1",
+  # Official SDK, used only by jarvis_agents.anthropic_provider (ADR 0007).
+  "anthropic==2.8.0",
+  # Cancel scopes: budget writes are shielded from cancellation.
+  "anyio==4.16.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_agents"]

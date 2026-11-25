@@ -55,7 +55,10 @@ Status values: `pending`, `deferred`, `done`.
 - Later, with native push: a Firebase project (FCM credentials for Android) and the Apple Developer account (Phase 9).
 
 ### 7. Web Push key for staging (Phase 1, #32)
-- Status: **pending**. Phase 1 is merged and live, so this can be done now.
+- Status: **done** (2026-11-23).
+  - The owner set `JARVIS_VAPID_PRIVATE_KEY` and `JARVIS_VAPID_SUBJECT` on staging and tested notifications on the laptop and the iPhone (Home Screen app).
+  - Claude Code checked that both names exist (values not read). Deploy `7db3fbba` is SUCCESS, `/health` returns 200, and `/push/config` and `/auth/me` return 401 without a session.
+  - The steps below are kept for reference and for rotation.
 - The private key is a secret. Don't paste it into chat, commit it, or leave it on screen. The steps below copy it straight to the clipboard.
 - On your own machine, in PowerShell, from `D:\Projects\Jarvis` on an up-to-date `main`:
   1. `git checkout main; git pull`
@@ -70,6 +73,38 @@ Status values: `pending`, `deferred`, `done`.
 - Then, in the app on staging: **Settings → Notifications → Turn on notifications**, then **Send test notification**.
 - iPhone (iOS 16.4+): open the staging URL in Safari, tap **Share → Add to Home Screen**, open the app from the Home Screen icon, sign in there, and turn notifications on. Safari tabs (not the Home Screen app) cannot receive web push.
 - Rotating later: generate a new key, replace the variable, and redeploy. Existing browser subscriptions stop working, so turn notifications on again on each device.
+
+### 8. Anthropic API key and budget for staging (Phase 2)
+- Status: **done** (2026-11-23).
+- The owner created the Console workspace `jarvis-staging` with a **$20/month** spend limit and created the API key inside that workspace.
+- On Railway **staging → `faithful-truth` → Variables**, the owner set:
+  - `JARVIS_ANTHROPIC_API_KEY` (secret)
+  - `JARVIS_LLM_MONTHLY_BUDGET_USD` = `20`
+- Claude Code checked that both names exist (names only; values not read). No unprefixed `ANTHROPIC_API_KEY` is set.
+- The daily cap is $5, a code default. It's optional to set `JARVIS_LLM_DAILY_BUDGET_USD`.
+- Billing: API usage is billed separately from Claude Max, with no included credits (owner confirmed).
+- Production gets its own workspace, key and limit when it's set up. Never reuse the staging key.
+- Rotating the key: create a new key in `jarvis-staging`, replace the variable, deploy, then revoke the old key in the Console.
+- Not in GitHub secrets: CI uses a fake provider and never calls the API.
+
+### 9. Name-hash key for staging, before merging the Phase 2 PR (#65)
+- Status: open
+- Why: field-level encryption (ADR 0009) adds a second keyring, used for people-card name hashes. From the Phase 2 merge on, staging refuses to start without it, and migration 0013 needs it to encrypt existing rows.
+- Steps:
+  1. Run `python -m jarvis_guardian.crypto generate`. It prints the key to your terminal only.
+  2. On Railway staging (service `faithful-truth`), add `JARVIS_NAME_HASH_KEYS=n1:<that key>`. It must be a **different** key from `JARVIS_ENCRYPTION_KEYS`.
+  3. Keep both keyrings somewhere outside Railway too (for example your password manager). Without `JARVIS_ENCRYPTION_KEYS`, the encrypted text can't be recovered.
+- Claude Code checks the variable name (never the value) before the gate.
+
+### 10. Run the verifier eval on staging (Phase 2, #62): after merge, before `v0.2.0`
+Phase 2 closes only when this has run and its results are recorded. It spends real money: at most **$2.25** (worst case; the real cost is usually a fraction of it).
+1. Wait until staging has deployed the merged `main`.
+2. Make sure at least $2.25 of today's model budget is left: check Settings → Model spend. The run refuses to start otherwise.
+3. In the app, go to Settings → Verifier eval → **Run verifier eval**, and confirm the passkey check.
+4. After about 5 minutes, tap **Refresh**. The report shows, for each verifier model: the catch rate, the false-alarm rate, each error type, and the cost.
+5. Tell Claude Code the run finished. It reads the report through the API with your session and records it in `docs/phases/phase-02.md` (Results).
+
+**Pass criteria** (your decision, 2026-11-25), per model, on a complete run with no failed calls: at least 17 of the 20 seeded claims caught, at least 3 of 4 in each error type, and at most 2 false alarms on the 15 correct claims. The run judges 30 fixtures holding 35 claims. If a model misses any of these, `v0.2.0` waits for your decision: change a model, tune the prompt (a follow-up issue), or accept it with a reason.
 
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).

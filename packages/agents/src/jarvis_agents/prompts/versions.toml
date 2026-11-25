@@ -1,0 +1,23 @@
+# Pinned prompt versions (#51). Changing a prompt file means bumping its
+# version and updating its sha256 here (LF line endings). The loader refuses
+# a prompt that does not match its pin.
+
+[daily_brief]
+version = 3
+sha256 = "d90ff32691e148c68436ea1bf286696f6ee36541004479c2b01b52cd7f0edea9"
+
+[life_admin]
+version = 5
+sha256 = "b06088ab7de3109861763748a258631328012df737147f6161a95e6cbabb7d9d"
+
+[personal_ceo_plan]
+version = 1
+sha256 = "436fe5ca8fba505c261972a86c3f5aa79bb82ff3c374e8158bfb6dc1fc5751f8"
+
+[personal_ceo_review]
+version = 2
+sha256 = "b6e5d45c12765466d8d77f54d676387fb273f4fb0967c4fb1bcbaeeef481b01d"
+
+[verifier]
+version = 2
+sha256 = "564f17ee4d87c98171c6d4eeaf6e9c5c0644d38e7966961ef73ad21592198895"
