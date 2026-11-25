@@ -46,6 +46,8 @@ CAPTURE_SCOPE = (
     "File what this quick capture says: suggest the reminders, commitments, "
     "wants and dates in it, and nothing beyond it."
 )
+# The kinds the scope above names, enforced by the scope guard (#58, #60).
+CAPTURE_KINDS = ["reminder", "commitment", "want", "date"]
 TITLE_CHARS = 60
 
 
@@ -87,7 +89,12 @@ def create_capture(
     """Capture text: store it, open its task, and have it filed."""
     owner_id = principal.user_id
     clock = orchestrator.Clock(datetime.now(UTC))  # strictly increasing
-    task = Task(owner_id=owner_id, title=capture_title(body.body), scope=CAPTURE_SCOPE)
+    task = Task(
+        owner_id=owner_id,
+        title=capture_title(body.body),
+        scope=CAPTURE_SCOPE,
+        scope_kinds=list(CAPTURE_KINDS),
+    )
     db.add(task)
     db.flush()
     message = Message(

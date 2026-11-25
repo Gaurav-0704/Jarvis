@@ -19,7 +19,7 @@ from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import orchestrator, personal
-from jarvis_core.api.captures import CAPTURE_SCOPE, capture_title
+from jarvis_core.api.captures import CAPTURE_KINDS, CAPTURE_SCOPE, capture_title
 from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -126,6 +126,9 @@ def test_a_capture_is_filed_and_cited_as_the_source(
         task = db.get(Task, uuid.UUID(cap["task_id"]))
         assert task is not None
         assert (task.scope, task.origin_message_id) == (CAPTURE_SCOPE, row.message_id)
+        # the kinds the scope names, enforced by the scope guard
+        assert task.scope_kinds == CAPTURE_KINDS
+        assert CAPTURE_KINDS == ["reminder", "commitment", "want", "date"]
         (commitment,) = db.scalars(
             select(Commitment).where(Commitment.owner_id == owner)
         ).all()
