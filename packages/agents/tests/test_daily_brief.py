@@ -29,8 +29,8 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def _brief(lines: list[dict[str, Any]], closing: str = "") -> str:
-    return json.dumps({"lines": lines, "closing": closing})
+def _brief(lines: list[dict[str, Any]]) -> str:
+    return json.dumps({"lines": lines})
 
 
 def test_schema_is_strict() -> None:
@@ -56,6 +56,8 @@ def test_refs_map_to_sources() -> None:
         _brief([{"text": "", "refs": ["C1"]}]),
         _brief([{"text": "x", "refs": ["C1"]}] * (MAX_LINES + 1)),
         _brief([{"text": "x", "refs": ["C1"], "send": "y"}]),
+        # no uncited free text (#60): a closing sentence is refused
+        json.dumps({"lines": [{"text": "x", "refs": ["C1"]}], "closing": "Hi."}),
         "not json",
     ],
 )
@@ -79,7 +81,7 @@ async def test_call_shape() -> None:
         today=date(2026, 11, 25),
         items=[("commitment:a", "Return the drill, due today")],
     )
-    assert brief.prompt_ref == "daily_brief@1"
+    assert brief.prompt_ref == "daily_brief@2"
     (call,) = provider.calls
     assert call.model == DEFAULT_MODELS[Role.DEPARTMENT]
     content = call.messages[0].content

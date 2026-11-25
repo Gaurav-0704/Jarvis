@@ -403,8 +403,6 @@ def _model_brief(
         return None
     title = "Morning brief" if moment is Moment.MORNING else "Evening wrap-up"
     body = [title, "", *(f"- {line.text}" for line in brief.lines)]
-    if brief.closing:
-        body += ["", brief.closing]
     return "\n".join(body), "model", desk, _brief_claims(brief)
 
 

@@ -6,7 +6,6 @@ Produce:
 - lines: at most 8 short lines for the owner, most important first. Each line has text and refs, the references of the checklist lines it is about. Every line must cite at least one reference.
   - Morning: what needs doing today, and anything overdue first.
   - Evening: what is still open, and what to carry into tomorrow.
-- closing: one short, plain sentence, or empty.
 
 Rules:
 - Use only what the checklist says. Don't add tasks, people, dates or promises, and don't guess at details that aren't there.

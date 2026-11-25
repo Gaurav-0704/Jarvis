@@ -3,8 +3,8 @@
 # a prompt that does not match its pin.
 
 [daily_brief]
-version = 1
-sha256 = "ad8dd645acb82a9092d466566d11397bfb1a7274f9e0083a62f093f7385bbf72"
+version = 2
+sha256 = "357a6f04b9d2e0df9106f6628f0f1d3c7e645756e278b81dc7174441333bd2bc"
 
 [life_admin]
 version = 5

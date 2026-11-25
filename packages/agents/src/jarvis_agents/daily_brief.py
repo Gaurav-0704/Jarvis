@@ -2,7 +2,9 @@
 
 One model call with the department role. The checklist is shown as lines
 tagged ``[C1]``, ``[C2]``...; every line of the brief must cite at least
-one of them, and code refuses anything else (rule 6). The service falls
+one of them, and code refuses anything else (rule 6). There is no free
+text outside the cited lines (#60): a closing sentence would cite nothing
+and be checked by nothing, so a stored injection could ride out in it. The service falls
 back to a code-rendered brief when this fails, so the owner always gets
 the list. The checklist itself is built by code, not by a model.
 """
@@ -58,9 +60,8 @@ BRIEF_SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
-        "closing": {"type": "string"},
     },
-    "required": ["lines", "closing"],
+    "required": ["lines"],
     "additionalProperties": False,
 }
 
@@ -78,7 +79,6 @@ class Brief:
     """A checked brief."""
 
     lines: tuple[BriefLine, ...]
-    closing: str
     request_id: uuid.UUID | None = None
     prompt_ref: str = ""
 
@@ -116,8 +116,7 @@ def parse_brief(text: str, known: dict[str, str]) -> Brief:
     if not lines:
         msg = "the brief is empty"
         raise AgentOutputError(msg)
-    closing = clean_text(data["closing"], "closing", MAX_LINE_CHARS)
-    return Brief(lines=tuple(lines), closing=closing)
+    return Brief(lines=tuple(lines))
 
 
 async def write_brief[R: Reservation](
@@ -158,7 +157,6 @@ async def write_brief[R: Reservation](
     brief = parse_brief(response.text, known)
     return Brief(
         lines=brief.lines,
-        closing=brief.closing,
         request_id=response.request_id,
         prompt_ref=prompt.ref,
     )

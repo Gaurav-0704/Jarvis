@@ -172,7 +172,6 @@ def _brief(cite: Callable[[list[str]], list[str]] = lambda refs: refs[:1]) -> An
                 "lines": [
                     {"text": "Return the drill to Sam first.", "refs": cite(refs)}
                 ],
-                "closing": "Have a good day.",
             }
         )
 
