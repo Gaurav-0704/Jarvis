@@ -242,7 +242,10 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
     # 1. A full turn: router -> CEO plan -> Life Admin -> verifier -> CEO review.
     r = c.post(
         "/chat/messages",
-        json={"body": "I promised Sam I'd return the drill today"},
+        json={
+            "body": "I promised Sam I'd return the drill today, "
+            "and remind me to call Niha about the project"
+        },
         headers=bearer,
     )
     check("phase 2 chat 201", r.status_code == 201, str(r.status_code))
@@ -282,6 +285,31 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
         str(r.status_code),
     )
 
+    # 2b. The reminder (#74), accepted from its thread's suggestions, as the
+    # app's thread view does; it names Niha, so it's on Niha's card.
+    tasks = c.get("/tasks", headers=bearer).json()["items"]
+    turn: dict[str, Any] = next(
+        (t for t in tasks if t["title"] == "A promise to keep"), {}
+    )
+    r = c.get(f"/tasks/{turn.get('id')}/suggestions", headers=bearer)
+    offered = r.json().get("commitments", []) if r.is_success else []
+    rem = next((i for i in offered if i["direction"] == "self"), None)
+    check(
+        "thread offers the reminder to accept",
+        bool(rem and rem["status"] == "suggested" and rem["who"] == "Niha"),
+        str(r.status_code),
+    )
+    r = c.post(f"/commitments/{(rem or {}).get('id')}/accept", headers=bearer)
+    check(
+        "reminder accepted", r.status_code == 200 and r.json().get("status") == "open"
+    )
+    card = c.get(f"/people/{(rem or {}).get('person_id')}", headers=bearer)
+    check(
+        "reminder is on the person's card",
+        card.is_success and card.json()["person"]["status"] == "known",
+        str(card.status_code),
+    )
+
     # 3. The morning brief job: checklist built in code, brief from the model
     # (constrained output), verified L0-L2, posted to the Daily thread.
     with Session(engine) as db, db.begin():
@@ -299,8 +327,13 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
     body = (brief or {}).get("body", "")
     check(
         "morning brief lists the commitment (code-rendered line)",
-        "- Do first: Return the drill (you to Sam), due today" in body,
+        ": Return the drill (you to Sam), due today" in body,
         repr(body[:80]),
+    )
+    check(
+        "morning brief lists the accepted reminder",
+        ": Call about the project (Niha), due today" in body,
+        repr(body[:120]),
     )
     bver = (brief or {}).get("verification") or {}
     blevels = [lv["level"] for lv in bver.get("levels", [])]

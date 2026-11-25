@@ -51,9 +51,9 @@ def answer(call: ProviderCall) -> str:
                     "route": "personal_ceo",
                     "reply": "I'll note that promise.",
                     "task_title": "A promise to keep",
-                    "scope": "Note the promise the owner made.",
-                    "kinds": ["commitment"],
-                    "people": ["Sam"],
+                    "scope": "Note the promise and the reminder the owner asked for.",
+                    "kinds": ["commitment", "reminder"],
+                    "people": ["Sam", "Niha"],
                 }
             )
         return json.dumps(
@@ -78,7 +78,7 @@ def answer(call: ProviderCall) -> str:
         today = datetime.now(ZONE).date().isoformat()
         return json.dumps(
             {
-                "summary": "One commitment.",
+                "summary": "One commitment and one reminder.",
                 "items": [
                     {
                         "kind": "commitment",
@@ -87,7 +87,15 @@ def answer(call: ProviderCall) -> str:
                         "who": "Sam",
                         "direction": "by_me",
                         "sources": OWNER_REF.findall(call.messages[0].content)[:1],
-                    }
+                    },
+                    {  # a reminder naming a person (#74)
+                        "kind": "reminder",
+                        "text": "Call about the project",
+                        "due": today,
+                        "who": "Niha",
+                        "direction": "none",
+                        "sources": OWNER_REF.findall(call.messages[0].content)[:1],
+                    },
                 ],
                 "questions": [],
             }
@@ -105,8 +113,16 @@ def answer(call: ProviderCall) -> str:
     if step == "review":
         return json.dumps({"verdict": "accept", "notes": "", "reply": "Noted."})
     if step == "brief":
-        lines = CHECKLIST_REF.findall(call.messages[0].content)
-        return json.dumps({"lines": [{"ref": lines[0], "label": "first"}]})
+        picked = list(dict.fromkeys(CHECKLIST_REF.findall(call.messages[0].content)))
+        labels = ["first", *(["next"] * (len(picked) - 1))]
+        return json.dumps(
+            {
+                "lines": [
+                    {"ref": r, "label": lb}
+                    for r, lb in zip(picked, labels, strict=True)
+                ]
+            }
+        )
     msg = f"no smoke answer for {step}"
     raise AssertionError(msg)
 
