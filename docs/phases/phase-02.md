@@ -209,6 +209,13 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - **It runs on staging only.** An owner-only job, with step-up, runs inside the staging service, so the key never leaves Railway. It refuses to run in any other environment.
     - Before it starts, it checks that the worst-case total fits inside the remaining **daily** cap. Estimate: 30 × ($0.026 + $0.052) ≈ **$2.35**, under the $5 cap.
     - **When (owner decision, 2026-11-25):** after the phase PR merges and staging deploys `main`, and before the `v0.2.0` tag. Staging is never pointed at the phase branch. **Phase 2 closes only when #62 passes.**
+    - **Built (2026-11-25).** The pieces are listed in `evals/verifier/README.md`:
+      - 30 fixtures: 20 seeded claims (4 per error type) and 15 correct ones.
+      - The run goes through the real desk call, with L1 flags as in production.
+      - The report gives, per model: catch and false-alarm rates with Wilson 95% intervals, a per-error-type breakdown, failed calls, and cost from the ledger.
+      - The CI version runs with the fake provider.
+      - The staging job checks the environment both when it starts and when it runs, needs a passkey step-up, and checks the budget before it starts. It is never retried. Owner steps are in OWNER_ACTIONS #10.
+      - Worst case: **$2.25** ($0.64 routine, $1.61 high stakes).
 16. **Ledger reconciliation** (#63):
     - Store the provider request id per call.
     - Add an owner-only daily export (`GET /llm/usage/daily`) and a weekly procedure to compare it with Console usage for `jarvis-staging`.
@@ -261,6 +268,7 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | #59 | App views | |
 | #60 | Agent security evals | |
 | #61 | Docs (this section, ADRs 0010-0011, threat model, deploy.md, CHANGELOG) | |
+| #62 | Verifier eval harness, fixtures, staging-only job, app section; the run itself is after merge | 0011 |
 | #63 | Ledger reconciliation: provider request id per call (migration 0020), daily export per UTC day and model, weekly Console procedure | 0010 |
 | #65 | Field-level encryption | 0009 |
 
@@ -285,6 +293,18 @@ GROUP BY role, model ORDER BY role;
 | Simple turn (router only) | $0.013 | after merge |
 | Full turn (router, CEO plan, department, verifier, CEO review) | $0.175 | after merge |
 | Brief (department, verifier; constrained output, so a short answer) | $0.06 | after merge |
+
+### Verifier eval (#62): to run on staging
+To be filled from the staging run (OWNER_ACTIONS #10). Rates are hits/n with Wilson 95% intervals.
+
+| | Routine verifier | High-stakes verifier |
+|---|---|---|
+| Model | `claude-sonnet-5-5` | `claude-opus-5-5` |
+| Catch rate (20 seeded claims) | after merge | after merge |
+| Wrong date / unsupported / missing source / wrong source / scope creep (4 each) | after merge | after merge |
+| False-alarm rate (15 correct claims) | after merge | after merge |
+| Failed calls | after merge | after merge |
+| Cost (total, per result) | after merge | after merge |
 
 ### Known gaps
 - The evals test code defenses with an obedient fake model; real-model behavior is #62 (before `v0.2.0`) and #66 (before Phase 3).

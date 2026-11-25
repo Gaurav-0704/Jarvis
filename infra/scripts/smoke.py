@@ -83,6 +83,8 @@ def main() -> int:
         ("GET", "/verifications/l1"),
         ("GET", "/tasks/00000000-0000-0000-0000-000000000000/held"),
         ("POST", "/held/00000000-0000-0000-0000-000000000000/release"),
+        ("POST", "/verifications/eval"),
+        ("GET", "/verifications/eval/latest"),
     ]:
         r = c.request(method, path, json={})
         check(
@@ -318,7 +320,14 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
     calls = sum(row["calls"] for row in rows)
     check("usage export lists the calls", calls >= 7, f"{calls} calls")
 
-    # 5. Budget stop: simulate a day's spend at the cap, then chat again.
+    # 5. The verifier eval (#62) is staging-only: refused here, nothing queued.
+    r = c.post("/verifications/eval", headers=bearer)
+    detail = r.json().get("detail") if r.status_code >= 400 else ""
+    check("verifier eval refused off staging", detail == "staging_only", str(detail))
+    r = c.get("/verifications/eval/latest", headers=bearer)
+    check("no eval run queued", r.status_code == 200 and r.json() is None)
+
+    # 6. Budget stop: simulate a day's spend at the cap, then chat again.
     with Session(engine) as db, db.begin():
         db.add(
             LlmUsage(

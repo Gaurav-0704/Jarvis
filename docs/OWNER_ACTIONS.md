@@ -96,6 +96,16 @@ Status values: `pending`, `deferred`, `done`.
   3. Keep both keyrings somewhere outside Railway too (for example your password manager). Without `JARVIS_ENCRYPTION_KEYS`, the encrypted text can't be recovered.
 - Claude Code checks the variable name (never the value) before the gate.
 
+### 10. Run the verifier eval on staging (Phase 2, #62): after merge, before `v0.2.0`
+Phase 2 closes only when this has run and its results are recorded. It spends real money: at most **$2.25** (worst case; the real cost is usually a fraction of it).
+1. Wait until staging has deployed the merged `main`.
+2. Make sure at least $2.25 of today's model budget is left: check Settings → Model spend. The run refuses to start otherwise.
+3. In the app, go to Settings → Verifier eval → **Run verifier eval**, and confirm the passkey check.
+4. After about 5 minutes, tap **Refresh**. The report shows, for each verifier model: the catch rate, the false-alarm rate, each error type, and the cost.
+5. Tell Claude Code the run finished. It reads the report through the API with your session and records it in `docs/phases/phase-02.md` (Results).
+
+If a model catches clearly less than the other, or raises many false alarms, that's a decision for you: keep the tiers, change a model, or tune the prompt (a follow-up issue).
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
 - Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).
