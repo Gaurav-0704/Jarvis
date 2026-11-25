@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: Step C gate for PR #64 (independent review, rules check, smoke test).
+Next step: build #62 (verifier eval harness; not built yet), owner decisions on review findings 5, 6, 8 and 11, then re-run the Step C gate for PR #64.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -354,4 +354,23 @@ Next step: Step C gate for PR #64 (independent review, rules check, smoke test).
   - The optional local Admin API script is not built: the docs give the endpoint's parameters but not its row fields, and the manual Console steps cover the criteria.
   - The first reconciliation is after the first live staging week.  - Checks: 927 pytest, 142 security evals, ruff, mypy, gitleaks clean.
 - 2026-11-25: **Phase 3 issues created** (milestone "Phase 3 - Google"), listed in phase-03.md with what each must precede: #67 email HTML to visible text (hidden text dropped and flagged), #68 no fetch of untrusted URLs without approval, #69 core egress allowlist, #70 executor outbound rate limits and "stop all outbound".
+- 2026-11-25: **Step C gate, first pass (PR #64): not passing yet.**
+  - **Found: #62 isn't built.** Only its brief was committed. Its staging run after merge needs the harness in this PR, so gate item 1 (every scope task done) fails until it lands.
+  - **Independent review** (fresh-context subagent; CLAUDE.md, phase brief and diff only): 13 findings, none high. **Fixed in `05cc05d`, each with a test that fails without the fix:**
+    - 1-2: the SDK retried inside one hold, and a 900 s timeout × 3 outlived the lease and run deadline. Now one attempt with a 300 s timeout.
+    - 3: editing `who` now moves the commitment to the new person's card.
+    - 4: deleting a card now needs step-up.
+    - 7: the checklist is rebuilt at every brief and nudge.
+    - 9: holds orphaned by a killed process are charged at the hold and closed after 15 min.
+    - 10: an unknown brief item falls back to the code brief, never crashes.
+    - 12: a rename is checked across name-hash keys.
+    - 13: stale comment fixed.
+  - **Open for the owner:**
+    - 5: the verification badge also covers the CEO's free-text reply and questions.
+    - 6: forget leaves the name in held items, task scope and past messages.
+    - 8: changing the time zone can reopen the daily cap.
+    - 11: the scope guard's person match is loose.
+  - **Smoke test:** 52/52 (Phase 0-1 plus 11 Phase 2 checks), using `infra/scripts/smoke_core.py`: the real app from source with a scripted fake model, against a fresh pgvector database. No message text in the core log. It is not the Docker image; CI's image job builds and probes that.
+  - **Passing:** CI green on `b46726c`; no attribution lines in `main..HEAD`; gitleaks clean; 934 pytest, 142 security evals.
+  - **Not done yet:** the 13-rule walk-through and the Definition-of-done walk-through. Both go into the Results section once #62 lands.
 
