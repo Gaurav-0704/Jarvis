@@ -50,6 +50,10 @@ NOT_SENSITIVE: dict[str, str] = {
     "llm_usage.role": CODE,
     "llm_usage.model": "a model id from the price table",
     "llm_usage.status": CODE,
+    "verifier_eval_runs.status": CODE,
+    "verifier_eval_runs.failure": "an error code or class name, never text",
+    "verifier_eval_runs.report": "counts, rates and costs for synthetic "
+    "fixtures; no owner data, fixture text or verifier notes",
     "llm_usage.provider_request_id": "the provider's request id (req_...), "
     "shape-checked before it is stored; no content",
     "messages.role": CODE,

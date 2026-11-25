@@ -9,6 +9,36 @@ import { apiBaseUrl } from '@/config';
 
 import type { Json } from './webauthn';
 
+/** A rate with its Wilson 95% interval (#62). */
+export type EvalRate = { hits: number; n: number; rate: number | null; ci95: [number, number] | null };
+
+/** One verifier model's results in a verifier eval run (#62). */
+export type EvalTier = {
+  role: string;
+  model: string;
+  results: number;
+  failed_calls: string[];
+  catch: EvalRate;
+  catch_by_error: Record<string, EvalRate>;
+  false_alarm: EvalRate;
+  cost_usd: string;
+  cost_per_result_usd: string;
+};
+
+/** A verifier eval run (#62). Amounts are decimal strings in USD. */
+export type EvalRun = {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  fixtures_version: number;
+  estimate_usd: string;
+  cost_usd: string | null;
+  failure: string | null;
+  report: { fixtures_version: number; tiers: { routine: EvalTier; high: EvalTier } } | null;
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -357,6 +387,14 @@ export class ApiClient {
   // Model spend (#49)
   spend() {
     return this.request<Spend>('GET', '/llm/spend');
+  }
+
+  startVerifierEval() {
+    return this.request<EvalRun>('POST', '/verifications/eval');
+  }
+
+  latestVerifierEval() {
+    return this.request<EvalRun | null>('GET', '/verifications/eval/latest');
   }
 
   updateTimeZone(timeZone: string) {

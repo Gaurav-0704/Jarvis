@@ -536,7 +536,7 @@ class HeldItem(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up")
+JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up", "verifier_eval")
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
 
@@ -859,6 +859,35 @@ class LlmBudgetAlert(Base):
     period_start: Mapped[date] = mapped_column(Date, nullable=False)
     level: Mapped[str] = mapped_column(String(8), nullable=False)
     created_at: Mapped[datetime] = _created_at()
+
+
+EVAL_STATUSES = ("queued", "running", "done", "failed")
+
+
+class VerifierEvalRun(Base):
+    """One run of the verifier eval (#62): synthetic fixtures through both
+    verifier models, on staging only. The report holds counts, rates and
+    costs, never fixture text or verifier notes. Written by service code."""
+
+    __tablename__ = "verifier_eval_runs"
+    __table_args__ = (
+        CheckConstraint(_in("status", EVAL_STATUSES), name="status_valid"),
+        Index("ix_verifier_eval_runs_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    created_at: Mapped[datetime] = _created_at()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    fixtures_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    estimate_usd: Mapped[Decimal] = mapped_column(USD, nullable=False)
+    cost_usd: Mapped[Decimal | None] = mapped_column(USD)
+    failure: Mapped[str | None] = mapped_column(String(64))
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the

@@ -13,6 +13,7 @@ import { PushSettings } from '@/push/PushSettings';
 import { isValidAssistantName } from '@/settings';
 import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
+import { VerifierEval } from '@/verifier/VerifierEval';
 
 function messageFor(err: unknown): string {
   if (err instanceof ApiError) {
@@ -135,6 +136,13 @@ export default function SettingsScreen() {
           help="Model calls stop when a cap is reached. Days and months follow your time zone."
         >
           <SpendSummary />
+        </Section>
+
+        <Section
+          title="Verifier eval"
+          help="Measures how often each verifier model catches seeded errors in synthetic results. Staging only; needs a passkey check; costs a few dollars of model budget."
+        >
+          <VerifierEval />
         </Section>
 
         <Section

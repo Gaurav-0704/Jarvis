@@ -144,6 +144,35 @@ def parse(text: str, claims: Sequence[Claim]) -> Check:
     )
 
 
+def build_request(
+    *,
+    owner_id: uuid.UUID,
+    assistant_name: str,
+    stakes: Stakes,
+    today: date,
+    claims: Sequence[Claim],
+    source_text: Mapping[str, str],
+    flagged: Collection[str] = (),
+) -> ModelRequest:
+    """The L2 request :func:`verify` sends (also used to price a run before
+    it starts, #62)."""
+    prompt = prompts.load(PROMPT)
+    body, _ = render(claims, source_text, flagged)
+    return ModelRequest(
+        owner_id=owner_id,
+        role=ROLE_FOR[stakes],
+        system=prompt.render(assistant_name=clean_name(assistant_name)),
+        messages=[
+            Message(
+                role="user",
+                content=f"Today's date: {today.isoformat()}\n\n{body}",
+            )
+        ],
+        effort=Effort.MEDIUM,
+        response_schema=VERIFIER_SCHEMA,
+    )
+
+
 async def verify[R: Reservation](
     gateway: Gateway[R],
     *,
@@ -159,21 +188,15 @@ async def verify[R: Reservation](
     ``flagged`` are claim refs L1 asked to be checked closely."""
     if not claims:
         return Check(Level.L2, passed=True, confidence=Confidence.HIGH)
-    prompt = prompts.load(PROMPT)
-    body, _ = render(claims, source_text, flagged)
     response = await gateway.complete(
-        ModelRequest(
+        build_request(
             owner_id=owner_id,
-            role=ROLE_FOR[stakes],
-            system=prompt.render(assistant_name=clean_name(assistant_name)),
-            messages=[
-                Message(
-                    role="user",
-                    content=f"Today's date: {today.isoformat()}\n\n{body}",
-                )
-            ],
-            effort=Effort.MEDIUM,
-            response_schema=VERIFIER_SCHEMA,
+            assistant_name=assistant_name,
+            stakes=stakes,
+            today=today,
+            claims=claims,
+            source_text=source_text,
+            flagged=flagged,
         )
     )
     if response.stop_reason != "end_turn":

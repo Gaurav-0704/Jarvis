@@ -50,7 +50,7 @@ from jarvis_agents import daily_brief
 from jarvis_agents.daily_brief import Moment
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.output import AgentOutputError
-from jarvis_core import gate, jobs, verification
+from jarvis_core import gate, jobs, verification, verifier_eval
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     ChecklistItem,
@@ -559,6 +559,7 @@ def handlers(
     return {
         "checklist": checklist,
         "morning_brief": brief(Moment.MORNING, push.Kind.MORNING_BRIEF),
+        "verifier_eval": verifier_eval.handler(gateway, settings),
         "nudge": nudge,
         "evening_wrap_up": brief(Moment.EVENING, push.Kind.EVENING_WRAP_UP),
     }

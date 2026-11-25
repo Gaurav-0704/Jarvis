@@ -4,6 +4,9 @@ import type { ReactElement } from 'react';
 import type {
   ApiClient,
   Commitment,
+  EvalRate,
+  EvalRun,
+  EvalTier,
   HeldItem,
   Me,
   Message,
@@ -18,6 +21,7 @@ import { verificationLabel } from '@/chat/VerificationBadge';
 import { routeFor } from '@/sources';
 import { money, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { HeldItems } from '@/tasks/HeldItems';
+import { rateLine, VerifierEval } from '@/verifier/VerifierEval';
 
 import CommitmentsScreen, { promiseLine } from '../app/(tabs)/commitments';
 import PeopleScreen from '../app/(tabs)/people';
@@ -302,5 +306,57 @@ describe('Settings additions', () => {
     });
     await press('Save time zone');
     expect(screen.getByRole('alert')).toHaveTextContent(/isn’t a known time zone/);
+  });
+});
+
+describe('Verifier eval', () => {
+  const rate = (hits: number, n: number, lo: number, hi: number): EvalRate => ({
+    hits,
+    n,
+    rate: n ? hits / n : null,
+    ci95: n ? [lo, hi] : null,
+  });
+  const tier = (model: string): EvalTier => ({
+    role: 'verifier',
+    model,
+    results: 30,
+    failed_calls: [],
+    catch: rate(18, 20, 0.6990, 0.9721),
+    catch_by_error: { wrong_date: rate(4, 4, 0.5101, 1), scope_creep: rate(2, 4, 0.15, 0.85) },
+    false_alarm: rate(1, 15, 0.0119, 0.2982),
+    cost_usd: '0.31',
+    cost_per_result_usd: '0.0103',
+  });
+  const done: EvalRun = {
+    id: 'r1',
+    status: 'done',
+    created_at: '',
+    started_at: '',
+    finished_at: '',
+    fixtures_version: 1,
+    estimate_usd: '2.40',
+    cost_usd: '0.95',
+    failure: null,
+    report: { fixtures_version: 1, tiers: { routine: tier('sonnet'), high: tier('opus') } },
+  };
+
+  it('formats a rate with its 95% interval', () => {
+    expect(rateLine(rate(18, 20, 0.699, 0.9721))).toBe('18/20 (90%, 95% CI 70–97%)');
+    expect(rateLine(rate(0, 0, 0, 0))).toBe('none');
+  });
+
+  it('shows the latest report and explains a refusal', async () => {
+    const latestVerifierEval = jest.fn(async () => done);
+    const startVerifierEval = jest
+      .fn()
+      .mockRejectedValueOnce(new (jest.requireActual('@/api/client').ApiError)(403, 'staging_only'));
+    await mount(<VerifierEval />, { latestVerifierEval, startVerifierEval });
+    await waitFor(() => expect(screen.getByText('Routine verifier (sonnet)')).toBeTruthy());
+    expect(screen.getAllByText('Caught: 18/20 (90%, 95% CI 70–97%)')).toHaveLength(2);
+    expect(screen.getAllByText('False alarms: 1/15 (7%, 95% CI 1–30%)')).toHaveLength(2);
+    expect(screen.getAllByText('Scope creep: 2/4 (50%, 95% CI 15–85%)')).toHaveLength(2);
+    await press('Run verifier eval');
+    expect(startVerifierEval).toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('The verifier eval runs on staging only.');
   });
 });
