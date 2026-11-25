@@ -179,6 +179,7 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - The catch rate per error type, the false-alarm rate and the cost per model are reported in this file's Results section.
     - **It runs on staging only.** An owner-only job, with step-up, runs inside the staging service, so the key never leaves Railway. It refuses to run in any other environment.
     - Before it starts, it checks that the worst-case total fits inside the remaining **daily** cap. Estimate: 30 × ($0.026 + $0.052) ≈ **$2.35**, under the $5 cap.
+    - **When (owner decision, 2026-11-25):** after the phase PR merges and staging deploys `main`, and before the `v0.2.0` tag. Staging is never pointed at the phase branch. **Phase 2 closes only when #62 passes.**
 16. **Ledger reconciliation** (#63):
     - Store the provider request id per call.
     - Add an owner-only daily export (`GET /llm/usage/daily`) and a weekly procedure to compare it with Console usage for `jarvis-staging`.
@@ -204,6 +205,8 @@ CI and the local smoke test use a fake provider and **never call the real API**.
   - A brief job runs and sends a push.
   - With a low cap, the budget stop refuses further calls.
   - Logs contain no prompt text.
+- CI fails if any migration already on `main` is modified or removed (`infra/scripts/check_migrations.py`).
+- **#62 verifier eval has run on staging and passed** (after merge, before the `v0.2.0` tag). Until then, the phase isn't closed and the tag isn't proposed.
 - **Staging check after merge**, with the real key:
   - One full turn, with the cost in the ledger matching what the Console usage shows.
   - The morning brief arrives as a push.

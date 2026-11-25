@@ -282,3 +282,7 @@ Next step: #58 (scope guard: code checks every agent output against the task sco
   - Code-rendered briefs and nudges cite the records their lines come from. L0 now resolves every source kind through the same resolver.
   - Cross-owner refusal tested at L0 and in the API.
   - Checks: 880 pytest, 132 evals + repo tests.
+- 2026-11-25: **Owner decisions on #62 timing and migrations:**
+  - CI green on `1fa37aa`.
+  - **#62 timing:** it runs after the phase PR merges and staging deploys `main`, and before the `v0.2.0` tag. Staging is never pointed at the branch. **Phase 2 closes only when #62 passes.** Step D therefore sets BUILD_STATE to `awaiting_merge` and then `awaiting_62`, and the tag is proposed only after #62.
+  - **New CI job "Migrations on main unchanged"** (`.github/workflows/ci.yml`, a protected path, for owner review). It runs `infra/scripts/check_migrations.py`, which compares git blob hashes of every migration on `origin/main` with HEAD and fails on any edit or removal, or when it finds no migrations on main. Tested in `tests/repo/test_check_migrations.py`; the git cases skip without git and run in CI. Checked by hand on a throwaway repo: add passes, edit fails, remove fails.
