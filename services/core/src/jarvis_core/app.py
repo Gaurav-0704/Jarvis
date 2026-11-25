@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from jarvis_core import __version__, personal, settings_routes
+from jarvis_core import __version__, daily, personal, settings_routes
 from jarvis_core.api import approvals as approvals_api
 from jarvis_core.api import captures as captures_api
 from jarvis_core.api import chat as chat_api
@@ -116,10 +116,32 @@ async def _sweep_forever(factory: Any) -> None:
         await anyio.to_thread.run_sync(_sweep_once, factory)
 
 
+JOB_POLL_SECONDS = 30.0
+
+
+def _jobs_once(app: FastAPI) -> None:
+    try:
+        daily.tick(app.state.session_factory, app.state.gateway, app.state.settings)
+    except Exception as exc:
+        logger.error("job tick failed", extra={"error": type(exc).__name__})
+
+
+async def _jobs_forever(app: FastAPI) -> None:
+    while True:
+        await anyio.to_thread.run_sync(_jobs_once, app)
+        await anyio.sleep(JOB_POLL_SECONDS)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Fail Personal CEO runs whose process is gone (#51): once at startup,
-    then every ``SWEEP_SECONDS``. Only runs with a stale heartbeat."""
+    """Background work in this process:
+
+    * fail Personal CEO runs whose process is gone (#51): once at startup,
+      then every ``SWEEP_SECONDS``;
+    * the job scheduler and worker (#55), every ``JOB_POLL_SECONDS``, when
+      ``settings.jobs_on()``. Several instances can run it: jobs are claimed
+      with SKIP LOCKED and enqueued idempotently.
+    """
     factory = getattr(app.state, "session_factory", None)
     if factory is None:
         yield
@@ -127,6 +149,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await anyio.to_thread.run_sync(_sweep_once, factory)
     async with anyio.create_task_group() as tg:
         tg.start_soon(_sweep_forever, factory)
+        if app.state.settings.jobs_on():
+            tg.start_soon(_jobs_forever, app)
         yield
         tg.cancel_scope.cancel()
 

@@ -135,6 +135,7 @@ class StepScript:
     @staticmethod
     def step_of(call: ProviderCall) -> str:
         """Which agent step ``call`` is."""
+        from jarvis_agents.daily_brief import BRIEF_SCHEMA
         from jarvis_agents.life_admin import RESULT_SCHEMA
         from jarvis_agents.personal_ceo import (
             PLAN_SCHEMA,
@@ -147,6 +148,7 @@ class StepScript:
             "plan": PLAN_SCHEMA,
             "work": RESULT_SCHEMA,
             "review": REVIEW_SCHEMA,
+            "brief": BRIEF_SCHEMA,
         }
         for name, schema in schemas.items():
             if call.response_schema is schema:

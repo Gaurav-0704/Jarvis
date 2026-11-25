@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # Keys for the keyed name hash on people cards (ADR 0009). Same format
     # as encryption_keys, separate keys. Rotate with rehash-names.
     name_hash_keys: SecretStr | None = None
+    # The job scheduler and worker (#55). Unset: on, except in tests (which
+    # drive jobs directly).
+    run_jobs: bool | None = None
 
     # --- Auth (passkeys / WebAuthn) ---
     # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
@@ -186,6 +189,12 @@ class Settings(BaseSettings):
             msg = "JARVIS_ENCRYPTION_KEYS is not set"
             raise RuntimeError(msg)
         return Keyring.from_env_value(self.encryption_keys.get_secret_value())
+
+    def jobs_on(self) -> bool:
+        """Whether this process runs the job scheduler and worker."""
+        if self.run_jobs is not None:
+            return self.run_jobs
+        return self.environment is not Environment.TEST
 
     def name_hash_keyring(self) -> Keyring:
         """Return the parsed name-hash keyring."""

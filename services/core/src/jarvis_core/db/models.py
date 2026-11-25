@@ -179,6 +179,11 @@ class UserSettings(Base):
         default=DEFAULT_TIME_ZONE,
         server_default=DEFAULT_TIME_ZONE,
     )
+    # The owner's "Daily" task thread, where checklists and briefs go (#55).
+    daily_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="SET NULL", use_alter=True),
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -421,6 +426,79 @@ class Commitment(Base):
         onupdate=func.now(),
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up")
+JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
+
+
+class Job(Base):
+    """A background job (#55): Postgres-backed queue, claimed with SKIP LOCKED.
+
+    ``(owner_id, kind, key)`` is unique, so enqueueing is idempotent: the
+    scheduler can ask for "the morning brief for 2026-11-25" any number of
+    times and it runs once. A claimed job holds a lease; a worker that dies
+    lets the lease lapse and another worker reclaims it. Failures retry
+    with backoff up to ``max_attempts``, then the job is ``dead``. Only the
+    error's type name is stored, never its message.
+    """
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(_in("kind", JOB_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", JOB_STATUSES), name="status_valid"),
+        UniqueConstraint("owner_id", "kind", "key", name="uq_jobs_owner_kind_key"),
+        Index("ix_jobs_status_run_at", "status", "run_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    key: Mapped[str] = mapped_column(String(80), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    run_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default="3"
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(80))
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created_at()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+CHECKLIST_SECTIONS = ("overdue", "today", "soon", "open", "date")
+
+
+class ChecklistItem(Base):
+    """One line of an owner's daily checklist (#55), built at local midnight.
+
+    Holds only a reference (``commitment:<id>`` or ``fact:<id>``) and where
+    it sits; the text is read from the referenced record when the checklist
+    is shown, so nothing personal is copied here in the clear.
+    """
+
+    __tablename__ = "checklist_items"
+    __table_args__ = (
+        CheckConstraint(_in("section", CHECKLIST_SECTIONS), name="section_valid"),
+        UniqueConstraint("owner_id", "day", "ref", name="uq_checklist_owner_day_ref"),
+        Index("ix_checklist_owner_day", "owner_id", "day"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    day: Mapped[date] = mapped_column(Date, nullable=False)  # owner's local date
+    ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    section: Mapped[str] = mapped_column(String(16), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
 
 
 TASK_RUN_STATUSES = ("running", "done", "failed")

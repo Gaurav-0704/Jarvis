@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #55 (job queue, scheduler, checklist and briefs) on `phase-02/build`, after the owner reviews #65.
+Next step: #56 (verification desk L0-L3, risk-tiered) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -230,3 +230,21 @@ Next step: #55 (job queue, scheduler, checklist and briefs) on `phase-02/build`,
     - The ADR records that tracing (Phase 7) must never store text.
     - Owner action #9: set `JARVIS_NAME_HASH_KEYS` on staging before merging.
   - Checks: 748 pytest, 132 evals + repo tests, 121 app tests.
+- 2026-11-25: **Typed ids and #55 jobs:**
+  - **DLP and typed ids:**
+    - Guardian change, in its own commit for owner review (`e6ef982`): `jarvis_guardian.dlp.Ref` is a typed id that `redact_obj` passes through. Its constructor accepts only `kind:` prefixes followed by a UUID, a name or a date, so it can't carry free text or the digit runs the filter looks for.
+    - Core change (`633409d`): audit targets must be a `Ref`, and id fields in audit details and log extras are wrapped explicitly.
+  - **#55 job queue:**
+    - `jobs` table (migration 0014): idempotent enqueue, SKIP LOCKED claims, a lease, retries with backoff then dead, finishes fenced on the attempt number, and the kill switch skips jobs.
+    - Worker and scheduler run in the app lifespan (`JARVIS_RUN_JOBS`, off in tests).
+  - **#55 daily schedule** (owner's time zone, each slot with a grace window):
+    - 00:00 checklist, built **in code, no model**. This differs from the brief, which had a department + verifier call; flagged to the owner.
+    - 07:30 morning brief and 20:00 wrap-up: one model call each, every line cites a checklist ref, with a code-rendered fallback.
+    - 10:00, 12:30, 15:00 and 17:30 nudges: code only.
+    - Everything is posted to a per-owner "Daily" thread, with fixed push texts.
+    - `checklist_items` stores refs only.
+  - **Still open:**
+    - L2/L3 verification for briefs comes with #56.
+    - Spend-guard periods are still UTC days.
+    - App views come with #59.
+  - Checks: 817 pytest, 132 evals + repo tests.

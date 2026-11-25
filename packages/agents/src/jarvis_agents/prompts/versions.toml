@@ -2,6 +2,10 @@
 # version and updating its sha256 here (LF line endings). The loader refuses
 # a prompt that does not match its pin.
 
+[daily_brief]
+version = 1
+sha256 = "ad8dd645acb82a9092d466566d11397bfb1a7274f9e0083a62f093f7385bbf72"
+
 [life_admin]
 version = 5
 sha256 = "b06088ab7de3109861763748a258631328012df737147f6161a95e6cbabb7d9d"

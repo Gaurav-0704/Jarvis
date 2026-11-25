@@ -59,6 +59,9 @@ class Kind(StrEnum):
     TEST = "test"
     BUDGET_WARNING = "budget_warning"
     BUDGET_STOPPED = "budget_stopped"
+    MORNING_BRIEF = "morning_brief"
+    NUDGE = "nudge"
+    EVENING_WRAP_UP = "evening_wrap_up"
 
 
 _PAYLOADS: dict[Kind, dict[str, str]] = {
@@ -81,6 +84,22 @@ _PAYLOADS: dict[Kind, dict[str, str]] = {
         "title": "Model budget reached",
         "body": "Model calls are paused until the budget resets.",
         "url": "/settings",
+    },
+    # Daily checklist (#55). Fixed text: a push never carries checklist content.
+    Kind.MORNING_BRIEF: {
+        "title": "Your morning brief",
+        "body": "Open the app to see today.",
+        "url": "/tasks",
+    },
+    Kind.NUDGE: {
+        "title": "Still on your list",
+        "body": "Open the app to see what's open.",
+        "url": "/tasks",
+    },
+    Kind.EVENING_WRAP_UP: {
+        "title": "Your evening wrap-up",
+        "body": "Open the app to see what's left.",
+        "url": "/tasks",
     },
 }
 

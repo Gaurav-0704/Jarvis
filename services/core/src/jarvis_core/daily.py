@@ -1,0 +1,455 @@
+"""Daily checklist and briefs (#55).
+
+Each owner's day, in their own time zone (``settings.time_zone``):
+
+==============  =========  ======  ================================================
+Job             Local time  Grace   What it does
+==============  =========  ======  ================================================
+checklist       00:00      6 h     Builds the day's checklist in code (no model)
+morning_brief   07:30      3 h     Brief: one model call, cited; push
+nudge           10:00,     45 min  Still-open items, rendered in code (no model);
+                12:30,             push. Nothing open, nothing sent.
+                15:00,
+                17:30
+evening_wrap_up 20:00      2 h     Wrap-up: one model call, cited; push
+==============  =========  ======  ================================================
+
+A slot is enqueued only inside its grace window, so a missed slot (the
+service was down) isn't delivered hours late. Keys like
+``morning_brief:2026-11-25`` make it run once per day.
+
+The checklist holds references only (commitments and accepted dates); the
+text is read from those records when it's shown. A brief that can't be
+written by the model (budget, kill switch on the agent's gate check, model
+error, or output that cites something not on the checklist) falls back
+to the same list rendered by code, so the owner always gets it. The
+verification desk (#56) will add L2/L3 to the model-written brief.
+
+Everything is posted to the owner's "Daily" task thread. Push text is
+fixed per kind (``push.Kind``) and never includes checklist content.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import anyio.from_thread
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_agents import daily_brief
+from jarvis_agents.daily_brief import Moment
+from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
+from jarvis_agents.output import AgentOutputError
+from jarvis_core import gate, jobs
+from jarvis_core.db.models import (
+    DEFAULT_TIME_ZONE,
+    ChecklistItem,
+    Commitment,
+    Message,
+    Person,
+    PersonFact,
+    Task,
+    UserSettings,
+)
+from jarvis_core.jobs import Claimed, Handler
+from jarvis_core.orchestrator import Clock, assistant_name
+from jarvis_core.push import service as push
+from jarvis_core.settings import Settings
+from jarvis_guardian.dlp import Ref
+from jarvis_guardian.policy import Decision
+
+logger = logging.getLogger(__name__)
+
+BRIEF_ACTOR = "agent:life_admin"
+DAILY_TITLE = "Daily"
+DAILY_SCOPE = "The owner's daily checklist, briefs and nudges."
+SOON_DAYS = 3
+DATE_DAYS = 7
+MAX_ITEMS = 20
+NUDGE_ITEMS = 5
+NOTHING_TODAY = "Nothing on your list today."
+
+
+@dataclass(frozen=True)
+class Slot:
+    """One scheduled job in the owner's local day."""
+
+    kind: str
+    at: time
+    grace: timedelta
+
+
+SLOTS: tuple[Slot, ...] = (
+    Slot("checklist", time(0, 0), timedelta(hours=6)),
+    Slot("morning_brief", time(7, 30), timedelta(hours=3)),
+    Slot("nudge", time(10, 0), timedelta(minutes=45)),
+    Slot("nudge", time(12, 30), timedelta(minutes=45)),
+    Slot("nudge", time(15, 0), timedelta(minutes=45)),
+    Slot("nudge", time(17, 30), timedelta(minutes=45)),
+    Slot("evening_wrap_up", time(20, 0), timedelta(hours=2)),
+)
+
+
+def _zone(name: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(name or DEFAULT_TIME_ZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo(DEFAULT_TIME_ZONE)
+
+
+def slot_key(slot: Slot, day: date) -> str:
+    """The idempotency key: one per slot per local day."""
+    if slot.kind == "nudge":
+        return f"{day.isoformat()}T{slot.at.strftime('%H:%M')}"
+    return day.isoformat()
+
+
+def due_slots(local: datetime) -> list[tuple[Slot, str]]:
+    """Slots whose grace window contains ``local`` (an aware local time)."""
+    out = []
+    for slot in SLOTS:
+        start = datetime.combine(local.date(), slot.at, tzinfo=local.tzinfo)
+        if start <= local < start + slot.grace:
+            out.append((slot, slot_key(slot, local.date())))
+    return out
+
+
+def schedule_due(db: Session, now: datetime) -> int:
+    """Enqueue every owner's due slots (kill switch off). Idempotent.
+    Returns how many jobs were added."""
+    added = 0
+    owners = db.execute(
+        select(UserSettings.owner_id, UserSettings.time_zone).where(
+            UserSettings.kill_switch.is_(False)
+        )
+    ).all()
+    for owner_id, zone in owners:
+        local = now.astimezone(_zone(zone))
+        for slot, key in due_slots(local):
+            added += jobs.enqueue(db, owner_id=owner_id, kind=slot.kind, key=key)
+    return added
+
+
+# --- checklist ------------------------------------------------------------------
+
+
+def daily_task(db: Session, owner_id: uuid.UUID) -> Task:
+    """The owner's Daily thread, created on first use."""
+    row = db.scalar(
+        select(UserSettings).where(UserSettings.owner_id == owner_id).with_for_update()
+    )
+    if row is not None and row.daily_task_id is not None:
+        task = db.get(Task, row.daily_task_id)
+        if task is not None:
+            return task
+    task = Task(owner_id=owner_id, title=DAILY_TITLE, scope=DAILY_SCOPE)
+    db.add(task)
+    db.flush()
+    if row is not None:
+        row.daily_task_id = task.id
+    return task
+
+
+def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
+    """The day's checklist, in code from accepted records. Rebuilt in
+    place, so a retried job gives the same result. Returns its length."""
+    db.execute(
+        delete(ChecklistItem).where(
+            ChecklistItem.owner_id == owner_id, ChecklistItem.day == day
+        )
+    )
+    entries: list[tuple[str, str]] = []
+    open_items = db.scalars(
+        select(Commitment)
+        .where(Commitment.owner_id == owner_id, Commitment.status == "open")
+        .order_by(Commitment.due.nulls_last(), Commitment.created_at)
+    ).all()
+    soon = day + timedelta(days=SOON_DAYS)
+    for c in open_items:
+        if c.due is None or c.due > soon:
+            section = "open"
+        elif c.due < day:
+            section = "overdue"
+        elif c.due == day:
+            section = "today"
+        else:
+            section = "soon"
+        entries.append((f"commitment:{c.id}", section))
+    for fact in db.scalars(
+        select(PersonFact).where(
+            PersonFact.owner_id == owner_id,
+            PersonFact.kind == "date",
+            PersonFact.status == "accepted",
+        )
+    ):
+        nxt = _next_occurrence(fact, day)
+        if nxt is not None and nxt <= day + timedelta(days=DATE_DAYS):
+            entries.append((f"fact:{fact.id}", "date"))
+    order = {"overdue": 0, "today": 1, "date": 2, "soon": 3, "open": 4}
+    entries.sort(key=lambda e: order[e[1]])
+    for position, (item_ref, section) in enumerate(entries[:MAX_ITEMS]):
+        db.add(
+            ChecklistItem(
+                owner_id=owner_id,
+                day=day,
+                ref=item_ref,
+                section=section,
+                position=position,
+            )
+        )
+    db.flush()
+    return min(len(entries), MAX_ITEMS)
+
+
+def ensure_checklist(db: Session, owner_id: uuid.UUID, day: date) -> None:
+    """Build the day's checklist if the midnight job didn't (missed slot,
+    or the owner joined during the day)."""
+    exists = db.scalar(
+        select(ChecklistItem.id)
+        .where(ChecklistItem.owner_id == owner_id, ChecklistItem.day == day)
+        .limit(1)
+    )
+    if exists is None:
+        build_checklist(db, owner_id, day)
+
+
+def _next_occurrence(fact: PersonFact, day: date) -> date | None:
+    if fact.month is None or fact.day is None:
+        return None
+    years = [fact.year] if fact.year else [day.year, day.year + 1]
+    for year in years:
+        try:
+            when = date(year, fact.month, fact.day)
+        except ValueError:  # 29 Feb in a non-leap year: the day before
+            when = date(year, fact.month, fact.day - 1)
+        if when >= day:
+            return when
+    return None
+
+
+def checklist_lines(
+    db: Session, owner_id: uuid.UUID, day: date, *, open_only: bool = True
+) -> list[tuple[str, str]]:
+    """(source ref, line) for the day's checklist, read from the live
+    records. Done or dismissed commitments drop out when ``open_only``."""
+    items = db.scalars(
+        select(ChecklistItem)
+        .where(ChecklistItem.owner_id == owner_id, ChecklistItem.day == day)
+        .order_by(ChecklistItem.position)
+    ).all()
+    out = []
+    for item in items:
+        kind, _, raw_id = item.ref.partition(":")
+        if kind == "commitment":
+            c = db.get(Commitment, uuid.UUID(raw_id))
+            if (
+                c is None
+                or c.owner_id != owner_id
+                or (open_only and c.status != "open")
+            ):
+                continue
+            out.append((item.ref, _commitment_line(c, item.section)))
+        elif kind == "fact":
+            f = db.get(PersonFact, uuid.UUID(raw_id))
+            if f is None or f.owner_id != owner_id or f.status != "accepted":
+                continue
+            person = db.get(Person, f.person_id)
+            who = f" ({person.name})" if person is not None else ""
+            out.append((item.ref, f"{f.text}{who} on {f.month:02d}-{f.day:02d}"))
+    return out
+
+
+def _commitment_line(c: Commitment, section: str) -> str:
+    who = ""
+    if c.who:
+        who = f" (you to {c.who})" if c.direction == "by_me" else f" (from {c.who})"
+    when = {
+        "overdue": f", overdue since {c.due}",
+        "today": ", due today",
+        "soon": f", due {c.due}",
+    }.get(section, f", due {c.due}" if c.due else "")
+    return f"{c.what}{who}{when}"
+
+
+# --- delivery ----------------------------------------------------------------------
+
+
+def _local_day(db: Session, owner_id: uuid.UUID, now: datetime) -> date:
+    zone = db.scalar(
+        select(UserSettings.time_zone).where(UserSettings.owner_id == owner_id)
+    )
+    return now.astimezone(_zone(zone)).date()
+
+
+def _job_day(job: Claimed) -> date:
+    return date.fromisoformat(job.key[:10])
+
+
+def _post_and_finish(
+    db: Session,
+    settings: Settings | None,
+    job: Claimed,
+    body: str,
+    outcome: str,
+    kind: push.Kind | None,
+    now: datetime,
+) -> None:
+    """Post to the Daily thread, push, and finish the job: one transaction,
+    so a retry never posts twice."""
+    task = daily_task(db, job.owner_id)
+    db.add(
+        Message(
+            owner_id=job.owner_id,
+            task_id=task.id,
+            role="assistant",
+            body=body,
+            created_at=Clock(now).next(),
+        )
+    )
+    db.flush()
+    if not jobs.mark_done(db, job, outcome):
+        db.rollback()  # another worker took it over: write nothing
+        return
+    if kind is not None and settings is not None:
+        try:
+            push.send(db, settings, owner_id=job.owner_id, kind=kind, now=now)
+        except push.PushNotConfiguredError:
+            pass
+        except Exception as exc:
+            logger.warning(
+                "daily push failed",
+                extra={"kind": kind.value, "error": type(exc).__name__},
+            )
+
+
+def _code_brief(moment: Moment, lines: list[tuple[str, str]]) -> str:
+    title = "Morning brief" if moment is Moment.MORNING else "Evening wrap-up"
+    lead = "Today:" if moment is Moment.MORNING else "Still open:"
+    return "\n".join([title, "", lead, *(f"- {line}" for _, line in lines)])
+
+
+def _model_brief(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any] | None,
+    job: Claimed,
+    moment: Moment,
+    day: date,
+    lines: list[tuple[str, str]],
+) -> tuple[str, str] | None:
+    """(message, outcome) from the model, or None to use the code brief."""
+    if gateway is None:
+        return None
+    with factory() as db, db.begin():
+        verdict = gate.check(
+            db,
+            owner_id=job.owner_id,
+            actor=BRIEF_ACTOR,
+            action="checklist.read",
+            target=Ref.of("job", job.id),
+        )
+        name = assistant_name(db, job.owner_id)
+    if verdict.decision is not Decision.ALLOW:
+        return None
+    try:
+        brief = anyio.from_thread.run(
+            lambda: daily_brief.write_brief(
+                gateway,
+                owner_id=job.owner_id,
+                assistant_name=name,
+                moment=moment,
+                today=day,
+                items=lines,
+            )
+        )
+    except (BudgetExceededError, ProviderError, AgentOutputError) as exc:
+        logger.info("brief fell back to code", extra={"reason": type(exc).__name__})
+        return None
+    title = "Morning brief" if moment is Moment.MORNING else "Evening wrap-up"
+    body = [title, "", *(f"- {line.text}" for line in brief.lines)]
+    if brief.closing:
+        body += ["", brief.closing]
+    return "\n".join(body), "model"
+
+
+def handlers(
+    gateway: Gateway[Any] | None,
+    settings: Settings | None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> dict[str, Handler]:
+    """The job handlers, bound to this process's gateway and settings."""
+
+    def checklist(factory: sessionmaker[Session], job: Claimed) -> str | None:
+        with factory() as db, db.begin():
+            count = build_checklist(db, job.owner_id, _job_day(job))
+            jobs.mark_done(db, job, f"items:{count}")
+        return None
+
+    def brief(moment: Moment, kind: push.Kind) -> Handler:
+        def run(factory: sessionmaker[Session], job: Claimed) -> str | None:
+            day = _job_day(job)
+            with factory() as db, db.begin():
+                ensure_checklist(db, job.owner_id, day)
+                lines = checklist_lines(db, job.owner_id, day)
+            if not lines:
+                with factory() as db, db.begin():
+                    _post_and_finish(
+                        db, settings, job, NOTHING_TODAY, "empty", None, now()
+                    )
+                return None
+            written = _model_brief(factory, gateway, job, moment, day, lines)
+            body, outcome = written or (_code_brief(moment, lines), "code")
+            with factory() as db, db.begin():
+                _post_and_finish(db, settings, job, body, outcome, kind, now())
+            return None
+
+        return run
+
+    def nudge(factory: sessionmaker[Session], job: Claimed) -> str | None:
+        # Code only: no model call, ever.
+        day = _job_day(job)
+        with factory() as db, db.begin():
+            ensure_checklist(db, job.owner_id, day)
+            lines = checklist_lines(db, job.owner_id, day)
+            if not lines:
+                jobs.mark_done(db, job, "nothing_open")
+                return None
+            shown = lines[:NUDGE_ITEMS]
+            more = len(lines) - len(shown)
+            body = "\n".join(
+                [
+                    "Still on your list:",
+                    *(f"- {line}" for _, line in shown),
+                    *([f"(and {more} more)"] if more else []),
+                ]
+            )
+            _post_and_finish(
+                db, settings, job, body, f"items:{len(lines)}", push.Kind.NUDGE, now()
+            )
+        return None
+
+    return {
+        "checklist": checklist,
+        "morning_brief": brief(Moment.MORNING, push.Kind.MORNING_BRIEF),
+        "nudge": nudge,
+        "evening_wrap_up": brief(Moment.EVENING, push.Kind.EVENING_WRAP_UP),
+    }
+
+
+def tick(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any] | None,
+    settings: Settings | None,
+    now: datetime | None = None,
+) -> int:
+    """One scheduler and worker pass: enqueue due slots, run due jobs."""
+    at = now or datetime.now(UTC)
+    with factory() as db, db.begin():
+        schedule_due(db, at)
+    return jobs.run_due(factory, handlers(gateway, settings))
