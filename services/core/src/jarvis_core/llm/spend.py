@@ -21,6 +21,7 @@ default ``America/New_York``; ADR 0010).
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -45,11 +46,19 @@ from jarvis_core.settings import Settings
 logger = logging.getLogger(__name__)
 
 WARN_FRACTION = Decimal("0.8")
+_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _LOCK_NAMESPACE = 0x4A53  # "JS": spend-guard locks, distinct from audit locks
 ACTOR = "system:spend_guard"
 
 Notifier = Callable[[Session, uuid.UUID, push.Kind, datetime], None]
 Clock = Callable[[], datetime]
+
+
+def clean_request_id(value: str | None) -> str | None:
+    """The provider's request id if it has the expected shape, else None."""
+    if value is None or not _REQUEST_ID.fullmatch(value):
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -206,10 +215,16 @@ class DbSpendGuard:
         )
 
     async def settle(
-        self, reservation: DbReservation, usage: Usage, cost_usd: Decimal
+        self,
+        reservation: DbReservation,
+        usage: Usage,
+        cost_usd: Decimal,
+        provider_request_id: str | None = None,
     ) -> None:
         """Record the actual cost."""
-        await anyio.to_thread.run_sync(self.settle_sync, reservation, usage, cost_usd)
+        await anyio.to_thread.run_sync(
+            self.settle_sync, reservation, usage, cost_usd, provider_request_id
+        )
 
     async def release(self, reservation: DbReservation) -> None:
         """Drop the hold."""
@@ -250,9 +265,15 @@ class DbSpendGuard:
         return DbReservation(id=row.id, owner_id=owner_id, amount_usd=amount_usd)
 
     def settle_sync(
-        self, reservation: DbReservation, usage: Usage, cost_usd: Decimal
+        self,
+        reservation: DbReservation,
+        usage: Usage,
+        cost_usd: Decimal,
+        provider_request_id: str | None = None,
     ) -> None:
-        """See :meth:`settle`."""
+        """See :meth:`settle`. The provider request id is kept only when it
+        has the expected shape (``req_…``-style: letters, digits, ``_`` and
+        ``-``, at most 128), so the column can't carry anything else."""
         now = self._clock()
         with self._factory() as db, db.begin():
             _lock_owner(db, reservation.owner_id)
@@ -265,6 +286,7 @@ class DbSpendGuard:
             row.cache_write_1h_tokens = usage.cache_write_1h_tokens
             row.cache_read_tokens = usage.cache_read_tokens
             row.output_tokens = usage.output_tokens
+            row.provider_request_id = clean_request_id(provider_request_id)
             db.flush()
             for period in current_spend(db, reservation.owner_id, self._limits, now):
                 if period.limit_usd > 0 and period.spent_usd >= (

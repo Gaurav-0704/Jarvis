@@ -267,10 +267,14 @@ class CheckpointGuard(FakeSpendGuard):
     guard's thread hop, so a pending cancellation can strike there."""
 
     async def settle(
-        self, reservation: FakeHold, usage: Usage, cost_usd: Decimal
+        self,
+        reservation: FakeHold,
+        usage: Usage,
+        cost_usd: Decimal,
+        provider_request_id: str | None = None,
     ) -> None:
         await anyio.sleep(0)
-        await super().settle(reservation, usage, cost_usd)
+        await super().settle(reservation, usage, cost_usd, provider_request_id)
 
     async def release(self, reservation: FakeHold) -> None:
         await anyio.sleep(0)

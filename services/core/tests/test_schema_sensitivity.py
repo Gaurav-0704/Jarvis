@@ -50,6 +50,8 @@ NOT_SENSITIVE: dict[str, str] = {
     "llm_usage.role": CODE,
     "llm_usage.model": "a model id from the price table",
     "llm_usage.status": CODE,
+    "llm_usage.provider_request_id": "the provider's request id (req_...), "
+    "shape-checked before it is stored; no content",
     "messages.role": CODE,
     "people.name_hash": "a keyed HMAC of owner id + name (ADR 0009)",
     "people.status": CODE,

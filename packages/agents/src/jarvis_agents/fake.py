@@ -86,6 +86,7 @@ class FakeSpendGuard:
     limit_usd: Decimal = Decimal("1000")
     held: list[FakeHold] = field(default_factory=list)
     settled: list[tuple[FakeHold, Usage, Decimal]] = field(default_factory=list)
+    request_ids: list[str | None] = field(default_factory=list)
     released: list[FakeHold] = field(default_factory=list)
 
     @property
@@ -106,11 +107,16 @@ class FakeSpendGuard:
         return hold
 
     async def settle(
-        self, reservation: FakeHold, usage: Usage, cost_usd: Decimal
+        self,
+        reservation: FakeHold,
+        usage: Usage,
+        cost_usd: Decimal,
+        provider_request_id: str | None = None,
     ) -> None:
         """Record the actual cost."""
         self.held.remove(reservation)
         self.settled.append((reservation, usage, cost_usd))
+        self.request_ids.append(provider_request_id)
 
     async def release(self, reservation: FakeHold) -> None:
         """Drop the hold."""

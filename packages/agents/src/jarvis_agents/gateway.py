@@ -171,8 +171,15 @@ class SpendGuard[R: Reservation](Protocol):
         """Hold ``amount_usd``, or raise :class:`BudgetExceededError`."""
         ...
 
-    async def settle(self, reservation: R, usage: Usage, cost_usd: Decimal) -> None:
-        """Replace the hold with the actual cost and record the usage."""
+    async def settle(
+        self,
+        reservation: R,
+        usage: Usage,
+        cost_usd: Decimal,
+        provider_request_id: str | None = None,
+    ) -> None:
+        """Replace the hold with the actual cost and record the usage, with
+        the provider's request id when the provider answered (#63)."""
         ...
 
     async def release(self, reservation: R) -> None:
@@ -280,7 +287,9 @@ class Gateway[R: Reservation]:
             raise
         cost = cost_of(model, result.usage)
         with anyio.CancelScope(shield=True):
-            await self._guard.settle(reservation, result.usage, cost)
+            await self._guard.settle(
+                reservation, result.usage, cost, result.provider_request_id
+            )
 
         redacted_kinds = tuple(sorted(kinds))
         log.info(

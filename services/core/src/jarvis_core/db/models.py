@@ -832,6 +832,9 @@ class LlmUsage(Base):
     output_tokens: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # The provider's request id (``req_…``), for tracing one call in the
+    # Console (#63). Null for holds, releases and failures charged at the hold.
+    provider_request_id: Mapped[str | None] = mapped_column(String(128))
 
 
 class LlmBudgetAlert(Base):
