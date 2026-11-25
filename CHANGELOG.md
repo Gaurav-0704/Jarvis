@@ -15,6 +15,7 @@ All notable changes are recorded here, one section per phase release.
 - **Provenance** (#57): every claim carries its sources, resolved to links in the app, owner-scoped.
 - **Scope guard** (#58): out-of-scope items are held back, audited, and released only by the owner.
 - **App views** (#59): verification badges and sources, Commitments and People tabs, person cards, held-back items, spend and time zone in Settings.
+- **Ledger reconciliation** (#63): every settled call keeps the provider's request id; an owner-only daily export per UTC day and model (`GET /llm/usage/daily`, up to 92 days); a weekly Console procedure in `deploy.md`.
 - **Field-level encryption** (#65, ADR 0009) of every sensitive text column, with a keyed name hash and key rotation.
 - **Security evals for agents** (#60): 57 cases against the real pipeline with a compromised fake model (scope escape, forged sources, smuggled fields, DLP, budget, one run per task, cross-owner access, stored injection into briefs). 142 security evals in total.
 - **CI:** migrations already on `main` can't change; unexpected test skips fail the build; the security evals job has its own database.

@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #63 (ledger reconciliation) on `phase-02/build`, then the Step C review gate.
+Next step: Step C gate for PR #64 (independent review, rules check, smoke test).
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -347,4 +347,11 @@ Next step: #63 (ledger reconciliation) on `phase-02/build`, then the Step C revi
   - **Estimate corrected:** briefs have no L3 review, so a brief is about $0.07, not $0.10; daily jobs about $4/month, not $6.
   - Checks: 910 pytest, 140 security evals, 139 jest, ruff, mypy, gitleaks clean.
 - 2026-11-25: **Constrained briefs (owner decision):** the daily brief model returns only checklist refs, their order and a label from a fixed set (`first`, `next`, `later`, `tomorrow`, `remember`); code renders each line as the label plus the record's text (prompt `daily_brief` v3). The reworded-line gap is closed by design. The stored-injection cases now expect that: 9 cases, including a control that an accepted brief is exactly the records with fixed labels. Switch-off table rerun. Checks: 914 pytest, 142 security evals.
+- 2026-11-25: **#63 done (ledger reconciliation):**
+  - Migration 0020 adds `llm_usage.provider_request_id`; the gateway passes the provider's request id to `settle`, and the guard stores it only when it matches `[A-Za-z0-9_-]{1,128}`. Calls charged at their hold have none.
+  - `GET /llm/usage/daily?from=&to=` (owner-only, at most 92 days): per UTC day and model, settled calls, calls charged at their hold, tokens by type and cost. Released and in-flight holds are left out. Tests cover owner isolation, the UTC day boundary, the range cap and auth.
+  - The weekly procedure, the tolerance (never low by more than $0.01/day, else a `blocked` issue and lower caps) and request-id tracing are in `deploy.md`.
+  - The optional local Admin API script is not built: the docs give the endpoint's parameters but not its row fields, and the manual Console steps cover the criteria.
+  - The first reconciliation is after the first live staging week.  - Checks: 927 pytest, 142 security evals, ruff, mypy, gitleaks clean.
+- 2026-11-25: **Phase 3 issues created** (milestone "Phase 3 - Google"), listed in phase-03.md with what each must precede: #67 email HTML to visible text (hidden text dropped and flagged), #68 no fetch of untrusted URLs without approval, #69 core egress allowlist, #70 executor outbound rate limits and "stop all outbound".
 

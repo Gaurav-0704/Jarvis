@@ -101,6 +101,21 @@ curl -s -D - -o /dev/null https://<domain>/app/tasks | grep -i '^content-securit
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/tasks              # 401
 ```
 
+## Weekly spend reconciliation (#63)
+The spend cap is only as good as the ledger. Once a week, compare the ledger with what Anthropic counted. The core never holds an Admin API key (it refuses `sk-ant-admin…` keys), so this is done by hand, outside the service.
+
+1. **Export the ledger.** Signed in to the app on staging, open `https://<staging-domain>/llm/usage/daily?from=YYYY-MM-DD&to=YYYY-MM-DD` with your session (for example from the browser's developer console with `fetch` and the Authorization header the app uses), for the last 7 UTC days. At most 92 days per request. It returns, per **UTC** day and model: settled calls, calls charged at their hold (`charged_at_hold`: timeouts and dropped connections, with no token counts), tokens by type and cost in USD. It holds no prompt text.
+2. **Open the Console.** Console → Usage, and Console → Cost, for workspace **`jarvis-staging`**, grouped by day and model, for the same UTC days. Usage data can take up to 24 hours to land, so leave out today and yesterday.
+3. **Compare per day and per model:** input, cache-write, cache-read and output tokens, and cost.
+4. **Tolerance:** the ledger may read **higher** than the Console (calls charged at their hold cost the worst case). It must **never read lower by more than $0.01 per day**. If it does:
+   - Open a GitHub issue labelled `blocked` with the day, the model and both figures (no prompt text).
+   - Lower `JARVIS_LLM_DAILY_BUDGET_USD` and `JARVIS_LLM_MONTHLY_BUDGET_USD` on staging until it's explained.
+5. **One call at a time:** every settled call keeps the provider's request id (`llm_usage.provider_request_id`, `req_…`), so a single call can be found in Console → Logs.
+
+The first reconciliation, after the first live week on staging, is recorded in `docs/phases/phase-02.md` (Results).
+
+A local script that reads the Usage and Cost API with an admin key from your own shell was optional in #63 and isn't built. The Console steps above cover the acceptance criteria. Ask for the script if the weekly check becomes a chore.
+
 ## The web app (same origin, ADR 0005)
 The image builds the Expo web app in a pinned Node stage, checks the bundle for secrets and environment values (`apps/mobile/scripts/check-bundle.mjs`), and the core serves it at **`/app/`**. `GET /` redirects there. Nothing to configure: `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS` already name the core's domain, which is now also the app's. Open `https://<domain>/` in a browser and sign in with a passkey (first time: **First-time setup** with the bootstrap token).
 

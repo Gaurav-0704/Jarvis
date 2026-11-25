@@ -21,6 +21,6 @@ Phase 2 is the first code that spends money on its own: every chat turn, capture
 
 ## Consequences
 - The cap can be reached early, because holds count in full until they settle and failures are charged at the hold. The owner sees spend today and this month against both caps in Settings.
-- Reconciling the ledger against Anthropic's own usage is #63.
+- Reconciling the ledger against Anthropic's own usage (#63): every settled call keeps the provider's request id (shape-checked), the owner can export daily totals per UTC day and model, and a weekly procedure in `deploy.md` compares them with the Console. The ledger may read high, never low by more than $0.01/day.
 - Raising or lowering a cap is a variable change. Changing a default is the owner's decision.
 - CI and the smoke test use the fake provider and never spend.

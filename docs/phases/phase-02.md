@@ -1,6 +1,6 @@
 # Phase 2: Jarvis + Personal CEO + Life Admin
 
-Status: **in progress**. Step A done 2026-11-23; #48-#61 and #65 built on the branch (Results below); #63, the review gate and the post-merge checks remain.
+Status: **in progress**. Step A done 2026-11-23; #48-#61, #63 and #65 built on the branch (Results below); the review gate and the post-merge checks remain.
 Milestone: `Phase 2 - Personal CEO`
 Branch: `phase-02/build` (one branch, one or more commits per issue, one phase PR), based on `main` at `d6c3023` (`v0.1.0`).
 Release tag at completion: `v0.2.0`
@@ -261,10 +261,11 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | #59 | App views | |
 | #60 | Agent security evals | |
 | #61 | Docs (this section, ADRs 0010-0011, threat model, deploy.md, CHANGELOG) | |
+| #63 | Ledger reconciliation: provider request id per call (migration 0020), daily export per UTC day and model, weekly Console procedure | 0010 |
 | #65 | Field-level encryption | 0009 |
 
 ### Tests and evals
-- pytest: 914 (services, packages and repo tests). Security evals: 142 (`evals/security`; 82 from Phases 0-1, 60 agent tests in #60). App: 139 jest. All run in CI, with the database required and unexpected skips failing the build.
+- pytest: 927 (services, packages and repo tests). Security evals: 142 (`evals/security`; 82 from Phases 0-1, 60 agent tests in #60). App: 139 jest. All run in CI, with the database required and unexpected skips failing the build.
 - The switch-it-off table for every agent eval kind is under item 13.
 - Gaps found and fixed by the evals: captures didn't enforce their kinds; the brief's closing sentence was uncited free text; brief lines could be reworded (briefs are now constrained output).
 
@@ -287,7 +288,7 @@ GROUP BY role, model ORDER BY role;
 
 ### Known gaps
 - The evals test code defenses with an obedient fake model; real-model behavior is #62 (before `v0.2.0`) and #66 (before Phase 3).
-- Ledger reconciliation against the Console is #63 (not built yet).
+- Ledger reconciliation (#63) is built: request ids on settled calls, the owner's daily export (`GET /llm/usage/daily`) and the weekly procedure in `deploy.md`. The first reconciliation runs after the first live week on staging; its measured difference goes here. The optional local Admin API script isn't built.
 - Not yet run: the independent review gate, the local smoke test, the staging check and the owner click-through.
 
 ## Owner click-through on staging (after merge, before `v0.2.0`)
