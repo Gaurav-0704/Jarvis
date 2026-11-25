@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.fake import FakeProvider
@@ -353,7 +354,7 @@ async def test_database_failure_means_no_call(owner: uuid.UUID) -> None:
     )
     provider = FakeProvider()
     gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, _guard(broken))
-    with pytest.raises(Exception):  # noqa: B017 - any DB error must propagate
+    with pytest.raises(OperationalError):  # the guard's DB call, nothing else
         await gw.complete(_request(owner))
     assert provider.calls == []
 

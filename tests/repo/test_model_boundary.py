@@ -86,3 +86,18 @@ def test_adapter_is_the_only_anthropic_client_constructor() -> None:
     assert "base_url=API_BASE_URL" in text
     assert "api_key=api_key" in text
     assert "check_no_anthropic_env()" in text
+
+
+def test_boundary_scans_can_see_offenders() -> None:
+    """Positive control for the scans above: they see the source tree and
+    locks, and their patterns match the one file allowed to offend."""
+    files = _source_files()
+    assert ADAPTER in files
+    assert len(files) > 50
+    assert LOCKS and all(p.exists() for p in LOCKS)
+    adapter = ADAPTER.read_text(encoding="utf-8")
+    assert ANTHROPIC_IMPORT.search(adapter)
+    assert ENV_READ.search(adapter)
+    assert BANNED_IMPORTS.search("import litellm\n")
+    assert BANNED_IMPORTS.search("from claude_agent_sdk import query\n")
+    assert BANNED_DISTS.search("litellm==1.80.0 \\\n")

@@ -361,6 +361,8 @@ def test_unexpected_error_leaves_a_note_and_logs_no_text(
         _, _, _, task = _start(client, migrated_engine, app_settings, script)
     last = _thread(migrated_engine, task)[-1]
     assert (last.role, last.body) == ("system", personal.FAILED)
+    # Positive control: the failure record itself was captured.
+    assert any(r.getMessage() == "personal task failed" for r in caplog.records)
     for rec in caplog.records:
         assert "Maya" not in rec.getMessage() + repr(vars(rec))
 
@@ -427,6 +429,30 @@ def test_run_task_ignores_other_owners_and_closed_tasks(
     with Session(migrated_engine) as db:
         assert db.scalars(select(Message).where(Message.task_id == task_id)).all() == []
     assert [r.status for r in _runs(migrated_engine, task_id)] == ["done"]
+
+    # Positive control: the same setup with the right owner and an open task
+    # does call the model, so the refusals above aren't an early exit.
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(update(Task).where(Task.id == task_id).values(status="open"))
+        db.add(Message(owner_id=owner, task_id=task_id, role="user", body="hi"))
+    good = _claim(migrated_engine, owner, task_id)
+    right = _install(
+        client,
+        FakeProvider(
+            responder=StepScript(
+                plan=[plan(department="none", brief="", reply="Which one?")]
+            )
+        ),
+    )
+    gateway = app.state.gateway
+
+    def right_owner() -> None:
+        personal.run_task(
+            factory, gateway, owner_id=owner, task_id=task_id, run_id=good
+        )
+
+    anyio.run(anyio.to_thread.run_sync, right_owner)
+    assert len(right.calls) == 1
 
 
 def test_only_one_run_can_be_active_per_task(

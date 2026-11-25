@@ -313,9 +313,16 @@ def test_chat_text_never_logged_or_audited(
     """Rule 9: message text (here a card number and an OTP) stays out of logs
     and the audit log; the audit entry carries only the message id."""
     (uid, a), _ = owners
-    sensitive = "card 4111 1111 1111 1111 and code 492817"
+    # "plum-orchard" is a marker the log filter leaves alone: the log
+    # filter would rewrite a card number before caplog saw it, so "4111"
+    # alone can't show the text was never logged.
+    sensitive = "plum-orchard card 4111 1111 1111 1111 and code 492817"
     with caplog.at_level("DEBUG"):
-        client.post("/chat/messages", json={"body": sensitive}, headers=a)
+        r = client.post("/chat/messages", json={"body": sensitive}, headers=a)
+    assert r.status_code == 201
+    # Positive control: records from this request were captured.
+    assert any("POST" in rec.getMessage() for rec in caplog.records)
+    assert "plum-orchard" not in caplog.text
     assert "4111" not in caplog.text and "492817" not in caplog.text
     with Session(migrated_engine) as db:
         entry = db.scalars(

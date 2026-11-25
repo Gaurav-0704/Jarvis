@@ -250,6 +250,7 @@ def test_model_sees_redacted_text_and_only_own_thread(
     _, h = _owner(migrated_engine, app_settings)
     _post(client, h, f"my card is {CARD}")
     sent = "".join(m.content for m in provider.calls[-1].messages)
+    assert "my card is" in sent  # positive control: the owner's turn was sent
     assert "4111" not in sent
     assert "owner B" not in sent
 
@@ -264,6 +265,8 @@ def test_no_message_text_in_logs(
     _, h = _owner(migrated_engine, app_settings)
     with caplog.at_level(logging.DEBUG):
         _post(client, h, "dentist appointment on friday")
+    # Positive control: the app's own records reach caplog in this test.
+    assert any(r.getMessage() == "router output refused" for r in caplog.records)
     for rec in caplog.records:
         assert "dentist" not in rec.getMessage() + repr(vars(rec))
 

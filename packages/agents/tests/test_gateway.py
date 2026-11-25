@@ -96,6 +96,7 @@ async def test_dlp_runs_before_the_provider_sees_anything(
     )
     call: ProviderCall = provider.calls[0]
     sent = call.system + "".join(m.content for m in call.messages)
+    assert "my card is" in sent and "Context: account card" in sent  # control
     assert CARD not in sent
     assert "4111" not in sent
     assert "482913" not in sent

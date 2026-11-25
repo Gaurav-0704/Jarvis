@@ -265,6 +265,8 @@ def test_token_not_stored_in_plaintext(
     with migrated_engine.connect() as conn:
         dump = repr(conn.execute(text("SELECT * FROM sessions")).all())
         audit_dump = repr(conn.execute(text("SELECT * FROM audit_log")).all())
+    # Positive control: the dumps hold the rows the token would be in.
+    assert dump != "[]" and audit_dump != "[]"
     assert token not in dump
     assert token not in audit_dump
 
