@@ -8,9 +8,13 @@ and stores the outcome next to the message the owner sees.
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 
-from jarvis_verify import Claim, Report
+from jarvis_verify import Claim, Level, Report
+from jarvis_verify.desk import reason
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -76,12 +80,16 @@ def store(
     db: Session,
     *,
     owner_id: uuid.UUID,
-    message_id: uuid.UUID,
-    task_id: uuid.UUID | None,
     report: Report,
+    subject: str,
+    message_id: uuid.UUID | None = None,
+    task_id: uuid.UUID | None = None,
+    round_no: int = 0,
     actor: str = "system",
 ) -> Verification:
-    """Record ``report`` for the message the owner sees, and audit it."""
+    """Record one desk run and audit it. ``message_id`` is the message the
+    owner saw, when this run produced one."""
+    l1 = report.check(Level.L1)
     row = Verification(
         owner_id=owner_id,
         message_id=message_id,
@@ -90,17 +98,30 @@ def store(
         passed=report.passed,
         confidence=report.confidence.value,
         levels=report.as_record(),
+        subject=subject,
+        round=round_no,
+        l1_ran=l1 is not None,
+        l1_reasons=sorted({reason(p) for p in l1.problems}) if l1 else [],
+        l1_flags=sorted({reason(f) for f in l1.flags}) if l1 else [],
     )
     db.add(row)
     db.flush()
+    if message_id is not None:
+        target = Ref.of("message", message_id)
+    elif task_id is not None:
+        target = Ref.of("task", task_id)
+    else:
+        target = Ref.of("verification", row.id)
     audit.append(
         db,
         owner_id=owner_id,
         actor=actor,
         action="verify.result",
-        target=Ref.of("message", message_id),
+        target=target,
         details={
             "verification": Ref.of("verification", row.id),
+            "subject": subject,
+            "round": round_no,
             "stakes": report.stakes.value,
             "passed": report.passed,
             "confidence": report.confidence.value,
@@ -108,6 +129,43 @@ def store(
         },
     )
     return row
+
+
+@dataclass(frozen=True)
+class RejectRates:
+    """L1 outcomes over desk runs where L1 ran."""
+
+    runs: int
+    rejects: dict[str, int]
+    flags: dict[str, int]
+
+    def rate(self, counts: dict[str, int]) -> dict[str, float]:
+        """Counts as fractions of ``runs`` (0 when nothing ran)."""
+        return {k: (v / self.runs if self.runs else 0.0) for k, v in counts.items()}
+
+
+def l1_reject_rates(
+    db: Session,
+    owner_id: uuid.UUID,
+    *,
+    since: datetime | None = None,
+    subject: str | None = None,
+) -> RejectRates:
+    """How often L1 rejected (by reason) or flagged, per desk run."""
+    where = [Verification.owner_id == owner_id, Verification.l1_ran.is_(True)]
+    if since is not None:
+        where.append(Verification.created_at >= since)
+    if subject is not None:
+        where.append(Verification.subject == subject)
+    rows = db.execute(
+        select(Verification.l1_reasons, Verification.l1_flags).where(*where)
+    ).all()
+    rejects: Counter[str] = Counter()
+    flags: Counter[str] = Counter()
+    for reasons, flagged in rows:
+        rejects.update(reasons)
+        flags.update(flagged)
+    return RejectRates(runs=len(rows), rejects=dict(rejects), flags=dict(flags))
 
 
 def for_messages(
@@ -122,4 +180,4 @@ def for_messages(
             Verification.owner_id == owner_id, Verification.message_id.in_(ids)
         )
     )
-    return {r.message_id: r for r in rows}
+    return {r.message_id: r for r in rows if r.message_id is not None}

@@ -938,10 +938,10 @@ def test_accepted_results_carry_their_verification(
         "passed": True,
         "confidence": "high",
         "levels": [
-            {"level": "L0", "passed": True, "problems": []},
-            {"level": "L1", "passed": True, "problems": []},
-            {"level": "L2", "passed": True, "problems": []},
-            {"level": "L3", "passed": True, "problems": []},
+            {"level": "L0", "passed": True, "problems": [], "flags": []},
+            {"level": "L1", "passed": True, "problems": [], "flags": []},
+            {"level": "L2", "passed": True, "problems": [], "flags": []},
+            {"level": "L3", "passed": True, "problems": [], "flags": []},
         ],
     }
     assert all(m["verification"] is None for m in items[1:])  # only the result
@@ -987,7 +987,7 @@ def test_code_checks_stop_bad_results_before_any_verifier_call(
     script = StepScript(router=[handoff()], plan=[plan()], work=[_invented, _invented])
     _, _, provider, task = _start(client, migrated_engine, app_settings, script)
     assert script.seen == ["router", "plan", "work", "work"]
-    assert "names something its source doesn't mention" in (
+    assert "names a person its source doesn't mention" in (
         provider.calls[3].messages[0].content
     )
     last = _thread(migrated_engine, task)[-1]
@@ -1018,3 +1018,92 @@ def test_the_verifier_sees_only_the_claims_and_their_cited_sources(
     assert "plum-orchard" not in content  # an uncited message isn't
     assert "Make a reminder" not in content  # nor the CEO's brief to the department
     assert "message:" not in content and str(owner) not in content
+
+
+def test_every_desk_run_is_recorded_with_l1_reasons(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Two rejected rounds (an invented person) are both recorded, so the
+    L1 reject rate by reason can be measured."""
+    from jarvis_core import verification
+    from jarvis_core.db.models import Verification
+
+    script = StepScript(router=[handoff()], plan=[plan()], work=[_invented, _invented])
+    owner, h, _, task = _start(client, migrated_engine, app_settings, script)
+    with Session(migrated_engine) as db:
+        rows = db.scalars(
+            select(Verification)
+            .where(Verification.owner_id == owner)
+            .order_by(Verification.round)
+        ).all()
+        rates = verification.l1_reject_rates(db, owner)
+    assert [(r.round, r.passed, r.message_id) for r in rows] == [
+        (0, False, None),
+        (1, False, None),
+    ]
+    assert all(r.l1_reasons == ["person_not_in_source"] for r in rows)
+    assert all(r.task_id == task.id and r.subject == "department_result" for r in rows)
+    assert (rates.runs, rates.rejects) == (2, {"person_not_in_source": 2})
+    assert rates.rate(rates.rejects) == {"person_not_in_source": 1.0}
+    r = client.get("/verifications/l1", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "runs": 2,
+        "rejects": {"person_not_in_source": {"count": 2, "rate": 1.0}},
+        "flags": {},
+    }
+
+
+def test_low_overlap_reaches_the_verifier_as_a_flag(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    def paraphrase(call: ProviderCall) -> str:
+        cited = _OWNER_ID.findall(call.messages[0].content)[:1]
+        return json.dumps(
+            {
+                "summary": "One reminder.",
+                "items": [
+                    {
+                        "kind": "reminder",
+                        "text": "Pick up a present",
+                        "due": "",
+                        "who": "",
+                        "direction": "none",
+                        "sources": cited,
+                    }
+                ],
+                "questions": [],
+            }
+        )
+
+    script = StepScript(
+        router=[handoff()], plan=[plan()], work=[paraphrase], review=[review()]
+    )
+    owner, h, provider, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == ["router", "plan", "work", "verify", "review"]  # not rejected
+    verify_call = next(c for c in provider.calls if StepScript.step_of(c) == "verify")
+    assert "check closely" in verify_call.messages[0].content
+    final = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"][0]
+    l1 = final["verification"]["levels"][1]
+    assert l1 == {
+        "level": "L1",
+        "passed": True,
+        "problems": [],
+        "flags": ["I1:low_overlap"],
+    }
+    with Session(migrated_engine) as db:
+        from jarvis_core import verification
+
+        assert verification.l1_reject_rates(db, owner).flags == {"low_overlap": 1}
+
+
+def test_l1_stats_need_a_session_and_are_per_owner(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    assert client.get("/verifications/l1").status_code == 401
+    _, h = _owner(migrated_engine, app_settings)
+    assert client.get("/verifications/l1", headers=h).json() == {
+        "runs": 0,
+        "rejects": {},
+        "flags": {},
+    }

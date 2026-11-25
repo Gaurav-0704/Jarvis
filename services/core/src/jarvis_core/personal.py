@@ -42,7 +42,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
-from jarvis_verify import Check, Level, l0, l1, report, verify
+from jarvis_verify import Check, Level, Report, l0, l1, report, verify
 from jarvis_verify.desk import stakes_for
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -81,6 +81,7 @@ MAX_REVISIONS = 1
 VERIFIER_ACTOR = "agent:verifier"
 # Suggestions the owner still accepts. Approval proposals (Phase 3) are HIGH.
 STAKES = stakes_for(becomes_approval=False)
+SUBJECT = "department_result"
 MAX_PASSES = 3
 SYSTEM_ACTOR = "system"
 HEARTBEAT_SECONDS = 15.0
@@ -368,6 +369,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             },
         )
         if not desk.passed:
+            _store_round(run, desk, round_no)
             notes = "\n".join(n for c in checks for n in c.notes) or "Check the items."
             continue
         review = run.call(
@@ -423,17 +425,36 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             verification.store(
                 run.db,
                 owner_id=run.owner_id,
+                report=report(STAKES, *checks, Check(Level.L3, passed=True)),
+                subject=SUBJECT,
                 message_id=shown.id,
                 task_id=run.task_id,
-                report=report(STAKES, *checks, Check(Level.L3, passed=True)),
+                round_no=round_no,
                 actor=VERIFIER_ACTOR,
             )
             run.db.commit()
             return
+        l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
+        _store_round(run, report(STAKES, *checks, l3), round_no)
         if review.verdict is Verdict.REJECT:
             break
         notes = review.notes
     raise _Stop(NOT_ACCEPTED)
+
+
+def _store_round(run: _Run, desk: Report, round_no: int) -> None:
+    """Record a round that didn't produce a result, and commit it now: a
+    run that ends unaccepted rolls back what's uncommitted."""
+    verification.store(
+        run.db,
+        owner_id=run.owner_id,
+        report=desk,
+        subject=SUBJECT,
+        task_id=run.task_id,
+        round_no=round_no,
+        actor=VERIFIER_ACTOR,
+    )
+    run.db.commit()
 
 
 def _verify(
@@ -446,9 +467,10 @@ def _verify(
     """L0, L1 and, if they pass, L2 for one department result."""
     claims = verification.claims_from_items(result.items)
     texts = verification.source_text(thread)
+    grounding = l1(claims, texts)
     checks = [
         l0(claims, owns=verification.owner_sources(run.db, run.owner_id), today=today),
-        l1(claims, texts),
+        grounding,
     ]
     if all(c.passed for c in checks):
         checks.append(
@@ -463,6 +485,7 @@ def _verify(
                     today=today,
                     claims=claims,
                     source_text=texts,
+                    flagged={code.partition(":")[0] for code in grounding.flags},
                 ),
             )
         )

@@ -433,24 +433,29 @@ CONFIDENCES = ("low", "medium", "high")
 
 
 class Verification(Base):
-    """The verification desk's record for one result shown to the owner (#56).
+    """One run of the verification desk (#56): every round is recorded,
+    passed or not, so reject rates can be measured. ``message_id`` is the
+    message the owner saw, for the run that produced it; rejected rounds
+    have none.
 
-    ``levels`` is a list of ``{"level", "passed", "problems"}`` with problem
-    codes only (``I2:no_source``), never free text. Written by service code.
+    ``levels`` is a list of ``{"level", "passed", "problems", "flags"}``
+    with codes only (``I2:no_source``), never free text. ``l1_reasons`` and
+    ``l1_flags`` repeat L1's reasons (without item refs) for counting.
+    Written by service code.
     """
 
     __tablename__ = "verifications"
     __table_args__ = (
         CheckConstraint(_in("stakes", VERIFICATION_STAKES), name="stakes_valid"),
         CheckConstraint(_in("confidence", CONFIDENCES), name="confidence_valid"),
+        Index("ix_verifications_owner_subject", "owner_id", "subject", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    message_id: Mapped[uuid.UUID] = mapped_column(
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("messages.id", ondelete="CASCADE"),
-        nullable=False,
         unique=True,
     )
     task_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -460,6 +465,13 @@ class Verification(Base):
     passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
     confidence: Mapped[str] = mapped_column(String(8), nullable=False)
     levels: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    subject: Mapped[str] = mapped_column(String(32), nullable=False)
+    round: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    l1_ran: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    l1_reasons: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    l1_flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
     created_at: Mapped[datetime] = _created_at()
 
 

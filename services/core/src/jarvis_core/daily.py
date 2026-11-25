@@ -70,6 +70,7 @@ logger = logging.getLogger(__name__)
 
 BRIEF_ACTOR = "agent:life_admin"
 VERIFIER_ACTOR = "agent:verifier"
+BRIEF_SUBJECT = "daily_brief"
 DAILY_TITLE = "Daily"
 DAILY_SCOPE = "The owner's daily checklist, briefs and nudges."
 SOON_DAYS = 3
@@ -321,9 +322,10 @@ def _post_and_finish(
         verification.store(
             db,
             owner_id=job.owner_id,
+            report=desk,
+            subject=BRIEF_SUBJECT,
             message_id=message.id,
             task_id=task.id,
-            report=desk,
         )
     if not jobs.mark_done(db, job, outcome):
         db.rollback()  # another worker took it over: write nothing
@@ -384,7 +386,13 @@ def _model_brief(
     except (BudgetExceededError, ProviderError, AgentOutputError) as exc:
         logger.info("brief fell back to code", extra={"reason": type(exc).__name__})
         return None
-    if desk is None or not desk.passed:
+    if desk is None:
+        return None
+    if not desk.passed:
+        with factory() as db, db.begin():  # recorded for reject rates
+            verification.store(
+                db, owner_id=job.owner_id, report=desk, subject=BRIEF_SUBJECT
+            )
         logger.info("brief fell back to code", extra={"reason": "verification"})
         return None
     title = "Morning brief" if moment is Moment.MORNING else "Evening wrap-up"
@@ -410,7 +418,8 @@ def _verify_brief(
         Claim(ref=f"I{i + 1}", kind="brief", text=line.text, sources=line.sources)
         for i, line in enumerate(brief.lines)
     ]
-    checks = [l0(claims, owns=lambda src: src in texts, today=day), l1(claims, texts)]
+    grounding = l1(claims, texts)
+    checks = [l0(claims, owns=lambda src: src in texts, today=day), grounding]
     if all(c.passed for c in checks):
         with factory() as db, db.begin():
             verdict = gate.check(
@@ -432,6 +441,7 @@ def _verify_brief(
                     today=day,
                     claims=claims,
                     source_text=texts,
+                    flagged={code.partition(":")[0] for code in grounding.flags},
                 )
             )
         )

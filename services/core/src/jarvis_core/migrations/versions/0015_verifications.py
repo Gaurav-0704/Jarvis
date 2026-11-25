@@ -1,4 +1,5 @@
-"""Verification desk records (#56).
+"""Verification desk records (#56): one row per desk run, with L1 reasons
+for reject-rate counting.
 
 Revision ID: 0015
 Revises: 0014
@@ -40,7 +41,6 @@ def upgrade() -> None:
                 ondelete="CASCADE",
                 name="fk_verifications_message_id_messages",
             ),
-            nullable=False,
         ),
         sa.UniqueConstraint("message_id", name="uq_verifications_message_id"),
         sa.Column(
@@ -54,6 +54,11 @@ def upgrade() -> None:
         sa.Column("passed", sa.Boolean(), nullable=False),
         sa.Column("confidence", sa.String(8), nullable=False),
         sa.Column("levels", JSONB(), nullable=False),
+        sa.Column("subject", sa.String(32), nullable=False),
+        sa.Column("round", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("l1_ran", sa.Boolean(), nullable=False),
+        sa.Column("l1_reasons", JSONB(), nullable=False),
+        sa.Column("l1_flags", JSONB(), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -70,6 +75,11 @@ def upgrade() -> None:
         ),
     )
     op.create_index("ix_verifications_owner_id", "verifications", ["owner_id"])
+    op.create_index(
+        "ix_verifications_owner_subject",
+        "verifications",
+        ["owner_id", "subject", "created_at"],
+    )
 
 
 def downgrade() -> None:

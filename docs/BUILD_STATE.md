@@ -265,3 +265,12 @@ Next step: #57 (provenance: app links each claim to its source) on `phase-02/bui
   - **Personal pipeline:** work → L0/L1 → L2 → L3, with failures fed back as revision notes. Model briefs get L0-L2 and fall back to code on failure.
   - **Storage:** a `verifications` table (migration 0015) holds codes only. `MessageOut.verification` exposes the result.
   - Checks: 865 pytest, 132 evals + repo tests.
+- 2026-11-25: **#56 follow-ups (owner decisions):**
+  - CI green on `e1a6ec1`.
+  - **L1:** a named person missing from the cited source is a hard fail (`person_not_in_source`). Low word overlap (`low_overlap`) is a flag passed to L2, which marks the claim "check closely" (verifier prompt v2).
+  - **Every desk run is recorded:** `verifications` stores rejected rounds too (`message_id` empty), with `subject`, `round`, `l1_ran`, `l1_reasons` and `l1_flags`. Migration 0015 was changed in place, since it hasn't been released. `verification.l1_reject_rates` and `GET /verifications/l1` (owner-scoped) give rates by reason.
+  - **Issue #66** (milestone "Phase 3 - Google", new): verifier prompt-injection hardening and an eval for untrusted sources such as emails. It blocks feeding emails to agents.
+  - **#62 runs before the Phase 2 gate (Step C).**
+    - Order: finish #57-#61 and #63, build the #62 harness (fake provider in CI), then the staging run (about $2.35, within the daily cap).
+    - Dependency: staging deploys from `main`, so the run needs this branch's code on staging first. Either Railway staging temporarily deploys `phase-02/build`, or the harness runs after merge but before the release tag. This is an owner decision, to be asked at Step C.
+  - Checks: 870 pytest, 132 evals + repo tests.

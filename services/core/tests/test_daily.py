@@ -441,9 +441,11 @@ def test_jobs_run_in_deployed_apps_but_not_in_tests(app_settings: Settings) -> N
 def _verification(factory: sessionmaker[Session], owner: uuid.UUID) -> Any:
     from jarvis_core.db.models import Verification
 
-    with factory() as db:
+    with factory() as db:  # the run that produced the message the owner saw
         return db.scalars(
-            select(Verification).where(Verification.owner_id == owner)
+            select(Verification).where(
+                Verification.owner_id == owner, Verification.message_id.is_not(None)
+            )
         ).one()
 
 
@@ -488,3 +490,13 @@ def test_a_brief_the_verifier_rejects_falls_back_to_code(
     row = _verification(factory, owner)
     assert (row.stakes, row.passed, row.confidence) == ("low", True, "medium")
     assert [lvl["level"] for lvl in row.levels] == ["L0"]
+    from jarvis_core.db.models import Verification
+
+    with factory() as db:  # the rejected model brief is recorded too
+        (rejected_run,) = db.scalars(
+            select(Verification).where(
+                Verification.owner_id == owner, Verification.message_id.is_(None)
+            )
+        ).all()
+    assert (rejected_run.subject, rejected_run.passed) == ("daily_brief", False)
+    assert rejected_run.levels[-1]["problems"] == ["I1:unsupported"]

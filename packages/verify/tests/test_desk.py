@@ -82,7 +82,7 @@ def test_report_confidence() -> None:
     failed = report(Stakes.ROUTINE, Check(Level.L0, False, ("I1:no_source",)))
     assert (failed.passed, failed.confidence) == (False, Confidence.LOW)
     assert failed.as_record() == [
-        {"level": "L0", "passed": False, "problems": ["I1:no_source"]}
+        {"level": "L0", "passed": False, "problems": ["I1:no_source"], "flags": []}
     ]
 
 
@@ -130,13 +130,37 @@ def test_l1_passes_grounded_claims() -> None:
     "bad",
     [
         claim(people=("Priya",)),  # a person the source doesn't name
-        claim(text="Pay the electricity bill", people=()),  # unrelated to its source
-        claim(sources=(M2,)),  # attached to the wrong message
+        claim(sources=(M2,)),  # attached to the wrong message: Sam isn't in it
     ],
 )
-def test_l1_catches_ungrounded_claims(bad: Claim) -> None:
+def test_l1_rejects_a_person_missing_from_the_source(bad: Claim) -> None:
     check = l1([bad], SOURCES)
-    assert not check.passed and check.problems == ("I1:not_grounded",)
+    assert not check.passed and check.problems == ("I1:person_not_in_source",)
+    assert check.notes == ("Item 1 names a person its source doesn't mention.",)
+
+
+def test_l1_flags_low_overlap_without_rejecting() -> None:
+    """Paraphrase is common: few shared words is a flag for L2, not a fail."""
+    check = l1([claim(text="Hand back the borrowed tool", people=())], SOURCES)
+    assert check.passed and check.problems == ()
+    assert check.flags == ("I1:low_overlap",)
+    assert check.notes == ()  # nothing to revise
+
+
+def test_reason_strips_the_item_ref() -> None:
+    from jarvis_verify.desk import reason
+
+    assert reason("I12:person_not_in_source") == "person_not_in_source"
+
+
+def test_flagged_claims_are_marked_for_the_verifier() -> None:
+    from jarvis_verify.verifier import CHECK_CLOSELY
+
+    claims = [claim(), claim("I2", text="Hand back the tool", people=())]
+    text, _ = render(claims, SOURCES, flagged={"I2"})
+    lines = [line for line in text.splitlines() if line.startswith("[I")]
+    assert not lines[0].endswith(CHECK_CLOSELY)  # control: unflagged isn't marked
+    assert lines[1].endswith(CHECK_CLOSELY)
 
 
 # --- L2 ----------------------------------------------------------------------------
@@ -219,11 +243,13 @@ async def test_verify_uses_the_model_for_its_stakes(stakes: Stakes, role: Role) 
         today=TODAY,
         claims=[claim()],
         source_text=SOURCES,
+        flagged={"I1"},
     )
     assert check.passed
     (call,) = provider.calls
     assert call.model == DEFAULT_MODELS[role]
     assert "Today's date: 2026-11-25" in call.messages[0].content
+    assert "check closely" in call.messages[0].content
     assert len(call.messages) == 1  # a fresh context: no thread, no history
 
 

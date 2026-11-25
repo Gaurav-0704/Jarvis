@@ -74,12 +74,15 @@ class Claim:
 
 @dataclass(frozen=True)
 class Check:
-    """One level's outcome. ``problems`` are codes like ``I2:no_source``;
-    ``notes`` is free text for a revision, never stored."""
+    """One level's outcome. ``problems`` are codes like ``I2:no_source``
+    that fail the level; ``flags`` are codes that don't fail it but are
+    passed on (L1 low overlap goes to L2); ``notes`` is free text for a
+    revision, never stored."""
 
     level: Level
     passed: bool
     problems: tuple[str, ...] = ()
+    flags: tuple[str, ...] = ()
     notes: tuple[str, ...] = field(default=(), compare=False)
     confidence: Confidence | None = None
 
@@ -110,9 +113,18 @@ class Report:
     def as_record(self) -> list[dict[str, object]]:
         """Levels as stored (codes only, no text)."""
         return [
-            {"level": c.level.value, "passed": c.passed, "problems": list(c.problems)}
+            {
+                "level": c.level.value,
+                "passed": c.passed,
+                "problems": list(c.problems),
+                "flags": list(c.flags),
+            }
             for c in self.checks
         ]
+
+    def check(self, level: Level) -> Check | None:
+        """The check at ``level``, if it ran."""
+        return next((c for c in self.checks if c.level is level), None)
 
 
 def report(stakes: Stakes, *checks: Check) -> Report:
@@ -130,7 +142,8 @@ _NOTE = {
     "source_not_owned": "cites a source that isn't one of the owner's messages",
     "date_too_far": "has a date that is implausibly far away",
     "kind_not_allowed": "is a kind of item this task doesn't ask for",
-    "not_grounded": "names something its source doesn't mention",
+    "person_not_in_source": "names a person its source doesn't mention",
+    "low_overlap": "shares few words with its source",
 }
 
 
@@ -207,24 +220,34 @@ def _words(text: str) -> set[str]:
     return {w.casefold() for w in _WORD.findall(text)} - _COMMON
 
 
+def reason(code: str) -> str:
+    """The reason part of a problem or flag code: ``I2:no_source`` ->
+    ``no_source``."""
+    return code.partition(":")[2]
+
+
 def l1(claims: Sequence[Claim], source_text: Mapping[str, str]) -> Check:
-    """Grounding self-check, in code. Every person a claim names must
-    appear in a source it cites, and the claim must share at least one
-    meaningful word with its sources. Catches invented people and claims
-    attached to the wrong message; it can't judge meaning (that's L2)."""
+    """Grounding self-check, in code (owner decision, 2026-11-25).
+
+    * **Hard fail** ``person_not_in_source``: a person the claim names
+      doesn't appear in any source it cites. Catches invented people.
+    * **Flag** ``low_overlap``: the claim shares no meaningful word with
+      its sources. Paraphrase is common, so this doesn't reject; the L2
+      verifier is told to check the claim closely.
+    """
     problems: list[str] = []
+    flags: list[str] = []
     for claim in claims:
         cited = " ".join(source_text.get(s, "") for s in claim.sources)
         words = _words(cited)
-        missing_person = any(
-            not (_words(name) & words) for name in claim.people if name.strip()
-        )
-        unrelated = bool(_words(claim.text)) and not (_words(claim.text) & words)
-        if missing_person or unrelated:
-            problems.append(f"{claim.ref}:not_grounded")
+        if any(not (_words(name) & words) for name in claim.people if name.strip()):
+            problems.append(f"{claim.ref}:person_not_in_source")
+        if _words(claim.text) and not (_words(claim.text) & words):
+            flags.append(f"{claim.ref}:low_overlap")
     return Check(
         Level.L1,
         passed=not problems,
         problems=tuple(problems),
+        flags=tuple(flags),
         notes=tuple(_note(p) for p in problems),
     )

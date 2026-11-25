@@ -13,7 +13,7 @@ Independence, by construction:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -63,11 +63,17 @@ ROLE_FOR: dict[Stakes, Role] = {
 }
 
 
+CHECK_CLOSELY = " [check closely: few words in common with its sources]"
+
+
 def render(
-    claims: Sequence[Claim], source_text: Mapping[str, str]
+    claims: Sequence[Claim],
+    source_text: Mapping[str, str],
+    flagged: Collection[str] = (),
 ) -> tuple[str, dict[str, str]]:
-    """The claims and their sources as data blocks. Returns the text and
-    the source-ref map (``S1`` -> source id)."""
+    """The claims and their sources as data blocks. Claims whose ref is in
+    ``flagged`` (L1 low overlap) are marked to be checked closely. Returns
+    the text and the source-ref map (``S1`` -> source id)."""
     order: list[str] = []
     for claim in claims:
         for source in claim.sources:
@@ -83,8 +89,9 @@ def render(
             extra.append(f"date: {claim.due.isoformat()}")
         detail = f" ({'; '.join(extra)})" if extra else ""
         cites = ", ".join(refs[s] for s in claim.sources)
+        mark = CHECK_CLOSELY if claim.ref in flagged else ""
         claim_lines.append(
-            f"[{claim.ref}] {claim.kind}: {claim.text}{detail} [cites {cites}]"
+            f"[{claim.ref}] {claim.kind}: {claim.text}{detail} [cites {cites}]{mark}"
         )
     source_lines = [f"[{refs[s]}] {source_text.get(s, '')}" for s in order]
     text = "\n\n".join(
@@ -146,12 +153,14 @@ async def verify[R: Reservation](
     today: date,
     claims: Sequence[Claim],
     source_text: Mapping[str, str],
+    flagged: Collection[str] = (),
 ) -> Check:
-    """L2: one independent model call over ``claims`` and their sources."""
+    """L2: one independent model call over ``claims`` and their sources.
+    ``flagged`` are claim refs L1 asked to be checked closely."""
     if not claims:
         return Check(Level.L2, passed=True, confidence=Confidence.HIGH)
     prompt = prompts.load(PROMPT)
-    body, _ = render(claims, source_text)
+    body, _ = render(claims, source_text, flagged)
     response = await gateway.complete(
         ModelRequest(
             owner_id=owner_id,

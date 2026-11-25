@@ -7,6 +7,8 @@ For every claim, give one verdict:
 - "unsupported": the cited sources don't say it, or it adds something they don't say.
 - "contradicted": the cited sources say something different (a wrong date, the wrong person, the opposite direction).
 
+Some claims are marked "check closely": an automatic check found few words in common with their sources. That isn't a verdict; paraphrase is fine. Read those claims and their sources with extra care.
+
 Add a short note for any claim that isn't supported, saying exactly what is wrong. Then give your overall confidence that the supported claims are right: "high", "medium" or "low".
 
 Rules:
