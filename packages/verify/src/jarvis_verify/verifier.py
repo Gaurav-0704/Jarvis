@@ -1,0 +1,173 @@
+"""L2: the independent verifier model.
+
+Independence, by construction:
+- A separate call with a fresh context. The verifier gets the claims and
+  the sources they cite, quoted as data, and nothing else: no thread, no
+  brief, no producer reasoning, no tools.
+- The model comes from the verifier role, chosen by code from the stakes
+  (routine or high stakes), never from the producing agent.
+- Sources are shown as ``[S1]``... and claims as ``[I1]``..., so the model
+  never sees internal ids.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import date
+from typing import Any
+
+from jarvis_agents import prompts
+from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
+from jarvis_agents.output import (
+    AgentOutputError,
+    clean_list,
+    clean_name,
+    clean_text,
+    load_object,
+    quote,
+)
+from jarvis_agents.roles import Role
+from jarvis_verify.desk import Check, Claim, Confidence, Level, Stakes
+
+PROMPT = "verifier"
+MAX_NOTE_CHARS = 300
+VERDICTS = ("supported", "unsupported", "contradicted")
+
+VERIFIER_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "claims": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string"},
+                    "verdict": {"type": "string", "enum": list(VERDICTS)},
+                    "note": {"type": "string"},
+                },
+                "required": ["ref", "verdict", "note"],
+                "additionalProperties": False,
+            },
+        },
+        "confidence": {"type": "string", "enum": [c.value for c in Confidence]},
+    },
+    "required": ["claims", "confidence"],
+    "additionalProperties": False,
+}
+
+ROLE_FOR: dict[Stakes, Role] = {
+    Stakes.LOW: Role.VERIFIER,
+    Stakes.ROUTINE: Role.VERIFIER,
+    Stakes.HIGH: Role.VERIFIER_HIGH_STAKES,
+}
+
+
+def render(
+    claims: Sequence[Claim], source_text: Mapping[str, str]
+) -> tuple[str, dict[str, str]]:
+    """The claims and their sources as data blocks. Returns the text and
+    the source-ref map (``S1`` -> source id)."""
+    order: list[str] = []
+    for claim in claims:
+        for source in claim.sources:
+            if source not in order:
+                order.append(source)
+    refs = {source: f"S{i + 1}" for i, source in enumerate(order)}
+    claim_lines = []
+    for claim in claims:
+        extra = []
+        if claim.people:
+            extra.append("people: " + ", ".join(claim.people))
+        if claim.due is not None:
+            extra.append(f"date: {claim.due.isoformat()}")
+        detail = f" ({'; '.join(extra)})" if extra else ""
+        cites = ", ".join(refs[s] for s in claim.sources)
+        claim_lines.append(
+            f"[{claim.ref}] {claim.kind}: {claim.text}{detail} [cites {cites}]"
+        )
+    source_lines = [f"[{refs[s]}] {source_text.get(s, '')}" for s in order]
+    text = "\n\n".join(
+        [
+            quote("claims", "\n".join(claim_lines)),
+            quote("sources", "\n".join(source_lines)),
+        ]
+    )
+    return text, {v: k for k, v in refs.items()}
+
+
+def parse(text: str, claims: Sequence[Claim]) -> Check:
+    """Check the verifier's JSON: every claim judged exactly once."""
+    data = load_object(text, VERIFIER_SCHEMA["required"], "verifier")
+    try:
+        confidence = Confidence(data["confidence"])
+    except ValueError:
+        msg = "unknown confidence"
+        raise AgentOutputError(msg) from None
+    expected = {c.ref for c in claims}
+    seen: set[str] = set()
+    problems: list[str] = []
+    notes: list[str] = []
+    for raw in clean_list(data["claims"], "claims", len(claims)):
+        if not isinstance(raw, dict) or set(raw) != {"ref", "verdict", "note"}:
+            msg = "verdict has the wrong fields"
+            raise AgentOutputError(msg)
+        ref = clean_text(raw["ref"], "ref", 8)
+        if ref not in expected or ref in seen:
+            msg = "verdict for an unknown or repeated claim"
+            raise AgentOutputError(msg)
+        seen.add(ref)
+        verdict = raw["verdict"]
+        if verdict not in VERDICTS:
+            msg = "unknown verdict"
+            raise AgentOutputError(msg)
+        note = clean_text(raw["note"], "note", MAX_NOTE_CHARS)
+        if verdict != "supported":
+            problems.append(f"{ref}:{verdict}")
+            notes.append(f"Item {ref.lstrip('IC')}: {note or verdict}")
+    if seen != expected:
+        msg = "the verifier skipped a claim"
+        raise AgentOutputError(msg)
+    return Check(
+        Level.L2,
+        passed=not problems,
+        problems=tuple(problems),
+        notes=tuple(notes),
+        confidence=confidence,
+    )
+
+
+async def verify[R: Reservation](
+    gateway: Gateway[R],
+    *,
+    owner_id: uuid.UUID,
+    assistant_name: str,
+    stakes: Stakes,
+    today: date,
+    claims: Sequence[Claim],
+    source_text: Mapping[str, str],
+) -> Check:
+    """L2: one independent model call over ``claims`` and their sources."""
+    if not claims:
+        return Check(Level.L2, passed=True, confidence=Confidence.HIGH)
+    prompt = prompts.load(PROMPT)
+    body, _ = render(claims, source_text)
+    response = await gateway.complete(
+        ModelRequest(
+            owner_id=owner_id,
+            role=ROLE_FOR[stakes],
+            system=prompt.render(assistant_name=clean_name(assistant_name)),
+            messages=[
+                Message(
+                    role="user",
+                    content=f"Today's date: {today.isoformat()}\n\n{body}",
+                )
+            ],
+            effort=Effort.MEDIUM,
+            response_schema=VERIFIER_SCHEMA,
+        )
+    )
+    if response.stop_reason != "end_turn":
+        msg = f"verifier stopped early ({response.stop_reason})"
+        raise AgentOutputError(msg)
+    return parse(response.text, claims)

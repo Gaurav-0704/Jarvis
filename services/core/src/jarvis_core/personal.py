@@ -42,6 +42,8 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
+from jarvis_verify import Check, Level, l0, l1, report, verify
+from jarvis_verify.desk import stakes_for
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -53,7 +55,7 @@ from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import audit, commitments, gate, people
+from jarvis_core import audit, commitments, gate, people, verification
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
@@ -76,6 +78,9 @@ from jarvis_guardian.policy import Decision
 logger = logging.getLogger(__name__)
 
 MAX_REVISIONS = 1
+VERIFIER_ACTOR = "agent:verifier"
+# Suggestions the owner still accepts. Approval proposals (Phase 3) are HIGH.
+STAKES = stakes_for(becomes_approval=False)
 MAX_PASSES = 3
 SYSTEM_ACTOR = "system"
 HEARTBEAT_SECONDS = 15.0
@@ -217,17 +222,17 @@ class _Run:
         self.target = Ref.of("task", task.id)
         self.clock = Clock(now)
 
-    def add(self, role: str, body: str) -> None:
-        self.db.add(
-            Message(
-                owner_id=self.owner_id,
-                task_id=self.task_id,
-                role=role,
-                body=body,
-                created_at=self.clock.next(),
-            )
+    def add(self, role: str, body: str) -> Message:
+        row = Message(
+            owner_id=self.owner_id,
+            task_id=self.task_id,
+            role=role,
+            body=body,
+            created_at=self.clock.next(),
         )
+        self.db.add(row)
         self.db.flush()
+        return row
 
     def alive(self) -> None:
         """Raise :class:`_Abandon` if this run was failed, or fail it now if
@@ -349,6 +354,22 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 "kinds": sorted({i.kind.value for i in result.items}),
             },
         )
+        # Verification desk (#56): L0 and L1 in code, then the independent
+        # L2 verifier; any failure goes back to the department as notes.
+        checks = _verify(run, name, today, thread, result)
+        desk = report(STAKES, *checks)
+        run.record(
+            VERIFIER_ACTOR,
+            "agent.verify",
+            {
+                "round": round_no,
+                "levels": desk.as_record(),
+                "confidence": desk.confidence.value,
+            },
+        )
+        if not desk.passed:
+            notes = "\n".join(n for c in checks for n in c.notes) or "Check the items."
+            continue
         review = run.call(
             spec.ceo_actor,
             partial(
@@ -398,13 +419,54 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 for i, s in stored.items()
                 if s.duplicate_of is not None
             }
-            run.add("assistant", render_result(review.reply, result, flags))
+            shown = run.add("assistant", render_result(review.reply, result, flags))
+            verification.store(
+                run.db,
+                owner_id=run.owner_id,
+                message_id=shown.id,
+                task_id=run.task_id,
+                report=report(STAKES, *checks, Check(Level.L3, passed=True)),
+                actor=VERIFIER_ACTOR,
+            )
             run.db.commit()
             return
         if review.verdict is Verdict.REJECT:
             break
         notes = review.notes
     raise _Stop(NOT_ACCEPTED)
+
+
+def _verify(
+    run: _Run,
+    name: str,
+    today: date,
+    thread: list[ThreadMessage],
+    result: DepartmentResult,
+) -> list[Check]:
+    """L0, L1 and, if they pass, L2 for one department result."""
+    claims = verification.claims_from_items(result.items)
+    texts = verification.source_text(thread)
+    checks = [
+        l0(claims, owns=verification.owner_sources(run.db, run.owner_id), today=today),
+        l1(claims, texts),
+    ]
+    if all(c.passed for c in checks):
+        checks.append(
+            run.call(
+                VERIFIER_ACTOR,
+                partial(
+                    verify,
+                    run.gateway,
+                    owner_id=run.owner_id,
+                    assistant_name=name,
+                    stakes=STAKES,
+                    today=today,
+                    claims=claims,
+                    source_text=texts,
+                ),
+            )
+        )
+    return checks
 
 
 def _stale() -> Any:

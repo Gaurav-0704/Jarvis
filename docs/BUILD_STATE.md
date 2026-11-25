@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #56 (verification desk L0-L3, risk-tiered) on `phase-02/build`.
+Next step: #57 (provenance: app links each claim to its source) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -255,3 +255,13 @@ Next step: #56 (verification desk L0-L3, risk-tiered) on `phase-02/build`.
   - **Spend guard:** days and months are counted in the owner's time zone (`owner_time.owner_zone`).
   - **Guardian (`9c942b3`, owner review):** a `provider_request:` Ref kind. It allows no run of 7+ digits, and `Ref.or_text` falls back to filtered text. The gateway now logs the provider request id as that kind.
   - Checks: 833 pytest, 132 evals + repo tests.
+- 2026-11-25: **#56 verification desk** built:
+  - New `packages/verify` (`jarvis_verify`). It has no third-party dependencies, so the lock contents are unchanged; `lock.py` inputs and the core dependencies are updated.
+  - **L0, in code:** sources present and owned, plausible dates, allowed kinds.
+  - **L1, in code:** grounding self-check. This is a decision: there is no L1 model call.
+  - **L2:** independent verifier. Fresh context, claims and cited sources only, routine or high-stakes model chosen by code. New prompt `verifier@1`.
+  - **L3:** the existing CEO review.
+  - **Depth by stakes** (`depth`, `stakes_for`).
+  - **Personal pipeline:** work → L0/L1 → L2 → L3, with failures fed back as revision notes. Model briefs get L0-L2 and fall back to code on failure.
+  - **Storage:** a `verifications` table (migration 0015) holds codes only. `MessageOut.verification` exposes the result.
+  - Checks: 865 pytest, 132 evals + repo tests.

@@ -150,6 +150,12 @@ class StepScript:
             "review": REVIEW_SCHEMA,
             "brief": BRIEF_SCHEMA,
         }
+        try:  # the verifier lives in packages/verify, which depends on this one
+            from jarvis_verify.verifier import VERIFIER_SCHEMA
+
+            schemas["verify"] = VERIFIER_SCHEMA
+        except ImportError:  # pragma: no cover - verify not installed
+            pass
         for name, schema in schemas.items():
             if call.response_schema is schema:
                 return name
@@ -160,9 +166,25 @@ class StepScript:
         """The next scripted answer for this call's step."""
         name = self.step_of(call)
         self.seen.append(name)
+        if name == "verify" and name not in self._steps:
+            return _all_supported(call)  # tests about verification script it
         answers = self._steps.get(name)
         if not answers:
             msg = f"StepScript has no answer left for {name}"
             raise AssertionError(msg)
         answer = answers.popleft()
         return answer if isinstance(answer, str) else answer(call)
+
+
+def _all_supported(call: ProviderCall) -> str:
+    """A verifier answer that supports every claim it was shown."""
+    import json
+    import re
+
+    refs = dict.fromkeys(re.findall(r"^\[(I\d+)\]", call.messages[0].content, re.M))
+    return json.dumps(
+        {
+            "claims": [{"ref": r, "verdict": "supported", "note": ""} for r in refs],
+            "confidence": "high",
+        }
+    )

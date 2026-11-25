@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
-from jarvis_core import audit
+from jarvis_core import audit, verification
 from jarvis_core.api.common import (
     Cursor,
     Limit,
@@ -55,8 +55,21 @@ class TaskPatch(BaseModel):
     status: TaskStatus
 
 
+class VerificationOut(BaseModel):
+    """How the verification desk checked a result (#56): levels run, codes
+    of any problems, and the confidence shown to the owner."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    stakes: Literal["low", "routine", "high"]
+    passed: bool
+    confidence: Literal["low", "medium", "high"]
+    levels: list[dict[str, Any]]
+
+
 class MessageOut(BaseModel):
-    """One message in a thread."""
+    """One message in a thread. ``verification`` is set on results the
+    verification desk checked."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -65,6 +78,20 @@ class MessageOut(BaseModel):
     role: Literal["user", "assistant", "system"]
     body: str
     created_at: datetime
+    verification: VerificationOut | None = None
+
+
+def message_page(
+    db: DbSession, owner_id: uuid.UUID, rows: list[Message], limit: int
+) -> Page[MessageOut]:
+    """A page of messages with their verifications (one extra query)."""
+    page = Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
+    found = verification.for_messages(db, owner_id, (m.id for m in page.items))
+    for item in page.items:
+        row = found.get(item.id)
+        if row is not None:
+            item.verification = VerificationOut.model_validate(row)
+    return page
 
 
 def owned_task(db: DbSession, principal: CurrentPrincipal, task_id: uuid.UUID) -> Task:
@@ -154,4 +181,4 @@ def list_task_messages(
     rows = list(
         db.scalars(keyset_desc(stmt, Message.created_at, Message.id, cursor, limit))
     )
-    return Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
+    return message_page(db, principal.user_id, rows, limit)

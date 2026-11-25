@@ -21,8 +21,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.gateway import Gateway
 from jarvis_core import audit, orchestrator, personal
-from jarvis_core.api.common import Body, Cursor, Limit, Page, keyset_desc, page_of
-from jarvis_core.api.tasks import MessageOut, owned_task
+from jarvis_core.api.common import Body, Cursor, Limit, Page, keyset_desc
+from jarvis_core.api.tasks import MessageOut, message_page, owned_task
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import Message
@@ -150,7 +150,7 @@ def list_chat(
     rows = list(
         db.scalars(keyset_desc(stmt, Message.created_at, Message.id, cursor, limit))
     )
-    return Page[MessageOut].model_validate(page_of(rows, limit, MessageOut))
+    return message_page(db, principal.user_id, rows, limit)
 
 
 @router.post("/chat/messages", status_code=status.HTTP_201_CREATED)

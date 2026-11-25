@@ -181,7 +181,7 @@ def test_handoff_is_planned_worked_and_reviewed(
     )
     owner, _, provider, task = _start(client, migrated_engine, app_settings, script)
 
-    assert script.seen == ["router", "plan", "work", "review"]
+    assert script.seen == ["router", "plan", "work", "verify", "review"]
     notes = _thread(migrated_engine, task)
     assert [m.role for m in notes] == ["system", "assistant", "assistant"]
     final = notes[-1].body
@@ -210,7 +210,13 @@ def test_handoff_is_planned_worked_and_reviewed(
 
     with Session(migrated_engine) as db:
         rows = db.scalars(select(LlmUsage).where(LlmUsage.owner_id == owner)).all()
-    assert sorted(r.role for r in rows) == ["ceo", "ceo", "department", "router"]
+    assert sorted(r.role for r in rows) == [
+        "ceo",
+        "ceo",
+        "department",
+        "router",
+        "verifier",
+    ]
     assert {r.status for r in rows} == {"settled"}
 
 
@@ -239,9 +245,18 @@ def test_one_revision_then_accept(
         review=[review(verdict="revise", notes="Add the due date."), review()],
     )
     owner, _, provider, task = _start(client, migrated_engine, app_settings, script)
-    assert script.seen == ["router", "plan", "work", "review", "work", "review"]
-    assert "<revision_notes>" in provider.calls[4].messages[0].content
-    assert "Add the due date." in provider.calls[4].messages[0].content
+    assert script.seen == [
+        "router",
+        "plan",
+        "work",
+        "verify",
+        "review",
+        "work",
+        "verify",
+        "review",
+    ]
+    assert "<revision_notes>" in provider.calls[5].messages[0].content
+    assert "Add the due date." in provider.calls[5].messages[0].content
     rounds = [
         (e.action, e.details.get("round")) for e in _audit(migrated_engine, owner)
     ]
@@ -866,3 +881,140 @@ def test_a_message_to_an_overdue_run_starts_a_new_one(
         "running",
     ]
     assert _notes(migrated_engine, task_id) == [personal.OVERDUE]
+
+
+# --- verification desk (#56) ---------------------------------------------------------
+
+
+def _verdicts(*verdicts: str, note: str = "") -> str:
+    return json.dumps(
+        {
+            "claims": [
+                {"ref": f"I{i + 1}", "verdict": v, "note": note}
+                for i, v in enumerate(verdicts)
+            ],
+            "confidence": "high",
+        }
+    )
+
+
+def _invented(call: ProviderCall) -> str:
+    """A commitment with someone the owner never mentioned."""
+    cited = _OWNER_ID.findall(call.messages[0].content)[:1]
+    return json.dumps(
+        {
+            "summary": "One promise.",
+            "items": [
+                {
+                    "kind": "commitment",
+                    "text": "Buy Maya's gift",
+                    "due": "",
+                    "who": "Priyanka",
+                    "direction": "by_me",
+                    "sources": cited,
+                }
+            ],
+            "questions": [],
+        }
+    )
+
+
+def test_accepted_results_carry_their_verification(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff()],
+        plan=[plan()],
+        work=[work],
+        verify=[_verdicts("supported")],
+        review=[review()],
+    )
+    owner, h, _, task = _start(client, migrated_engine, app_settings, script)
+    items = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
+    final = items[0]
+    assert personal.SUGGESTIONS_HEADER in final["body"]
+    assert final["verification"] == {
+        "stakes": "routine",
+        "passed": True,
+        "confidence": "high",
+        "levels": [
+            {"level": "L0", "passed": True, "problems": []},
+            {"level": "L1", "passed": True, "problems": []},
+            {"level": "L2", "passed": True, "problems": []},
+            {"level": "L3", "passed": True, "problems": []},
+        ],
+    }
+    assert all(m["verification"] is None for m in items[1:])  # only the result
+    entries = _audit(migrated_engine, owner)
+    assert [e.action for e in entries] == ["agent.plan", "agent.work", "agent.review"]
+
+
+def test_a_verifier_objection_goes_back_as_revision_notes(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff()],
+        plan=[plan()],
+        work=[work, work],
+        verify=[
+            _verdicts("contradicted", note="The owner said Friday, not the 27th."),
+            _verdicts("supported"),
+        ],
+        review=[review()],
+    )
+    _, h, provider, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == [
+        "router",
+        "plan",
+        "work",
+        "verify",
+        "work",
+        "verify",
+        "review",
+    ]
+    second_work = provider.calls[4].messages[0].content
+    assert "<revision_notes>" in second_work
+    assert "The owner said Friday, not the 27th." in second_work
+    final = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"][0]
+    assert final["verification"]["passed"] is True
+
+
+def test_code_checks_stop_bad_results_before_any_verifier_call(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """L1 catches an invented person: no verifier or CEO call is spent, the
+    department gets one revision, then nothing is shown."""
+    script = StepScript(router=[handoff()], plan=[plan()], work=[_invented, _invented])
+    _, _, provider, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == ["router", "plan", "work", "work"]
+    assert "names something its source doesn't mention" in (
+        provider.calls[3].messages[0].content
+    )
+    last = _thread(migrated_engine, task)[-1]
+    assert (last.role, last.body) == ("system", personal.NOT_ACCEPTED)
+
+
+def test_the_verifier_sees_only_the_claims_and_their_cited_sources(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff(), handoff(reply="Noted.")],
+        plan=[plan(), plan()],
+        work=[work, work],
+        review=[review(), review()],
+    )
+    owner, h, provider, task = _start(client, migrated_engine, app_settings, script)
+    client.post(
+        f"/tasks/{task.id}/messages",
+        headers=h,
+        json={"body": "also, the plum-orchard code word is secret"},
+    )
+    verify_calls = [c for c in provider.calls if StepScript.step_of(c) == "verify"]
+    assert len(verify_calls) == 2
+    sent = verify_calls[-1]
+    content = sent.messages[0].content
+    assert len(sent.messages) == 1
+    assert "Maya's gift" in content  # control: the cited source is there
+    assert "plum-orchard" not in content  # an uncited message isn't
+    assert "Make a reminder" not in content  # nor the CEO's brief to the department
+    assert "message:" not in content and str(owner) not in content

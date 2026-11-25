@@ -140,10 +140,16 @@ CI and the local smoke test use a fake provider and **never call the real API**.
    - Spend-guard days and months are counted in the owner's time zone.
 9. **Verification desk L0-L3** (`packages/verify`):
    - **L0** code checks: schema, every claim has a source, dates are valid, the result stays in scope.
-   - **L1** self-check.
-   - **L2** independent verifier model.
+   - **L1** self-check, done **in code** (no model call, matching the cost table): each claim must be grounded in the source it cites. A person a claim names must appear in that source, and the claim must share words with it. This catches invented people and claims attached to the wrong message.
+   - **L2** independent verifier model: a fresh context with only the claims and their cited sources, as data.
    - **L3** CEO review.
-   - The depth depends on risk. Each result stores the verdict and a confidence that the app shows.
+   - **Depth by risk, decided in code:**
+     - Code-rendered outputs (checklist, nudges, fallback briefs): L0 only.
+     - Department results: L0 to L3.
+     - Model-written briefs: L0 to L2 (no CEO in the loop).
+     - Approval proposals (from Phase 3): L0 to L3, with the high-stakes verifier.
+   - **Failures:** a failure at L0, L1 or L2 goes back to the department as revision notes (one revision at most). The verifier only runs when the code checks pass.
+   - **Storage:** each result stores the verdict, problem codes (no text) and a confidence. The message API exposes them.
 10. **Provenance:**
     - Every factual claim carries a source reference: a chat message id, a capture id, or a record id.
     - L0 rejects claims without a valid source that the owner owns.

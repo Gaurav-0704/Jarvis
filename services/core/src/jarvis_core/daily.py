@@ -40,6 +40,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
+from jarvis_verify import Check, Claim, Level, Report, Stakes, l0, l1, report, verify
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -47,7 +48,7 @@ from jarvis_agents import daily_brief
 from jarvis_agents.daily_brief import Moment
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.output import AgentOutputError
-from jarvis_core import gate, jobs
+from jarvis_core import gate, jobs, verification
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     ChecklistItem,
@@ -68,6 +69,7 @@ from jarvis_guardian.policy import Decision
 logger = logging.getLogger(__name__)
 
 BRIEF_ACTOR = "agent:life_admin"
+VERIFIER_ACTOR = "agent:verifier"
 DAILY_TITLE = "Daily"
 DAILY_SCOPE = "The owner's daily checklist, briefs and nudges."
 SOON_DAYS = 3
@@ -300,20 +302,29 @@ def _post_and_finish(
     outcome: str,
     kind: push.Kind | None,
     now: datetime,
+    desk: Report | None = None,
 ) -> None:
     """Post to the Daily thread, push, and finish the job: one transaction,
-    so a retry never posts twice."""
+    so a retry never posts twice. ``desk`` is stored as the message's
+    verification (#56)."""
     task = daily_task(db, job.owner_id)
-    db.add(
-        Message(
-            owner_id=job.owner_id,
-            task_id=task.id,
-            role="assistant",
-            body=body,
-            created_at=Clock(now).next(),
-        )
+    message = Message(
+        owner_id=job.owner_id,
+        task_id=task.id,
+        role="assistant",
+        body=body,
+        created_at=Clock(now).next(),
     )
+    db.add(message)
     db.flush()
+    if desk is not None:
+        verification.store(
+            db,
+            owner_id=job.owner_id,
+            message_id=message.id,
+            task_id=task.id,
+            report=desk,
+        )
     if not jobs.mark_done(db, job, outcome):
         db.rollback()  # another worker took it over: write nothing
         return
@@ -342,8 +353,9 @@ def _model_brief(
     moment: Moment,
     day: date,
     lines: list[tuple[str, str]],
-) -> tuple[str, str] | None:
-    """(message, outcome) from the model, or None to use the code brief."""
+) -> tuple[str, str, Report] | None:
+    """(message, outcome, report) from the model, verified at L0-L2, or
+    None to use the code brief."""
     if gateway is None:
         return None
     with factory() as db, db.begin():
@@ -368,14 +380,65 @@ def _model_brief(
                 items=lines,
             )
         )
+        desk = _verify_brief(factory, gateway, job, name, day, brief, lines)
     except (BudgetExceededError, ProviderError, AgentOutputError) as exc:
         logger.info("brief fell back to code", extra={"reason": type(exc).__name__})
+        return None
+    if desk is None or not desk.passed:
+        logger.info("brief fell back to code", extra={"reason": "verification"})
         return None
     title = "Morning brief" if moment is Moment.MORNING else "Evening wrap-up"
     body = [title, "", *(f"- {line.text}" for line in brief.lines)]
     if brief.closing:
         body += ["", brief.closing]
-    return "\n".join(body), "model"
+    return "\n".join(body), "model", desk
+
+
+def _verify_brief(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any],
+    job: Claimed,
+    name: str,
+    day: date,
+    brief: daily_brief.Brief,
+    lines: list[tuple[str, str]],
+) -> Report | None:
+    """L0, L1 and L2 for a model-written brief (no CEO in the loop, so no
+    L3). None if the verifier isn't allowed to run (kill switch)."""
+    texts = dict(lines)
+    claims = [
+        Claim(ref=f"I{i + 1}", kind="brief", text=line.text, sources=line.sources)
+        for i, line in enumerate(brief.lines)
+    ]
+    checks = [l0(claims, owns=lambda src: src in texts, today=day), l1(claims, texts)]
+    if all(c.passed for c in checks):
+        with factory() as db, db.begin():
+            verdict = gate.check(
+                db,
+                owner_id=job.owner_id,
+                actor=VERIFIER_ACTOR,
+                action="checklist.read",
+                target=Ref.of("job", job.id),
+            )
+        if verdict.decision is not Decision.ALLOW:
+            return None
+        checks.append(
+            anyio.from_thread.run(
+                lambda: verify(
+                    gateway,
+                    owner_id=job.owner_id,
+                    assistant_name=name,
+                    stakes=Stakes.ROUTINE,
+                    today=day,
+                    claims=claims,
+                    source_text=texts,
+                )
+            )
+        )
+    return report(Stakes.ROUTINE, *checks)
+
+
+CODE_ONLY = report(Stakes.LOW, Check(Level.L0, passed=True))
 
 
 def handlers(
@@ -404,9 +467,13 @@ def handlers(
                     )
                 return None
             written = _model_brief(factory, gateway, job, moment, day, lines)
-            body, outcome = written or (_code_brief(moment, lines), "code")
+            body, outcome, desk = written or (
+                _code_brief(moment, lines),
+                "code",
+                CODE_ONLY,  # rendered by code from accepted records
+            )
             with factory() as db, db.begin():
-                _post_and_finish(db, settings, job, body, outcome, kind, now())
+                _post_and_finish(db, settings, job, body, outcome, kind, now(), desk)
             return None
 
         return run

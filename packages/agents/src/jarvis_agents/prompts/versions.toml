@@ -17,3 +17,7 @@ sha256 = "436fe5ca8fba505c261972a86c3f5aa79bb82ff3c374e8158bfb6dc1fc5751f8"
 [personal_ceo_review]
 version = 2
 sha256 = "b6e5d45c12765466d8d77f54d676387fb273f4fb0967c4fb1bcbaeeef481b01d"
+
+[verifier]
+version = 1
+sha256 = "6894a887d70de05eb9d9065037b41d19cb14b233cfdcadc1a5c943dd410c10c2"

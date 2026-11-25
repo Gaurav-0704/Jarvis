@@ -119,7 +119,7 @@ def test_a_capture_is_filed_and_cited_as_the_source(
     owner, h = _owner(migrated_engine, app_settings)
     cap = _capture(client, h)
 
-    assert script.seen == ["plan", "work", "review"]  # no router call
+    assert script.seen == ["plan", "work", "verify", "review"]  # no router call
     with Session(migrated_engine) as db:
         row = db.get(Capture, uuid.UUID(cap["id"]))
         assert row is not None and row.body == NOTE

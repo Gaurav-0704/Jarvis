@@ -428,6 +428,41 @@ class Commitment(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+VERIFICATION_STAKES = ("low", "routine", "high")
+CONFIDENCES = ("low", "medium", "high")
+
+
+class Verification(Base):
+    """The verification desk's record for one result shown to the owner (#56).
+
+    ``levels`` is a list of ``{"level", "passed", "problems"}`` with problem
+    codes only (``I2:no_source``), never free text. Written by service code.
+    """
+
+    __tablename__ = "verifications"
+    __table_args__ = (
+        CheckConstraint(_in("stakes", VERIFICATION_STAKES), name="stakes_valid"),
+        CheckConstraint(_in("confidence", CONFIDENCES), name="confidence_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    stakes: Mapped[str] = mapped_column(String(16), nullable=False)
+    passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    confidence: Mapped[str] = mapped_column(String(8), nullable=False)
+    levels: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
 JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up")
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 

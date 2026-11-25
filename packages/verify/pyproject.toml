@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-verify"
+version = "0.0.1"
+description = "Verification desk: L0 code checks to L3 CEO review, depth by risk."
+requires-python = ">=3.13"
+license = "MIT"
+# First-party only: no third-party dependencies of its own.
+dependencies = [
+  "jarvis-guardian==0.0.1",
+  "jarvis-agents==0.0.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_verify"]

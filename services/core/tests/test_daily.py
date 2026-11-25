@@ -433,3 +433,58 @@ def test_a_fenced_out_worker_posts_nothing(
 def test_jobs_run_in_deployed_apps_but_not_in_tests(app_settings: Settings) -> None:
     assert not app_settings.jobs_on()
     assert app_settings.model_copy(update={"run_jobs": True}).jobs_on()
+
+
+# --- verification (#56) -------------------------------------------------------------
+
+
+def _verification(factory: sessionmaker[Session], owner: uuid.UUID) -> Any:
+    from jarvis_core.db.models import Verification
+
+    with factory() as db:
+        return db.scalars(
+            select(Verification).where(Verification.owner_id == owner)
+        ).one()
+
+
+def test_a_model_brief_is_verified_l0_to_l2(
+    factory: sessionmaker[Session],
+    app_settings: Settings,
+    pushes: list[tuple[uuid.UUID, push.Kind]],
+) -> None:
+    owner = _owner(factory)
+    _commitment(factory, owner, "Return the drill", DAY)
+    provider = FakeProvider(responder=StepScript(brief=[_brief()]))
+    job = _run(
+        factory, owner, "morning_brief", _gateway(factory, provider), app_settings
+    )
+    assert job.outcome == "model"
+    row = _verification(factory, owner)
+    assert (row.stakes, row.passed, row.confidence) == ("routine", True, "high")
+    assert [lvl["level"] for lvl in row.levels] == ["L0", "L1", "L2"]
+    assert [StepScript.step_of(c) for c in provider.calls] == ["brief", "verify"]
+
+
+def test_a_brief_the_verifier_rejects_falls_back_to_code(
+    factory: sessionmaker[Session],
+    app_settings: Settings,
+    pushes: list[tuple[uuid.UUID, push.Kind]],
+) -> None:
+    owner = _owner(factory)
+    _commitment(factory, owner, "Return the drill", DAY)
+    rejected = json.dumps(
+        {
+            "claims": [{"ref": "I1", "verdict": "unsupported", "note": "not today"}],
+            "confidence": "medium",
+        }
+    )
+    provider = FakeProvider(responder=StepScript(brief=[_brief()], verify=[rejected]))
+    job = _run(
+        factory, owner, "morning_brief", _gateway(factory, provider), app_settings
+    )
+    assert job.outcome == "code"
+    (body,) = _daily_messages(factory, owner)
+    assert "Return the drill to Sam first." not in body  # the model's text isn't used
+    row = _verification(factory, owner)
+    assert (row.stakes, row.passed, row.confidence) == ("low", True, "medium")
+    assert [lvl["level"] for lvl in row.levels] == ["L0"]
