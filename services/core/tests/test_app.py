@@ -52,6 +52,46 @@ def test_malformed_keyring_rejected_at_startup() -> None:
         create_app(settings)
 
 
+_PLANTED = generate_key()[:24]  # random, so it can't match by chance
+_MALFORMED = [
+    _PLANTED,  # a bare key, no "kid:" (the staging failure, #72)
+    f"k1:{_PLANTED}",  # not 32 bytes
+    "k1:***not base64***",
+]
+_KEY_FIELDS = {
+    "JARVIS_ENCRYPTION_KEYS": "encryption_keys",
+    "JARVIS_NAME_HASH_KEYS": "name_hash_keys",
+}
+
+
+@pytest.mark.parametrize("bad", _MALFORMED)
+@pytest.mark.parametrize("variable", sorted(_KEY_FIELDS))
+def test_a_malformed_keyring_names_its_variable_not_its_value(
+    variable: str, bad: str
+) -> None:
+    good = {f: SecretStr(f"{f[0]}1:{generate_key()}") for f in _KEY_FIELDS.values()}
+    good[_KEY_FIELDS[variable]] = SecretStr(bad)
+    settings = Settings(environment=Environment.TEST, **good)  # type: ignore[arg-type]
+    with pytest.raises(CryptoError) as caught:
+        create_app(settings)
+    message = str(caught.value)
+    assert message.startswith(f"{variable}: ")
+    assert _PLANTED not in message and bad not in message
+    other = (set(_KEY_FIELDS) - {variable}).pop()
+    assert other not in message
+
+
+def test_migrate_names_the_malformed_keyring(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_core import migrate
+
+    monkeypatch.setenv("JARVIS_ENVIRONMENT", "test")
+    monkeypatch.setenv("JARVIS_DATABASE_URL", "postgresql://u@127.0.0.1:1/none")
+    monkeypatch.setenv("JARVIS_ENCRYPTION_KEYS", f"k1:{generate_key()}")
+    monkeypatch.setenv("JARVIS_NAME_HASH_KEYS", _PLANTED)
+    with pytest.raises(CryptoError, match=r"^JARVIS_NAME_HASH_KEYS: keyring entries"):
+        migrate.main(["upgrade"])
+
+
 def test_individual_keys_registered_as_secrets() -> None:
     k1, k2 = generate_key(), generate_key()
     settings = Settings(encryption_keys=SecretStr(f"a:{k1},b:{k2}"))
