@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from typing import Any
 
 import pytest
 
@@ -29,9 +30,18 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-def _json(**kw: str) -> str:
-    base = {"route": "reply", "reply": "Hi!", "task_title": "", "scope": ""}
+def _json(**kw: Any) -> str:
+    base: dict[str, Any] = {
+        "route": "reply",
+        "reply": "Hi!",
+        "task_title": "",
+        "scope": "",
+        "kinds": [],
+        "people": [],
+    }
     base.update(kw)
+    if base["route"] == "personal_ceo" and "kinds" not in kw:
+        base["kinds"] = ["reminder"]
     return json.dumps(base)
 
 
@@ -80,7 +90,15 @@ def test_handoff_decision() -> None:
         _json(route="personal_ceo", task_title="", scope="s"),
         _json(route="personal_ceo", task_title="t", scope=""),
         json.dumps(
-            {"route": "reply", "reply": "x", "task_title": "", "scope": "", "send": "y"}
+            {
+                "route": "reply",
+                "reply": "x",
+                "task_title": "",
+                "scope": "",
+                "kinds": [],
+                "people": [],
+                "send": "y",
+            }
         ),
     ],
 )
@@ -128,4 +146,36 @@ async def test_history_must_end_with_owner() -> None:
                 Message(role="user", content="x"),
                 Message(role="assistant", content="y"),
             ],
+        )
+
+
+def test_handoff_carries_its_structured_scope() -> None:
+    d = parse_decision(
+        _json(
+            route="personal_ceo",
+            reply="On it.",
+            task_title="Gift",
+            scope="Remind me to buy Maya's gift.",
+            kinds=["reminder", "reminder"],
+            people=["  Maya ", ""],
+        )
+    )
+    assert (d.kinds, d.people) == (("reminder",), ("Maya",))
+    reply = parse_decision(_json(kinds=["note"], people=["Sam"]))
+    assert (reply.kinds, reply.people) == ((), ())  # a reply has no scope
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"kinds": []},  # a hand-off must say what it covers
+        {"kinds": ["payment"]},
+        {"kinds": ["reminder"], "people": ["x" * 121]},
+        {"kinds": ["reminder"], "people": ["p"] * 11},
+    ],
+)
+def test_bad_scopes_are_refused(kw: dict[str, Any]) -> None:
+    with pytest.raises(RouterOutputError):
+        parse_decision(
+            _json(route="personal_ceo", reply="On it.", task_title="T", scope="S", **kw)
         )

@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import people
@@ -47,7 +47,12 @@ def _owner(engine: Engine) -> uuid.UUID:
 def _seed(engine: Engine, owner: uuid.UUID) -> dict[str, uuid.UUID]:
     """One row in every sealed table, each carrying MARKER."""
     with Session(engine) as db, db.begin():
-        task = Task(owner_id=owner, title="T")
+        task = Task(
+            owner_id=owner,
+            title=f"{MARKER} t",
+            scope=f"{MARKER} s",
+            scope_people=f"{MARKER} p",
+        )
         db.add(task)
         db.flush()
         msg = Message(owner_id=owner, task_id=task.id, role="user", body=f"{MARKER} m")
@@ -87,14 +92,20 @@ RAW = {
     "people": ("name",),
     "person_facts": ("text",),
     "commitments": ("who", "what"),
+    "tasks": ("title", "scope", "scope_people"),
 }
 
 
 def _raw(engine: Engine, owner: uuid.UUID) -> dict[str, list[str]]:
+    """Raw stored values per sealed column. Columns that don't exist at the
+    current revision (a test may downgrade) are left out."""
     out: dict[str, list[str]] = {}
     with engine.connect() as conn:
         for table, columns in RAW.items():
+            present = {c["name"] for c in inspect(conn).get_columns(table)}
             for column in columns:
+                if column not in present:
+                    continue
                 out[f"{table}.{column}"] = list(
                     conn.execute(
                         text(f"SELECT {column} FROM {table} WHERE owner_id = :o"),  # noqa: S608
@@ -347,6 +358,8 @@ def test_migration_seals_existing_rows(db_url: str, migrated_engine: Engine) -> 
     finally:
         upgrade(db_url)
     sealed_now = _raw(migrated_engine, owner)
+    # scope_people came back empty: downgrading past 0016 drops that column.
+    assert sealed_now.pop("tasks.scope_people") == [None]
     assert all(
         v.startswith(crypto.PREFIX) and MARKER not in v
         for vs in sealed_now.values()

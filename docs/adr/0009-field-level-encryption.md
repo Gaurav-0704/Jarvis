@@ -34,6 +34,10 @@ Some of this is about third parties who never agreed to be recorded. A database 
     - The same holds for Sentry events, logs and the audit log (rules 5 and 9 already require it for logs and audit).
     - Any tracing integration needs a test that sends known marker text through a traced call and checks that the marker doesn't appear in the exported trace.
 
+## Amendment (2026-11-25, #58)
+
+`tasks.title`, `tasks.scope` and `tasks.scope_people` hold what the owner asked for ("Remind me to buy Maya's gift..."), and were left out of the first list. Migration 0016 seals them the same way. `tasks.scope_kinds` stays plain: it holds item kinds only.
+
 ## What this protects against, and what it doesn't
 
 - **Protects against:** database dumps, backups and a compromised database host or provider console. These hold only ciphertext and keyed hashes.

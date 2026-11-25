@@ -30,6 +30,7 @@ Staging and production refuse to start without a valid keyring.
 | `commitments` | `who`, `what` |
 | `people` | `name` (plus a keyed `name_hash`, below) |
 | `person_facts` | `text` |
+| `tasks` | `title`, `scope`, `scope_people` (migration 0016, #58) |
 | `push_subscriptions` | `data_enc` (Phase 1) |
 
 - **Binding:** the associated data for these columns is `jarvis/sealed/v1:<table>:<column>:<owner_id>:<row_id>`.

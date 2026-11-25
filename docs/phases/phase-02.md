@@ -158,6 +158,10 @@ CI and the local smoke test use a fake provider and **never call the real API**.
     - The user's request is stored as the task's scope.
     - Code checks every agent output and proposal against it.
     - Anything outside the scope is blocked and recorded in the audit log, not silently dropped.
+    - **How (built in #58):** when the router starts a task, it also names the item kinds the request covers and the people it's about. Code fixes these with the task.
+    - Before verification, any item of another kind, or about another person, is held back and audited as `scope.blocked` (codes only). The owner's reply says how many items were held back.
+    - If every item is out of scope, the department gets one revision with the reason.
+    - Tasks made by hand allow every kind of suggestion. Proposals are refused in Phase 2 (`allows_action`).
 12. **App views:**
     - Chat shows routing, the verification badge and sources.
     - Commitments and People screens, with accept, edit and dismiss for suggestions.

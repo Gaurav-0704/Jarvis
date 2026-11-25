@@ -4,7 +4,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: #58 (scope guard: code checks every agent output against the task scope) on `phase-02/build`.
+Next step: #59 (app views: routing, verification badge, sources, commitments, people, briefs, spend) on `phase-02/build`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
@@ -286,3 +286,10 @@ Next step: #58 (scope guard: code checks every agent output against the task sco
   - CI green on `1fa37aa`.
   - **#62 timing:** it runs after the phase PR merges and staging deploys `main`, and before the `v0.2.0` tag. Staging is never pointed at the branch. **Phase 2 closes only when #62 passes.** Step D therefore sets BUILD_STATE to `awaiting_merge` and then `awaiting_62`, and the tag is proposed only after #62.
   - **New CI job "Migrations on main unchanged"** (`.github/workflows/ci.yml`, a protected path, for owner review). It runs `infra/scripts/check_migrations.py`, which compares git blob hashes of every migration on `origin/main` with HEAD and fails on any edit or removal, or when it finds no migrations on main. Tested in `tests/repo/test_check_migrations.py`; the git cases skip without git and run in CI. Checked by hand on a throwaway repo: add passes, edit fails, remove fails.
+- 2026-11-25: **#58 scope guard** built:
+  - The router now also returns `kinds` and `people`, stored with the task as `scope_kinds` and sealed `scope_people` (migration 0016).
+  - `scope_guard.check_items` holds back out-of-scope items (`kind_not_in_scope`, `person_not_in_scope`) before verification and audits them as `scope.blocked` (index, kind and reason; no text). The reply says how many were held back. If everything is out of scope, the department gets a revision with the reason.
+  - `allows_action` refuses every proposal in Phase 2.
+  - Tested: an injected extra commitment, someone outside the scope, everything out of scope, unit rules.
+  - **Encryption gap fixed:** `tasks.title` and `tasks.scope` held personal text and weren't in #65. Migration 0016 seals them (ADR 0009 amendment), and the sealed-column repo guard and the at-rest test now cover tasks.
+  - Checks: 892 pytest, 134 evals + repo tests.

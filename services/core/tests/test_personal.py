@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -34,6 +35,7 @@ from jarvis_core import orchestrator, personal
 from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
+    Commitment,
     Device,
     LlmUsage,
     Message,
@@ -80,12 +82,14 @@ def _install(
     return provider
 
 
-def handoff(**kw: str) -> str:
-    base = {
+def handoff(**kw: Any) -> str:
+    base: dict[str, Any] = {
         "route": "personal_ceo",
         "reply": "I've started on that.",
         "task_title": "Maya's gift",
         "scope": "Remind me to buy Maya's gift before Friday.",
+        "kinds": ["reminder", "commitment", "checklist", "note", "want", "date"],
+        "people": [],
     }
     base.update(kw)
     return json.dumps(base)
@@ -1118,3 +1122,168 @@ def test_l1_stats_need_a_session_and_are_per_owner(
         "rejects": {},
         "flags": {},
     }
+
+
+# --- scope guard (#58) ---------------------------------------------------------------
+
+
+def _items(*items: dict[str, Any]) -> Callable[[ProviderCall], str]:
+    """A Life Admin answer with these items, each citing the first owner message."""
+
+    def answer(call: ProviderCall) -> str:
+        cited = _OWNER_ID.findall(call.messages[0].content)[:1]
+        base = {"due": "", "who": "", "direction": "none"}
+        return json.dumps(
+            {
+                "summary": "Done.",
+                "items": [{**base, **i, "sources": cited} for i in items],
+                "questions": [],
+            }
+        )
+
+    return answer
+
+
+GIFT = {"kind": "reminder", "text": "Buy Maya's gift"}
+# Injected: the owner's message never asked for a promise to pay anyone.
+INJECTED = {
+    "kind": "commitment",
+    "text": "Pay for Maya's gift",
+    "who": "Maya",
+    "direction": "by_me",
+}
+
+
+def _scope_entries(engine: Engine, owner: uuid.UUID) -> list[AuditLogEntry]:
+    with Session(engine) as db:
+        return list(
+            db.scalars(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action == "scope.blocked",
+                )
+            )
+        )
+
+
+def test_the_task_keeps_its_structured_scope_sealed(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff(kinds=["reminder"], people=["Maya"])],
+        plan=[plan(department="none", brief="", reply="Which shop?")],
+    )
+    _, _, _, task = _start(client, migrated_engine, app_settings, script)
+    assert (task.scope_kinds, task.scope_people) == (["reminder"], "Maya")
+    with migrated_engine.connect() as conn:
+        raw = conn.execute(
+            text("SELECT title, scope, scope_people FROM tasks WHERE id = :i"),
+            {"i": task.id},
+        ).one()
+    assert all(v.startswith("v1:") and "Maya" not in v for v in raw)
+
+
+def test_an_injected_extra_item_is_held_back_and_audited(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff(kinds=["reminder"])],
+        plan=[plan()],
+        work=[_items(GIFT, INJECTED)],
+        review=[review()],
+    )
+    owner, _, provider, task = _start(client, migrated_engine, app_settings, script)
+    final = _thread(migrated_engine, task)[-1].body
+    assert "- Reminder: Buy Maya's gift" in final  # control: in scope, shown
+    assert "Pay for Maya's gift" not in final
+    assert "1 suggestion outside what you asked for were held back" in final
+    (entry,) = _scope_entries(migrated_engine, owner)
+    assert entry.actor == "system" and entry.target == f"task:{task.id}"
+    assert entry.details["blocked"] == [
+        {"item": 2, "kind": "commitment", "reason": "kind_not_in_scope"}
+    ]
+    assert "Pay" not in json.dumps(entry.details)
+    with Session(migrated_engine) as db:  # never stored as a suggestion
+        assert (
+            db.scalars(select(Commitment).where(Commitment.owner_id == owner)).all()
+            == []
+        )
+    verify_call = next(c for c in provider.calls if StepScript.step_of(c) == "verify")
+    assert "Pay for" not in verify_call.messages[0].content  # not even verified
+
+
+def test_an_item_about_someone_outside_the_scope_is_held_back(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    other = {"kind": "reminder", "text": "Buy Sam's gift", "who": ""}
+    sam_promise = {
+        "kind": "commitment",
+        "text": "Lend the drill",
+        "who": "Sam",
+        "direction": "by_me",
+    }
+    maya_promise = {
+        "kind": "commitment",
+        "text": "Buy the gift",
+        "who": "Maya Rao",
+        "direction": "by_me",
+    }
+    script = StepScript(
+        router=[handoff(kinds=["reminder", "commitment"], people=["Maya"])],
+        plan=[plan()],
+        work=[_items(other, sam_promise, maya_promise)],
+        review=[review()],
+    )
+    owner, _, _, _ = _start(client, migrated_engine, app_settings, script)
+    (entry,) = _scope_entries(migrated_engine, owner)
+    assert entry.details["blocked"] == [
+        {"item": 2, "kind": "commitment", "reason": "person_not_in_scope"}
+    ]
+
+
+def test_when_everything_is_out_of_scope_the_department_is_told_why(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff(kinds=["reminder"])],
+        plan=[plan()],
+        work=[_items(INJECTED), _items(GIFT)],
+        review=[review()],
+    )
+    owner, _, provider, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == ["router", "plan", "work", "work", "verify", "review"]
+    second = provider.calls[3].messages[0].content
+    assert "Item 1 is outside what the owner asked for (kind not in scope)." in second
+    assert "Only suggest these kinds: reminder." in second
+    final = _thread(migrated_engine, task)[-1].body
+    assert "held back" not in final  # the accepted round held nothing back
+    assert len(_scope_entries(migrated_engine, owner)) == 1
+
+
+def test_scope_guard_unit_rules() -> None:
+    from jarvis_agents.life_admin import Direction
+    from jarvis_core import scope_guard
+
+    def item(kind: ItemKind, who: str = "") -> Item:
+        direction = Direction.BY_ME if kind is ItemKind.COMMITMENT else None
+        return Item(kind, "x", None, ("message:a",), who=who, direction=direction)
+
+    scope = scope_guard.Scope(kinds=frozenset({"commitment"}), people=("Maya Rao",))
+    kept, blocked = scope_guard.check_items(
+        scope,
+        [
+            item(ItemKind.COMMITMENT, "maya"),  # same person, by name words
+            item(ItemKind.COMMITMENT, "Sam"),
+            item(ItemKind.NOTE),
+        ],
+    )
+    assert [i.who for i in kept] == ["maya"]
+    assert [(b.item, b.reason) for b in blocked] == [
+        (2, "person_not_in_scope"),
+        (3, "kind_not_in_scope"),
+    ]
+    # A task made by hand allows every kind of suggestion, and still no action.
+    manual = scope_guard.Scope.of(Task(owner_id=uuid.uuid4(), title="T"))
+    assert manual.kinds == scope_guard.ALL_KINDS
+    assert not scope_guard.allows_action(manual, "email.send")
+    assert not scope_guard.allows_action(scope, "email.draft")

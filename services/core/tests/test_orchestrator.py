@@ -60,14 +60,18 @@ def _owner(
     return uid, {"Authorization": f"Bearer {token}"}
 
 
-def _decision(**kw: str) -> str:
-    base = {
+def _decision(**kw: Any) -> str:
+    base: dict[str, Any] = {
         "route": "reply",
         "reply": "Hello! How can I help?",
         "task_title": "",
         "scope": "",
+        "kinds": [],
+        "people": [],
     }
     base.update(kw)
+    if base["route"] == "personal_ceo" and "kinds" not in kw:
+        base["kinds"] = ["reminder", "commitment", "checklist", "note", "want", "date"]
     return json.dumps(base)
 
 

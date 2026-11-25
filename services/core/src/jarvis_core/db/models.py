@@ -245,12 +245,19 @@ class Task(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="open", server_default="open"
     )
     # What the owner asked for, fixed when the task starts (scope guard, #58).
-    scope: Mapped[str | None] = mapped_column(Text)
+    scope: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Structured scope, fixed with it: the item kinds the request covers
+    # (empty: any kind, for tasks the owner made by hand) and the people it
+    # is about, one per line (empty: anyone the owner names).
+    scope_kinds: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    scope_people: Mapped[str | None] = mapped_column(Text)  # sealed
     # The chat message the task was started from (provenance).
     origin_message_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -804,6 +811,7 @@ class LlmBudgetAlert(Base):
 
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
+sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(Message, "body")
 sealed.register(Capture, "body")
 sealed.register(Commitment, "who", "what")

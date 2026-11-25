@@ -36,6 +36,7 @@ import logging
 import threading
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -55,7 +56,14 @@ from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import audit, commitments, gate, people, verification
+from jarvis_core import (
+    audit,
+    commitments,
+    gate,
+    people,
+    scope_guard,
+    verification,
+)
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
@@ -121,6 +129,7 @@ POSSIBLE_DUPLICATE = " (possibly a duplicate of one you already have)"
 ALREADY_SUGGESTED = " (already suggested)"
 SUGGESTIONS_HEADER = "Suggestions (none count until you accept them):"
 QUESTIONS_HEADER = "Questions for you:"
+HELD_BACK = "{n} suggestion{s} outside what you asked for were held back and not saved."
 
 
 class _Abandon(Exception):  # noqa: N818 - control flow, not an error
@@ -136,11 +145,15 @@ class _Stop(Exception):  # noqa: N818 - control flow, not an error
 
 
 def render_result(
-    reply: str, result: DepartmentResult, flags: Mapping[int, str] | None = None
+    reply: str,
+    result: DepartmentResult,
+    flags: Mapping[int, str] | None = None,
+    held_back: int = 0,
 ) -> str:
     """The accepted result as the owner sees it. Built by code, after L3,
     so nothing can change between the CEO's review and the owner.
-    ``flags`` adds a marker to an item by index (possible duplicates)."""
+    ``flags`` adds a marker to an item by index (possible duplicates);
+    ``held_back`` says how many items the scope guard held back."""
     flags = flags or {}
     lines = [reply]
     if result.items:
@@ -161,6 +174,8 @@ def render_result(
     if result.questions:
         lines += ["", QUESTIONS_HEADER]
         lines += [f"- {q}" for q in result.questions]
+    if held_back:
+        lines += ["", HELD_BACK.format(n=held_back, s="" if held_back == 1 else "s")]
     return "\n".join(lines)
 
 
@@ -297,6 +312,7 @@ class _Run:
 def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
+    fence = scope_guard.Scope.of(task)  # fixed when the task started (#58)
     thread = _thread(run.db, task)
     if not any(m.role == "user" for m in thread):
         return  # nothing from the owner to work on
@@ -355,6 +371,26 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 "kinds": sorted({i.kind.value for i in result.items}),
             },
         )
+        # Scope guard (#58): items outside the task's scope are held back
+        # and audited before anything is verified, shown or stored.
+        kept, blocked = scope_guard.check_items(fence, result.items)
+        held = len(blocked)
+        if blocked:
+            run.record(
+                SYSTEM_ACTOR,
+                "scope.blocked",
+                {
+                    "round": round_no,
+                    "blocked": [
+                        {"item": b.item, "kind": b.kind, "reason": b.reason}
+                        for b in blocked
+                    ],
+                },
+            )
+            if not kept and not result.questions:
+                notes = scope_guard.revision_note(fence, blocked)
+                continue
+            result = replace(result, items=tuple(kept))
         # Verification desk (#56): L0 and L1 in code, then the independent
         # L2 verifier; any failure goes back to the department as notes.
         checks = _verify(run, name, today, thread, result)
@@ -422,7 +458,9 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 for i, s in stored.items()
                 if s.duplicate_of is not None
             }
-            shown = run.add("assistant", render_result(review.reply, result, flags))
+            shown = run.add(
+                "assistant", render_result(review.reply, result, flags, held)
+            )
             verification.store(
                 run.db,
                 owner_id=run.owner_id,

@@ -15,16 +15,17 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "services/core/src/jarvis_core"
 ALLOWED = {SRC / "db/sealed.py", SRC / "db/models.py"}
 
-MODELS = r"(?:Message|Capture|Commitment|Person|PersonFact)"
+MODELS = r"(?:Message|Capture|Commitment|Person|PersonFact|Task)"
 # A sealed column used as a SQL expression: Message.body, Commitment.who ...
 COLUMN_EXPR = re.compile(
     r"\b(?:Message\.body|Capture\.body|Commitment\.(?:who|what)"
-    r"|Person\.name\b(?!_)|PersonFact\.text)\b"
+    r"|Person\.name\b(?!_)|PersonFact\.text"
+    r"|Task\.(?:title|scope\b(?!_)|scope_people))\b"
 )
 # Core insert/update on a sealed model that sets a sealed column.
 CORE_WRITE = re.compile(
     rf"\b(?:update|insert|pg_insert)\(\s*{MODELS}\s*\)[^;]{{0,600}}?\.values\("
-    r"[^)]*\b(?:body|who|what|name|text)\s*=",
+    r"[^)]*\b(?:body|who|what|name|text|title|scope|scope_people)\s*=",
 )
 
 
@@ -54,6 +55,10 @@ def test_the_scan_sees_offences() -> None:
     assert COLUMN_EXPR.search("func.lower(Commitment.who)")
     assert COLUMN_EXPR.search("Person.name == x")
     assert not COLUMN_EXPR.search("Person.name_hash == x")
+    assert COLUMN_EXPR.search("select(Task.title)")
+    assert COLUMN_EXPR.search("Task.scope == s")
+    assert not COLUMN_EXPR.search("Task.scope_kinds")
+    assert CORE_WRITE.search("update(Task).where(x).values(title='t')")
     assert CORE_WRITE.search("update(Commitment).where(x).values(who='')")
     assert CORE_WRITE.search("pg_insert(Person)\n    .values(\n  name=n)")
     assert not CORE_WRITE.search("update(Person).where(x).values(status='known')")

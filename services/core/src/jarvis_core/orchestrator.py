@@ -198,6 +198,8 @@ def respond(
             owner_id=owner_id,
             title=decision.task_title,
             scope=decision.scope,
+            scope_kinds=list(decision.kinds),
+            scope_people="\n".join(decision.people) or None,
             origin_message_id=user_message.id,
         )
         db.add(task)

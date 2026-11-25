@@ -73,6 +73,8 @@ ROUTER = json.dumps(
         "reply": "On it.",
         "task_title": "Maya and Sam",
         "scope": "Note Maya's wish and birthday, and the drill I owe Sam.",
+        "kinds": ["reminder", "commitment", "checklist", "note", "want", "date"],
+        "people": [],
     }
 )
 PLAN = json.dumps(
