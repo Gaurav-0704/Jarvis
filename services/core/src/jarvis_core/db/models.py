@@ -7,6 +7,7 @@ table in the metadata and in the migrated database.
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -81,7 +82,7 @@ class User(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    display_name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -92,7 +93,7 @@ class Device(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     credential_id: Mapped[bytes] = mapped_column(
         LargeBinary, nullable=False, unique=True
     )
@@ -143,12 +144,24 @@ class AuthChallenge(Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     purpose: Mapped[str] = mapped_column(String(32), nullable=False)
     challenge: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    # Ceremony state as JSON, sealed: a registration holds the owner's name
+    # and the device name until it completes. Read and set it via ``data``.
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def data(self) -> dict[str, Any]:
+        """The ceremony state."""
+        value: dict[str, Any] = json.loads(self.payload)
+        return value
+
+    @data.setter
+    def data(self, value: dict[str, Any]) -> None:
+        self.payload = json.dumps(value, separators=(",", ":"))
 
 
 class UserSettings(Base):
@@ -849,6 +862,9 @@ class LlmBudgetAlert(Base):
 # database and plain text on loaded objects.
 sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(Approval, "target", "summary")
+sealed.register(User, "display_name")
+sealed.register(Device, "name")
+sealed.register(AuthChallenge, "payload")
 sealed.register(HeldItem, "item")
 sealed.register(Decision, "title", "reasoning")
 sealed.register(CalendarEvent, "title", "location")

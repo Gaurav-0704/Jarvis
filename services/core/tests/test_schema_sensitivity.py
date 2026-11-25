@@ -29,7 +29,6 @@ NOT_SENSITIVE: dict[str, str] = {
     "audit_log.prev_hash": "the SHA-256 hash of the previous entry",
     "audit_log.hash": "this entry's SHA-256 chain hash",
     "auth_challenges.purpose": CODE,
-    "auth_challenges.data": "WebAuthn challenge state, deleted after use or expiry",
     "calendar_events.status": CODE,
     "calendar_events.source_ref": REF,
     "checklist_items.ref": REF,
@@ -38,8 +37,6 @@ NOT_SENSITIVE: dict[str, str] = {
     "commitments.status": CODE,
     "commitments.source_ref": REF,
     "decisions.source_ref": REF,
-    "devices.name": 'a device label the owner picks ("Laptop"); shown on the '
-    "devices screen and in passkey prompts. Owner decision pending: seal it?",
     "held_items.kind": CODE,
     "held_items.reason": CODE,
     "held_items.status": CODE,
@@ -67,8 +64,6 @@ NOT_SENSITIVE: dict[str, str] = {
     "task_runs.status": CODE,
     "tasks.status": CODE,
     "tasks.scope_kinds": "item kind codes",
-    "users.display_name": "the owner's own display name, used by WebAuthn at "
-    "sign-in before a session exists. Owner decision pending: seal it?",
     "verifications.stakes": CODE,
     "verifications.confidence": CODE,
     "verifications.levels": "levels with problem and flag codes only",

@@ -313,3 +313,10 @@ Next step: #60 (security evals for agents) on `phase-02/build`.
   - Brief threads show in Tasks as the "Daily" task.
   - Checks: 139 jest, typecheck, lint, bundle check; 908 pytest.
   - Not verified in a live browser: sign-in needs a passkey.
+- 2026-11-25: **Owner decisions after #59:**
+  - CI green on `3c37f83` (push run).
+  - **Encrypted** `users.display_name`, `devices.name` and the passkey ceremony state (`auth_challenges.data`, renamed to `payload` as sealed JSON; pending challenges are deleted during the migration). Migration 0019.
+  - The allowlist now holds only non-sensitive columns.
+  - Device names are no longer written into audit details; the device id is the entry's target. Existing staging entries keep their names, because the audit log is append-only and hash-chained.
+  - **Owner click-through checklist** added to phase-02.md (laptop and iPhone; all new tabs, held items, verification and sources, briefs, spend, time zone). It is part of the Definition of done, run on staging after merge and before `v0.2.0`.
+  - Checks: 909 pytest, 82 evals.

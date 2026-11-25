@@ -488,3 +488,45 @@ def test_device_events_audited(client: TestClient, migrated_engine: Engine) -> N
             .all()
         )
     assert actions == ["auth.owner.bootstrap", "auth.device.add", "auth.device.revoke"]
+
+
+def test_names_and_ceremony_state_are_sealed(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    """ADR 0009: the owner's name, device names and the registration
+    ceremony that holds them are ciphertext at rest, and the audit log
+    names the device by id only."""
+    r = client.post(
+        "/auth/register/options",
+        json={"display_name": "Plum Orchard", "device_name": "Plum Phone"},
+        headers=BOOT,
+    )
+    assert r.status_code == 200, r.text
+    with migrated_engine.connect() as conn:
+        (pending,) = conn.execute(text("SELECT payload FROM auth_challenges")).scalars()
+    assert pending.startswith("v1:") and "Plum" not in pending
+    auth = SoftAuthenticator()
+    r = client.post(
+        "/auth/register/verify",
+        json={
+            "challenge_id": r.json()["challenge_id"],
+            "credential": auth.register(r.json()["options"]),
+        },
+        headers=BOOT,
+    )
+    assert r.status_code == 200, r.text
+    assert (
+        client.get("/auth/me", headers=_bearer(r.json()["token"])).json()[
+            "display_name"
+        ]
+        == "Plum Orchard"
+    )  # control: the app reads it back
+    with migrated_engine.connect() as conn:
+        name = conn.execute(text("SELECT display_name FROM users")).scalar_one()
+        device = conn.execute(text("SELECT name FROM devices")).scalar_one()
+        audit_dump = repr(
+            conn.execute(text("SELECT target, details FROM audit_log")).all()
+        )
+    assert name.startswith("v1:") and device.startswith("v1:")
+    assert "Plum" not in name + device + audit_dump
+    assert "device:" in audit_dump  # control: the entry is there, by id

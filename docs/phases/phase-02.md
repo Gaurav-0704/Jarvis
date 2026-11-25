@@ -217,6 +217,71 @@ CI and the local smoke test use a fake provider and **never call the real API**.
   - Spend shows in Settings.
   - Every new route returns 401 without a session.
 - `docs/phases/phase-02.md` has a Results section with the measured cost per turn, which replaces the estimate above.
+- **The owner's click-through on staging has passed** (the checklist below).
+
+## Owner click-through on staging (after merge, before `v0.2.0`)
+
+Run this after staging deploys the merged phase PR, on **two clients**: the laptop browser and the iPhone Home Screen app. Tick each line on both, unless it says one client only. Write down anything that fails (screen, step, what you saw) and leave it unticked. Claude Code turns each failure into an issue before the tag.
+
+Use made-up names and dates. Expect roughly $0.50-$1 of model spend for the whole run.
+
+### 0. Before you start
+- [ ] Staging is on the merged commit: Settings or `/health` shows the new version.
+- [ ] Sign in with your passkey on both clients.
+- [ ] Kill switch is **off**.
+- [ ] Set your time zone in Settings if it isn't right.
+
+### 1. Chat, routing and verification
+- [ ] Chat: send "hi". You get a short reply, and no task starts.
+- [ ] Chat: send "Remind me to buy Maya's gift before Friday."
+  - [ ] Your message shows **Started a task. Open it**.
+  - [ ] Open it: the task thread shows the CEO's plan, then a result with **Suggestions (none count until you accept them)**.
+- [ ] The result shows a **Verified (L0, L1, L2, L3), … confidence** badge.
+- [ ] **Sources (n)** expands, and each source opens your original message.
+- [ ] A source you've deleted or forgotten shows **Source unavailable**, not someone else's data.
+
+### 2. Commitments tab
+- [ ] Chat: "I told Sam I'd return his drill by Saturday." A suggestion appears under **Commitments → Suggested**.
+- [ ] Edit it (change the wording), save, and the change shows.
+- [ ] Accept it: it moves to **Open**. Complete it: it moves to **Done**.
+- [ ] Repeat the same promise in a new message: the new suggestion shows **possible duplicate**.
+- [ ] Dismiss a suggestion: it disappears.
+- [ ] Its **From:** link opens the message it came from.
+
+### 3. People tab
+- [ ] Chat: "Maya wants a new e-reader and her birthday is March 3."
+  - [ ] **People** shows Maya as *suggested*.
+  - [ ] Open her card: a want and a date wait to be accepted.
+- [ ] Accept one fact: Maya is no longer *suggested*. Dismiss the other: it leaves the card.
+- [ ] Add a person by hand, then open their card.
+- [ ] **Forget this person** on a test card:
+  - [ ] It asks for your passkey.
+  - [ ] The card is gone, and a commitment with them shows "someone (forgotten)".
+
+### 4. Held-back items (scope guard)
+- [ ] Chat: "Remind me to call the dentist." When the result shows, the reply says whether anything was **held back**.
+- [ ] To force a held item, ask in one message for a reminder, and also mention a promise about someone else ("…and I promised Priya the notes"). If the task's scope is the reminder only, the task shows a **Held back** section.
+- [ ] **Add it anyway** on one held item: it appears in Commitments (or on a card), and the thread notes it was added at your request.
+- [ ] **Dismiss** another: it disappears. Nothing else changes on its own after a page refresh.
+
+### 5. Daily thread and briefs
+- [ ] **Tasks** shows a **Daily** task.
+- [ ] After 07:30 your time, it has a **Morning brief**.
+- [ ] With notifications on, the brief arrives as a push on the iPhone and the laptop. The push text never shows your items.
+- [ ] A nudge (10:00, 12:30, 15:00 or 17:30) appears only when something is open.
+- [ ] Quick capture (Tasks): capture "Sam lent me his ladder, return it Sunday." A new task opens and suggests the promise.
+
+### 6. Settings: spend and time zone
+- [ ] **Model spend** shows today and this month against $5 and $20, and goes up after the steps above.
+- [ ] Change the time zone to another valid zone (for example `Europe/London`). It saves; set it back.
+- [ ] An invalid zone (`Mars/Base`) is refused with a clear message.
+- [ ] Kill switch on: chat replies "paused" and nothing runs. Turn it off again (passkey).
+
+### 7. Both clients, layout
+- [ ] Laptop: the side rail shows every tab (Chat, Tasks, Commitments, People, Approvals, Decision Log, Activity, Calendar, Settings).
+- [ ] iPhone: the bottom bar shows every tab, and labels fit.
+- [ ] Every screen is readable in light and dark mode.
+- [ ] No screen shows another account's data, or raw ids where words should be.
 
 ## Owner actions (Gaurav)
 - **Done (2026-11-23):**

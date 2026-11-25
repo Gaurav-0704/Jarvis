@@ -310,7 +310,7 @@ def bootstrap_verify(
         actor=f"user:{user_id}",
         action="auth.owner.bootstrap",
         target=Ref.of("device", device.id),
-        details={"device_name": device.name},
+        details={},
     )
     return session
 
@@ -368,7 +368,7 @@ def add_device_verify(
         actor=principal.actor,
         action="auth.device.add",
         target=Ref.of("device", device.id),
-        details={"device_name": device.name, "from_device": ref(principal.device_id)},
+        details={"from_device": ref(principal.device_id)},
     )
     return device
 
@@ -682,6 +682,6 @@ def revoke_device(
         actor=principal.actor,
         action="auth.device.revoke",
         target=Ref.of("device", device.id),
-        details={"device_name": device.name, "from_device": ref(principal.device_id)},
+        details={"from_device": ref(principal.device_id)},
     )
     return True
