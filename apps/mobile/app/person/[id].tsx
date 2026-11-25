@@ -12,8 +12,8 @@ import { errorText } from '@/usePaged';
 import { Action, promiseLine } from '../(tabs)/commitments';
 
 export const FORGET_HELP =
-  'Forget deletes this card and everything on it, blanks the name in your ' +
-  'commitments and held-back items, and takes it out of task scopes. Messages ' +
+  'Forget deletes this card and everything on it, and removes the name from ' +
+  'your commitments, held-back items and task titles and scopes. Messages ' +
   'already in your threads aren’t rewritten. It needs a passkey check and ' +
   'can’t be undone.';
 

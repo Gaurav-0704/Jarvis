@@ -390,3 +390,39 @@ def test_changing_the_time_zone_needs_a_recent_passkey(
         json={"assistant_name": "Friday", "time_zone": "America/New_York"},
     )
     assert r.status_code == 200, r.text
+
+
+def test_forget_scrubs_held_items_in_any_status_and_fuller_names(
+    client: TestClient, migrated_engine: Engine, app_settings: Any
+) -> None:
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        maya = people.person_for(db, owner, "Maya").id
+        task = Task(owner_id=owner, title="T")
+        db.add(task)
+        db.flush()
+        item = Item(
+            kind=ItemKind.COMMITMENT,
+            text="Lend the tent",
+            due=None,
+            sources=("message:x",),
+            who="Maya Rao",  # the "Maya" card covers fuller names
+            direction=Direction.BY_ME,
+        )
+        row = HeldItem(
+            owner_id=owner,
+            task_id=task.id,
+            round=1,
+            kind="commitment",
+            reason="person_not_in_scope",
+            item=scope_guard.item_to_json(item),
+            status="dismissed",  # already decided: still scrubbed
+        )
+        db.add(row)
+        db.flush()
+        held_id = row.id
+    assert client.post(f"/people/{maya}/forget", headers=h).status_code == 200
+    with Session(migrated_engine) as db:
+        kept = db.get(HeldItem, held_id)
+        assert kept is not None and kept.status == "dismissed"
+        assert "Rao" not in kept.item and '"who": ""' in kept.item

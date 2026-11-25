@@ -41,9 +41,10 @@ logger = logging.getLogger(__name__)
 
 # The lease outlives the 10-minute Personal CEO run deadline and is renewed
 # every RENEW_SECONDS while the worker runs the job, so a slow job (one
-# model call can take up to the provider's 15-minute timeout) isn't taken
-# over while it finishes. Renewal stops at JOB_DEADLINE: a hung worker lets
-# the lease lapse and the job is retried.
+# model call can take up to the provider's 5-minute timeout; the verifier
+# eval stops itself at 15 minutes) isn't taken over while it finishes.
+# Renewal stops at JOB_DEADLINE: a hung worker lets the lease lapse and the
+# job is retried.
 LEASE = timedelta(minutes=12)
 RENEW_SECONDS = 60.0
 JOB_DEADLINE = timedelta(minutes=20)

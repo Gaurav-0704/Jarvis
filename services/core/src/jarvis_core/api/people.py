@@ -17,6 +17,7 @@ needs a recent passkey check.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -310,10 +311,11 @@ def forget_person(
 ) -> ForgetOut:
     """Forget someone: delete their card and every fact on it, and blank
     their name in commitments that mention them (the promise itself stays,
-    unlinked, so the owner's own obligations aren't lost). Held-back items
-    about them are dismissed with the name blanked (so releasing one can't
-    bring the card back), and the name is taken out of task scopes. Messages
-    already written are not rewritten; the app says so.
+    unlinked, so the owner's own obligations aren't lost). The name is blanked
+    in held-back items (those still waiting are dismissed, so releasing one
+    can't bring the card back), taken out of task scope people, and replaced
+    with "someone" in task titles and scope text. Messages already written
+    are not rewritten; the app says so.
 
     Needs a recent passkey check: it can't be undone, and a stolen session
     token alone must not be able to erase records. Audited with ids and
@@ -341,9 +343,8 @@ def forget_person(
         commitment.who = FORGOTTEN_NAME
         commitment.person_id = None
     commitment_ids = sorted(str(c.id) for c in linked)
-    name = sealed.normalise_name(person.name)
-    held_ids = _forget_in_held_items(db, principal.user_id, name)
-    scope_ids = _forget_in_scopes(db, principal.user_id, name)
+    held_ids = _forget_in_held_items(db, principal.user_id, person.name)
+    scope_ids = _forget_in_scopes(db, principal.user_id, person.name)
     db.delete(person)
     db.flush()
     _audit(
@@ -366,33 +367,51 @@ def forget_person(
     )
 
 
+def _about(who: str, name: str) -> bool:
+    """Whether ``who`` names the forgotten person: the scope guard's match
+    (the full name, or a first-name card covering fuller names)."""
+    return bool(who) and scope_guard.in_scope_person(who, name)
+
+
 def _forget_in_held_items(db: DbSession, owner_id: uuid.UUID, name: str) -> list[str]:
-    """Dismiss held items about ``name`` and blank the name in them (through
-    the ORM, so the JSON stays sealed)."""
+    """Blank the name in every held item about them, whatever its status
+    (through the ORM, so the JSON stays sealed), and dismiss those still
+    waiting, so releasing one can't bring the card back."""
     ids = []
-    for row in db.scalars(
-        select(HeldItem).where(HeldItem.owner_id == owner_id, HeldItem.status == "held")
-    ):
+    for row in db.scalars(select(HeldItem).where(HeldItem.owner_id == owner_id)):
         item = scope_guard.item_from_json(row.item)
-        if item.who and sealed.normalise_name(item.who) == name:
+        if _about(item.who, name):
             row.item = scope_guard.item_to_json(replace(item, who=FORGOTTEN_NAME))
-            row.status = "dismissed"
-            row.decided_at = datetime.now(UTC)
+            if row.status == "held":
+                row.status = "dismissed"
+                row.decided_at = datetime.now(UTC)
             ids.append(str(row.id))
     return sorted(ids)
 
 
+FORGOTTEN_IN_TEXT = "someone"
+
+
 def _forget_in_scopes(db: DbSession, owner_id: uuid.UUID, name: str) -> list[str]:
-    """Take ``name`` out of every task scope that names them."""
+    """Take ``name`` out of every task's scope people, and replace it with
+    "someone" in task titles and scope text (whole words, any case)."""
+    words = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE)
     ids = []
     # Filtered in Python: no SQL on sealed columns (tests/repo).
     for task in db.scalars(select(Task).where(Task.owner_id == owner_id)):
-        if not task.scope_people:
-            continue
-        lines = task.scope_people.splitlines()
-        kept = [p for p in lines if sealed.normalise_name(p) != name]
-        if len(kept) != len(lines):
-            task.scope_people = "\n".join(kept) or None
+        changed = False
+        if task.scope_people:
+            lines = task.scope_people.splitlines()
+            kept = [p for p in lines if not _about(p, name)]
+            if len(kept) != len(lines):
+                task.scope_people = "\n".join(kept) or None
+                changed = True
+        for field in ("title", "scope"):
+            value = getattr(task, field)
+            if value and words.search(value):
+                setattr(task, field, words.sub(FORGOTTEN_IN_TEXT, value))
+                changed = True
+        if changed:
             ids.append(str(task.id))
     return sorted(ids)
 

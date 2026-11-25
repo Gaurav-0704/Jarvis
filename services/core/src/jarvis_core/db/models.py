@@ -873,6 +873,13 @@ class VerifierEvalRun(Base):
     __table_args__ = (
         CheckConstraint(_in("status", EVAL_STATUSES), name="status_valid"),
         Index("ix_verifier_eval_runs_owner_created", "owner_id", "created_at"),
+        # One run at a time per owner, so two starts can't both be paid for.
+        Index(
+            "uq_verifier_eval_runs_one_active",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

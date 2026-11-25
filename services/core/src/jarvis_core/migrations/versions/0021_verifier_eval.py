@@ -66,6 +66,13 @@ def upgrade() -> None:
         "verifier_eval_runs",
         ["owner_id", "created_at"],
     )
+    op.create_index(
+        "uq_verifier_eval_runs_one_active",
+        "verifier_eval_runs",
+        ["owner_id"],
+        unique=True,
+        postgresql_where=sa.text("status IN ('queued', 'running')"),
+    )
     op.drop_constraint("ck_jobs_kind_valid", "jobs", type_="check")
     op.create_check_constraint("ck_jobs_kind_valid", "jobs", f"kind IN {NEW_KINDS}")
 
@@ -74,6 +81,7 @@ def downgrade() -> None:
     op.execute("DELETE FROM jobs WHERE kind = 'verifier_eval'")
     op.drop_constraint("ck_jobs_kind_valid", "jobs", type_="check")
     op.create_check_constraint("ck_jobs_kind_valid", "jobs", f"kind IN {OLD_KINDS}")
+    op.drop_index("uq_verifier_eval_runs_one_active", "verifier_eval_runs")
     op.drop_index("ix_verifier_eval_runs_owner_created", "verifier_eval_runs")
     op.drop_index("ix_verifier_eval_runs_owner_id", "verifier_eval_runs")
     op.drop_table("verifier_eval_runs")

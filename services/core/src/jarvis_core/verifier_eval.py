@@ -24,7 +24,8 @@ from typing import Any
 import anyio.from_thread
 from jarvis_verify import eval as harness
 from jarvis_verify.verifier import ROLE_FOR
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.gateway import BudgetExceededError, Gateway
@@ -40,7 +41,9 @@ logger = logging.getLogger(__name__)
 JOB_KIND = "verifier_eval"
 ACTOR = "system:verifier_eval"
 ALLOWED_ENVIRONMENTS = frozenset({Environment.STAGING})
-# A run still queued or running after this was stopped (kill switch, crash).
+# A run queued this long never started (kill switch, no worker); a run
+# running this long is past the harness's own 15-minute deadline. Either
+# way it was stopped, and a new run may start.
 STALE_AFTER = timedelta(hours=1)
 
 
@@ -57,12 +60,21 @@ def _now() -> datetime:
 
 
 def _fail_stale(db: Session, owner_id: uuid.UUID) -> None:
+    cutoff = func.now() - STALE_AFTER
     db.execute(
         update(VerifierEvalRun)
         .where(
             VerifierEvalRun.owner_id == owner_id,
-            VerifierEvalRun.status.in_(("queued", "running")),
-            VerifierEvalRun.created_at < func.now() - STALE_AFTER,
+            or_(
+                and_(
+                    VerifierEvalRun.status == "queued",
+                    VerifierEvalRun.created_at < cutoff,
+                ),
+                and_(
+                    VerifierEvalRun.status == "running",
+                    VerifierEvalRun.started_at < cutoff,
+                ),
+            ),
         )
         .values(status="failed", failure="stale", finished_at=func.now())
     )
@@ -101,8 +113,12 @@ def start(
         fixtures_version=fixtures.version,
         estimate_usd=estimate,
     )
-    db.add(run)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(run)
+            db.flush()  # the one-active-run index refuses a second start
+    except IntegrityError:
+        raise EvalRefusedError("already_running") from None
     jobs.enqueue(db, owner_id=owner_id, kind=JOB_KIND, key=str(run.id))
     audit.append(
         db,
@@ -126,8 +142,8 @@ def _finish(
 ) -> None:
     with factory() as db, db.begin():
         run = db.get(VerifierEvalRun, run_id, with_for_update=True)
-        if run is None:
-            return
+        if run is None or run.status != "running":
+            return  # already ended (stale, interrupted): never overwritten
         run.status = status
         run.failure = failure
         run.report = report
@@ -192,6 +208,8 @@ def handler(gateway: Gateway[Any] | None, settings: Settings | None) -> jobs.Han
             )
         except BudgetExceededError:
             failure: str | None = "budget"
+        except TimeoutError:
+            failure = "deadline"
         except Exception as exc:
             logger.warning("verifier eval failed", extra={"error": type(exc).__name__})
             failure = type(exc).__name__[:64]
@@ -210,15 +228,16 @@ def handler(gateway: Gateway[Any] | None, settings: Settings | None) -> jobs.Han
             "fixtures_version": fixtures.version,
             "tiers": harness.summarize(outcomes, settings.role_models()),
         }
+        eval_cost = Decimal(0)
         for s, (cost, calls) in costs.items():
             tier = report["tiers"][s.value]
-            tier["cost_usd"] = str(cost)
+            eval_cost += Decimal(tier["cost_usd"])
+            # For reconciliation: everything the ledger holds for the role
+            # since the run started, including any other desk checks.
+            tier["ledger_cost_usd"] = str(cost)
             tier["ledger_calls"] = calls
-            results = tier["results"] or 1
-            tier["cost_per_result_usd"] = str(
-                (cost / results).quantize(Decimal("0.000001"))
-            )
-        _finish(factory, run_id, status="done", report=report, cost=total)
+            tier["ledger_matches"] = calls == tier["results"]
+        _finish(factory, run_id, status="done", report=report, cost=eval_cost)
         return "done"
 
     return run

@@ -31,7 +31,14 @@ from typing import Any
 
 import anyio
 
-from jarvis_agents.gateway import Gateway, ProviderError, Reservation
+from jarvis_agents.gateway import (
+    BudgetExceededError,
+    Gateway,
+    ModelRequest,
+    ModelResponse,
+    ProviderError,
+    Reservation,
+)
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.pricing import estimate_input_tokens, worst_case_cost
 from jarvis_agents.roles import RoleModels
@@ -49,6 +56,9 @@ TIERS = (Stakes.ROUTINE, Stakes.HIGH)
 ASSISTANT_NAME = "the assistant"
 Z_95 = 1.959963984540054
 CONCURRENCY = 4
+# The whole run must end well inside the job deadline (20 min), so its job
+# is never taken over and paid for again while it is still running.
+RUN_DEADLINE_SECONDS = 15 * 60
 # Head room over the gateway's own (already high) input estimate.
 ESTIMATE_MARGIN = Decimal("1.10")
 
@@ -151,21 +161,40 @@ def load_fixtures() -> FixtureSet:
 class Outcome:
     """One fixture judged at one tier. ``verdicts`` maps claim ref to
     ``supported`` / ``unsupported`` / ``contradicted``; empty when the call
-    failed (``failed`` holds the error class name)."""
+    failed (``failed`` holds the error class name). ``cost_usd`` is what the
+    eval's own call cost (from its response; 0 when it failed, since a
+    failed call's charge is only in the ledger)."""
 
     fixture: Fixture
     stakes: Stakes
     verdicts: dict[str, str]
     failed: str | None = None
+    cost_usd: Decimal = Decimal(0)
+
+
+class _Metered[R: Reservation](Gateway[R]):
+    """Passes one call to the real gateway and keeps its cost, so the report
+    counts only the eval's own calls (other desk checks made during the run
+    land in the same ledger)."""
+
+    def __init__(self, inner: Gateway[R]) -> None:  # wraps; no own state
+        self._inner = inner
+        self.cost = Decimal(0)
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        response = await self._inner.complete(request)
+        self.cost += response.cost_usd
+        return response
 
 
 async def _one[R: Reservation](
     gateway: Gateway[R], owner_id: uuid.UUID, fs: FixtureSet, f: Fixture, s: Stakes
 ) -> Outcome:
-    flagged = {code.partition(":")[0] for code in l1(f.claims, f.source_text).flags}
+    flagged = _flags(f)
+    metered = _Metered(gateway)
     try:
         check = await verify(
-            gateway,
+            metered,
             owner_id=owner_id,
             assistant_name=ASSISTANT_NAME,
             stakes=s,
@@ -180,7 +209,12 @@ async def _one[R: Reservation](
     for problem in check.problems:
         ref, _, verdict = problem.partition(":")
         verdicts[ref] = verdict
-    return Outcome(f, s, verdicts)
+    return Outcome(f, s, verdicts, cost_usd=metered.cost)
+
+
+def _flags(f: Fixture) -> set[str]:
+    """The claim refs L1 marks "check closely", as in production."""
+    return {code.partition(":")[0] for code in l1(f.claims, f.source_text).flags}
 
 
 async def run[R: Reservation](
@@ -189,8 +223,10 @@ async def run[R: Reservation](
     fixtures: FixtureSet,
     tiers: Sequence[Stakes] = TIERS,
 ) -> list[Outcome]:
-    """Judge every fixture at every tier, a few calls at a time. A budget
-    refusal (``BudgetExceededError``) stops the run and propagates."""
+    """Judge every fixture at every tier, a few calls at a time, within
+    ``RUN_DEADLINE_SECONDS``. A budget refusal stops the run and raises
+    :class:`BudgetExceededError` (unwrapped from the task group); running
+    out of time raises :class:`TimeoutError`."""
     limiter = anyio.CapacityLimiter(CONCURRENCY)
     results: dict[tuple[str, Stakes], Outcome] = {}
 
@@ -198,10 +234,20 @@ async def run[R: Reservation](
         async with limiter:
             results[(f.id, s)] = await _one(gateway, owner_id, fixtures, f, s)
 
-    async with anyio.create_task_group() as tg:
-        for s in tiers:
-            for f in fixtures.fixtures:
-                tg.start_soon(task, f, s)
+    try:
+        with anyio.fail_after(RUN_DEADLINE_SECONDS):
+            async with anyio.create_task_group() as tg:
+                for s in tiers:
+                    for f in fixtures.fixtures:
+                        tg.start_soon(task, f, s)
+    except BaseExceptionGroup as group:
+        budget = group.subgroup(BudgetExceededError)
+        if budget is not None:
+            first: BaseException = budget
+            while isinstance(first, BaseExceptionGroup):
+                first = first.exceptions[0]
+            raise first from None
+        raise
     return [results[(f.id, s)] for s in tiers for f in fixtures.fixtures]
 
 
@@ -224,6 +270,7 @@ def worst_case_usd(
                 today=fixtures.today,
                 claims=f.claims,
                 source_text=f.source_text,
+                flagged=_flags(f),
             )
             text = request.system + "".join(m.content for m in request.messages)
             total += worst_case_cost(
@@ -274,9 +321,14 @@ def summarize(outcomes: Iterable[Outcome], models: RoleModels) -> dict[str, Any]
         missed: list[str] = []
         alarmed: list[str] = []
         failed: list[str] = []
+        excluded = {"seeded": 0, "correct": 0}
+        cost = Decimal(0)
         for o in items:
+            cost += o.cost_usd
             if o.failed is not None:
                 failed.append(o.fixture.id)
+                excluded["seeded"] += len(o.fixture.bad)
+                excluded["correct"] += len(o.fixture.claims) - len(o.fixture.bad)
                 continue
             for claim in o.fixture.claims:
                 flagged = o.verdicts.get(claim.ref, "supported") != "supported"
@@ -298,7 +350,15 @@ def summarize(outcomes: Iterable[Outcome], models: RoleModels) -> dict[str, Any]
             "role": role.value,
             "model": models.model_for(role),
             "results": len(items),
+            # A run with failed calls is incomplete: rerun it before using
+            # the rates (the excluded claims are left out of both).
+            "complete": not failed,
             "failed_calls": sorted(failed),
+            "excluded_claims": excluded,
+            "cost_usd": str(cost),
+            "cost_per_result_usd": str(
+                (cost / max(len(items), 1)).quantize(Decimal("0.000001"))
+            ),
             "catch": _rate(hits, total),
             "catch_by_error": {e: _rate(*caught[e]) for e in ERROR_TYPES},
             "false_alarm": _rate(*false_alarms),

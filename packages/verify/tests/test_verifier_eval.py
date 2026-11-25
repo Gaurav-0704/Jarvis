@@ -7,6 +7,7 @@ import re
 import uuid
 from collections import Counter
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from jarvis_verify import eval as harness
@@ -102,6 +103,12 @@ def _expected() -> dict[str, frozenset[str]]:
 
 
 EXPECTED = _expected()
+# Requests of clean-01 to clean-09 (the flaky provider fails on these).
+CLEAN_09 = {
+    key: True
+    for key, f in zip(EXPECTED, FIXTURES.fixtures, strict=True)
+    if f.id.startswith("clean-0")
+}
 
 
 def _oracle(call: ProviderCall) -> str:
@@ -192,3 +199,83 @@ def test_the_worst_case_cost_fits_the_daily_cap() -> None:
     estimate = harness.worst_case_usd(MODELS, uuid.uuid4(), FIXTURES)
     one_tier = harness.worst_case_usd(MODELS, uuid.uuid4(), FIXTURES, [Stakes.ROUTINE])
     assert Decimal(0) < one_tier < estimate < Decimal(5)
+
+
+def _no(call: ProviderCall) -> str:
+    """A verifier that rejects everything (all false alarms on correct claims)."""
+    refs = dict.fromkeys(re.findall(r"^\[(I\d+)\]", call.messages[0].content, re.M))
+    return json.dumps(
+        {
+            "claims": [{"ref": r, "verdict": "contradicted", "note": ""} for r in refs],
+            "confidence": "low",
+        }
+    )
+
+
+@pytest.mark.anyio
+async def test_a_verifier_that_rejects_everything_raises_every_false_alarm() -> None:
+    report = await _report(FakeProvider(responder=_no))
+    r: dict[str, object] = report["routine"]  # type: ignore[assignment]
+    assert r["catch"]["hits"] == 20  # type: ignore[index]
+    assert r["false_alarm"] == {  # 15/15: Wilson lower bound about 80%
+        "hits": 15,
+        "n": 15,
+        "rate": 1.0,
+        "ci95": [0.7961, 1.0],
+    }
+    assert len(r["false_alarms"]) == 15  # type: ignore[arg-type]
+
+
+@pytest.mark.anyio
+async def test_failed_calls_are_excluded_and_counted() -> None:
+    def flaky(call: ProviderCall) -> str:
+        # Malformed answers for the clean fixtures' sources (an AgentOutputError).
+        key = call.messages[0].content.split("<claims>", 1)[1]
+        key = key.replace(CHECK_CLOSELY, "")
+        return "not json" if CLEAN_09.get(key, False) else _oracle(call)
+
+    report = await _report(FakeProvider(responder=flaky))
+    r: dict[str, object] = report["routine"]  # type: ignore[assignment]
+    assert r["complete"] is False
+    assert len(r["failed_calls"]) == 9  # type: ignore[arg-type]  # clean-01..09
+    assert r["excluded_claims"] == {"seeded": 0, "correct": 9}
+    assert r["catch"]["n"] == 20 and r["false_alarm"]["n"] == 6  # type: ignore[index]
+
+
+@pytest.mark.anyio
+async def test_the_report_costs_only_the_evals_own_calls() -> None:
+    report = await _report(FakeProvider(responder=_yes))
+    r: dict[str, object] = report["high"]  # type: ignore[assignment]
+    assert Decimal(r["cost_usd"]) > 0  # type: ignore[arg-type]
+    per = Decimal(r["cost_usd"]) / 30  # type: ignore[arg-type]
+    assert Decimal(r["cost_per_result_usd"]) == per.quantize(Decimal("0.000001"))  # type: ignore[arg-type]
+
+
+@pytest.mark.anyio
+async def test_a_budget_refusal_mid_run_is_raised_unwrapped() -> None:
+    from jarvis_agents.gateway import BudgetExceededError
+
+    gw = Gateway(
+        MODELS, FakeProvider(responder=_yes), FakeSpendGuard(limit_usd=Decimal("0.03"))
+    )
+    with pytest.raises(BudgetExceededError):  # not an ExceptionGroup
+        await harness.run(gw, uuid.uuid4(), FIXTURES)
+
+
+@pytest.mark.anyio
+async def test_the_run_stops_at_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
+
+    class Slow(FakeProvider):
+        async def complete(self, call: ProviderCall) -> Any:
+            await anyio.sleep(1)
+            return await super().complete(call)
+
+    monkeypatch.setattr(harness, "RUN_DEADLINE_SECONDS", 0.2)
+    gw = Gateway(MODELS, Slow(responder=_yes), FakeSpendGuard())
+    with pytest.raises(TimeoutError):
+        await harness.run(gw, uuid.uuid4(), FIXTURES)
+
+
+def test_the_run_deadline_is_inside_the_job_deadline() -> None:
+    assert harness.RUN_DEADLINE_SECONDS < 20 * 60  # jobs.JOB_DEADLINE (core)

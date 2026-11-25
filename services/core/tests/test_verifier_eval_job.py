@@ -200,8 +200,9 @@ def test_a_run_judges_every_fixture_on_both_models_and_reports(
             "wrong_source",
             "scope_creep",
         }
-        assert tier["ledger_calls"] == 30 and Decimal(tier["cost_usd"]) > 0
-        assert tier["results"] == 30
+        assert tier["ledger_calls"] == 30 and tier["ledger_matches"] is True
+        assert Decimal(tier["cost_usd"]) == Decimal(tier["ledger_cost_usd"]) > 0
+        assert tier["results"] == 30 and tier["complete"] is True
     total = sum(Decimal(t["cost_usd"]) for t in tiers.values())
     assert Decimal(run["cost_usd"]) == total
     assert Decimal(run["cost_usd"]) <= Decimal(run["estimate_usd"])
@@ -273,3 +274,115 @@ def test_the_job_itself_refuses_outside_staging(
 
 def test_only_staging_is_allowed() -> None:
     assert frozenset({Environment.STAGING}) == verifier_eval.ALLOWED_ENVIRONMENTS
+
+
+def test_a_budget_refusal_mid_run_is_recorded_as_budget(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    allow_here: None,
+) -> None:
+    # The pre-check passes on the app's caps; the gateway's guard runs out.
+    provider = _install(client, factory, daily_usd="0.03")
+    _, h = _owner(migrated_engine, app_settings)
+    assert client.post("/verifications/eval", headers=h).status_code == 202
+    _work(client, factory)
+    run = client.get("/verifications/eval/latest", headers=h).json()
+    assert (run["status"], run["failure"]) == ("failed", "budget")
+    assert len(provider.calls) < 60
+
+
+def test_two_starts_at_once_queue_one_run(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    allow_here: None,
+) -> None:
+    """Both pass the "already running" check before either commits; the
+    one-active-run index lets only one through."""
+    import threading
+
+    app: Any = client.app
+    _install(client, factory)
+    owner, _ = _owner(migrated_engine, app_settings)
+    first = factory()
+    first.begin()
+    verifier_eval.start(first, app_settings, app.state.gateway, owner, "owner")
+    outcome: dict[str, str] = {}
+
+    def second() -> None:
+        with factory() as db, db.begin():
+            try:
+                verifier_eval.start(db, app_settings, app.state.gateway, owner, "owner")
+                outcome["r"] = "queued"
+            except verifier_eval.EvalRefusedError as exc:
+                outcome["r"] = exc.code
+
+    t = threading.Thread(target=second)
+    t.start()
+    t.join(1.0)
+    assert t.is_alive(), "the second start waits on the first's row"
+    first.commit()
+    first.close()
+    t.join(10)
+    assert outcome["r"] == "already_running"
+    with factory() as db:
+        runs = db.scalars(
+            select(VerifierEvalRun).where(VerifierEvalRun.owner_id == owner)
+        ).all()
+        assert len(runs) == 1
+        assert len(db.scalars(select(Job).where(Job.owner_id == owner)).all()) == 1
+
+
+def test_the_monthly_budget_is_checked_too(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    allow_here: None,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    provider = _install(client, factory)
+    owner, h = _owner(migrated_engine, app_settings)
+    now = datetime.now(UTC)
+    earlier = now - timedelta(days=1) if now.day > 2 else now  # still this month
+    with factory() as db, db.begin():
+        db.add(
+            LlmUsage(
+                owner_id=owner,
+                created_at=earlier,
+                role="ceo",
+                model="claude-opus-5-5",
+                status="settled",
+                reserved_usd=Decimal("19.5"),
+                cost_usd=Decimal("19.5"),
+            )
+        )
+    r = client.post("/verifications/eval", headers=h)
+    assert (r.status_code, r.json()["detail"]) == (409, "over_budget")
+    assert provider.calls == []
+
+
+def test_a_stopped_run_is_never_overwritten(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    allow_here: None,
+) -> None:
+    provider = _install(client, factory)
+    _, h = _owner(migrated_engine, app_settings)
+    run_id = client.post("/verifications/eval", headers=h).json()["id"]
+    with factory() as db, db.begin():  # marked stale before its job ran
+        db.execute(
+            update(VerifierEvalRun)
+            .where(VerifierEvalRun.id == uuid.UUID(run_id))
+            .values(status="failed", failure="stale")
+        )
+    _work(client, factory)
+    assert provider.calls == []
+    run = client.get("/verifications/eval/latest", headers=h).json()
+    assert (run["status"], run["failure"]) == ("failed", "stale")
