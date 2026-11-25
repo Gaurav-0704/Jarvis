@@ -375,6 +375,14 @@ export class ApiClient {
     return this.request<Fact>('POST', `/facts/${encodeURIComponent(id)}/${action}`);
   }
 
+  // A task's stored suggestions, to accept from its thread (#74)
+  taskSuggestions(taskId: string) {
+    return this.request<TaskSuggestions>(
+      'GET',
+      `/tasks/${encodeURIComponent(taskId)}/suggestions`,
+    );
+  }
+
   // Held-back scope items (#58)
   heldItems(taskId: string) {
     return this.request<HeldItem[]>('GET', `/tasks/${encodeURIComponent(taskId)}/held`);
@@ -463,13 +471,15 @@ export interface Verification {
 }
 
 export type CommitmentStatus = 'suggested' | 'open' | 'done' | 'dismissed';
+export type CommitmentDirection = 'by_me' | 'to_me' | 'self';
 
 export interface Commitment {
   id: string;
   who: string;
   what: string;
   due: string | null;
-  direction: 'by_me' | 'to_me';
+  /** ``self``: a reminder for you; ``who`` is who it's about, or empty (#74). */
+  direction: CommitmentDirection;
   status: CommitmentStatus;
   source_ref: string;
   source: SourceLink | null;
@@ -484,7 +494,7 @@ export interface CommitmentPatch {
   who?: string;
   what?: string;
   due?: string | null;
-  direction?: 'by_me' | 'to_me';
+  direction?: CommitmentDirection;
 }
 
 export interface Person {
@@ -505,6 +515,12 @@ export interface Fact {
   status: 'suggested' | 'accepted' | 'dismissed';
   source: SourceLink | null;
   possible_duplicate_of: string | null;
+}
+
+/** What a task suggested, in any status (#74). */
+export interface TaskSuggestions {
+  commitments: Commitment[];
+  facts: (Fact & { person_name: string })[];
 }
 
 export interface PersonCard {

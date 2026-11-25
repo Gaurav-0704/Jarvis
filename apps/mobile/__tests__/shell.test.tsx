@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import type { ApiClient, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { TABS } from '@/navigation';
+import { inBar, MORE, TABS } from '@/navigation';
 
 import ActivityScreen from '../app/(tabs)/activity';
 import ApprovalsScreen from '../app/(tabs)/approvals';
@@ -15,6 +15,7 @@ import CommitmentsScreen from '../app/(tabs)/commitments';
 import DecisionsScreen from '../app/(tabs)/decisions';
 import ChatScreen from '../app/(tabs)/index';
 import TabsLayout from '../app/(tabs)/_layout';
+import MoreScreen from '../app/(tabs)/more';
 import PeopleScreen from '../app/(tabs)/people';
 import SettingsScreen from '../app/(tabs)/settings';
 import TasksScreen from '../app/(tabs)/tasks';
@@ -50,6 +51,7 @@ async function renderShell() {
       '(tabs)/activity': ActivityScreen,
       '(tabs)/calendar': CalendarScreen,
       '(tabs)/settings': SettingsScreen,
+      '(tabs)/more': MoreScreen,
     },
     { initialUrl: '/', wrapper: signedInProvider() },
   );
@@ -71,12 +73,26 @@ describe('tab shell', () => {
     ]);
   });
 
-  it('shows every tab and uses the assistant name from the server', async () => {
+  it('shows four tabs plus More on a phone and uses the assistant name', async () => {
     await renderShell();
     for (const tab of TABS) {
-      expect(screen.getAllByLabelText(tab.title).length).toBeGreaterThan(0);
+      const inBar = screen.queryAllByLabelText(tab.title).length > 0;
+      expect([tab.title, inBar]).toEqual([tab.title, tab.phone]);
     }
+    expect(screen.getAllByLabelText('More').length).toBeGreaterThan(0);
     expect(screen.getByText('Chat with Friday')).toBeTruthy();
+  });
+
+  it('puts every tab but More in the bar on wide screens', () => {
+    expect(TABS.every((tab) => inBar(tab, true))).toBe(true);
+    expect(inBar(MORE, true)).toBe(false);
+    expect([...TABS, MORE].filter((tab) => inBar(tab, false)).map((t) => t.title)).toEqual([
+      'Chat',
+      'Tasks',
+      'Commitments',
+      'People',
+      'More',
+    ]);
   });
 });
 

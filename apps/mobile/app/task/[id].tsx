@@ -7,6 +7,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Thread } from '@/chat/Thread';
 import { Screen } from '@/components/Screen';
 import { HeldItems } from '@/tasks/HeldItems';
+import { Suggestions } from '@/tasks/Suggestions';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -17,6 +18,7 @@ export default function TaskScreen() {
   const { call } = useAuth();
   const [task, setTask] = useState<Task | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [messages, setMessages] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -63,12 +65,14 @@ export default function TaskScreen() {
           </Pressable>
         </View>
       )}
+      <Suggestions taskId={id} version={messages} />
       <HeldItems taskId={id} />
       <Thread
         threadKey={`task:${id}`}
         load={(api, cursor) => api.taskMessages(id, cursor)}
         send={(api, body) => api.sendTaskMessage(id, body)}
         emptyTitle="No messages on this task yet"
+        onCount={setMessages}
       />
     </Screen>
   );

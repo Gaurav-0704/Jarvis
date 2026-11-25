@@ -2,11 +2,15 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs } from 'expo-router';
 import { useWindowDimensions } from 'react-native';
 
-import { TABS } from '@/navigation';
+import { inBar, MORE, TABS } from '@/navigation';
 import { useTheme, WIDE_BREAKPOINT } from '@/theme';
 import { useAssistantName } from '@/useAssistantName';
 
-/** Tab shell: bottom bar on phones, side rail on tablet and desktop widths. */
+/**
+ * Tab shell: a side rail with every tab on tablet and desktop widths; on
+ * phones a bottom bar with Chat, Tasks, Commitments, People and More, where
+ * More lists the rest (#74). Hidden tabs stay routable (push links, sources).
+ */
 export default function TabsLayout() {
   const t = useTheme();
   const assistantName = useAssistantName();
@@ -28,11 +32,12 @@ export default function TabsLayout() {
         sceneStyle: { backgroundColor: t.background },
       }}
     >
-      {TABS.map((tab) => (
+      {[...TABS, MORE].map((tab) => (
         <Tabs.Screen
           key={tab.name}
           name={tab.name}
           options={{
+            href: inBar(tab, wide) ? undefined : null,
             // The Chat header carries the owner's chosen assistant name.
             title: tab.name === 'index' ? assistantName : tab.title,
             tabBarLabel: wide ? tab.title : tab.short,

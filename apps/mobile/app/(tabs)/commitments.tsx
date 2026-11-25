@@ -17,15 +17,16 @@ const FILTERS: { label: string; value: CommitmentStatus }[] = [
   { label: 'Done', value: 'done' },
 ];
 
-/** Who and which way, in plain words. */
+/** Who and which way, in plain words. A reminder (#74) names who it's about. */
 export function promiseLine(c: Commitment): string {
+  if (c.direction === 'self') return c.who ? `Reminder about ${c.who}` : 'Reminder';
   const who = c.who || 'someone (forgotten)';
   return c.direction === 'by_me' ? `You promised ${who}` : `${who} promised you`;
 }
 
 /**
  * Commitments (#52, #59): suggestions to accept, edit or dismiss, and open
- * promises to complete. Nothing counts until you accept it.
+ * promises and reminders (#74) to complete. Nothing counts until you accept it.
  */
 export default function CommitmentsScreen() {
   const t = useTheme();
@@ -49,7 +50,9 @@ export default function CommitmentsScreen() {
 
   async function save(c: Commitment, what: string, who: string) {
     try {
-      const updated = await call((api) => api.editCommitment(c.id, { what, who }));
+      // A reminder may name nobody; an empty who is left unchanged.
+      const patch = who ? { what, who } : { what };
+      const updated = await call((api) => api.editCommitment(c.id, patch));
       setError(null);
       list.replace((x) => x.id === c.id, updated);
     } catch (err) {
@@ -86,8 +89,8 @@ export default function CommitmentsScreen() {
         list={list}
         header={header}
         keyOf={(c) => c.id}
-        emptyTitle={filter === 'suggested' ? 'No suggestions waiting' : `No ${filter} commitments`}
-        emptyBody="Promises you make or are made in chat show up here as suggestions."
+        emptyTitle={filter === 'suggested' ? 'No suggestions waiting' : `No ${filter} items`}
+        emptyBody="Promises and reminders from chat show up here as suggestions."
         render={(c) => <CommitmentCard c={c} onAct={act} onSave={save} />}
       />
     </Screen>
@@ -115,7 +118,7 @@ function CommitmentCard({
       {editing ? (
         <View style={styles.edit}>
           <TextInput
-            accessibilityLabel="What was promised"
+            accessibilityLabel={c.direction === 'self' ? 'Reminder' : 'What was promised'}
             value={what}
             maxLength={300}
             onChangeText={setWhat}
@@ -154,7 +157,7 @@ function CommitmentCard({
           <>
             <Action
               label="Save"
-              disabled={!what.trim() || !who.trim()}
+              disabled={!what.trim() || (c.direction !== 'self' && !who.trim())}
               onPress={() => {
                 setEditing(false);
                 onSave(c, what.trim(), who.trim());
