@@ -35,4 +35,5 @@ The filter runs on free text only. Id fields are typed `Ref` values (`jarvis_gua
 
 - **Why:** about 0.15% of random UUIDs trip the free-text rules. An `aba…` hex prefix reads as a routing-number keyword, and some UUIDs hold a Luhn-valid digit run. A redacted id in an audit entry or a log loses its provenance.
 - **Why it's safe:** `Ref` is opt-in by type, never by matching what a string looks like. Its constructor accepts only `kind:` prefixes followed by a lowercase UUID, a lowercase name or an ISO date. That grammar has no room for free text or for the digit runs these rules look for, so marking a field as a `Ref` can't let a card, SSN, account number or OTP through.
+- **Provider request ids:** `provider_request:req_…` is its own `Ref` kind. A provider's id mixes cases and digits, so it must also have no run of 7 or more digits. A card number has 13 or more and an SSN 9, so neither fits. An id that doesn't fit stays plain text and is filtered (`Ref.or_text`).
 - **Where they're used:** audit targets must be `Ref`s. Id fields in audit details and log extras are wrapped explicitly at each call site.

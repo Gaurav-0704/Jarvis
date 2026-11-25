@@ -193,3 +193,41 @@ def test_ref_accepts_typed_ids(value: str) -> None:
 def test_ref_refuses_anything_that_could_hold_a_secret(value: str) -> None:
     with pytest.raises(ValueError, match="typed identifier"):
         Ref(value)
+
+
+# --- provider request ids --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["provider_request:req_011CUVt8fGq2LbyF9pKz3", "provider_request:req_ABCdef12"],
+)
+def test_provider_request_ids_are_refs(value: str) -> None:
+    assert Ref(value) == value
+    assert redact_obj({"id": Ref(value)}) == {"id": value}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "provider_request:req_4111111111111111",  # a card-length digit run
+        "provider_request:req_ab123456789cd",  # an SSN-length digit run
+        "provider_request:req_Ab1",  # too short
+        "provider_request:req_has space here",
+        "provider_request:req_semi;colon00",
+        "provider_request:abc_011CUVt8fGq2LbyF9pKz3",  # not a req_ id
+        "other:req_011CUVt8fGq2LbyF9pKz3",  # mixed case only for this kind
+    ],
+)
+def test_provider_request_refs_refuse_secrets_and_other_shapes(value: str) -> None:
+    with pytest.raises(ValueError, match="typed identifier"):
+        Ref(value)
+
+
+def test_or_text_falls_back_to_filtered_text() -> None:
+    ok = Ref.or_text("provider_request", "req_011CUVt8fGq2LbyF9pKz3")
+    assert isinstance(ok, Ref)
+    odd = Ref.or_text("provider_request", "req_4111111111111111")
+    assert type(odd) is str  # not a Ref: DLP filters it
+    assert "4111111111111111" not in redact_obj({"id": odd})["id"]  # control
+    assert Ref.or_text("provider_request", None) is None
