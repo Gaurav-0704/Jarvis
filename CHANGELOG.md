@@ -18,6 +18,7 @@ All notable changes are recorded here, one section per phase release.
 - **Verifier eval** (#62): 30 synthetic fixtures holding 35 claims (20 seeded errors, 15 correct), run through both verifier models on staging only (passkey step-up, budget pre-check, never retried); catch and false-alarm rates with Wilson 95% intervals and a per-error-type breakdown, cost from the ledger; Settings → Verifier eval.
 - **Ledger reconciliation** (#63): every settled call keeps the provider's request id; an owner-only daily export per UTC day and model (`GET /llm/usage/daily`, up to 92 days); a weekly Console procedure in `deploy.md`.
 - **Field-level encryption** (#65, ADR 0009) of every sensitive text column, with a keyed name hash and key rotation.
+- **Reminders you can accept** (#74, ADR 0012): reminders and checklist entries are stored as suggestions (commitments with direction `self`) and can name the person they're about. Task threads show a Suggestions panel with Accept and Dismiss. Phones show four tabs plus More. Tasks labels Quick capture and Plain task.
 - **Security evals for agents** (#60): 57 cases against the real pipeline with a compromised fake model (scope escape, forged sources, smuggled fields, DLP, budget, one run per task, cross-owner access, stored injection into briefs). 142 security evals in total.
 - **CI:** migrations already on `main` can't change; unexpected test skips fail the build; the security evals job has its own database.
 

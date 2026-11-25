@@ -386,6 +386,15 @@ To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits
 | Failed calls (pass: none) | after merge | after merge |
 | Cost (total, per fixture) | after merge | after merge |
 
+### Click-through finding (2026-11-25, #74)
+The owner's first click-through on staging found that a reminder couldn't be accepted. From the Railway logs (paths, status codes and timings) and the code:
+- **"Remind me to call niha on Friday about the project"** (chat, 22:57 UTC): router, CEO plan, Life Admin, verifier and CEO review all ran, 5 calls, $0.0386. The thread showed the reminder, but reminders weren't stored anywhere, so no tab had it and nothing could accept it.
+- **"Mom birthday is may 7"** (22:59 UTC) went to `POST /tasks`: it was typed into the plain task field under the capture box. It became a task title; no agent ran.
+- The thread had no Accept or Dismiss, and the phone showed nine tabs.
+- The smoke test and evals passed because none of them took this path (a scripted commitment, accepted by id through the API).
+
+Fixed in #74 (ADR 0012): reminders are stored suggestions, the thread offers Accept and Dismiss, reminders can name a person, the Tasks inputs say what they do, and phones show four tabs plus More. The smoke test (60 checks) and new core and UI tests cover chat → accept → Commitments → checklist → brief. The click-through is to be repeated before `v0.2.0`.
+
 ### Known gaps
 - The evals test code defenses with an obedient fake model. Real-model behavior is #71 (the verifier eval run, before `v0.2.0`) and #66 (before Phase 3).
 - Ledger reconciliation (#63): the first reconciliation runs after the first live week on staging, and its measured difference goes here. The optional local Admin API script isn't built.
