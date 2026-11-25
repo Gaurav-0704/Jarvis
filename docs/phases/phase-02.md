@@ -295,7 +295,7 @@ GROUP BY role, model ORDER BY role;
 | Brief (department, verifier; constrained output, so a short answer) | $0.06 | after merge |
 
 ### Verifier eval (#62): to run on staging
-To be filled from the staging run (OWNER_ACTIONS #10). Rates are hits/n with Wilson 95% intervals.
+To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits/n with Wilson 95% intervals. **Proposed pass criteria** (per model, on a complete run; awaiting the owner's decision): at least 17/20 seeded claims caught, at most 2/15 false alarms, no failed calls. What the error types do and don't test is in `evals/verifier/README.md`.
 
 | | Routine verifier | High-stakes verifier |
 |---|---|---|
