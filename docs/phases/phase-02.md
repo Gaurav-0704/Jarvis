@@ -1,6 +1,6 @@
 # Phase 2: Jarvis + Personal CEO + Life Admin
 
-Status: **in progress**. Step A done 2026-11-23; #48-#61, #63 and #65 built on the branch (Results below); the review gate and the post-merge checks remain.
+Status: **awaiting merge** (Step C gate passed 2026-11-25; see Results). After merge: the staging check, the verifier eval run (#71), the measured cost per turn and the owner click-through, then `v0.2.0`.
 Milestone: `Phase 2 - Personal CEO`
 Branch: `phase-02/build` (one branch, one or more commits per issue, one phase PR), based on `main` at `d6c3023` (`v0.1.0`).
 Release tag at completion: `v0.2.0`
@@ -251,7 +251,7 @@ CI and the local smoke test use a fake provider and **never call the real API**.
 - `docs/phases/phase-02.md` has a Results section with the measured cost per turn, which replaces the estimate above.
 - **The owner's click-through on staging has passed** (the checklist below).
 
-## Results (2026-11-25, before merge)
+## Results (2026-11-25, Step C gate)
 Measured on the branch. The cost per turn needs real model calls, so it is measured on staging after merge (below) and replaces the estimate then.
 
 ### What was built
@@ -273,9 +273,88 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | #65 | Field-level encryption | 0009 |
 
 ### Tests and evals
-- pytest: 927 (services, packages and repo tests). Security evals: 142 (`evals/security`; 82 from Phases 0-1, 60 agent tests in #60). App: 139 jest. All run in CI, with the database required and unexpected skips failing the build.
+- pytest: 971 (services, packages and repo tests). Security evals: 142 (`evals/security`; 82 from Phases 0-1, 60 agent tests in #60). App: 142 jest. ruff, mypy strict, eslint (`npm run lint`), tsc. All run in CI, with the database required and unexpected skips failing the build.
 - The switch-it-off table for every agent eval kind is under item 13.
 - Gaps found and fixed by the evals: captures didn't enforce their kinds; the brief's closing sentence was uncited free text; brief lines could be reworded (briefs are now constrained output).
+
+### Gate evidence (BUILD_PROMPT Step C)
+| # | Item | Result |
+|---|---|---|
+| 1 | Every scope task done | #48-#63 and #65 have commits on the branch and are closed by the PR. #62 is the harness; its staging run is #71 (after merge) |
+| 2 | CI green on the phase branch | All 7 jobs green (Python, TypeScript, gitleaks, dependency audit, core image, security evals, migrations on main unchanged). Run URLs in PR #64 |
+| 3 | Tests | 971 pytest, 142 security evals, 142 jest. Every review fix has a test that fails without it |
+| 4 | Security | Security evals pass. gitleaks clean on `main..HEAD`. pip-audit and npm audit (high and critical) clean in CI |
+| 5 | Rules check | 13 rules, below |
+| 6 | Definition of done | Below. Pre-merge items pass; four items are post-merge by design |
+| 7 | Independent review | Two rounds in fresh contexts (CLAUDE.md, this brief and the diff only). Findings and fixes below |
+| 8 | Clean history | `git log main..HEAD --format=%B` has no `Co-Authored-By`, `Generated with` or `Claude-Session` lines |
+| 9 | Smoke test | 56/56 (Phase 0-1 plus 15 Phase 2 checks), against a fresh pgvector database with `infra/scripts/smoke_core.py` (the real app from source, scripted fake model). No message or record text in the core log |
+
+### Rules check (CLAUDE.md)
+| Rule | Result |
+|---|---|
+| 1 Approval-first | Complies. Agents get no tools: a provider call carries text and a schema only (eval `test_agents_have_no_way_to_call_tools`). Phase 2 scopes allow no actions (`allows_action` is always false). `services/executor` is unchanged. No approve, reject or execute route (app-surface evals) |
+| 2 No banks, payments or purchases | Complies. No such code. The policy gate's forbidden domains are unchanged, and DLP strips card and account numbers before any model call |
+| 3 Gmail scopes | Not applicable: no Google code in Phase 2. `gmail.send` appears only inside an eval case, as a smuggled tool call that is refused |
+| 4 Scope guard | Complies. The router fixes kinds and people per task, and captures have fixed kinds. Out-of-scope items are held back, audited and released only by the owner (ADR 0011). 7 scope-escape evals, each failing with the guard off |
+| 5 Activity log written by code | Complies. Only service code calls `audit.append`; `packages/agents` and `packages/verify` don't import the core or the database. The chain is unchanged |
+| 6 Provenance | Complies. Every claim cites sources (L0), short refs are mapped by code, and links resolve owner-scoped. 7 forged-source evals |
+| 7 Untrusted content quarantine | Complies for Phase 2: agents read only the owner's own text and have no action tools. Email and web content arrive in Phase 3, behind #66-#69 |
+| 8 Secrets | Complies. gitleaks clean. Keys come from variables only. Field-level encryption covers every sensitive column (schema test). No `.env` read. The service refuses `ANTHROPIC_*` variables and Admin keys. Logs are redacted |
+| 9 DLP | Complies. Every model call is redacted in the gateway (6 DLP evals on payloads and audit details). Logs go through the redactor. No outbound messages exist |
+| 10 Multi-user ready | Complies. `owner_id` is on every table (model and migrated-DB tests, including `verifier_eval_runs`). 18 cross-owner evals |
+| 11 Protected paths | Changed, for owner review, each in its own commit: `.github/workflows/ci.yml` (`ff89680`, `73a7e7e`, `db1a61e`, `7723207`), `CLAUDE.md` tech-stack line (`a4907af`, `bb26837`), `packages/guardian` DLP and `Ref` (`e6ef982`, `9c942b3`), `evals/security` (new cases only). `services/executor` is untouched |
+| 12 No marketplaces | Complies. First-party code only; the one new dependency, `anthropic`, is hash-pinned (ADR 0007, 0008) |
+| 13 No public worker ports; auth everywhere | Complies. No laptop worker in Phase 2. Every new route needs a session (route-walk test and smoke). No WebSockets |
+
+### Definition of done
+| Item | Result |
+|---|---|
+| Every issue closed through the merged phase PR | On merge (PR #64 closes #48-#63 and #65). #71 stays open for the staging run |
+| CI green; full suite; new code tested; mypy strict | Yes (above) |
+| Security evals pass, including Phase 2; gitleaks clean; no high or critical audit findings | Yes |
+| Local smoke test: full turn through four roles, verified, with sources | Yes: L0-L3, source link |
+| Smoke: a commitment suggested, accepted, in the checklist | Yes: it appears in the morning brief (code-rendered line) |
+| Smoke: a brief job runs and sends a push | The brief runs and posts, verified L0-L2. The push isn't sent locally (no VAPID key; push hosts are allowlisted). It is covered by `test_morning_brief_is_cited_posted_and_pushed` and the staging check |
+| Smoke: a low cap stops further calls | Yes: "budget reached", and no new ledger row |
+| Smoke: logs contain no prompt text | Yes: the core log is grepped for the messages and record texts |
+| CI fails if a migration on `main` changes | Yes (job "Migrations on main unchanged") |
+| #62 run on staging and passed | After merge (#71). Pass criteria proposed, awaiting the owner |
+| Staging check after merge | After merge |
+| Measured cost per turn in Results | After merge (query below) |
+| Owner click-through on staging | After merge |
+
+### Independent review
+**Round 1** (13 findings, none high). Fixed, each with a test:
+- One model attempt with a 300 s timeout. The SDK retried inside one hold, and the timeout outlived the lease and run deadline.
+- Editing who moves a commitment to that person's card.
+- Deleting a card needs step-up.
+- The checklist is rebuilt at every brief and nudge.
+- Orphaned holds are charged and closed.
+- An unknown brief item falls back to the code list.
+- Renames are checked across name-hash keys.
+- A stale comment.
+
+Owner-approved fixes:
+- The badge covers only the verified suggestions.
+- Forget clears held items and scopes.
+- A time-zone change needs step-up.
+- The scope guard matches the full name (a one-word scope matches the first name).
+
+**Round 2** (11 findings, none high). Fixed:
+- A budget refusal mid-eval was recorded as `ExceptionGroup`.
+- Two eval starts could both run: there is now one active run per owner (unique index).
+- Eval runs have a 15-minute deadline; staleness is measured from the start time; a finished run is never overwritten.
+- Eval cost comes from the eval's own calls, with the ledger figures alongside.
+- Fixture corrections: clean-08 and missing-03 state the pickup; three seeded claims now pass L1.
+- Excluded claims are reported.
+- The estimate includes the L1 flags.
+- Tests for false alarms, mixed failures, budget refusal, the deadline, the monthly cap and concurrent starts.
+- Forget scrubs held items in any status, fuller names, and task titles and scope text.
+
+Documented rather than changed: what the error types do and don't test, and why the intervals are slightly optimistic (`evals/verifier/README.md`).
+
+Open for the owner: the eval's pass criteria (#71).
 
 ### Cost per turn (to measure on staging)
 After merge, with the real key, one simple turn, one full turn and one brief are run (the staging check in the Definition of done). Their cost is read from the ledger:
@@ -307,9 +386,11 @@ To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits
 | Cost (total, per result) | after merge | after merge |
 
 ### Known gaps
-- The evals test code defenses with an obedient fake model; real-model behavior is #62 (before `v0.2.0`) and #66 (before Phase 3).
-- Ledger reconciliation (#63) is built: request ids on settled calls, the owner's daily export (`GET /llm/usage/daily`) and the weekly procedure in `deploy.md`. The first reconciliation runs after the first live week on staging; its measured difference goes here. The optional local Admin API script isn't built.
-- Not yet run: the independent review gate, the local smoke test, the staging check and the owner click-through.
+- The evals test code defenses with an obedient fake model. Real-model behavior is #71 (the verifier eval run, before `v0.2.0`) and #66 (before Phase 3).
+- Ledger reconciliation (#63): the first reconciliation runs after the first live week on staging, and its measured difference goes here. The optional local Admin API script isn't built.
+- Messages already written keep a forgotten person's name; the app says so.
+- The smoke test runs the app from source, not the Docker image. CI's image job builds and probes the image.
+- Staging audit entries written before `aa2b2bf` contain device names. The log is append-only, so they stay.
 
 ## Owner click-through on staging (after merge, before `v0.2.0`)
 

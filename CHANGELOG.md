@@ -22,6 +22,9 @@ All notable changes are recorded here, one section per phase release.
 - **CI:** migrations already on `main` can't change; unexpected test skips fail the build; the security evals job has its own database.
 
 ### Changed
+- The "Verified" badge sits only on the suggestions; the CEO's reply and questions are posted apart, marked as not verified.
+- Forget also clears the name from held-back items and task titles and scopes; deleting a card and changing the time zone need a passkey check; the scope guard matches people by full name (a one-word scope matches the first name).
+- One model attempt per call (no SDK retries), with a 300 s timeout; the checklist is rebuilt at every brief and nudge.
 - The daily brief is constrained output: the model picks checklist items, their order and a fixed label, and code renders each line from its record. No closing sentence (prompt `daily_brief` v3).
 - Device names are no longer written to audit details.
 

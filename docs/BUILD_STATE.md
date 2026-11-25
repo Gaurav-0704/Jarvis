@@ -4,13 +4,13 @@ Single source of truth for build progress. Claude Code updates this at every ste
 
 Last updated: 2026-11-23 (Phase 2 Step A done)
 Current phase: 2
-Next step: build #62 (verifier eval harness; not built yet), owner decisions on review findings 5, 6, 8 and 11, then re-run the Step C gate for PR #64.
+Next step: owner reviews and merges PR #64. After merge: staging check, #71 (verifier eval run, pass criteria to confirm), measured cost per turn, owner click-through, then propose `v0.2.0`.
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
 | 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/`; tagged `v0.1.0` at `d6c3023` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | None (VAPID #7 done 2026-11-23) |
-| 2 | Personal CEO | **in_progress** (Step A done 2026-11-23) | `phase-02/build` (from `main` `d6c3023`) | #48-#61, #62 (milestone #3) | | | None. Key + $20/month budget (OWNER_ACTIONS #8) and VAPID (#7) done |
+| 2 | Personal CEO | **awaiting_merge** (gate passed 2026-11-25) | `phase-02/build` (from `main` `d6c3023`) | #48-#63, #65 (milestone #3); #71 after merge | [#64](https://github.com/Gaurav-0704/Jarvis/pull/64) | Passed: 971 pytest, 142 security evals, 142 jest, smoke 56/56, 2 independent review rounds fixed, rules and DoD walk-throughs in phase-02.md | None. Key + $20/month budget (OWNER_ACTIONS #8) and VAPID (#7) done |
 | 3 | Google Integration | not_started | | **Blocked until #15-#18 and #45 are closed** (#45 takes in #16) (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
@@ -373,4 +373,10 @@ Next step: build #62 (verifier eval harness; not built yet), owner decisions on 
   - **Smoke test:** 52/52 (Phase 0-1 plus 11 Phase 2 checks), using `infra/scripts/smoke_core.py`: the real app from source with a scripted fake model, against a fresh pgvector database. No message text in the core log. It is not the Docker image; CI's image job builds and probes that.
   - **Passing:** CI green on `b46726c`; no attribution lines in `main..HEAD`; gitleaks clean; 934 pytest, 142 security evals.
   - **Not done yet:** the 13-rule walk-through and the Definition-of-done walk-through. Both go into the Results section once #62 lands.
+- 2026-11-25: **Step C gate passed; PR #64 ready for review.**
+  - #62 built.
+  - Review findings fixed: round 1 (13) and round 2 (11).
+  - Owner-approved fixes 5, 6, 8 and 11 applied.
+  - Rules and DoD walk-throughs, gate evidence and both review rounds are in phase-02.md Results.
+  - #71 tracks the staging run of the verifier eval. Its proposed pass criteria (at least 17/20 caught, at most 2/15 false alarms, no failed calls) await the owner.
 
