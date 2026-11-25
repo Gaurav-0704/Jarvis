@@ -12,8 +12,10 @@ import { errorText } from '@/usePaged';
 import { Action, promiseLine } from '../(tabs)/commitments';
 
 export const FORGET_HELP =
-  'Forget deletes this card and everything on it, and blanks the name in your ' +
-  'commitments with them. It needs a passkey check and can’t be undone.';
+  'Forget deletes this card and everything on it, blanks the name in your ' +
+  'commitments and held-back items, and takes it out of task scopes. Messages ' +
+  'already in your threads aren’t rewritten. It needs a passkey check and ' +
+  'can’t be undone.';
 
 function factLine(f: Fact): string {
   if (f.kind === 'want') return `Wants: ${f.text}`;

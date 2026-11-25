@@ -130,6 +130,10 @@ ALREADY_SUGGESTED = " (already suggested)"
 SUGGESTIONS_HEADER = "Suggestions (none count until you accept them):"
 QUESTIONS_HEADER = "Questions for you:"
 HELD_BACK = "{n} suggestion{s} outside what you asked for were held back and not saved."
+# The CEO's reply and the department's questions are free text the desk
+# didn't check, so they're posted apart from the verified suggestions and
+# say so (#64 review, finding 5). The badge sits only on the suggestions.
+REPLY_NOT_VERIFIED = "(This reply isn't verified. Only suggestions are.)"
 
 
 class _Abandon(Exception):  # noqa: N818 - control flow, not an error
@@ -144,20 +148,32 @@ class _Stop(Exception):  # noqa: N818 - control flow, not an error
         self.note = note
 
 
+def render_reply(reply: str, result: DepartmentResult) -> str:
+    """The CEO's reply and the department's questions, marked as not
+    verified. Posted as its own message, without a verification."""
+    lines = [reply]
+    if result.questions:
+        lines += ["", QUESTIONS_HEADER]
+        lines += [f"- {q}" for q in result.questions]
+    lines += ["", REPLY_NOT_VERIFIED]
+    return "\n".join(lines)
+
+
 def render_result(
-    reply: str,
     result: DepartmentResult,
     flags: Mapping[int, str] | None = None,
     held_back: int = 0,
-) -> str:
-    """The accepted result as the owner sees it. Built by code, after L3,
-    so nothing can change between the CEO's review and the owner.
-    ``flags`` adds a marker to an item by index (possible duplicates);
-    ``held_back`` says how many items the scope guard held back."""
+) -> str | None:
+    """The verified suggestions as the owner sees them, or None when there
+    are none and nothing was held back. Built by code, after L3, so nothing
+    can change between the CEO's review and the owner. Only this message
+    carries the verification. ``flags`` adds a marker to an item by index
+    (possible duplicates); ``held_back`` says how many items the scope guard
+    held back."""
     flags = flags or {}
-    lines = [reply]
+    lines: list[str] = []
     if result.items:
-        lines += ["", SUGGESTIONS_HEADER]
+        lines += [SUGGESTIONS_HEADER]
         for index, item in enumerate(result.items):
             when = item.due_text
             if item.kind is ItemKind.DATE:
@@ -171,12 +187,11 @@ def render_result(
             flag = flags.get(index, "")
             kind = item.kind.value.capitalize()
             lines.append(f"- {kind}: {item.text}{who}{due}{flag}")
-    if result.questions:
-        lines += ["", QUESTIONS_HEADER]
-        lines += [f"- {q}" for q in result.questions]
     if held_back:
-        lines += ["", HELD_BACK.format(n=held_back, s="" if held_back == 1 else "s")]
-    return "\n".join(lines)
+        if lines:
+            lines.append("")
+        lines.append(HELD_BACK.format(n=held_back, s="" if held_back == 1 else "s"))
+    return "\n".join(lines) if lines else None
 
 
 def _thread(db: Session, task: Task) -> list[ThreadMessage]:
@@ -466,15 +481,16 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 for i, s in stored.items()
                 if s.duplicate_of is not None
             }
-            shown = run.add(
-                "assistant", render_result(review.reply, result, flags, held)
-            )
+            run.add("assistant", render_reply(review.reply, result))
+            body = render_result(result, flags, held)
+            shown = run.add("assistant", body) if body is not None else None
             verification.store(
                 run.db,
                 owner_id=run.owner_id,
                 report=report(STAKES, *checks, Check(Level.L3, passed=True)),
                 subject=SUBJECT,
-                message_id=shown.id,
+                # On the suggestions only (none: recorded, shown on nothing).
+                message_id=shown.id if shown is not None and result.items else None,
                 task_id=run.task_id,
                 round_no=round_no,
                 actor=VERIFIER_ACTOR,

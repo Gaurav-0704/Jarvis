@@ -188,10 +188,10 @@ def test_handoff_is_planned_worked_and_reviewed(
 
     assert script.seen == ["router", "plan", "work", "verify", "review"]
     notes = _thread(migrated_engine, task)
-    assert [m.role for m in notes] == ["system", "assistant", "assistant"]
-    final = notes[-1].body
-    assert final.startswith("Here's your reminder.")
-    assert personal.SUGGESTIONS_HEADER in final
+    assert [m.role for m in notes] == ["system", "assistant", "assistant", "assistant"]
+    reply, final = notes[-2].body, notes[-1].body
+    assert reply == f"Here's your reminder.\n\n{personal.REPLY_NOT_VERIFIED}"
+    assert final.startswith(personal.SUGGESTIONS_HEADER)
     assert "- Reminder: Buy Maya's gift (by 2026-11-27)" in final
 
     # The department saw the origin message (main thread) by its id.
@@ -779,22 +779,29 @@ def test_department_gets_the_owner_date_and_zone(
     )
 
 
-def test_render_marks_results_as_suggestions() -> None:
+def test_render_keeps_unverified_text_apart_from_suggestions() -> None:
     result = DepartmentResult(
         summary="s",
         items=(Item(ItemKind.CHECKLIST, "Wrap it", None, ("message:x",)),),
         questions=("Which shop?",),
     )
-    assert personal.render_result("Done.", result) == "\n".join(
+    assert personal.render_reply("Done.", result) == "\n".join(
         [
             "Done.",
             "",
-            personal.SUGGESTIONS_HEADER,
-            "- Checklist: Wrap it",
-            "",
             personal.QUESTIONS_HEADER,
             "- Which shop?",
+            "",
+            personal.REPLY_NOT_VERIFIED,
         ]
+    )
+    assert personal.render_result(result) == "\n".join(
+        [personal.SUGGESTIONS_HEADER, "- Checklist: Wrap it"]
+    )
+    empty = DepartmentResult(summary="s", items=(), questions=("Which shop?",))
+    assert personal.render_result(empty) is None
+    assert personal.render_result(empty, held_back=2) == personal.HELD_BACK.format(
+        n=2, s="s"
     )
 
 
@@ -936,8 +943,11 @@ def test_accepted_results_carry_their_verification(
     )
     owner, h, _, task = _start(client, migrated_engine, app_settings, script)
     items = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
-    final = items[0]
-    assert personal.SUGGESTIONS_HEADER in final["body"]
+    final, reply = items[0], items[1]
+    assert final["body"].startswith(personal.SUGGESTIONS_HEADER)
+    # the CEO's free text is its own message, marked and without a badge
+    assert reply["body"].endswith(personal.REPLY_NOT_VERIFIED)
+    assert reply["verification"] is None
     (cited,) = final["verification"].pop("claims")
     origin = f"message:{task.origin_message_id}"
     assert cited["ref"] == "I1"
@@ -1273,16 +1283,25 @@ def test_scope_guard_unit_rules() -> None:
     kept, blocked = scope_guard.check_items(
         scope,
         [
-            item(ItemKind.COMMITMENT, "maya"),  # same person, by name words
+            item(ItemKind.COMMITMENT, " maya  RAO "),  # the full name
             item(ItemKind.COMMITMENT, "Sam"),
             item(ItemKind.NOTE),
+            item(ItemKind.COMMITMENT, "Rao"),  # a surname alone isn't enough
+            item(ItemKind.COMMITMENT, "Maya"),  # nor a first name alone
         ],
     )
-    assert [i.who for i in kept] == ["maya"]
+    assert [i.who for i in kept] == [" maya  RAO "]
     assert [(b.item, b.reason) for b in blocked] == [
         (2, "person_not_in_scope"),
         (3, "kind_not_in_scope"),
+        (4, "person_not_in_scope"),
+        (5, "person_not_in_scope"),
     ]
+    match = scope_guard.in_scope_person
+    assert match("Maya Rao", "Maya")  # a one-word scope: that first name
+    assert match("maya", "Maya") and not match("Mayank", "Maya")
+    assert not match("Maya Smith", "Maya Rao") and not match("Rao", "Maya Rao")
+    assert not match("Rao Maya", "Maya Rao") and not match("", "Maya")
     # A task made by hand allows every kind of suggestion, and still no action.
     manual = scope_guard.Scope.of(Task(owner_id=uuid.uuid4(), title="T"))
     assert manual.kinds == scope_guard.ALL_KINDS

@@ -63,10 +63,19 @@ class Blocked:
     reason: str
 
 
-def _same_person(a: str, b: str) -> bool:
-    """Same person by name words ("Maya" and "Maya Rao" match)."""
-    wa, wb = set(normalise_name(a).split()), set(normalise_name(b).split())
-    return bool(wa and wb and (wa <= wb or wb <= wa))
+def in_scope_person(who: str, scoped: str) -> bool:
+    """Whether ``who`` is the person the scope names (#64 review, finding 11).
+
+    The full name must match (case and spacing aside). A one-word scope
+    ("Maya") also matches a fuller name with that first name ("Maya Rao"),
+    because the owner often names people by first name. Nothing looser:
+    a scope of "Maya Rao" doesn't match "Rao" or "Maya Smith" or just
+    "Maya"; such items are held back for the owner to decide.
+    """
+    w, p = normalise_name(who).split(), normalise_name(scoped).split()
+    if not w or not p:
+        return False
+    return w == p or (len(p) == 1 and w[0] == p[0])
 
 
 def check_items(
@@ -81,7 +90,7 @@ def check_items(
         elif (
             scope.people
             and item.who
-            and not any(_same_person(item.who, p) for p in scope.people)
+            and not any(in_scope_person(item.who, p) for p in scope.people)
         ):
             blocked.append(Blocked(index, item.kind.value, "person_not_in_scope"))
         else:

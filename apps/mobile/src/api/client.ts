@@ -326,7 +326,12 @@ export class ApiClient {
 
   /** Needs a recent passkey check (step-up). */
   forgetPerson(id: string) {
-    return this.request<{ facts_deleted: number; commitments_blanked: number }>(
+    return this.request<{
+      facts_deleted: number;
+      commitments_blanked: number;
+      held_dismissed: number;
+      scopes_updated: number;
+    }>(
       'POST',
       `/people/${encodeURIComponent(id)}/forget`,
     );

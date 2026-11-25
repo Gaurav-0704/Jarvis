@@ -18,7 +18,8 @@ needs a recent passkey check.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -26,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
-from jarvis_core import audit, people
+from jarvis_core import audit, people, scope_guard
 from jarvis_core.api.commitments import CommitmentOut, commitment_out
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
 from jarvis_core.api.sources import SourceOut, links
@@ -38,7 +39,7 @@ from jarvis_core.auth.deps import (
 )
 from jarvis_core.auth.service import Principal, require_recent_auth
 from jarvis_core.db import sealed
-from jarvis_core.db.models import Commitment, Person, PersonFact
+from jarvis_core.db.models import Commitment, HeldItem, Person, PersonFact, Task
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(tags=["people"], dependencies=[Depends(require_principal)])
@@ -113,6 +114,8 @@ class ForgetOut(BaseModel):
 
     facts_deleted: int
     commitments_blanked: int
+    held_dismissed: int
+    scopes_updated: int
 
 
 class PersonIn(BaseModel):
@@ -307,7 +310,10 @@ def forget_person(
 ) -> ForgetOut:
     """Forget someone: delete their card and every fact on it, and blank
     their name in commitments that mention them (the promise itself stays,
-    unlinked, so the owner's own obligations aren't lost).
+    unlinked, so the owner's own obligations aren't lost). Held-back items
+    about them are dismissed with the name blanked (so releasing one can't
+    bring the card back), and the name is taken out of task scopes. Messages
+    already written are not rewritten; the app says so.
 
     Needs a recent passkey check: it can't be undone, and a stolen session
     token alone must not be able to erase records. Audited with ids and
@@ -335,6 +341,9 @@ def forget_person(
         commitment.who = FORGOTTEN_NAME
         commitment.person_id = None
     commitment_ids = sorted(str(c.id) for c in linked)
+    name = sealed.normalise_name(person.name)
+    held_ids = _forget_in_held_items(db, principal.user_id, name)
+    scope_ids = _forget_in_scopes(db, principal.user_id, name)
     db.delete(person)
     db.flush()
     _audit(
@@ -345,11 +354,47 @@ def forget_person(
         {
             "facts": [Ref.of("fact", f) for f in fact_ids],
             "commitments": [Ref.of("commitment", c) for c in commitment_ids],
+            "held_items": [Ref.of("held", h) for h in held_ids],
+            "tasks": [Ref.of("task", t) for t in scope_ids],
         },
     )
     return ForgetOut(
-        facts_deleted=len(fact_ids), commitments_blanked=len(commitment_ids)
+        facts_deleted=len(fact_ids),
+        commitments_blanked=len(commitment_ids),
+        held_dismissed=len(held_ids),
+        scopes_updated=len(scope_ids),
     )
+
+
+def _forget_in_held_items(db: DbSession, owner_id: uuid.UUID, name: str) -> list[str]:
+    """Dismiss held items about ``name`` and blank the name in them (through
+    the ORM, so the JSON stays sealed)."""
+    ids = []
+    for row in db.scalars(
+        select(HeldItem).where(HeldItem.owner_id == owner_id, HeldItem.status == "held")
+    ):
+        item = scope_guard.item_from_json(row.item)
+        if item.who and sealed.normalise_name(item.who) == name:
+            row.item = scope_guard.item_to_json(replace(item, who=FORGOTTEN_NAME))
+            row.status = "dismissed"
+            row.decided_at = datetime.now(UTC)
+            ids.append(str(row.id))
+    return sorted(ids)
+
+
+def _forget_in_scopes(db: DbSession, owner_id: uuid.UUID, name: str) -> list[str]:
+    """Take ``name`` out of every task scope that names them."""
+    ids = []
+    # Filtered in Python: no SQL on sealed columns (tests/repo).
+    for task in db.scalars(select(Task).where(Task.owner_id == owner_id)):
+        if not task.scope_people:
+            continue
+        lines = task.scope_people.splitlines()
+        kept = [p for p in lines if sealed.normalise_name(p) != name]
+        if len(kept) != len(lines):
+            task.scope_people = "\n".join(kept) or None
+            ids.append(str(task.id))
+    return sorted(ids)
 
 
 # --- facts ----------------------------------------------------------------------------

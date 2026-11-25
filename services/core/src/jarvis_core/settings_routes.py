@@ -174,12 +174,21 @@ class SettingsPatch(BaseModel):
 
 @router.patch("")
 def update_settings(
-    body: SettingsPatch, principal: CurrentPrincipal, db: DbSession
+    body: SettingsPatch,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> SettingsOut:
     """Rename the assistant and/or set the time zone. Each change is
     audited. Never touches the kill switch (a newly created row starts with
-    it ON, as the gate assumes for a missing row)."""
+    it ON, as the gate assumes for a missing row).
+
+    Changing the time zone needs a recent passkey: the daily spend cap is
+    counted in the owner's day, so a stolen session could otherwise reopen
+    it by moving to a zone whose day just began (#64 review, finding 8)."""
     row = _settings_row(db, principal)
+    if body.time_zone is not None and body.time_zone != row.time_zone:
+        require_recent_auth(settings, principal)
     if body.assistant_name is not None and body.assistant_name != row.assistant_name:
         previous = row.assistant_name
         row.assistant_name = body.assistant_name

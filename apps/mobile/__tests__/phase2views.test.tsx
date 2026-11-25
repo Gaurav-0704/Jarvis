@@ -223,7 +223,12 @@ describe('People', () => {
     };
     const personCard = jest.fn(async () => card);
     const moveFact = jest.fn(async () => ({}));
-    const forgetPerson = jest.fn(async () => ({ facts_deleted: 1, commitments_blanked: 1 }));
+    const forgetPerson = jest.fn(async () => ({
+      facts_deleted: 1,
+      commitments_blanked: 1,
+      held_dismissed: 0,
+      scopes_updated: 0,
+    }));
     await mount(<PersonScreen />, { personCard, moveFact, forgetPerson });
     await waitFor(() => expect(screen.getByText('Birthday on 03-03')).toBeTruthy());
     expect(screen.getByText('Buy the gift')).toBeTruthy();

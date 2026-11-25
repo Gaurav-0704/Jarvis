@@ -483,9 +483,19 @@ def test_forget_deletes_the_card_and_blanks_the_name(
     maya = _people(migrated_engine, owner)["maya"]
     r = client.post(f"/people/{sam.id}/forget", headers=h)
     assert r.status_code == 200, r.text
-    assert r.json() == {"facts_deleted": 0, "commitments_blanked": 1}
+    assert r.json() == {
+        "facts_deleted": 0,
+        "commitments_blanked": 1,
+        "held_dismissed": 0,
+        "scopes_updated": 0,
+    }
     r = client.post(f"/people/{maya.id}/forget", headers=h)
-    assert r.json() == {"facts_deleted": 2, "commitments_blanked": 0}
+    assert r.json() == {
+        "facts_deleted": 2,
+        "commitments_blanked": 0,
+        "held_dismissed": 0,
+        "scopes_updated": 0,
+    }
 
     assert _people(migrated_engine, owner) == {}
     assert _facts(migrated_engine, owner) == []

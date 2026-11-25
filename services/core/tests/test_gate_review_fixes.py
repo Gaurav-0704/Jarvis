@@ -25,17 +25,20 @@ from jarvis_agents.anthropic_provider import AnthropicProvider
 from jarvis_agents.daily_brief import Brief, BriefLine
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway
+from jarvis_agents.life_admin import Direction, Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import daily, jobs, people, personal
+from jarvis_core import daily, jobs, people, personal, scope_guard
 from jarvis_core.auth.service import _issue_session
 from jarvis_core.db import sealed
 from jarvis_core.db.models import (
     Commitment,
     Device,
+    HeldItem,
     Job,
     LlmUsage,
     Message,
     Person,
+    Task,
     User,
     UserSettings,
 )
@@ -297,3 +300,93 @@ def test_orphaned_holds_are_charged_at_their_hold_and_closed(
         ("reserved", None),  # a live call, left alone
     ]
     assert json.dumps([r.provider_request_id for r in rows]) == "[null, null, null]"
+
+
+# --- 6: forget also clears held-back items and task scopes --------------------------
+
+
+def test_forget_clears_the_name_from_held_items_and_task_scopes(
+    client: TestClient, migrated_engine: Engine, app_settings: Any
+) -> None:
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        maya = people.person_for(db, owner, "Maya").id
+        task = Task(owner_id=owner, title="Gifts", scope_people="Maya\nSam")
+        db.add(task)
+        db.flush()
+        task_id = task.id
+
+        def held(who: str) -> uuid.UUID:
+            item = Item(
+                kind=ItemKind.COMMITMENT,
+                text=f"Pay {who} back",
+                due=None,
+                sources=("message:x",),
+                who=who,
+                direction=Direction.BY_ME,
+            )
+            row = HeldItem(
+                owner_id=owner,
+                task_id=task_id,
+                round=1,
+                kind="commitment",
+                reason="person_not_in_scope",
+                item=scope_guard.item_to_json(item),
+            )
+            db.add(row)
+            db.flush()
+            return row.id
+
+        about_maya, about_sam = held(" maya "), held("Sam")
+
+    r = client.post(f"/people/{maya}/forget", headers=h)
+    assert r.status_code == 200, r.text
+    assert (r.json()["held_dismissed"], r.json()["scopes_updated"]) == (1, 1)
+    with Session(migrated_engine) as db:
+        gone = db.get(HeldItem, about_maya)
+        kept = db.get(HeldItem, about_sam)
+        assert gone is not None and kept is not None
+        assert gone.status == "dismissed" and '"who": ""' in gone.item
+        assert kept.status == "held" and "Sam" in kept.item
+        scoped = db.get(Task, task_id)
+        assert scoped is not None and scoped.scope_people == "Sam"
+    with migrated_engine.connect() as conn:  # still sealed, and no name at rest
+        raw = conn.execute(
+            text(
+                "SELECT h.item, t.scope_people FROM held_items h, tasks t"
+                " WHERE h.id = :h AND t.id = :t"
+            ),
+            {"h": about_maya, "t": task_id},
+        ).one()
+    assert all(v.startswith("v1:") for v in raw)
+    # The dismissed item can't be released to bring the card back.
+    assert client.post(f"/held/{about_maya}/release", headers=h).status_code == 409
+    with Session(migrated_engine) as db:
+        assert people.find_person(db, owner, "Maya") is None
+
+
+# --- 8: changing the time zone (which moves the daily cap) needs a passkey ----------
+
+
+def test_changing_the_time_zone_needs_a_recent_passkey(
+    client: TestClient, migrated_engine: Engine, app_settings: Any
+) -> None:
+    owner, h = _owner(migrated_engine, app_settings)
+    with migrated_engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE sessions SET authenticated_at = now() - interval '1 hour'"
+                " WHERE owner_id = :o"
+            ),
+            {"o": owner},
+        )
+    r = client.patch("/settings", headers=h, json={"time_zone": "Pacific/Kiritimati"})
+    assert (r.status_code, r.json()["detail"]) == (403, "step_up_required")
+    assert client.get("/settings", headers=h).json()["time_zone"] == "America/New_York"
+    # Renaming the assistant, or "changing" to the same zone, needs no step-up.
+    r = client.patch(
+        "/settings",
+        headers=h,
+        json={"assistant_name": "Friday", "time_zone": "America/New_York"},
+    )
+    assert r.status_code == 200, r.text
