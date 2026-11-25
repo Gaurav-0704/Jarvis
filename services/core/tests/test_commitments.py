@@ -30,7 +30,7 @@ from jarvis_core.llm.spend import DbSpendGuard, Limits
 from jarvis_core.settings import Settings
 
 ASK = "I told Sam I'd return his drill by Saturday, and Priya owes me the notes"
-_OWNER_ID = re.compile(r"\[(message:[0-9a-f-]{36})\] owner:")
+_OWNER_ID = re.compile(r"\[(S\d+)\] owner:")
 
 
 def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str]]:

@@ -33,7 +33,7 @@ from jarvis_core.migrate import downgrade, upgrade
 from jarvis_core.settings import Settings
 
 ASK = "Maya wants a new e-reader, her birthday is March 3, and I owe Sam his drill"
-_OWNER_ID = re.compile(r"\[(message:[0-9a-f-]{36})\] owner:")
+_OWNER_ID = re.compile(r"\[(S\d+)\] owner:")
 
 
 def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str]]:

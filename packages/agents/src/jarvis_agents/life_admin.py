@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from enum import StrEnum
@@ -131,11 +131,14 @@ class DepartmentResult:
     request_id: uuid.UUID | None = None
     prompt_ref: str = ""
 
-    def as_data(self) -> str:
-        """The result as JSON, for the CEO's review (code-serialised)."""
+    def as_data(self, refs: Mapping[str, str] | None = None) -> str:
+        """The result as JSON, for the CEO's review (code-serialised).
+        ``refs`` maps source ids back to the refs the reviewer sees."""
+        refs = refs or {}
         items = [
             {
                 **asdict(i),
+                "sources": [refs.get(s, s) for s in i.sources],
                 "due": i.due_text,
                 "direction": i.direction.value if i.direction else NO_DIRECTION,
             }
@@ -148,7 +151,7 @@ class DepartmentResult:
         )
 
 
-def _item(raw: object, known: frozenset[str]) -> Item:
+def _item(raw: object, known: Mapping[str, str]) -> Item:
     if not isinstance(raw, dict) or set(raw) != set(_ITEM_FIELDS):
         msg = "item has the wrong fields"
         raise AgentOutputError(msg)
@@ -169,9 +172,10 @@ def _item(raw: object, known: frozenset[str]) -> Item:
     if not sources:
         msg = "item cites no source"
         raise AgentOutputError(msg)
-    if not set(sources) <= known:
+    if not set(sources) <= set(known):
         msg = "item cites a message that isn't the owner's in this thread"
         raise AgentOutputError(msg)
+    sources = tuple(dict.fromkeys(known[s] for s in sources))
     who = " ".join(clean_text(raw["who"], "who", MAX_WHO_CHARS).split())
     if raw["direction"] == NO_DIRECTION:
         direction = None
@@ -229,10 +233,11 @@ def _due(text: str, kind: ItemKind) -> tuple[date | None, tuple[int, int] | None
         raise AgentOutputError(msg) from None
 
 
-def parse_result(text: str, known_sources: frozenset[str]) -> DepartmentResult:
+def parse_result(text: str, known_sources: Mapping[str, str]) -> DepartmentResult:
     """Check the department's JSON answer.
 
-    ``known_sources`` are the owner message ids the department was shown;
+    ``known_sources`` maps the refs of the owner messages the department
+    was shown to their source ids. Items are returned citing source ids;
     an item citing anything else is refused (rule 6).
     """
     data = load_object(text, RESULT_SCHEMA["required"], "life admin")
@@ -291,7 +296,7 @@ async def run[R: Reservation](
     if response.stop_reason != "end_turn":
         msg = f"life admin stopped early ({response.stop_reason})"
         raise AgentOutputError(msg)
-    result = parse_result(response.text, threads.owner_sources(thread))
+    result = parse_result(response.text, threads.owner_refs(thread))
     return DepartmentResult(
         summary=result.summary,
         items=result.items,

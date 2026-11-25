@@ -36,7 +36,7 @@ from jarvis_core.settings import Settings
 
 NOTE = "told Sam I'd return his drill by Saturday"
 CARD = "4111" + " 1111" * 3  # Luhn-valid test card, built at runtime
-_IDS = re.compile(r"\[((?:capture|message):[0-9a-f-]{36})\] owner:")
+_IDS = re.compile(r"\[(S\d+)\] owner:")
 
 PLAN = json.dumps(
     {"department": "life_admin", "brief": "File the promise.", "reply": "Filing."}
@@ -132,8 +132,8 @@ def test_a_capture_is_filed_and_cited_as_the_source(
     assert commitment.source_ref == f"capture:{cap['id']}"
     # The department saw the capture by its own id, once.
     work_text = provider.calls[1].messages[0].content
-    assert work_text.count(f"[capture:{cap['id']}] owner: {NOTE}") == 1
-    assert f"message:{cap['message_id']}" not in work_text
+    assert work_text.count(f"[S1] owner: {NOTE}") == 1  # shown once
+    assert cap["id"] not in work_text and cap["message_id"] not in work_text
 
     first, *_, last = _thread(migrated_engine, cap["task_id"])
     assert (first.role, first.body, str(first.id)) == ("user", NOTE, cap["message_id"])

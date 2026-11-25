@@ -218,7 +218,7 @@ async def review_result[R: Reservation](
             quote("scope", scope),
             quote("brief", brief),
             threads.render(thread),
-            quote("department_result", result.as_data()),
+            quote("department_result", result.as_data(threads.refs_of(thread))),
         ],
         REVIEW_SCHEMA,
     )

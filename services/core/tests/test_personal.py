@@ -46,7 +46,7 @@ from jarvis_core.llm.spend import DbSpendGuard, Limits
 from jarvis_core.settings import Settings
 
 ASK = "remind me to get Maya's gift before friday"
-_OWNER_ID = re.compile(r"\[(message:[0-9a-f-]{36})\] owner:")
+_OWNER_ID = re.compile(r"\[(S\d+)\] owner:")
 
 
 def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str]]:
@@ -192,7 +192,8 @@ def test_handoff_is_planned_worked_and_reviewed(
     # The department saw the origin message (main thread) by its id.
     work_call = provider.calls[2]
     assert task.origin_message_id is not None
-    assert f"message:{task.origin_message_id}" in work_call.messages[0].content
+    assert f"[S1] owner: {ASK}" in work_call.messages[0].content
+    assert str(task.origin_message_id) not in work_call.messages[0].content
 
     entries = _audit(migrated_engine, owner)
     assert [(e.actor, e.action) for e in entries] == [
