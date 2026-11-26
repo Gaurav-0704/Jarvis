@@ -19,7 +19,6 @@ All notable changes are recorded here, one section per phase release.
 - **Ledger reconciliation** (#63): every settled call keeps the provider's request id; an owner-only daily export per UTC day and model (`GET /llm/usage/daily`, up to 92 days); a weekly Console procedure in `deploy.md`.
 - **Field-level encryption** (#65, ADR 0009) of every sensitive text column, with a keyed name hash and key rotation.
 - **Reminders you can accept** (#74, ADR 0012): reminders and checklist entries are stored as suggestions (commitments with direction `self`) and can name the person they're about. Task threads show a Suggestions panel with Accept and Dismiss. Phones show four tabs plus More. Tasks labels Quick capture and Plain task.
-- **More opens every screen** (#78): the hidden tabs were hidden as routes too (`href: null` in expo-router 58), so More opened Chat; now only their buttons are hidden, with web-build tests for every item. **Quick capture follows its filing**: "Filed. Review suggestions (N)" links to the task's Suggestions panel, highlighted.
 - **Security evals for agents** (#60): 57 cases against the real pipeline with a compromised fake model (scope escape, forged sources, smuggled fields, DLP, budget, one run per task, cross-owner access, stored injection into briefs). 142 security evals in total.
 - **CI:** migrations already on `main` can't change; unexpected test skips fail the build; the security evals job has its own database.
 
@@ -32,6 +31,9 @@ All notable changes are recorded here, one section per phase release.
 
 ### Security
 - Captures enforce their scope's item kinds (reminder, commitment, want, date).
+
+### Fixed
+- **More opens every screen** (#78, found in the click-through): the hidden tabs were hidden as routes too (`href: null` in expo-router 58), so More opened Chat; now only their buttons are hidden, with web-build tests for every item. **Quick capture follows its filing**: "Filed. Review suggestions (N)" links to the task's Suggestions panel, highlighted.
 
 ## [0.1.0] (Phase 1: App Shell)
 
