@@ -13,7 +13,7 @@ import { errorText } from '@/usePaged';
 
 /** A task's own thread, with a done / reopen toggle (#30). */
 export default function TaskScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, focus } = useLocalSearchParams<{ id: string; focus?: string }>();
   const t = useTheme();
   const { call } = useAuth();
   const [task, setTask] = useState<Task | null>(null);
@@ -65,7 +65,7 @@ export default function TaskScreen() {
           </Pressable>
         </View>
       )}
-      <Suggestions taskId={id} version={messages} />
+      <Suggestions taskId={id} version={messages} highlight={focus === 'suggestions'} />
       <HeldItems taskId={id} />
       <Thread
         threadKey={`task:${id}`}
