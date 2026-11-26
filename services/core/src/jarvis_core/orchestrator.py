@@ -37,6 +37,7 @@ from jarvis_agents.gateway import Message as ModelMessage
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.router import (
     MAX_HISTORY_MESSAGES,
+    TASK_REPLY,
     Route,
     RouterDecision,
     route_message,
@@ -186,12 +187,14 @@ def respond(
         "thread": thread,
         "model_request_id": ref(decision.request_id),
     }
+    if decision.needs:
+        details["needs"] = list(decision.needs)  # answered "can't yet" (#81)
     if decision.route is Route.REPLY:
         written.append(add("assistant", decision.reply))
     elif task_id is not None:
         # In a task thread the task's scope is already fixed; the router
         # can't widen it. The CEO picks up the new message inside that scope.
-        written.append(add("assistant", decision.reply))
+        written.append(add("assistant", TASK_REPLY))
         turn.run_task = task_id
     else:
         task = Task(

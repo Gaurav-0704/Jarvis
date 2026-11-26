@@ -436,3 +436,91 @@ def test_five_concurrent_chats_neither_deadlock_nor_serialise(
         assert [r.status for r in rows] == ["settled"] * 5
         for o in owners:
             assert audit.verify(db, o).ok
+
+
+# --- no pretend abilities (#81) ----------------------------------------------------
+
+
+def test_a_request_for_the_calendar_gets_a_plain_answer_and_no_task(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The click-through: "What is my week schedule?" started a task and said
+    it was pulling up the schedule. There's no calendar access yet."""
+    from jarvis_agents.router import cant_yet
+
+    claim = "I'm pulling up your schedule for this week."
+    provider = _install(
+        client,
+        FakeProvider(
+            script=[
+                _decision(
+                    route="personal_ceo",
+                    reply=claim,
+                    task_title="Week schedule",
+                    scope="Show the owner's schedule for this week.",
+                    needs=["calendar"],
+                )
+            ]
+        ),
+    )
+    owner, h = _owner(migrated_engine, app_settings)
+    _, reply = _post(client, h, "What is my week schedule?")
+    assert reply["body"] == cant_yet(["calendar"])
+    assert reply["body"].startswith("I can't read or change your calendar yet")
+    assert len(provider.calls) == 1  # the router only
+    with Session(migrated_engine) as db:
+        assert db.scalars(select(Task).where(Task.owner_id == owner)).all() == []
+        bodies = [
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        ]
+    assert not any(claim in b for b in bodies)
+    (entry,) = _audit(migrated_engine, owner, "agent.route")
+    assert (entry.details["route"], entry.details["needs"]) == ("reply", ["calendar"])
+
+
+def test_hand_off_replies_are_written_by_code(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_agents.router import HANDOFF_REPLY
+
+    claim = "Checking your calendar now."
+    _install(
+        client,
+        FakeProvider(
+            script=[
+                _decision(
+                    route="personal_ceo",
+                    reply=claim,
+                    task_title="Dentist",
+                    scope="Remind the owner about the dentist.",
+                )
+            ]
+        ),
+    )
+    _, h = _owner(migrated_engine, app_settings)
+    _, reply = _post(client, h, "remind me about the dentist")
+    assert reply["body"] == HANDOFF_REPLY.format(title="Dentist")
+
+
+def test_a_reply_inside_a_task_is_written_by_code(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_agents.router import TASK_REPLY
+
+    _install(
+        client,
+        FakeProvider(
+            script=[
+                _decision(
+                    route="personal_ceo",
+                    reply="Pulling up your inbox.",
+                    task_title="x",
+                    scope="x",
+                )
+            ]
+        ),
+    )
+    _, h = _owner(migrated_engine, app_settings)
+    task_id = client.post("/tasks", headers=h, json={"title": "Gift"}).json()["id"]
+    _, reply = _post(client, h, "on Friday", task=task_id)
+    assert reply["body"] == TASK_REPLY
