@@ -34,6 +34,8 @@ All notable changes are recorded here, one section per phase release.
 - Captures enforce their scope's item kinds (reminder, commitment, want, date).
 
 ### Fixed
+- **No claimed abilities** (#81): a request that needs the calendar, email, the web, messages or bookings gets a plain "I can't … yet" and starts no task; hand-off replies are written by code, so the assistant can't say it is "pulling up your schedule". Security eval kind `capability_claim`.
+- **Approvals opens from More, and the web chat is upright** (#81): expo-router stripped `/app` from `/approvals` (now the base path is given); react-native-web flipped the inverted chat list three times (the web chat now lists oldest first, scrolled to the newest).
 - **More opens every screen** (#78, found in the click-through): the hidden tabs were hidden as routes too (`href: null` in expo-router 58), so More opened Chat; now only their buttons are hidden, with web-build tests for every item. **Quick capture follows its filing**: "Filed. Review suggestions (N)" links to the task's Suggestions panel, highlighted.
 
 ## [0.1.0] (Phase 1: App Shell)
