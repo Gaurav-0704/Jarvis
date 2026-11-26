@@ -5,6 +5,7 @@ import { ApiError } from '@/api/client';
 import type { EvalRate, EvalRun, EvalTier } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -76,6 +77,7 @@ export function VerifierEval() {
   useEffect(() => {
     void load();
   }, [load]);
+  useRefreshOnFocus(load);
 
   async function start() {
     try {

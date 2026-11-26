@@ -11,6 +11,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   TextInput,
@@ -21,11 +22,14 @@ import type { TextInputKeyPressEvent } from 'react-native';
 import type { ApiClient, Message, Page, Posted } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { VerificationBadge } from '@/chat/VerificationBadge';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { EmptyState } from '@/components/EmptyState';
 import { useTheme } from '@/theme';
 import { errorText, usePaged } from '@/usePaged';
 
 export const MAX_MESSAGE_LENGTH = 8000;
+/** How often an open thread checks for new messages (#76). */
+export const THREAD_POLL_MS = 10_000;
 
 export interface ThreadProps {
   /** Stable key for the thread (reloads when it changes). */
@@ -41,10 +45,17 @@ export interface ThreadProps {
 export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }: ThreadProps) {
   const t = useTheme();
   const { call } = useAuth();
-  const list = usePaged<Message, string>(threadKey, async (api, cursor) => {
-    const page = await load(api, cursor);
-    return { items: page.items, next: page.next_cursor };
-  });
+  const list = usePaged<Message, string>(
+    threadKey,
+    async (api, cursor) => {
+      const page = await load(api, cursor);
+      return { items: page.items, next: page.next_cursor };
+    },
+    (m) => m.id,
+  );
+  // Agent results arrive in the background: check for new messages while the
+  // thread is open, and when it's opened again or the app comes back.
+  useRefreshOnFocus(list.refreshTop, THREAD_POLL_MS);
   const count = list.items.length;
   useEffect(() => {
     onCount?.(count);
@@ -97,6 +108,10 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }
           keyExtractor={(m) => m.id}
           onEndReached={() => void list.loadMore()}
           onEndReachedThreshold={0.3}
+          refreshControl={
+            // Native only; on the web the thread updates on its own (above).
+            <RefreshControl refreshing={list.refreshing} onRefresh={() => void list.refreshTop()} />
+          }
           contentContainerStyle={styles.list}
           renderItem={({ item }) => <Bubble message={item} />}
           ListFooterComponent={

@@ -21,6 +21,9 @@ export interface Paged<T> {
   error: string | null;
   hasMore: boolean;
   refresh(): Promise<void>;
+  /** Fetch the first page and merge it in by id, keeping older pages (#76).
+   * Without ``idOf`` it's the same as ``refresh``. */
+  refreshTop(): Promise<void>;
   loadMore(): Promise<void>;
   /** Insert items at the top (newest first), e.g. after posting. */
   prepend(items: T[]): void;
@@ -42,6 +45,7 @@ export function errorText(err: unknown): string {
 export function usePaged<T, C>(
   key: string,
   fetchPage: (api: ApiClient, cursor: C | null) => Promise<PageResult<T, C>>,
+  idOf?: (item: T) => string,
 ): Paged<T> {
   const { call } = useAuth();
   const [items, setItems] = useState<T[]>([]);
@@ -95,6 +99,26 @@ export function usePaged<T, C>(
     setRefreshing(false);
   }, [load]);
 
+  const idRef = useRef(idOf);
+  useEffect(() => {
+    idRef.current = idOf;
+  });
+
+  const refreshTop = useCallback(async () => {
+    const id = idRef.current;
+    if (!id) return refresh();
+    const gen = generation.current;
+    try {
+      const page = await call((api) => fetchRef.current(api, null));
+      if (gen !== generation.current) return; // the list changed meanwhile
+      const fresh = new Set(page.items.map(id));
+      setItems((prev) => [...page.items, ...prev.filter((i) => !fresh.has(id(i)))]);
+      setError(null);
+    } catch (err) {
+      if (gen === generation.current) setError(errorText(err));
+    }
+  }, [call, refresh]);
+
   const loadMore = useCallback(async () => {
     if (next !== null) await load(next, 'append');
   }, [load, next]);
@@ -108,6 +132,7 @@ export function usePaged<T, C>(
     error,
     hasMore: next !== null,
     refresh,
+    refreshTop,
     loadMore,
     prepend,
     remove: (match: (item: T) => boolean) => setItems((prev) => prev.filter((i) => !match(i))),
