@@ -1,0 +1,162 @@
+/**
+ * The web build (the iPhone Home Screen app), at phone width: every item under
+ * More opens its own screen, from More and as a direct link (#78). Runs with
+ * the jest-expo web preset (react-native-web), like the exported app.
+ */
+import { ExpoRoot } from 'expo-router';
+import { getRouteInfoFromState } from 'expo-router/build/global-state/getRouteInfoFromState';
+import { navigationRef } from 'expo-router/build/global-state/navigationRef';
+import { getMockContext } from 'expo-router/build/testing-library/mock-config';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
+import { Platform } from 'react-native';
+
+import type { ApiClient, Me } from '@/api/client';
+import { AuthProvider } from '@/auth/AuthContext';
+import type { TokenStore } from '@/auth/tokenStore';
+import { MORE_TABS, TABS } from '@/navigation';
+
+import ActivityScreen from '../../app/(tabs)/activity';
+import ApprovalsScreen from '../../app/(tabs)/approvals';
+import CalendarScreen from '../../app/(tabs)/calendar';
+import CommitmentsScreen from '../../app/(tabs)/commitments';
+import DecisionsScreen from '../../app/(tabs)/decisions';
+import ChatScreen from '../../app/(tabs)/index';
+import TabsLayout from '../../app/(tabs)/_layout';
+import MoreScreen from '../../app/(tabs)/more';
+import PeopleScreen from '../../app/(tabs)/people';
+import SettingsScreen from '../../app/(tabs)/settings';
+import TasksScreen from '../../app/(tabs)/tasks';
+
+// Icon fonts are bundled assets, not available to jsdom.
+jest.mock('@expo/vector-icons/Ionicons', () => () => null);
+
+const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
+const EMPTY = { items: [], next_cursor: null };
+const PERIOD = { start: '2026-11-25', spent_usd: '0', limit_usd: '5', remaining_usd: '5' };
+
+function Wrapper({ children }: { children: React.ReactNode }) {
+  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+  const api = {
+    me: async () => ME,
+    setToken: () => {},
+    chatMessages: async () => EMPTY,
+    tasks: async () => EMPTY,
+    commitments: async () => EMPTY,
+    people: async () => EMPTY,
+    approvals: async () => EMPTY,
+    decisions: async () => EMPTY,
+    activity: async () => EMPTY,
+    calendarEvents: async () => [],
+    settings: async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' }),
+    devices: async () => [],
+    pushConfig: async () => ({ public_key: null, subscribed: false }),
+    spend: async () => ({ day: PERIOD, month: PERIOD }),
+    latestVerifierEval: async () => null,
+  } as unknown as ApiClient;
+  return (
+    <AuthProvider store={store} makeClient={() => api}>
+      {children}
+    </AuthProvider>
+  );
+}
+
+// react-dom into jsdom, the way the exported web app renders (React Native
+// Testing Library can't render react-native-web's DOM elements).
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// jsdom has no layout; react-native-web asks for one through ResizeObserver.
+class NoResize {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= NoResize;
+process.env.EXPO_ROUTER_IMPORT_MODE = 'sync';
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  host?.remove();
+  root = null;
+});
+
+const ROUTES = {
+  '(tabs)/_layout': TabsLayout,
+  '(tabs)/index': ChatScreen,
+  '(tabs)/tasks': TasksScreen,
+  '(tabs)/commitments': CommitmentsScreen,
+  '(tabs)/people': PeopleScreen,
+  '(tabs)/approvals': ApprovalsScreen,
+  '(tabs)/decisions': DecisionsScreen,
+  '(tabs)/activity': ActivityScreen,
+  '(tabs)/calendar': CalendarScreen,
+  '(tabs)/settings': SettingsScreen,
+  '(tabs)/more': MoreScreen,
+};
+
+async function renderApp(initialUrl: string) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(
+      <Wrapper>
+        <ExpoRoot context={getMockContext(ROUTES as never)} location={initialUrl} />
+      </Wrapper>,
+    );
+  });
+  await act(async () => {});
+}
+
+const text = () => document.body.textContent ?? '';
+const pathname = () => getRouteInfoFromState(navigationRef.getRootState() as never).pathname;
+const byLabel = (label: string) =>
+  document.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`);
+
+async function click(label: string) {
+  const [el] = Array.from(byLabel(label));
+  if (!el) throw new Error(`nothing labelled ${label}`);
+  await act(async () => el.click());
+  await act(async () => {});
+}
+
+const SHOWN: Record<string, string> = {
+  approvals: 'Nothing waiting for approval',
+  decisions: 'No decisions logged yet',
+  activity: 'No activity yet',
+  calendar: 'Nothing in the next two weeks',
+  settings: 'Assistant name',
+};
+
+describe('web build, phone width', () => {
+  it('runs as the web platform', () => {
+    expect(Platform.OS).toBe('web');
+    expect(Object.keys(SHOWN).sort()).toEqual(MORE_TABS.map((t) => t.name).sort());
+  });
+
+  it('shows four tabs plus More in the bar', async () => {
+    await renderApp('/');
+    for (const tab of TABS) {
+      expect([tab.title, byLabel(tab.title).length > 0]).toEqual([tab.title, tab.phone]);
+    }
+    expect(byLabel('More').length).toBeGreaterThan(0);
+  });
+
+  it.each(MORE_TABS.map((t) => [t.title, t.name]))('opens %s from More', async (title, name) => {
+    await renderApp('/more');
+    expect(pathname()).toBe('/more');
+    await click(`Open ${title}`);
+    expect(pathname()).toBe(`/${name}`);
+    expect(text()).toContain(SHOWN[name]!);
+    expect(text()).not.toContain('Chat with Friday');
+  });
+
+  it.each(MORE_TABS.map((t) => [t.name]))('loads /%s directly', async (name) => {
+    await renderApp(`/${name}`);
+    expect(pathname()).toBe(`/${name}`);
+    expect(text()).toContain(SHOWN[name]!);
+    expect(text()).not.toMatch(/Unmatched Route/i);
+  });
+});

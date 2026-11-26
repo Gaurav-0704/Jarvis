@@ -12,6 +12,8 @@ export const SUGGESTIONS_HELP =
   'Nothing counts until you accept it. Accepted reminders and promises go to ' +
   'Commitments and your daily checklist; dates go on the person’s card.';
 
+export const REVIEW_HINT = 'From your capture. Accept what you want to keep.';
+
 type Kind = 'commitment' | 'fact';
 
 interface Row {
@@ -62,7 +64,16 @@ const DONE: Record<string, string> = {
  * suggestion message is text; this is where you act on it. Reloads when the
  * thread changes (``version``).
  */
-export function Suggestions({ taskId, version = 0 }: { taskId: string; version?: number }) {
+export function Suggestions({
+  taskId,
+  version = 0,
+  highlight = false,
+}: {
+  taskId: string;
+  version?: number;
+  /** Opened from "Review suggestions" after a capture (#78). */
+  highlight?: boolean;
+}) {
   const t = useTheme();
   const { call } = useAuth();
   const [data, setData] = useState<TaskSuggestions | null>(null);
@@ -102,10 +113,20 @@ export function Suggestions({ taskId, version = 0 }: { taskId: string; version?:
   const waiting = items.filter((r) => r.status === 'suggested').length;
 
   return (
-    <View style={[styles.box, { borderColor: t.border }]}>
+    <View
+      accessibilityLabel="Suggestions"
+      style={[
+        styles.box,
+        { borderColor: t.border },
+        highlight && waiting > 0 && [styles.highlight, { borderColor: t.primary }],
+      ]}
+    >
       <Text style={[styles.heading, { color: t.text }]}>
         Suggestions{waiting ? ` (${waiting} to decide)` : ''}
       </Text>
+      {highlight && waiting > 0 && (
+        <Text style={{ color: t.text }}>{REVIEW_HINT}</Text>
+      )}
       <Text style={{ color: t.muted, fontSize: 13 }}>{SUGGESTIONS_HELP}</Text>
       {error && (
         <Text accessibilityRole="alert" style={{ color: t.danger }}>
@@ -147,6 +168,7 @@ export function Suggestions({ taskId, version = 0 }: { taskId: string; version?:
 
 const styles = StyleSheet.create({
   box: { gap: 6, padding: 12, borderBottomWidth: 1 },
+  highlight: { borderWidth: 2, borderRadius: 10, margin: 6 },
   heading: { fontSize: 15, fontWeight: '700' },
   row: { flexDirection: 'row', gap: 16, marginTop: 4 },
 });

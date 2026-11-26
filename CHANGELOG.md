@@ -33,6 +33,9 @@ All notable changes are recorded here, one section per phase release.
 ### Security
 - Captures enforce their scope's item kinds (reminder, commitment, want, date).
 
+### Fixed
+- **More opens every screen** (#78, found in the click-through): the hidden tabs were hidden as routes too (`href: null` in expo-router 58), so More opened Chat; now only their buttons are hidden, with web-build tests for every item. **Quick capture follows its filing**: "Filed. Review suggestions (N)" links to the task's Suggestions panel, highlighted.
+
 ## [0.1.0] (Phase 1: App Shell)
 
 ### Added

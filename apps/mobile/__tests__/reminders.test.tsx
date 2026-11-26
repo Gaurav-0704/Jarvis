@@ -18,6 +18,7 @@ import CommitmentsScreen, { promiseLine } from '../app/(tabs)/commitments';
 import MoreScreen from '../app/(tabs)/more';
 import TasksScreen, { CAPTURE_HELP, PLAIN_TASK_HELP } from '../app/(tabs)/tasks';
 import TaskScreen from '../app/task/[id]';
+import { REVIEW_HINT, Suggestions } from '@/tasks/Suggestions';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
@@ -174,6 +175,24 @@ describe('accepting a suggestion from its thread (#74)', () => {
     expect(promiseLine(reminder())).toBe('Reminder about niha');
     expect(promiseLine(reminder({ who: '' }))).toBe('Reminder');
     expect(promiseLine(reminder({ direction: 'by_me', who: 'Sam' }))).toBe('You promised Sam');
+  });
+});
+
+describe('opened from "Review suggestions" after a capture (#78)', () => {
+  it('highlights the panel and says what to do', async () => {
+    await mount(<Suggestions taskId="t1" highlight />, {
+      taskSuggestions: jest.fn(async () => suggestions('suggested', 'suggested')),
+    });
+    await waitFor(() => expect(screen.getByText(REVIEW_HINT)).toBeTruthy());
+    expect(screen.getByLabelText('Accept: Call about the project')).toBeTruthy();
+  });
+
+  it('says nothing extra when nothing waits', async () => {
+    await mount(<Suggestions taskId="t1" highlight />, {
+      taskSuggestions: jest.fn(async () => suggestions('open', 'accepted')),
+    });
+    await waitFor(() => expect(screen.getByText('Suggestions')).toBeTruthy());
+    expect(screen.queryByText(REVIEW_HINT)).toBeNull();
   });
 });
 

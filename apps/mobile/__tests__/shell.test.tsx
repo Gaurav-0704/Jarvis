@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react-native';
+import { act, fireEvent, screen } from '@testing-library/react-native';
 import { renderRouter } from 'expo-router/testing-library';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import type { ApiClient, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { inBar, MORE, TABS } from '@/navigation';
+import { inBar, MORE, MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../app/(tabs)/activity';
 import ApprovalsScreen from '../app/(tabs)/approvals';
@@ -22,12 +22,28 @@ import TasksScreen from '../app/(tabs)/tasks';
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 
+const EMPTY = { items: [], next_cursor: null };
+const PERIOD = { start: '2026-11-25', spent_usd: '0', limit_usd: '5', remaining_usd: '5' };
+
 function signedInProvider() {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+  // Enough of every screen's data for each tab to render its own content.
   const api = {
     me: jest.fn(async () => ME),
     setToken: jest.fn(),
-    chatMessages: jest.fn(async () => ({ items: [], next_cursor: null })),
+    chatMessages: jest.fn(async () => EMPTY),
+    tasks: jest.fn(async () => EMPTY),
+    commitments: jest.fn(async () => EMPTY),
+    people: jest.fn(async () => EMPTY),
+    approvals: jest.fn(async () => EMPTY),
+    decisions: jest.fn(async () => EMPTY),
+    activity: jest.fn(async () => EMPTY),
+    calendarEvents: jest.fn(async () => []),
+    settings: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' })),
+    devices: jest.fn(async () => []),
+    pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+    spend: jest.fn(async () => ({ day: PERIOD, month: PERIOD })),
+    latestVerifierEval: jest.fn(async () => null),
   } as unknown as ApiClient;
   return function Wrapper({ children }: { children: React.ReactNode }) {
     return (
@@ -38,7 +54,7 @@ function signedInProvider() {
   };
 }
 
-async function renderShell() {
+async function renderShell(initialUrl = '/') {
   await renderRouter(
     {
       '(tabs)/_layout': TabsLayout,
@@ -53,7 +69,7 @@ async function renderShell() {
       '(tabs)/settings': SettingsScreen,
       '(tabs)/more': MoreScreen,
     },
-    { initialUrl: '/', wrapper: signedInProvider() },
+    { initialUrl, wrapper: signedInProvider() },
   );
   await act(async () => {});
 }
@@ -93,6 +109,41 @@ describe('tab shell', () => {
       'People',
       'More',
     ]);
+  });
+});
+
+// The iPhone bug (#78): with `href: null` the hidden tabs were hidden as
+// routes too, so every item under More opened Chat (or "Unmatched route").
+// Each screen's own content must show, not just the path.
+const SHOWN: Record<string, string> = {
+  approvals: 'Nothing waiting for approval',
+  decisions: 'No decisions logged yet',
+  activity: 'No activity yet',
+  calendar: 'Nothing in the next two weeks',
+  settings: 'Assistant name',
+};
+
+describe('More opens every screen it lists (#78)', () => {
+  it('names a check for every More item', () => {
+    expect(Object.keys(SHOWN).sort()).toEqual(MORE_TABS.map((t) => t.name).sort());
+  });
+
+  it.each(MORE_TABS.map((t) => [t.title, t.name]))('opens %s from More', async (title, name) => {
+    await renderShell('/more');
+    expect(screen).toHavePathname('/more');
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText(`Open ${title}`));
+    });
+    expect(screen).toHavePathname(`/${name}`);
+    expect(screen.getAllByText(SHOWN[name]!).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Chat with Friday')).toBeNull();
+  });
+
+  it.each(MORE_TABS.map((t) => [t.name]))('loads /%s directly (a link or a reload)', async (name) => {
+    await renderShell(`/${name}`);
+    expect(screen).toHavePathname(`/${name}`);
+    expect(screen.getAllByText(SHOWN[name]!).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Unmatched Route/i)).toBeNull();
   });
 });
 

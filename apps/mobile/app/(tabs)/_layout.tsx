@@ -37,7 +37,11 @@ export default function TabsLayout() {
           key={tab.name}
           name={tab.name}
           options={{
-            href: inBar(tab, wide) ? undefined : null,
+            // Hide the button only. `href: null` would hide the route too: in
+            // expo-router 58 navigating to it redirects to Chat (#78).
+            ...(inBar(tab, wide)
+              ? {}
+              : { tabBarButton: () => null, tabBarItemStyle: { display: 'none' as const } }),
             // The Chat header carries the owner's chosen assistant name.
             title: tab.name === 'index' ? assistantName : tab.title,
             tabBarLabel: wide ? tab.title : tab.short,
