@@ -73,6 +73,10 @@ class NoResize {
 }
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= NoResize;
 process.env.EXPO_ROUTER_IMPORT_MODE = 'sync';
+// Served under /app like staging. The router strips this prefix from in-app
+// paths, which is what turned /approvals into /rovals (#81).
+process.env.EXPO_BASE_URL = '/app';
+const BASE = '/app';
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 
@@ -137,7 +141,7 @@ describe('web build, phone width', () => {
   });
 
   it('shows four tabs plus More in the bar', async () => {
-    await renderApp('/');
+    await renderApp(`${BASE}/`);
     for (const tab of TABS) {
       expect([tab.title, byLabel(tab.title).length > 0]).toEqual([tab.title, tab.phone]);
     }
@@ -145,7 +149,7 @@ describe('web build, phone width', () => {
   });
 
   it.each(MORE_TABS.map((t) => [t.title, t.name]))('opens %s from More', async (title, name) => {
-    await renderApp('/more');
+    await renderApp(`${BASE}/more`);
     expect(pathname()).toBe('/more');
     await click(`Open ${title}`);
     expect(pathname()).toBe(`/${name}`);
@@ -154,7 +158,7 @@ describe('web build, phone width', () => {
   });
 
   it.each(MORE_TABS.map((t) => [t.name]))('loads /%s directly', async (name) => {
-    await renderApp(`/${name}`);
+    await renderApp(`${BASE}/${name}`);
     expect(pathname()).toBe(`/${name}`);
     expect(text()).toContain(SHOWN[name]!);
     expect(text()).not.toMatch(/Unmatched Route/i);
