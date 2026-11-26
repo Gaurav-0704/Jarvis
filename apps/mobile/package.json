@@ -43,10 +43,29 @@
   },
   "private": true,
   "jest": {
-    "preset": "jest-expo",
-    "moduleNameMapper": {
-      "^@/(.*)$": "<rootDir>/src/$1"
-    }
+    "projects": [
+      {
+        "displayName": "native",
+        "preset": "jest-expo",
+        "moduleNameMapper": {
+          "^@/(.*)$": "<rootDir>/src/$1"
+        },
+        "testPathIgnorePatterns": [
+          "/node_modules/",
+          "<rootDir>/__tests__/web/"
+        ]
+      },
+      {
+        "displayName": "web",
+        "preset": "jest-expo/web",
+        "moduleNameMapper": {
+          "^@/(.*)$": "<rootDir>/src/$1"
+        },
+        "testMatch": [
+          "<rootDir>/__tests__/web/**/*.test.tsx"
+        ]
+      }
+    ]
   },
   "engines": {
     "node": ">=24"
