@@ -181,7 +181,8 @@ def test_commitment_needs_who_and_direction() -> None:
         {"kind": "commitment", "who": "", "direction": "by_me"},
         {"kind": "commitment", "who": "Sam", "direction": "none"},
         {"kind": "commitment", "who": "Sam", "direction": "sideways"},
-        {"kind": "reminder", "who": "Sam", "direction": "none"},
+        {"kind": "reminder", "who": "Sam", "direction": "by_me"},  # no direction
+        {"kind": "note", "who": "Sam", "direction": "none"},  # notes name nobody
         {"kind": "note", "who": "", "direction": "to_me"},
         {"kind": "want", "who": "", "direction": "none", "due": ""},
         {"kind": "want", "who": "Maya", "direction": "by_me", "due": ""},
@@ -302,7 +303,7 @@ async def test_steps_use_their_roles_prompts_and_schemas() -> None:
     assert review.verdict is Verdict.ACCEPT
     assert (plan.prompt_ref, result.prompt_ref, review.prompt_ref) == (
         "personal_ceo_plan@1",
-        "life_admin@5",
+        "life_admin@6",
         "personal_ceo_review@2",
     )
     plan_call, work_call, review_call = provider.calls

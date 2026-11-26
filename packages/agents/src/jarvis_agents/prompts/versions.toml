@@ -7,8 +7,8 @@ version = 3
 sha256 = "d90ff32691e148c68436ea1bf286696f6ee36541004479c2b01b52cd7f0edea9"
 
 [life_admin]
-version = 5
-sha256 = "b06088ab7de3109861763748a258631328012df737147f6161a95e6cbabb7d9d"
+version = 6
+sha256 = "6cf8b166fdff02f575347305e665d597cb124cbe41c1a6732db51333d4256772"
 
 [personal_ceo_plan]
 version = 1

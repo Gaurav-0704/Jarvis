@@ -19,6 +19,13 @@ const FILTERS: { label: string; value: TaskStatus | 'all' }[] = [
 ];
 
 /** Tasks tab: one thread per task (#30). */
+// The click-through on staging (#74): a capture typed into the plain-task
+// field just under the capture box was saved as a task title and filed
+// nothing. The two inputs now say what each one does.
+export const CAPTURE_HELP =
+  'Write it the way you would say it. It’s filed for you: reminders, promises and dates come back as suggestions to accept.';
+export const PLAIN_TASK_HELP = 'Just a title for your task list. Nothing is read or filed.';
+
 export default function TasksScreen() {
   const t = useTheme();
   const router = useRouter();
@@ -46,11 +53,15 @@ export default function TasksScreen() {
 
   const header = (
     <View style={styles.header}>
+      <Text style={[styles.section, { color: t.text }]}>Quick capture</Text>
+      <Text style={{ color: t.muted, fontSize: 13 }}>{CAPTURE_HELP}</Text>
       <CaptureBox />
+      <Text style={[styles.section, { color: t.text }]}>Plain task</Text>
+      <Text style={{ color: t.muted, fontSize: 13 }}>{PLAIN_TASK_HELP}</Text>
       <View style={styles.row}>
         <TextInput
           accessibilityLabel="New task"
-          placeholder="New task"
+          placeholder="Task title (not filed)"
           placeholderTextColor={t.muted}
           value={title}
           maxLength={200}
@@ -117,6 +128,7 @@ export default function TasksScreen() {
 
 const styles = StyleSheet.create({
   header: { gap: 8, marginBottom: 4 },
+  section: { fontSize: 15, fontWeight: '700', marginTop: 4 },
   row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   add: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },

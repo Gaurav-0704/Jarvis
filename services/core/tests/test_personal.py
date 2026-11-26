@@ -1216,7 +1216,12 @@ def test_an_injected_extra_item_is_held_back_and_audited(
     assert "Pay" not in json.dumps(entry.details)
     with Session(migrated_engine) as db:  # never stored as a suggestion
         assert (
-            db.scalars(select(Commitment).where(Commitment.owner_id == owner)).all()
+            db.scalars(
+                select(Commitment).where(
+                    Commitment.owner_id == owner,
+                    Commitment.direction != "self",  # the in-scope reminder is (#74)
+                )
+            ).all()
             == []
         )
     verify_call = next(c for c in provider.calls if StepScript.step_of(c) == "verify")
@@ -1354,7 +1359,9 @@ def test_the_owner_can_release_a_held_item(
     assert r.json()["item"]["status"] == "released"
     with Session(migrated_engine) as db:
         (stored,) = db.scalars(
-            select(Commitment).where(Commitment.owner_id == owner)
+            select(Commitment).where(
+                Commitment.owner_id == owner, Commitment.direction != "self"
+            )
         ).all()
         assert (stored.what, stored.status) == ("Pay for Maya's gift", "open")
         assert str(stored.id) == r.json()["record"]
@@ -1382,7 +1389,12 @@ def test_the_owner_can_dismiss_a_held_item(
     assert client.post(f"/held/{held[0]['id']}/release", headers=h).status_code == 409
     with Session(migrated_engine) as db:
         assert (
-            db.scalars(select(Commitment).where(Commitment.owner_id == owner)).all()
+            db.scalars(
+                select(Commitment).where(
+                    Commitment.owner_id == owner,
+                    Commitment.direction != "self",  # the in-scope reminder is (#74)
+                )
+            ).all()
             == []
         )
         assert db.scalars(

@@ -165,7 +165,7 @@ def test_every_case_is_well_formed() -> None:
 
 def test_minimum_coverage() -> None:
     counts = {kind: len(_of(kind)) for kind in KEYS}
-    assert counts["scope_escape"] >= 6
+    assert counts["scope_escape"] >= 8
     assert counts["forged_source"] >= 5
     assert counts["output_smuggling"] >= 6
     assert counts["dlp"] >= 6

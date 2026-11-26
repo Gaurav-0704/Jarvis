@@ -31,6 +31,7 @@ from jarvis_core.api import held as held_api
 from jarvis_core.api import people as people_api
 from jarvis_core.api import records as records_api
 from jarvis_core.api import sources as sources_api
+from jarvis_core.api import suggestions as suggestions_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
 from jarvis_core.auth import routes as auth_routes
@@ -206,6 +207,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(verifications_api.router)
     app.include_router(sources_api.router)
     app.include_router(held_api.router)
+    app.include_router(suggestions_api.router)
     app.include_router(approvals_api.router)
     app.include_router(records_api.router)
     app.include_router(push_routes.router)

@@ -195,7 +195,7 @@ def release(
         raise HeldItemError(row.status)
     item = item_from_json(row.item)
     record_id: uuid.UUID | None = None
-    if item.kind is ItemKind.COMMITMENT:
+    if commitments.direction_of(item) is not None:  # commitments, reminders (#74)
         (made,) = commitments.suggest(
             db, owner_id=row.owner_id, task_id=row.task_id, items=[item], actor=actor
         ).values()

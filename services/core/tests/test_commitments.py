@@ -178,10 +178,14 @@ def test_reviewed_commitments_become_suggestions(
 ) -> None:
     owner, h = _chat(client, migrated_engine, app_settings)
     rows = _rows(migrated_engine, owner)
-    assert [(r.what, r.who, r.direction, r.status) for r in rows] == [
+    assert sorted((r.what, r.who, r.direction, r.status) for r in rows) == [
+        ("Find the drill case", "", "self", "suggested"),  # a reminder (#74)
         ("Return the drill", "Sam", "by_me", "suggested"),
         ("Send the notes", "Priya", "to_me", "suggested"),
     ]
+    rows = sorted(rows, key=lambda r: r.what)
+    assert rows[0].person_id is None  # a reminder about nobody: no card
+    rows = rows[1:]
     with Session(migrated_engine) as db:
         (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
     assert all(r.task_id == task.id for r in rows)
@@ -191,11 +195,11 @@ def test_reviewed_commitments_become_suggestions(
     entries = _audit(migrated_engine, owner, "commitment.")
     assert [(e.actor, e.action) for e in entries] == [
         ("agent:life_admin", "commitment.suggest")
-    ] * 2
+    ] * 3
     assert "drill" not in json.dumps([e.details for e in entries]).lower()
 
     listed = client.get("/commitments?status=suggested", headers=h).json()["items"]
-    assert len(listed) == 2
+    assert len(listed) == 3
     thread = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
     final = thread[0]["body"]
     assert "- Commitment: Return the drill (you to Sam) (by 2026-11-28)" in final
@@ -221,14 +225,14 @@ def test_a_rerun_of_the_same_message_is_not_stored_twice(
     _install(client, FakeProvider(responder=script))
     r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": "again"})
     assert r.status_code == 201
-    assert len(_rows(migrated_engine, owner)) == 2
+    assert len(_rows(migrated_engine, owner)) == 3  # two promises, one reminder
     thread = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
     assert (
         "Return the drill (you to Sam) (by 2026-11-28) (already suggested)"
         in (thread[0]["body"])
     )
     identical = _audit(migrated_engine, owner, "commitment.suggest.identical")
-    assert len(identical) == 2
+    assert len(identical) == 3  # the reminder too (#74)
 
 
 def test_a_similar_promise_is_shown_as_a_possible_duplicate(
@@ -421,3 +425,163 @@ def test_every_route_needs_a_session(client: TestClient) -> None:
     ]
     for method, path in calls:
         assert client.request(method, path, json={"what": "x"}).status_code == 401
+
+
+# --- reminders and the thread's suggestions (#74) ---------------------------------
+# The owner's click-through on staging (2026-11-25): a reminder was suggested
+# in the thread but stored nowhere, so nothing could accept it.
+
+NIHA_ASK = "Remind me to call niha on Friday about the project. Mom birthday is may 7"
+NIHA_ROUTER = json.dumps(
+    {
+        "route": "personal_ceo",
+        "reply": "On it.",
+        "task_title": "Call Niha",
+        "scope": "Remind the owner to call Niha on Friday; note Mom's birthday.",
+        "kinds": ["reminder", "date"],
+        "people": ["niha", "Mom"],
+    }
+)
+
+
+def _niha_work(call: ProviderCall) -> str:
+    src = _OWNER_ID.findall(call.messages[0].content)[:1]
+    return json.dumps(
+        {
+            "summary": "A reminder and a birthday.",
+            "items": [
+                {
+                    "kind": "reminder",
+                    "text": "Call about the project",
+                    "due": "2026-11-27",
+                    "who": "niha",
+                    "direction": "none",
+                    "sources": src,
+                },
+                {
+                    "kind": "date",
+                    "text": "Birthday",
+                    "due": "05-07",
+                    "who": "Mom",
+                    "direction": "none",
+                    "sources": src,
+                },
+            ],
+            "questions": [],
+        }
+    )
+
+
+def _niha_chat(
+    client: TestClient, engine: Engine, settings: Settings
+) -> tuple[uuid.UUID, dict[str, str], uuid.UUID]:
+    script = StepScript(
+        router=[NIHA_ROUTER], plan=[PLAN], work=[_niha_work], review=[_review()]
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(engine, settings)
+    r = client.post("/chat/messages", headers=h, json={"body": NIHA_ASK})
+    assert r.status_code == 201
+    with Session(engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    return owner, h, task.id
+
+
+def test_a_reminder_from_chat_is_accepted_in_its_thread_and_reaches_the_checklist(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from datetime import date
+
+    from jarvis_core import daily
+
+    owner, h, task = _niha_chat(client, migrated_engine, app_settings)
+    thread = client.get(f"/tasks/{task}/messages", headers=h).json()["items"]
+    assert any(
+        "- Reminder: Call about the project (niha) (by 2026-11-27)" in m["body"]
+        for m in thread
+    )
+
+    # The thread offers the stored record, so the app can show Accept.
+    got = client.get(f"/tasks/{task}/suggestions", headers=h)
+    assert got.status_code == 200, got.text
+    (reminder,) = got.json()["commitments"]
+    assert (reminder["what"], reminder["who"], reminder["direction"]) == (
+        "Call about the project",
+        "niha",
+        "self",
+    )
+    assert (reminder["status"], reminder["due"]) == ("suggested", "2026-11-27")
+    assert reminder["source"]["link"]
+    # Naming a person gives the reminder their card (suggested until accepted).
+    person = reminder["person_id"]
+    assert person is not None
+    card = client.get(f"/people/{person}", headers=h).json()
+    assert card["person"]["status"] == "suggested"
+    assert [c["id"] for c in card["commitments"]] == [reminder["id"]]
+
+    # Accept it from the thread.
+    r = client.post(f"/commitments/{reminder['id']}/accept", headers=h)
+    assert (r.status_code, r.json()["status"]) == (200, "open")
+    assert client.get(f"/people/{person}", headers=h).json()["person"]["status"] == (
+        "known"
+    )
+    after = client.get(f"/tasks/{task}/suggestions", headers=h).json()
+    assert after["commitments"][0]["status"] == "open"
+    listed = client.get("/commitments?status=open", headers=h).json()["items"]
+    assert [c["id"] for c in listed] == [reminder["id"]]  # the Commitments tab
+
+    # It reaches the day's checklist (and so the briefs and nudges).
+    with Session(migrated_engine) as db, db.begin():
+        daily.build_checklist(db, owner, date(2026, 11, 27))
+        lines = daily.checklist_lines(db, owner, date(2026, 11, 27))
+    assert [line for _, line in lines] == ["Call about the project (niha), due today"]
+
+
+def test_a_birthday_in_the_thread_is_offered_as_a_fact_on_a_new_card(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from datetime import date
+
+    from jarvis_core import daily
+
+    owner, h, task = _niha_chat(client, migrated_engine, app_settings)
+    (fact,) = client.get(f"/tasks/{task}/suggestions", headers=h).json()["facts"]
+    assert (fact["person_name"], fact["kind"], fact["text"]) == (
+        "Mom",
+        "date",
+        "Birthday",
+    )
+    assert (fact["month"], fact["day"], fact["status"]) == (5, 7, "suggested")
+    r = client.post(f"/facts/{fact['id']}/accept", headers=h)
+    assert (r.status_code, r.json()["status"]) == (200, "accepted")
+    with Session(migrated_engine) as db, db.begin():
+        daily.build_checklist(db, owner, date(2027, 5, 3))
+        lines = daily.checklist_lines(db, owner, date(2027, 5, 3))
+    assert [line for _, line in lines] == ["Birthday (Mom) on 05-07"]
+
+
+def test_a_tasks_suggestions_are_the_owners_only(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    _, _, task = _niha_chat(client, migrated_engine, app_settings)
+    _, other = _owner(migrated_engine, app_settings)
+    assert client.get(f"/tasks/{task}/suggestions", headers=other).status_code == 404
+    assert client.get(f"/tasks/{task}/suggestions").status_code == 401
+
+
+def test_a_promise_needs_a_person_but_a_reminder_does_not(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h = _chat(client, migrated_engine, app_settings)
+    reminder = next(r for r in _rows(migrated_engine, owner) if r.direction == "self")
+    r = client.patch(
+        f"/commitments/{reminder.id}", headers=h, json={"direction": "by_me"}
+    )
+    assert (r.status_code, r.json()["detail"]) == (422, "who_needed")
+    r = client.patch(
+        f"/commitments/{reminder.id}",
+        headers=h,
+        json={"direction": "by_me", "who": "Sam"},
+    )
+    assert (r.status_code, r.json()["direction"]) == (200, "by_me")
+    assert r.json()["person_id"] is not None

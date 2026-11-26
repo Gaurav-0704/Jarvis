@@ -128,6 +128,8 @@ OVERDUE = (
 POSSIBLE_DUPLICATE = " (possibly a duplicate of one you already have)"
 ALREADY_SUGGESTED = " (already suggested)"
 SUGGESTIONS_HEADER = "Suggestions (none count until you accept them):"
+# Notes have no record to accept (#74); the line says so.
+NOT_SAVED = " (not saved)"
 QUESTIONS_HEADER = "Questions for you:"
 HELD_BACK = "{n} suggestion{s} outside what you asked for were held back and not saved."
 # The CEO's reply and the department's questions are free text the desk
@@ -185,6 +187,8 @@ def render_result(
                 arrow = "you to" if item.direction.value == "by_me" else "from"
                 who = f" ({arrow} {item.who})"
             flag = flags.get(index, "")
+            if item.kind is ItemKind.NOTE:
+                flag += NOT_SAVED
             kind = item.kind.value.capitalize()
             lines.append(f"- {kind}: {item.text}{who}{due}{flag}")
     if held_back:

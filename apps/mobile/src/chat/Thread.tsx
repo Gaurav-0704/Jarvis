@@ -4,7 +4,7 @@
  * loads older pages.
  */
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -34,15 +34,21 @@ export interface ThreadProps {
   send(api: ApiClient, body: string): Promise<Posted>;
   emptyTitle: string;
   emptyBody?: string;
+  /** Called with the number of loaded messages whenever it changes. */
+  onCount?(count: number): void;
 }
 
-export function Thread({ threadKey, load, send, emptyTitle, emptyBody }: ThreadProps) {
+export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }: ThreadProps) {
   const t = useTheme();
   const { call } = useAuth();
   const list = usePaged<Message, string>(threadKey, async (api, cursor) => {
     const page = await load(api, cursor);
     return { items: page.items, next: page.next_cursor };
   });
+  const count = list.items.length;
+  useEffect(() => {
+    onCount?.(count);
+  }, [count, onCount]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
