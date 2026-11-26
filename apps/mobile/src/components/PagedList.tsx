@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react';
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 
+import { usePullToRefresh } from '@/refresh/usePullToRefresh';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import type { Paged } from '@/usePaged';
 
@@ -15,35 +17,42 @@ export interface PagedListProps<T> {
   header?: ReactElement;
 }
 
-/** A refreshable, infinitely scrolling list with loading, empty and error states. */
+/**
+ * A refreshable, infinitely scrolling list with loading, empty and error
+ * states. Pull to refresh (on the web too), and it reloads when its screen is
+ * opened again or the app comes back (#76).
+ */
 export function PagedList<T>({ list, keyOf, render, emptyTitle, emptyBody, header }: PagedListProps<T>) {
   const t = useTheme();
+  const pull = usePullToRefresh(list.refresh, list.refreshing);
+  useRefreshOnFocus(list.refresh);
   if (list.loading) {
     return <ActivityIndicator style={styles.flex} accessibilityLabel="Loading" />;
   }
   return (
-    <FlatList
-      data={list.items}
-      keyExtractor={keyOf}
-      renderItem={({ item }) => render(item)}
-      contentContainerStyle={[styles.content, list.items.length === 0 && styles.flex]}
-      refreshControl={
-        <RefreshControl refreshing={list.refreshing} onRefresh={() => void list.refresh()} />
-      }
-      onEndReached={() => void list.loadMore()}
-      onEndReachedThreshold={0.4}
-      ListHeaderComponent={
-        <>
-          {header}
-          {list.error ? (
-            <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
-              {list.error}
-            </Text>
-          ) : null}
-        </>
-      }
-      ListEmptyComponent={list.error ? undefined : <EmptyState title={emptyTitle} body={emptyBody} />}
-    />
+    <View style={styles.flex}>
+      {pull.indicator}
+      <FlatList
+        {...pull.props}
+        data={list.items}
+        keyExtractor={keyOf}
+        renderItem={({ item }) => render(item)}
+        contentContainerStyle={[styles.content, list.items.length === 0 && styles.flex]}
+        onEndReached={() => void list.loadMore()}
+        onEndReachedThreshold={0.4}
+        ListHeaderComponent={
+          <>
+            {header}
+            {list.error ? (
+              <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
+                {list.error}
+              </Text>
+            ) : null}
+          </>
+        }
+        ListEmptyComponent={list.error ? undefined : <EmptyState title={emptyTitle} body={emptyBody} />}
+      />
+    </View>
   );
 }
 

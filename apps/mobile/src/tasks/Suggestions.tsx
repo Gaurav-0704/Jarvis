@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Commitment, TaskSuggestions } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -81,6 +82,7 @@ export function Suggestions({ taskId, version = 0 }: { taskId: string; version?:
   useEffect(() => {
     void load();
   }, [load, version]);
+  useRefreshOnFocus(load);
 
   async function decide(row: Row, action: 'accept' | 'dismiss') {
     try {

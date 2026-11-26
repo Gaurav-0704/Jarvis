@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { HeldItem } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -37,6 +38,7 @@ export function HeldItems({ taskId }: { taskId: string }) {
   useEffect(() => {
     void load();
   }, [load]);
+  useRefreshOnFocus(load);
 
   async function decide(item: HeldItem, action: 'release' | 'dismiss') {
     try {

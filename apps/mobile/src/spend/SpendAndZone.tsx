@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Spend, UserSettings } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -20,15 +21,21 @@ export function SpendSummary() {
   const [spend, setSpend] = useState<Spend | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const load = useCallback(
+    () =>
+      call((api) => api.spend())
+        .then((s) => {
+          setSpend(s);
+          setError(null);
+        })
+        .catch((err: unknown) => setError(errorText(err))),
+    [call],
+  );
   useEffect(() => {
-    let active = true;
-    call((api) => api.spend())
-      .then((s) => active && setSpend(s))
-      .catch((err: unknown) => active && setError(errorText(err)));
-    return () => {
-      active = false;
-    };
-  }, [call]);
+    void load();
+  }, [load]);
+  // Spend changes as calls run; reload when Settings is opened again (#76).
+  useRefreshOnFocus(load);
 
   if (error) {
     return (

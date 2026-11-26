@@ -8,6 +8,8 @@ import { Screen } from '@/components/Screen';
 import { AGENDA_DAYS, groupByDay } from '@/calendar';
 import { formatTime } from '@/format';
 import { useTheme } from '@/theme';
+import { usePullToRefresh } from '@/refresh/usePullToRefresh';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { usePaged } from '@/usePaged';
 
 /** Calendar tab: the next two weeks as an agenda (#30). */
@@ -20,6 +22,8 @@ export default function CalendarScreen() {
     return { items: await api.calendarEvents(start, end), next: null };
   });
   const sections = useMemo(() => groupByDay(list.items), [list.items]);
+  const pull = usePullToRefresh(list.refresh, list.refreshing);
+  useRefreshOnFocus(list.refresh);
 
   if (!list.loading && sections.length === 0 && !list.error) {
     return (
@@ -38,7 +42,9 @@ export default function CalendarScreen() {
           {list.error}
         </Text>
       )}
+      {pull.indicator}
       <SectionList
+        {...pull.props}
         sections={sections}
         keyExtractor={(e) => e.id}
         contentContainerStyle={styles.content}

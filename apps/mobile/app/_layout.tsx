@@ -1,10 +1,12 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { SignInScreen } from '@/auth/SignInScreen';
 import { Button } from '@/components/Button';
+import { watchForNewVersion } from '@/refresh/appVersion';
 
 function Gate() {
   const { state, refresh } = useAuth();
@@ -29,6 +31,8 @@ function Gate() {
 
 /** Root layout: everything is behind sign-in; tabs live in app/(tabs). */
 export default function RootLayout() {
+  // Web: reload when a new deploy is live and the app comes back (#76).
+  useEffect(() => watchForNewVersion(), []);
   return (
     <AuthProvider>
       <Gate />
