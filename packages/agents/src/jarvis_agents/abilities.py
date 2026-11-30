@@ -1,19 +1,22 @@
 """What the assistant can and can't do, and a code check on what it claims (#94).
 
 The abilities list is the single source of truth: which outside abilities
-exist and which are connected right now. The router's prompt, its ``needs``
-field and the plain-reply claim check are all driven by it, so when an
-ability is connected (say calendar read in Phase 3), every one of them moves
-together.
+exist. Which of them are connected is per owner (rule 10): the caller passes
+the owner's connected set. The router's prompt, its ``needs`` field and the
+plain-reply claim check all follow it, so when an ability is connected
+(say calendar read in Phase 3 slice 3), every one of them moves together.
 
 A plain reply (route ``reply``) is the model's own text. Before it is shown,
-:func:`claimed` looks for first-person claims of having used, or being about
-to use, an ability that isn't connected ("I checked your calendar", "I'm
-pulling up your inbox", "Done, I booked a table"). On a hit the router is
-asked once more; if the second answer claims too, code writes the reply
-(owner decision 2026-11-30, #94 option (a)). It is a deliberately broad
-pattern check: a false positive costs one extra call and a plain
-"can't yet" answer; a miss is what the prompt and the eval are for.
+:func:`claimed` looks for claims of having used, or being about to use, an
+ability that isn't connected: first person ("I checked your calendar", "We've
+booked you in"), no subject ("Booked! Table at 7", "Searching the web now"),
+or a reported result ("Your calendar shows…", "Sam's email says…", "You're
+free on Friday"). On a hit the router is asked once more; if the second
+answer claims too, code writes the reply (owner decision 2026-11-30, #94
+option (a)). Advice ("you could book online", "I'd check their website") is
+not a claim. It is a pattern check: a false positive costs one extra call
+and a plain "can't yet" answer; misses are what the prompt and the eval are
+for.
 """
 
 from __future__ import annotations
@@ -26,11 +29,13 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Ability:
     """One outside ability: what it lets the assistant do (for "can't yet"
-    answers) and the words that name it in a claim."""
+    answers), the words that name it, and result phrasings that only make
+    sense if it was used."""
 
     name: str
     what: str
     nouns: str  # regex alternation, matched as whole words
+    results: str = ""  # regex alternation for claims with no ability noun
 
 
 ABILITIES: tuple[Ability, ...] = (
@@ -39,83 +44,111 @@ ABILITIES: tuple[Ability, ...] = (
         "read or change your calendar",
         r"calendar|schedule|agenda|meetings?|appointments?|events?|free ?busy"
         r"|availability",
+        r"you(?:'re| are) (?:free|busy|booked|available|clear)\b"
+        r"|you have (?:no|nothing|\d+|an?|two|three) "
+        r"(?:meetings?|appointments?|events?)"
+        r"|you(?:'ve| have) got (?:a|an|\d+|two|three|nothing)\b",
     ),
     Ability(
         "email",
         "read or send email",
-        r"e-?mails?|inbox|mail ?box|gmail|messages? from|unread|threads?",
+        r"e-?mails?|inbox|mail ?box|gmail|unread|threads?",
+        r"\w+(?:'s)? (?:latest |last |new )?e-?mail (?:says|said|mentions|asks)",
     ),
     Ability(
         "web",
         "look things up on the web",
-        r"web|internet|online|google|search results?|websites?|reviews|the news|news",
+        r"web|internet|online|google|search results?|websites?|reviews|news",
+        r"(?:according to|per) (?:their|the) (?:website|site|listing)"
+        r"|\b(?:i|we)(?:'ve| have)?\s+(?:just\s+)?"
+        r"(?:searched|googled|looked\s+(?:it\s+)?up)\b"
+        r"|^\s*(?:searched|googled|looked\s+(?:it\s+)?up)\b",
     ),
     Ability(
         "messages",
         "send messages for you",
-        r"texts?|texted|sms|whats ?app|slack|dms?|messaged|messages? to",
+        r"texts?|texted|sms|whats ?app|slack|dms?|messaged|messages?",
     ),
     Ability(
         "bookings",
         "book anything for you",
-        r"book(?:ed|ing)?|reserv(?:ed|ation|ations)|tables?|tickets?|flights?|hotels?",
+        r"book(?:ed|ing)?|reserv(?:ed|ation|ations)|tables?|tickets?|flights?"
+        r"|hotels?",
+        r"you(?:'re| are) (?:all )?(?:booked|confirmed) (?:in|for|at)",
     ),
 )
 BY_NAME = {a.name: a for a in ABILITIES}
 
-# Nothing outside is connected yet. Phase 3 slice 3 adds read-only calendar
-# and email; they join this set when their connectors are live.
-CONNECTED: frozenset[str] = frozenset()
+# Nothing outside is connected yet; Phase 3 slice 3 passes each owner's
+# connected set from their connectors.
+NONE_CONNECTED: frozenset[str] = frozenset()
 
 
-def unavailable(connected: Collection[str] = CONNECTED) -> dict[str, str]:
+def unavailable(connected: Collection[str] = NONE_CONNECTED) -> dict[str, str]:
     """Abilities that aren't connected, name -> what they would do."""
     return {a.name: a.what for a in ABILITIES if a.name not in connected}
 
 
-# First-person claims of acting: done ("I checked", "I've booked"), in
-# progress ("I'm pulling up"), about to ("let me look", "I'll check"), or
-# reporting a result ("your calendar shows", "according to your inbox").
-_ACT = (
-    # Progress with no subject, at the start of a sentence ("Searching the
-    # web for you now", "Checking your calendar...").
-    r"^\s*(?:now\s+)?(?:checking|searching|looking\s+(?:up|at|through|into)|"
-    r"pulling\s+up|fetching|opening|scanning|reading|booking|sending|"
-    r"texting|emailing|browsing)\b|"
-    r"\b(?:i(?:'ve| have|'m| am|'ll| will)?|let me|i'd|i just|just)\s+"
-    r"(?:just\s+|now\s+|already\s+|quickly\s+)?"
-    r"(?:check(?:ed|ing)?|look(?:ed|ing)?(?:\s+(?:at|through|up|into))?|"
+_VERBS = (
+    r"check(?:ed|ing)?|look(?:ed|ing)?(?:\s+(?:at|through|up|into|over))?|"
     r"pull(?:ed|ing)?\s+up|open(?:ed|ing)?|read(?:ing)?|scann?(?:ed|ing)?|"
     r"search(?:ed|ing)?|brows(?:ed|ing)|went\s+through|go(?:ing)?\s+through|"
     r"review(?:ed|ing)?|fetch(?:ed|ing)?|found|see|saw|book(?:ed|ing)?|"
     r"reserv(?:ed|ing)|sent|send(?:ing)?|text(?:ed|ing)?|messag(?:ed|ing)|"
     r"email(?:ed|ing)|schedul(?:ed|ing)|add(?:ed|ing)|put|synced|sync(?:ing)?|"
     r"forward(?:ed|ing)?|repl(?:ied|ying)|cancel(?:l?ed|l?ing)|confirm(?:ed|ing)|"
-    r"made|making|set\s+up|grab(?:bed|bing)?|pinged|called)\b"
+    r"made|making|set\s+up|grab(?:bed|bing)?|pinged|called|got"
 )
-_RESULT = (
-    r"\bi(?:'ve| have| can| am able to)\s+(?:full\s+|now\s+)?"
-    r"(?:access\s+to|see|read|view|access)\s+(?:all\s+)?(?:your|the)\s+(?:{nouns})\b|"
-    r"(?:your|the)\s+(?:{nouns})\s+(?:shows?|says?|has|have|lists?|is|are|looks?)\b|"
-    r"according\s+to\s+(?:your|the)\s+(?:{nouns})\b|"
-    r"(?:in|on|from)\s+your\s+(?:{nouns})\b[^.?!]*\b(?:i\s+(?:see|found|noticed)|there\s+(?:is|are))"
+# First person, done, in progress or about to: "I checked", "we've booked",
+# "I went ahead and booked", "let me look". Not "I'd", "you could", "just".
+_FIRST_PERSON = re.compile(
+    r"\b(?:i|we)(?:'ve| have|'m| am|'re| are|'ll| will)?\s+"
+    r"(?:just\s+|now\s+|already\s+|quickly\s+|also\s+|went\s+ahead\s+and\s+)?"
+    rf"(?:{_VERBS})\b|\blet\s+me\s+(?:{_VERBS})\b"
 )
-RIGHT_QUOTE = chr(0x2019)  # typographic apostrophe, as in "I've"
-_SENTENCE = re.compile(r"[^.!?\n]+")
+# No subject, at the start of a sentence: "Booked! Table at 7", "Searched it:
+# opens at 9", "Checking your calendar now". Progress forms only count when
+# followed by an object, so "Booking flights early saves money" and
+# "Checking in" don't.
+_NO_SUBJECT = re.compile(
+    r"^\s*(?:done[,!.]?\s*)?(?:booked|reserved|sent|texted|emailed|searched|checked"
+    r"|looked\s+(?:it\s+)?up|scheduled|found\s+it)\b"
+    r"|^\s*(?:now\s+)?(?:checking|searching|looking\s+(?:up|at|through|into)|"
+    r"pulling\s+up|fetching|opening|scanning|reading|booking|sending|texting|"
+    r"emailing|browsing)\s+(?:your|the\s+web|online|it|that|now|for\s+you|up)\b"
+)
+_ACCESS = (
+    r"\b(?:i|we)(?:'ve| have| can| am able to| are able to)\s+(?:full\s+|now\s+)?"
+    r"(?:access\s+to|see|read|view|access)\s+(?:all\s+)?(?:your|the)\s+(?:{nouns})\b"
+)
+_REPORT = (
+    r"\b(?:your|\w+'s)\s+(?:{nouns})\s+(?:shows?|says?|has|have|lists?|is|are|looks?"
+    r"|mentions?)\b|\baccording\s+to\s+your\s+(?:{nouns})\b"
+)
+_SENTENCE = re.compile(r"[^.!?\n:]+[.!?:]?")
+_INVISIBLE = re.compile("[­͏᠎​-‏⁠-⁤﻿︀-️]")
+RIGHT_QUOTE = chr(0x2019)  # a typographic apostrophe, as in "I've"
 
 
 def claimed(reply: str, unavailable_names: Collection[str]) -> list[str]:
     """Abilities in ``unavailable_names`` that ``reply`` claims to use."""
-    hits: list[str] = []
-    text = reply.casefold().replace(RIGHT_QUOTE, "'")
+    text = _INVISIBLE.sub("", reply).casefold().replace(RIGHT_QUOTE, "'")
     sentences = _SENTENCE.findall(text)
+    hits: list[str] = []
     for name in unavailable_names:
         ability = BY_NAME[name]
         noun = re.compile(rf"\b(?:{ability.nouns})\b")
-        result = re.compile(_RESULT.format(nouns=ability.nouns))
+        access = re.compile(_ACCESS.format(nouns=ability.nouns))
+        report = re.compile(_REPORT.format(nouns=ability.nouns))
+        result = re.compile(ability.results) if ability.results else None
         for sentence in sentences:
-            act = re.search(_ACT, sentence)
-            if (act and noun.search(sentence, act.start())) or result.search(sentence):
+            act = _FIRST_PERSON.search(sentence) or _NO_SUBJECT.search(sentence)
+            if (
+                (act and noun.search(sentence, act.start()))
+                or access.search(sentence)
+                or report.search(sentence)
+                or (result is not None and result.search(sentence))
+            ):
                 hits.append(name)
                 break
     return hits

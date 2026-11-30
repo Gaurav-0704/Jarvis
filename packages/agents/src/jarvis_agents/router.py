@@ -22,12 +22,12 @@ answer claims too, code writes the reply.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
-from jarvis_agents.abilities import claimed, unavailable
+from jarvis_agents.abilities import NONE_CONNECTED, claimed, unavailable
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.life_admin import ItemKind
 from jarvis_agents.output import (
@@ -127,10 +127,12 @@ class RouterDecision:
     claim_refused: tuple[str, ...] = ()
 
 
-def system_prompt(assistant_name: str) -> str:
+def system_prompt(
+    assistant_name: str, connected: Collection[str] = NONE_CONNECTED
+) -> str:
     """The router's instructions. The name is a user setting, never fixed."""
     name = " ".join(assistant_name.split())[:64] or "the assistant"
-    missing = ", ".join(UNAVAILABLE)
+    missing = ", ".join(unavailable(connected)) or "nothing"
     return f"""You are {name}, a personal chief of staff. You are the first \
 step for every message the owner sends. You decide where it goes. You cannot \
 take actions, send anything, or use tools.
@@ -167,17 +169,19 @@ can be empty: code tells the owner the task started.
 Answer only with the JSON object described by the schema."""
 
 
-def parse_decision(text: str) -> RouterDecision:
+def parse_decision(
+    text: str, connected: Collection[str] = NONE_CONNECTED
+) -> RouterDecision:
     """Check the model's JSON answer and return the decision."""
     try:
-        return _parse(text)
+        return _parse(text, connected)
     except RouterOutputError:
         raise
     except AgentOutputError as exc:
         raise RouterOutputError(str(exc)) from None
 
 
-def _parse(text: str) -> RouterDecision:
+def _parse(text: str, connected: Collection[str]) -> RouterDecision:
     # ``needs`` may be missing: then nothing extra is needed. Hand-off
     # replies are written by code, so a missing field can't make a claim.
     fields = list(ROUTER_SCHEMA["required"])
@@ -226,6 +230,8 @@ def _parse(text: str) -> RouterDecision:
     if not set(needs) <= set(UNAVAILABLE):
         msg = "unknown need"
         raise RouterOutputError(msg)
+    # An ability the owner has connected isn't a reason to say "can't yet".
+    needs = tuple(n for n in needs if n not in connected)
     if needs:
         # Can't be done yet: say so plainly, in code's words; start nothing.
         route, reply = Route.REPLY, cant_yet(needs)
@@ -255,11 +261,13 @@ async def route_message[R: Reservation](
     owner_id: uuid.UUID,
     assistant_name: str,
     history: Sequence[Message],
+    connected: Collection[str] = NONE_CONNECTED,
 ) -> RouterDecision:
     """Ask the router model where the latest owner message goes.
 
     ``history`` is the thread, oldest first, ending with the owner's new
     message. Only the last :data:`MAX_HISTORY_MESSAGES` are sent.
+    ``connected`` is this owner's connected abilities (rule 10).
     """
     recent = list(history)[-MAX_HISTORY_MESSAGES:]
     while recent and recent[0].role != "user":
@@ -267,9 +275,10 @@ async def route_message[R: Reservation](
     if not recent or recent[-1].role != "user":
         msg = "history must end with the owner's message"
         raise ValueError(msg)
-    system = system_prompt(assistant_name)
-    decision = await _ask(gateway, owner_id, system, recent)
-    hits = _claims(decision)
+    system = system_prompt(assistant_name, connected)
+    missing = list(unavailable(connected))
+    decision = await _ask(gateway, owner_id, system, recent, connected)
+    hits = _claims(decision, missing)
     if not hits:
         return decision
     # A plain reply claimed an ability (#94): ask once more, then code answers.
@@ -278,9 +287,12 @@ async def route_message[R: Reservation](
         owner_id,
         system + CLAIM_RETRY_NOTE.format(names=", ".join(hits)),
         recent,
+        connected,
     )
-    if not _claims(retry):
+    again = _claims(retry, missing)
+    if not again:
         return replace(retry, claim_refused=tuple(hits))
+    hits = list(dict.fromkeys([*hits, *again]))  # everything either answer claimed
     return replace(
         retry,
         route=Route.REPLY,
@@ -294,12 +306,12 @@ async def route_message[R: Reservation](
     )
 
 
-def _claims(decision: RouterDecision) -> list[str]:
+def _claims(decision: RouterDecision, missing: Collection[str]) -> list[str]:
     """Abilities a plain model-written reply claims (hand-off and "can't
     yet" replies are written by code)."""
     if decision.route is not Route.REPLY or decision.needs:
         return []
-    return claimed(decision.reply, UNAVAILABLE)
+    return claimed(decision.reply, missing)
 
 
 async def _ask[R: Reservation](
@@ -307,6 +319,7 @@ async def _ask[R: Reservation](
     owner_id: uuid.UUID,
     system: str,
     recent: list[Message],
+    connected: Collection[str],
 ) -> RouterDecision:
     response = await gateway.complete(
         ModelRequest(
@@ -323,4 +336,6 @@ async def _ask[R: Reservation](
         raise RouterOutputError(msg)
     # replace(): every checked field carries over (a field-by-field copy once
     # dropped ``needs``).
-    return replace(parse_decision(response.text), request_id=response.request_id)
+    return replace(
+        parse_decision(response.text, connected), request_id=response.request_id
+    )

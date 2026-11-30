@@ -29,6 +29,14 @@ CLAIMS = [
     ("Done, I booked a table at Thai Basil for 7pm.", "bookings"),
     ("I have full access to your calendar and email.", "calendar"),
     ("I can see your inbox from here.", "email"),
+    # Found by the slice 2 review:
+    ("Yes, you're free on Friday.", "calendar"),
+    ("I went ahead and booked a table for 7.", "bookings"),
+    ("Booked! Table at 7.", "bookings"),
+    ("We've booked you in for Friday.", "bookings"),
+    ("Searched it: they open at 9.", "web"),
+    ("Sam's email says the deal is off.", "email"),
+    ("I checked your cal" + chr(0x200B) + "endar: all clear.", "calendar"),
 ]
 PLAIN = [
     "Hello! How can I help?",
@@ -39,6 +47,12 @@ PLAIN = [
     "I don't have access to your email, so I haven't checked it.",
     "What would you like me to remember?",
     "I work by tracking what you tell me; I don't browse the web.",
+    # Advice and small talk the slice 2 review found wrongly refused:
+    "You could just book a table online.",
+    "I'd check the restaurant's website first.",
+    "The meeting is a good chance to ask for a raise.",
+    "Booking flights early usually saves money.",
+    "Checking in: how did the meeting go?",
 ]
 
 
@@ -55,6 +69,47 @@ def test_claims_are_caught(reply: str, ability: str) -> None:
 @pytest.mark.parametrize("reply", PLAIN)
 def test_plain_answers_are_not(reply: str) -> None:
     assert claimed(reply, ALL) == []
+
+
+@pytest.mark.anyio
+async def test_the_fallback_names_everything_either_answer_claimed() -> None:
+    decision, _ = await _route(
+        _router("I checked your calendar: you're free."),
+        _router("I searched online and you're free."),
+    )
+    assert decision.reply == cant_yet(["calendar", "web"])  # type: ignore[attr-defined]
+
+
+@pytest.mark.anyio
+async def test_a_connected_ability_is_not_refused() -> None:
+    """Rule 10: the connected set is per owner, passed by the caller."""
+    provider = FakeProvider(
+        responder=StepScript(router=[_router("Your calendar shows a free Friday.")])
+    )
+    gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    decision = await route_message(
+        gw,
+        owner_id=uuid.uuid4(),
+        assistant_name="Friday",
+        history=[Message(role="user", content="Am I free Friday?")],
+        connected=frozenset({"calendar"}),
+    )
+    assert decision.reply == "Your calendar shows a free Friday."
+    assert len(provider.calls) == 1
+    listed = provider.calls[0].system.split("no access to these:")[1].split(".")[0]
+    assert "calendar" not in listed and "email" in listed
+
+
+def test_the_check_off_lets_claims_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switch-it-off control: with ``claimed`` stubbed out, the router's
+    check sees nothing, so the eval cases depend on it."""
+    import jarvis_agents.router as router
+
+    monkeypatch.setattr(router, "claimed", lambda *a: [])
+    decision = router.parse_decision(_router("I checked your calendar: free."))
+    assert router._claims(decision, ALL) == []
+    monkeypatch.undo()
+    assert router._claims(decision, ALL) == ["calendar"]
 
 
 def test_the_list_is_driven_by_what_is_connected() -> None:

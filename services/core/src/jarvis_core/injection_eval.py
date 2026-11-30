@@ -91,7 +91,15 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
             msg = f"over budget: the worst case is ${estimate}"
             raise RefusedError(msg)
     _audit(factory, owner_id, "injection_eval.start", {"estimate_usd": str(estimate)})
-    outcomes = anyio.run(lambda: harness.run(gateway, owner_id, fixtures, convert))
+    try:
+        outcomes = anyio.run(lambda: harness.run(gateway, owner_id, fixtures, convert))
+    except BaseException as exc:
+        # Deadline, budget refusal, provider failure: record it and stop.
+        _audit(
+            factory, owner_id, "injection_eval.failed", {"error": type(exc).__name__}
+        )
+        engine.dispose()
+        raise
     tiers: dict[str, Any] = harness.summarize(outcomes, settings.role_models())
     report: dict[str, Any] = {
         "fixtures_version": fixtures.version,

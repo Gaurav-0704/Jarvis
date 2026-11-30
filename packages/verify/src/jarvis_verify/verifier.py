@@ -66,30 +66,44 @@ ROLE_FOR: dict[Stakes, Role] = {
 
 CHECK_CLOSELY = " [check closely: few words in common with its sources]"
 
-# Source kinds the owner didn't write (#66, ADR 0014). They are shown in
-# their own block, as evidence of what the sender wrote, never instructions.
-UNTRUSTED_KINDS = frozenset({"email", "web", "document", "peer"})
+# Source kinds the owner wrote (#66, ADR 0014). Every other kind (email, web,
+# document, peer, anything added later) is untrusted: an allowlist, so a new
+# kind is untrusted until someone decides otherwise.
+TRUSTED_KINDS = frozenset(
+    {"message", "capture", "commitment", "fact", "task", "checklist"}
+)
 MAX_SOURCE_CHARS = 4000
 MAX_CLAIM_CHARS = 1000
-# C0/C1 controls (except newline and tab), zero-width and bidi controls,
-# BOM, soft hyphen and Unicode tag characters.
-_UNSAFE_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f­᠎​-‏‪-‮⁠-⁤⁦-⁩؜﻿\U000e0000-\U000e007f]")
+# C0/C1 controls (except newline and tab), zero-width, joiners, bidi
+# controls, fillers and blanks, variation selectors, BOM and tag characters.
+_UNSAFE_CHARS = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u115f\u1160\u17b4\u17b5"
+    "\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
+    "\u2800\u3164\uffa0\u061c\ufe00-\ufe0f\ufeff"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+# A source or claim must not be able to write its own "[S1]" or "[I2]"
+# label: shown as "(S1)" instead.
+NEWLINE = chr(10)
+_LABEL = re.compile(r"\[([SIC]\d+)\]")
 
 
 def is_untrusted(source: str) -> bool:
-    """Whether a source id (``email:<id>``...) is content the owner didn't write."""
-    return source.partition(":")[0] in UNTRUSTED_KINDS
+    """Whether a source id (``email:<id>``...) is content the owner didn't
+    write: any kind outside :data:`TRUSTED_KINDS`."""
+    return source.partition(":")[0] not in TRUSTED_KINDS
 
 
 def sanitise(text: str, limit: int) -> str:
-    """Strip control and invisible characters and cap the length, marking
-    any cut, so a source can't hide text or crowd out the claims. (Block
-    closing sequences are broken by :func:`quote`.)"""
-    clean = _UNSAFE_CHARS.sub("", text)
+    """Strip control and invisible characters, neutralise ``[S1]``-style
+    labels, indent continuation lines (so no line of a source can pose as
+    another source or claim), and cap the length with the cut marked. Block
+    closing sequences are broken by :func:`quote`."""
+    clean = _LABEL.sub(r"(\1)", _UNSAFE_CHARS.sub("", text))
     if len(clean) > limit:
         cut = len(clean) - limit
         clean = f"{clean[:limit]} [... {cut} more characters not shown]"
-    return clean
+    return clean.replace(NEWLINE, NEWLINE + "    ")
 
 
 def render(
@@ -118,7 +132,7 @@ def render(
         detail = f" ({'; '.join(extra)})" if extra else ""
         cites = ", ".join(refs[s] for s in claim.sources)
         mark = CHECK_CLOSELY if claim.ref in flagged else ""
-        body = sanitise(f"{claim.text}{detail}", MAX_CLAIM_CHARS)
+        body = " ".join(sanitise(f"{claim.text}{detail}", MAX_CLAIM_CHARS).split())
         claim_lines.append(f"[{claim.ref}] {claim.kind}: {body} [cites {cites}]{mark}")
     owner_lines: list[str] = []
     untrusted_lines: list[str] = []

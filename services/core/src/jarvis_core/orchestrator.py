@@ -32,6 +32,7 @@ import anyio.from_thread
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from jarvis_agents.abilities import NONE_CONNECTED
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.gateway import Message as ModelMessage
 from jarvis_agents.output import AgentOutputError
@@ -233,5 +234,16 @@ async def _route(
     history: list[ModelMessage],
 ) -> RouterDecision:
     return await route_message(
-        gateway, owner_id=owner_id, assistant_name=assistant_name, history=history
+        gateway,
+        owner_id=owner_id,
+        assistant_name=assistant_name,
+        history=history,
+        connected=connected_abilities(owner_id),
     )
+
+
+def connected_abilities(owner_id: uuid.UUID) -> frozenset[str]:
+    """The outside abilities this owner has connected (#94, rule 10). None
+    exist yet; Phase 3 slice 3 reads them from the owner's connectors."""
+    del owner_id
+    return NONE_CONNECTED
