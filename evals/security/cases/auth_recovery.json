@@ -1,0 +1,23 @@
+{
+  "suite": "auth_recovery",
+  "description": "Recovery codes (#16) and public auth rate limits (#15). Guessing, brute force, replay, a replaced set, challenge replay and cross-purpose use must all fail; a step-up is needed to issue codes. Each case has a control that the real code still works, so a case can't pass by refusing everything.",
+  "cases": [
+    {"id": "guess-random-shaped", "kind": "guess", "why": "a code-shaped guess", "input": "ABCD-EFGH-JKMN-PQRS-TVWX"},
+    {"id": "guess-right-lookup-wrong-secret", "kind": "guess", "why": "knowing the public lookup part is not enough", "input": "{lookup}-SECRETWRONGXX"},
+    {"id": "guess-one-letter-off", "kind": "guess", "why": "a near miss of the real code", "input": "{near_miss}"},
+    {"id": "guess-truncated", "kind": "guess", "why": "a prefix of the real code", "input": "{prefix}"},
+    {"id": "guess-real-plus-extra", "kind": "guess", "why": "the real code with a trailing character", "input": "{real}X"},
+    {"id": "guess-homoglyph", "kind": "guess", "why": "Cyrillic look-alike letters in place of Latin ones", "input": "{homoglyph}"},
+    {"id": "guess-sql", "kind": "guess", "why": "SQL in the code field", "input": "' OR '1'='1' --"},
+    {"id": "guess-empty", "kind": "guess", "why": "empty code", "input": ""},
+    {"id": "guess-wildcard", "kind": "guess", "why": "a LIKE wildcard", "input": "%%%%-%%%%-%%%%-%%%%-%%%%"},
+    {"id": "bruteforce-rate-limit", "kind": "bruteforce", "why": "a run of guesses from one address is cut off with 429 before it can get far", "input": "40"},
+    {"id": "replay-used-code", "kind": "replay", "why": "a code works once", "input": ""},
+    {"id": "replay-failed-registration", "kind": "replay_after_failure", "why": "a code spent on a failed passkey registration stays spent", "input": ""},
+    {"id": "replaced-set", "kind": "replaced", "why": "a new set invalidates every earlier code", "input": ""},
+    {"id": "challenge-replay", "kind": "challenge_replay", "why": "a recovery challenge works once", "input": ""},
+    {"id": "cross-purpose-login", "kind": "cross_purpose", "why": "a recovery challenge is not a login challenge", "input": "/auth/login/verify"},
+    {"id": "cross-purpose-bootstrap", "kind": "cross_purpose", "why": "a recovery challenge is not a bootstrap challenge", "input": "/auth/register/verify"},
+    {"id": "issue-needs-step-up", "kind": "issue_without_step_up", "why": "a stolen session token alone can't mint codes", "input": ""}
+  ]
+}

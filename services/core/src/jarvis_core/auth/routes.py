@@ -2,7 +2,9 @@
 
 Public (no session, by necessity of the login ceremony):
 ``POST /auth/register/options|verify`` (also need the bootstrap token and
-only work before the first owner exists) and ``POST /auth/login/options|verify``.
+only work before the first owner exists), ``POST /auth/login/options|verify``
+and ``POST /auth/recover/options|verify`` (a one-time recovery code, #16).
+Every public route is rate limited per client IP and globally (#15).
 Everything else requires a session (see :data:`protected_router`).
 """
 
@@ -13,10 +15,10 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from pydantic import BaseModel, Field
 
-from jarvis_core.auth import service
+from jarvis_core.auth import recovery, service
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
     DbSession,
@@ -24,12 +26,36 @@ from jarvis_core.auth.deps import (
     fail_unauthorized,
     require_principal,
 )
+from jarvis_core.auth.ratelimit import CEREMONY, RECOVERY, rate_limited
 from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, User, UserSettings
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 protected_router = APIRouter(dependencies=[Depends(require_principal)])
 
 Name = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")]
+CeremonyLimit = [Depends(rate_limited(CEREMONY))]
+RecoveryLimit = [Depends(rate_limited(RECOVERY))]
+
+
+class RecoverOptionsIn(BaseModel):
+    """Redeem a recovery code and start registering a new passkey."""
+
+    # Loose shape here, checked in code, so a 422 never echoes a near-code.
+    code: Annotated[str, Field(max_length=64)]
+    device_name: Name
+
+
+class RecoveryStatusOut(BaseModel):
+    """Unused recovery codes left (never the codes themselves)."""
+
+    remaining: int
+    created_at: datetime | None
+
+
+class RecoveryCodesOut(BaseModel):
+    """A new set of recovery codes. Shown once; not stored anywhere."""
+
+    codes: list[str]
 
 
 class BootstrapOptionsIn(BaseModel):
@@ -101,7 +127,7 @@ def _session_out(s: service.IssuedSession) -> SessionOut:
 # --- public ----------------------------------------------------------------
 
 
-@public_router.post("/register/options")
+@public_router.post("/register/options", dependencies=CeremonyLimit)
 def register_options(
     body: BootstrapOptionsIn,
     db: DbSession,
@@ -119,7 +145,7 @@ def register_options(
     return _ceremony(cid, options)
 
 
-@public_router.post("/register/verify")
+@public_router.post("/register/verify", dependencies=CeremonyLimit)
 def register_verify(
     body: VerifyIn,
     db: DbSession,
@@ -137,14 +163,14 @@ def register_verify(
     return _session_out(issued)
 
 
-@public_router.post("/login/options")
+@public_router.post("/login/options", dependencies=CeremonyLimit)
 def login_options(db: DbSession, settings: SettingsDep) -> CeremonyOut:
     """Login step 1: a single-use challenge."""
     cid, options = service.login_options(db, settings)
     return _ceremony(cid, options)
 
 
-@public_router.post("/login/verify")
+@public_router.post("/login/verify", dependencies=CeremonyLimit)
 def login_verify(body: VerifyIn, db: DbSession, settings: SettingsDep) -> SessionOut:
     """Login step 2: verify the passkey assertion, return a session."""
     try:
@@ -156,7 +182,55 @@ def login_verify(body: VerifyIn, db: DbSession, settings: SettingsDep) -> Sessio
     return _session_out(issued)
 
 
+@public_router.post("/recover/options", dependencies=RecoveryLimit)
+def recover_options(
+    body: RecoverOptionsIn, db: DbSession, settings: SettingsDep
+) -> CeremonyOut:
+    """Recovery step 1: spend a recovery code, get a registration challenge.
+
+    Every refusal is the same 401. The code is spent even if step 2 fails.
+    """
+    try:
+        cid, options = recovery.redeem_options(
+            db, settings, code=body.code, device_name=body.device_name
+        )
+    except service.AuthError:
+        raise fail_unauthorized(db) from None
+    return _ceremony(cid, options)
+
+
+@public_router.post("/recover/verify", dependencies=CeremonyLimit)
+def recover_verify(body: VerifyIn, db: DbSession, settings: SettingsDep) -> SessionOut:
+    """Recovery step 2: register the new passkey, end every old session."""
+    try:
+        issued = recovery.recover_verify(
+            db, settings, challenge_id=body.challenge_id, credential=body.credential
+        )
+    except service.AuthError:
+        raise fail_unauthorized(db) from None
+    return _session_out(issued)
+
+
 # --- protected ---------------------------------------------------------------
+
+
+@protected_router.get("/auth/recovery-codes")
+def recovery_status(principal: CurrentPrincipal, db: DbSession) -> RecoveryStatusOut:
+    """How many unused recovery codes the owner has left."""
+    status_ = recovery.code_status(db, principal.user_id)
+    return RecoveryStatusOut(remaining=status_.remaining, created_at=status_.created_at)
+
+
+@protected_router.post("/auth/recovery-codes")
+def new_recovery_codes(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+    response: Response,
+) -> RecoveryCodesOut:
+    """Replace the recovery codes with a new set (step-up). Shown once."""
+    response.headers["Cache-Control"] = "no-store"
+    return RecoveryCodesOut(codes=recovery.issue_codes(db, settings, principal))
 
 
 @protected_router.get("/auth/me")
