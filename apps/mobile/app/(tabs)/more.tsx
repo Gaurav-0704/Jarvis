@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Screen } from '@/components/Screen';
-import { MORE_TABS } from '@/navigation';
+import { MORE_TABS, tabHref } from '@/navigation';
 import { useTheme } from '@/theme';
 
 /** More (#74): the tabs that don't fit in the phone tab bar. */
@@ -18,7 +18,7 @@ export default function MoreScreen() {
             key={tab.name}
             accessibilityRole="link"
             accessibilityLabel={`Open ${tab.title}`}
-            onPress={() => router.push(`/${tab.name}` as never)}
+            onPress={() => router.push(tabHref(tab.name) as never)}
             style={[styles.row, { borderColor: t.border }]}
           >
             <Ionicons name={tab.icon} size={22} color={t.text} />

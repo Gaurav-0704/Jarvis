@@ -4,7 +4,7 @@
  * loads older pages.
  */
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -56,6 +56,14 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }
   // Agent results arrive in the background: check for new messages while the
   // thread is open, and when it's opened again or the app comes back.
   useRefreshOnFocus(list.refreshTop, THREAD_POLL_MS);
+  // The web build doesn't use `inverted`: react-native-web 0.21 flipped the
+  // list three times, showing the thread upside down (#81). It lists the
+  // messages oldest first, keeps to the newest one at the bottom, and loads
+  // earlier ones from a link at the top. Native keeps the inverted list.
+  const web = Platform.OS === 'web';
+  const data = web ? [...list.items].reverse() : list.items;
+  const listRef = useRef<FlatList<Message>>(null);
+  const atBottom = useRef(true);
   const count = list.items.length;
   useEffect(() => {
     onCount?.(count);
@@ -74,6 +82,7 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }
     try {
       const posted = await call((api) => send(api, text));
       // The list is newest first; the response is oldest first.
+      atBottom.current = true; // show what was just sent
       list.prepend([...posted.messages].reverse());
       setDraft('');
     } catch (err) {
@@ -103,16 +112,44 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }
         <EmptyState title={emptyTitle} body={emptyBody} />
       ) : (
         <FlatList
-          inverted
-          data={list.items}
+          ref={listRef}
+          inverted={!web}
+          data={data}
           keyExtractor={(m) => m.id}
-          onEndReached={() => void list.loadMore()}
+          // Native (inverted): the end is the top, where older messages load.
+          onEndReached={web ? undefined : () => void list.loadMore()}
           onEndReachedThreshold={0.3}
+          scrollEventThrottle={32}
+          onScroll={(e) => {
+            if (!web) return;
+            const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+            atBottom.current =
+              contentSize.height - contentOffset.y - layoutMeasurement.height < 80;
+          }}
+          onContentSizeChange={() => {
+            if (web && atBottom.current) listRef.current?.scrollToEnd({ animated: false });
+          }}
+          ListHeaderComponent={
+            web && list.hasMore ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Load earlier messages"
+                onPress={() => {
+                  atBottom.current = false;
+                  void list.loadMore();
+                }}
+                style={styles.earlier}
+              >
+                <Text style={{ color: t.primary }}>Load earlier messages</Text>
+              </Pressable>
+            ) : undefined
+          }
           refreshControl={
             // Native only; on the web the thread updates on its own (above).
             <RefreshControl refreshing={list.refreshing} onRefresh={() => void list.refreshTop()} />
           }
-          contentContainerStyle={styles.list}
+          // Web: a short thread sits at the bottom, by the composer.
+          contentContainerStyle={[styles.list, web && styles.bottom]}
           renderItem={({ item }) => <Bubble message={item} />}
           ListFooterComponent={
             list.error ? (
@@ -189,8 +226,10 @@ function Bubble({ message }: { message: Message }) {
 }
 
 const styles = StyleSheet.create({
+  earlier: { alignSelf: 'center', padding: 8 },
   flex: { flex: 1 },
   list: { padding: 12, gap: 8 },
+  bottom: { flexGrow: 1, justifyContent: 'flex-end' },
   item: { maxWidth: '85%', gap: 2 },
   bubble: { borderRadius: 14, paddingVertical: 8, paddingHorizontal: 12 },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 8, borderTopWidth: 1 },

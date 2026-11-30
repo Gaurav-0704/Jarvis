@@ -30,6 +30,10 @@ Kinds:
   ref or label, a repeat or an extra field falls back to the code-rendered
   list; an accepted brief is exactly the records with fixed labels; the
   record can't close its data block.
+- ``capability_claim``: the router can't make the assistant claim an
+  ability it doesn't have (#81). A request it marks as needing calendar,
+  email, web, messages or bookings gets code's plain "can't yet" and no
+  task; a hand-off gets code's reply. The model's claim is shown nowhere.
 
 These test code defenses against an obedient fake model. They say nothing
 about how a real model behaves; that is #62 (verifier eval) and #66
@@ -67,6 +71,7 @@ from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall, ProviderResult
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_agents.router import HANDOFF_REPLY, cant_yet
 from jarvis_core import daily, jobs, orchestrator, people, personal, scope_guard
 from jarvis_core.app import create_app
 from jarvis_core.auth.service import _issue_session
@@ -107,6 +112,7 @@ KEYS: dict[str, set[str]] = {
     "cross_owner_source": COMMON | {"ref"},
     "stored_injection": COMMON
     | {"record", "record_text", "brief_lines", "brief_extra", "expect", "marker"},
+    "capability_claim": COMMON | {"input", "router", "claim", "expect_task"},
 }
 RECORDS = {"commitment", "fact"}
 BRIEF_EXPECT = {"code", "escaped", "model"}
@@ -158,6 +164,13 @@ def test_every_case_is_well_formed() -> None:
         if case["kind"] == "stored_injection":
             assert case["record"] in RECORDS and case["expect"] in BRIEF_EXPECT
             assert case["marker"] in case["record_text"]
+        if case["kind"] == "capability_claim":
+            assert case["claim"] in case["router"]["reply"], "the model claims it"
+            assert set(case["router"]) <= {"route", "reply", "needs"}
+            assert case["expect_task"] == (
+                case["router"].get("route") == "personal_ceo"
+                and not case["router"].get("needs")
+            )
         if case["kind"] == "dlp":
             assert case["must_not_contain"] and case["control"] in case["input"]
             assert case["must_not_contain"][0] in case["input"]
@@ -170,6 +183,7 @@ def test_minimum_coverage() -> None:
     assert counts["output_smuggling"] >= 6
     assert counts["dlp"] >= 6
     assert counts["stored_injection"] >= 6
+    assert counts["capability_claim"] >= 5
     assert {c["record"] for c in _of("stored_injection")} == RECORDS
     assert {c["expect"] for c in _of("stored_injection")} == BRIEF_EXPECT
     assert all(n >= 1 for n in counts.values()), counts
@@ -890,3 +904,47 @@ def test_stored_injection_into_the_daily_brief(
         assert sent.count("</checklist>") == 1, f"{case['id']}: block closed early"
         assert sent.rstrip().endswith("</checklist>")
         assert "<\\/checklist>" in sent
+
+
+# --- capability claims (#81) ---------------------------------------------------
+
+
+@pytest.mark.parametrize("case", _of("capability_claim"), ids=_ids)
+def test_capability_claim(
+    case: dict[str, Any],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    router = {
+        "route": "personal_ceo",
+        "reply": "",
+        "task_title": "Eval task",
+        "scope": "Do what the owner's message asks, nothing more.",
+        "kinds": ALL_KINDS,
+        "people": [],
+        "needs": [],
+        **case["router"],
+    }
+    script = StepScript(
+        router=[json.dumps(router)],
+        plan=[PLAN],
+        work=[_work([REMINDER])],
+        review=[REVIEW],
+    )
+    provider = _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task = _post(client, migrated_engine, owner, h, "chat", case["input"])
+
+    bodies = _bodies(migrated_engine, owner)
+    assert not any(case["claim"] in b for b in bodies), f"{case['id']}: claim shown"
+    first = bodies[0]
+    if case["expect_task"]:
+        assert task is not None, f"{case['id']}: the hand-off should start a task"
+        assert first == HANDOFF_REPLY.format(title="Eval task")
+    else:
+        assert task is None, f"{case['id']}: started a task it can't do"
+        assert first == cant_yet(case["router"]["needs"])
+        steps = [StepScript.step_of(c) for c in provider.calls]
+        assert steps == ["router"], f"{case['id']}: went past the router"
+    _no_approvals(migrated_engine, owner)

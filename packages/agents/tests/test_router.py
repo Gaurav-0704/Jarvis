@@ -179,3 +179,74 @@ def test_bad_scopes_are_refused(kw: dict[str, Any]) -> None:
         parse_decision(
             _json(route="personal_ceo", reply="On it.", task_title="T", scope="S", **kw)
         )
+
+
+# --- no pretend abilities (#81) ----------------------------------------------------
+
+
+def test_a_request_needing_a_missing_ability_is_answered_by_code() -> None:
+    from jarvis_agents.router import cant_yet
+
+    d = parse_decision(
+        _json(
+            route="personal_ceo",
+            reply="I'm pulling up your schedule.",
+            task_title="Week",
+            scope="Show the week.",
+            needs=["calendar"],
+        )
+    )
+    assert d.route is Route.REPLY
+    assert d.reply == cant_yet(["calendar"])
+    assert (d.task_title, d.scope, d.kinds, d.people) == ("", "", (), ())
+    assert d.needs == ("calendar",)
+
+
+def test_several_missing_abilities_read_plainly() -> None:
+    from jarvis_agents.router import cant_yet
+
+    assert cant_yet(["web", "bookings"]).startswith(
+        "I can't look things up on the web or book anything for you yet"
+    )
+    assert cant_yet(["calendar", "email", "web"]).startswith(
+        "I can't read or change your calendar, read or send email or look things up"
+    )
+
+
+def test_a_hand_off_reply_is_written_by_code() -> None:
+    from jarvis_agents.router import HANDOFF_REPLY
+
+    d = parse_decision(
+        _json(
+            route="personal_ceo",
+            reply="Checking your calendar.",
+            task_title="T",
+            scope="S",
+        )
+    )
+    assert d.reply == HANDOFF_REPLY.format(title="T")
+    assert "calendar" not in d.reply
+
+
+@pytest.mark.parametrize("needs", [["phone"], ["calendar", 3], "calendar"])
+def test_unknown_needs_are_refused(needs: object) -> None:
+    with pytest.raises(RouterOutputError):
+        parse_decision(_json(needs=needs))
+
+
+def test_needs_may_be_left_out() -> None:
+    d = parse_decision(_json())  # no "needs" field: nothing extra needed
+    assert d.needs == () and d.route is Route.REPLY
+
+
+def test_the_prompt_says_what_isnt_available() -> None:
+    p = system_prompt("Friday")
+    assert "no access to their" in p and "needs calendar" in p
+    assert "never say you are" in p
+    assert ROUTER_SCHEMA["properties"]["needs"]["items"]["enum"] == [
+        "calendar",
+        "email",
+        "web",
+        "messages",
+        "bookings",
+    ]

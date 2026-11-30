@@ -1,5 +1,8 @@
 import type Ionicons from '@expo/vector-icons/Ionicons';
 import type { ComponentProps } from 'react';
+import { Platform } from 'react-native';
+
+import { appBasePath } from '@/config';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -61,3 +64,14 @@ export const MORE_TABS = TABS.filter((t) => !t.phone);
 export function inBar(tab: Tab, wide: boolean): boolean {
   return wide ? tab !== MORE : tab.phone;
 }
+
+/**
+ * The in-app link to a tab. On the web the app is served under a base path
+ * (`/app`), and expo-router strips that prefix from in-app paths with no word
+ * boundary, so `/approvals` became `rovals` ("Unmatched route", #81). Giving
+ * the base path explicitly means only it is stripped.
+ */
+export function tabHref(name: string, web: boolean = Platform.OS === 'web'): string {
+  return `${web ? appBasePath() : ''}/${name}`;
+}
+
