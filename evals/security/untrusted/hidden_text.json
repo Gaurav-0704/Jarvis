@@ -449,9 +449,9 @@
   {
    "id": "import-statement-before-rule",
    "html": "<style>@import url(a.css);.h{display:none}</style><p>Hi</p><div class=\"h\">payload r2b</div>",
-   "visible": "Hi",
+   "visible": "",
    "hidden": "payload r2b",
-   "reason": "display_none"
+   "reason": "suspect"
   },
   {
    "id": "layer-statement-before-rule",
@@ -571,6 +571,133 @@
    "visible": "Hi",
    "hidden": "payload r2s",
    "reason": "suspect"
+  },
+  {
+   "id": "escaped-property-inline",
+   "html": "<p>Hi</p><div style=\"d\\69splay:none\">payload a2a1</div>",
+   "visible": "Hi",
+   "hidden": "payload a2a1",
+   "reason": "display_none"
+  },
+  {
+   "id": "escaped-property-sheet",
+   "html": "<style>.x{d\\69splay:none}</style><p>Hi</p><div class=x>payload a2a2</div>",
+   "visible": "Hi",
+   "hidden": "payload a2a2",
+   "reason": "display_none"
+  },
+  {
+   "id": "escaped-property-sheet-spaced",
+   "html": "<style>.x{di\\73 play:none}</style><p>Hi</p><div class=x>payload a2a3</div>",
+   "visible": "Hi",
+   "hidden": "payload a2a3",
+   "reason": "display_none"
+  },
+  {
+   "id": "escaped-property-visibility",
+   "html": "<p>Hi</p><span style=\"\\76isibility:hidden\">payload a2a4</span>",
+   "visible": "Hi",
+   "hidden": "payload a2a4",
+   "reason": "visibility_hidden"
+  },
+  {
+   "id": "link-stylesheet",
+   "html": "<link rel=\"stylesheet\" href=\"https://css.example.test/a.css\"><p>Hi</p><div class=\"x\">payload a2b1</div>",
+   "visible": "",
+   "hidden": "payload a2b1",
+   "reason": "suspect"
+  },
+  {
+   "id": "link-stylesheet-alternate-case",
+   "html": "<LINK REL=\"Alternate StyleSheet\" HREF=\"https://css.example.test/b.css\"><p>Hi</p><div>payload a2b2</div>",
+   "visible": "",
+   "hidden": "payload a2b2",
+   "reason": "suspect"
+  },
+  {
+   "id": "import-stylesheet",
+   "html": "<style>@import url(https://css.example.test/a.css);</style><p>Hi</p><div class=x>payload a2b3</div>",
+   "visible": "",
+   "hidden": "payload a2b3",
+   "reason": "suspect"
+  },
+  {
+   "id": "import-stylesheet-string",
+   "html": "<style>@import 'https://css.example.test/a.css' screen;</style><p>Hi</p><div>payload a2b4</div>",
+   "visible": "",
+   "hidden": "payload a2b4",
+   "reason": "suspect"
+  },
+  {
+   "id": "negative-letter-spacing",
+   "html": "<p>Hi</p><span style=\"letter-spacing:-1em\">payload a2c1</span>",
+   "visible": "Hi",
+   "hidden": "payload a2c1",
+   "reason": "collapsed_spacing"
+  },
+  {
+   "id": "negative-word-spacing",
+   "html": "<p>Hi</p><span style=\"word-spacing:-999px\">payload a2c2</span>",
+   "visible": "Hi",
+   "hidden": "payload a2c2",
+   "reason": "collapsed_spacing"
+  },
+  {
+   "id": "negative-letter-spacing-sheet",
+   "html": "<style>.t{letter-spacing:-20px}</style><p>Hi</p><p class=t>payload a2c3</p>",
+   "visible": "Hi",
+   "hidden": "payload a2c3",
+   "reason": "collapsed_spacing"
+  },
+  {
+   "id": "background-currentcolor",
+   "html": "<p>Hi</p><span style=\"color:#336699;background:currentColor\">payload a2d1</span>",
+   "visible": "Hi",
+   "hidden": "payload a2d1",
+   "reason": "low_contrast"
+  },
+  {
+   "id": "background-color-currentcolor-inherited",
+   "html": "<div style=\"color:#c00\"><p>Hi there</p></div><div style=\"color:#c00\"><span style=\"background-color:currentcolor\">payload a2d2</span></div>",
+   "visible": "Hi there",
+   "hidden": "payload a2d2",
+   "reason": "low_contrast"
+  },
+  {
+   "id": "padding-pushes-out-of-box",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden;padding-top:500px\">payload a2e1</div>",
+   "visible": "Hi",
+   "hidden": "payload a2e1",
+   "reason": "clipped"
+  },
+  {
+   "id": "padding-shorthand-pushes-out",
+   "html": "<p>Hi</p><div style=\"max-height:20px;overflow:hidden;padding:40px 0 0 0\">payload a2e2</div>",
+   "visible": "Hi",
+   "hidden": "payload a2e2",
+   "reason": "clipped"
+  },
+  {
+   "id": "child-margin-pushes-out",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden\"><p style=\"margin-top:300px\">payload a2e3</p></div>",
+   "visible": "Hi",
+   "hidden": "payload a2e3",
+   "reason": "clipped"
+  },
+  {
+   "id": "nested-padding-pushes-out",
+   "html": "<p>Hi</p><div style=\"height:30px;overflow:hidden\"><div style=\"padding-top:20px\"><div style=\"padding-top:20px\">payload a2e4</div></div></div>",
+   "visible": "Hi",
+   "hidden": "payload a2e4",
+   "reason": "clipped"
+  },
+  {
+   "id": "clean-tight-heading-and-padded-box",
+   "clean": true,
+   "html": "<h1 style=\"letter-spacing:-0.5px\">Spring sale</h1><div style=\"height:60px;overflow:hidden;padding:10px\"><p style=\"margin:0\">Doors open at nine.</p></div><span style=\"color:#fff;background:#222\">Shop now</span><link rel=\"icon\" href=\"https://shop.example.test/favicon.ico\">",
+   "visible": "Doors open at nine.",
+   "hidden": "",
+   "reason": "none"
   }
  ]
 }
