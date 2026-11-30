@@ -63,7 +63,7 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 |---|---|---|---|
 | Credential stuffing or flooding of public auth | A script hammers `login/verify` or `recover/options` | Per-IP and global sliding-window limits (ADR 0013); a refused per-IP hit doesn't count globally; client IP from Railway's overwritten `X-Real-IP` only; the open-challenge cap still evicts instead of refusing | **Done** (#15). Unit, route and smoke tests; the `auth_recovery` brute-force eval |
 | Lockout | Every passkey is lost; the Google tokens and data would be stranded | One-time recovery codes, shown once, hashed (scrypt), issued only after a step-up | **Done** (#16) |
-| Recovery as a takeover path | A guessed, replayed or stolen code | About 69 secret bits per code; 5 tries per 15 min per IP, 20 overall; a code works once and is spent before registration; a new set cancels the old; recovery revokes every session and is audited; uniform 401s | **Done.** 17 `auth_recovery` eval cases, each with a control |
+| Recovery as a takeover path | A guessed, replayed or stolen code | About 69 secret bits per code; 5 tries per 15 min per IP (IPv6 per /64), 250 overall; a code works once and is spent before registration; a new set cancels the old; recovery revokes every session and is audited; uniform 401s | **Done.** 17 `auth_recovery` eval cases, each with a control |
 | Stale read after a write | A sign-in or setting read straight after its write misses it (and an auth check fails at random) | The commit lands before the response (`scope="function"`) | **Done** (#96). Real-socket regression test with an injected delay; smoke in CI |
 
 ## Accepted risks (Phase 0)
@@ -84,6 +84,7 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 
 ## Accepted risks (Phase 3 slice 1)
 - Rate limits live in process memory: per replica, reset on restart, at most doubled during a deploy overlap.
+- A flood from 50 or more addresses can fill a global cap and keep the owner out of sign-in or recovery for the window (1 or 15 minutes). The global caps are backstops; the per-address limit and the code entropy are the defence.
 - The client IP relies on Railway's edge overwriting `X-Real-IP` (staff guidance, not a versioned contract). If that changes, the global limit still bounds a flood.
 - Anyone holding an unused recovery code can take over the account (by design, like any recovery secret). The owner stores the codes offline; Settings shows how many are left, and every use is audited.
 - Recovery revokes sessions, not devices: a lost device's passkey stays valid until the owner revokes it in Settings.

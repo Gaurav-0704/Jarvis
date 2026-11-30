@@ -3,8 +3,13 @@
 Each public route belongs to a bucket. A request is allowed only if both its
 client IP and the bucket as a whole are under their limits for the sliding
 window. A request refused by its IP's limit is not counted against the global
-one, so a single address can't use up the global budget and lock everyone out;
-it takes many addresses to reach the global cap.
+one, so a single address can't use up the global budget and lock everyone out.
+The global caps are backstops set at 50 addresses' worth: a flood from fewer
+addresses than that can't lock the owner out of sign-in or recovery (the
+per-address limit and, for recovery, the code's entropy do the real work).
+
+IPv6 clients are keyed by their /64 network, since one host commonly holds a
+whole /64 and could otherwise rotate addresses past the per-address limit.
 
 Client IP: in staging and production the core is only reachable through
 Railway's edge, which overwrites ``X-Real-IP`` on every request (a client's
@@ -21,6 +26,7 @@ Client IPs are never logged or stored.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import math
 import threading
@@ -52,8 +58,8 @@ CEREMONY = "ceremony"
 RECOVERY = "recovery"
 
 LIMITS: dict[str, Limit] = {
-    CEREMONY: Limit(per_ip=30, global_=300, window_seconds=60),
-    RECOVERY: Limit(per_ip=5, global_=20, window_seconds=15 * 60),
+    CEREMONY: Limit(per_ip=30, global_=1500, window_seconds=60),
+    RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
 }
 
 
@@ -116,13 +122,26 @@ class RateLimiter:
             return None
 
 
+def _normalise(value: str) -> str:
+    """An IPv4 address as is; an IPv6 address as its /64; anything that
+    isn't an address as one shared "unknown" key (never a free pass)."""
+    try:
+        ip = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return UNKNOWN_CLIENT
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def client_key(request: Request) -> str:
-    """The client IP used for limits (see the module docstring)."""
+    """The client key used for limits (see the module docstring)."""
     header: str | None = request.app.state.settings.client_ip_header()
     if header is not None:
-        value = request.headers.get(header, "").strip()
-        return value[:64] if value else UNKNOWN_CLIENT
-    return request.client.host if request.client else UNKNOWN_CLIENT
+        return _normalise(request.headers.get(header, ""))
+    return _normalise(request.client.host) if request.client else UNKNOWN_CLIENT
 
 
 def rate_limited(bucket: str) -> Callable[[Request], None]:

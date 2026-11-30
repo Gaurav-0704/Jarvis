@@ -254,6 +254,24 @@ def test_right_lookup_wrong_secret_is_refused_and_audited(
     assert _recover(client, codes[0], SoftAuthenticator())[0] == 200  # still valid
 
 
+def test_replacing_the_set_kills_an_open_recovery_challenge(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    """A stolen code redeemed before the owner replaces the set can't finish."""
+    codes = _issue(client, owner["token"])
+    ceremony = client.post(
+        "/auth/recover/options", json={"code": codes[0], "device_name": "x"}
+    ).json()
+    _issue(client, owner["token"])  # the owner notices and replaces the set
+    cred = SoftAuthenticator().register(ceremony["options"])
+    r = client.post(
+        "/auth/recover/verify",
+        json={"challenge_id": ceremony["challenge_id"], "credential": cred},
+    )
+    assert r.status_code == 401
+    assert client.get("/auth/me", headers=_bearer(owner["token"])).status_code == 200
+
+
 def test_recovery_challenge_cannot_be_used_for_login_or_bootstrap(
     client: TestClient, owner: dict[str, Any]
 ) -> None:
@@ -268,6 +286,9 @@ def test_recovery_challenge_cannot_be_used_for_login_or_bootstrap(
         client.post("/auth/register/verify", json=body, headers=BOOT).status_code == 401
     )
     assert client.post("/auth/login/verify", json=body).status_code == 401
+    # Neither wrong route spent it: the recovery still completes.
+    r = client.post("/auth/recover/verify", json=body)
+    assert r.status_code == 200, r.text
 
 
 def test_codes_belong_to_their_owner(

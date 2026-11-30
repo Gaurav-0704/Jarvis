@@ -116,6 +116,43 @@ def test_deployed_uses_railway_x_real_ip_only(env: Environment) -> None:
     assert client_key(_request(env, {}, "100.64.0.2")) == UNKNOWN_CLIENT
 
 
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ("2001:db8:1:2:ffff::1", "2001:db8:1:2::/64"),  # same /64, same key
+        ("::ffff:203.0.113.9", "203.0.113.9"),
+        ("not-an-ip", UNKNOWN_CLIENT),
+        ("203.0.113.7, 10.0.0.1", UNKNOWN_CLIENT),  # a list is not one address
+    ],
+)
+def test_ipv6_clients_are_keyed_by_their_64(value: str, key: str) -> None:
+    assert client_key(_request(Environment.STAGING, {"X-Real-IP": value}, "x")) == key
+
+
+def test_rotating_ipv6_addresses_share_one_limit() -> None:
+    """Positive control for the /64 key: the per-address limit holds for a
+    host that rotates through its /64."""
+    rl = RateLimiter({"b": Limit(3, 10**6, 60)}, clock=CLOCK)
+    keys = [
+        client_key(
+            _request(Environment.STAGING, {"X-Real-IP": f"2001:db8::{i:x}"}, "x")
+        )
+        for i in range(10)
+    ]
+    assert [rl.check("b", k) for k in keys].count(None) == 3
+
+
+def test_a_few_addresses_cannot_exhaust_the_global_limits() -> None:
+    """Fewer than 50 flooding addresses leave room for the owner."""
+    for bucket in (CEREMONY, RECOVERY):
+        rl = RateLimiter(clock=CLOCK)
+        for i in range(49):
+            for _ in range(LIMITS[bucket].per_ip * 3):
+                rl.check(bucket, f"198.51.100.{i}")
+        assert rl.check(bucket, "203.0.113.200") is None, bucket
+
+
 def test_local_ignores_forwarding_headers() -> None:
     """Locally nothing sits in front of the core, so client-set headers are
     ignored (positive control for the deployed case above)."""

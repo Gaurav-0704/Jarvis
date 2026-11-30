@@ -14,6 +14,7 @@ cd "$(dirname "$0")/../.."
 RUN=${1:-ci}
 PORT=${2:-8765}
 ADMIN=${SMOKE_ADMIN_DATABASE_URL:?set SMOKE_ADMIN_DATABASE_URL}
+[[ "$RUN" =~ ^[a-z0-9_]{1,32}$ ]] || { echo "run name: lowercase letters, digits, _"; exit 2; }
 DB="smoke_${RUN}"
 LOGS=${SMOKE_LOG_DIR:-/tmp}
 
@@ -54,6 +55,10 @@ SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP
   SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$JARVIS_DATABASE_URL" SMOKE_EXPECT_WEB=0 \
   python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
 
+if [ "$rc" -ne 0 ]; then
+  echo "--- last lines of the core log (no tokens are logged) ---"
+  tail -n 40 "$LOGS/smoke_core_$RUN.log" || true
+fi
 # The core log must hold no session tokens.
 if grep -q "jvs_" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains a session token"

@@ -45,7 +45,13 @@ from jarvis_core.auth.service import (
     _verify_registration,
     require_recent_auth,
 )
-from jarvis_core.db.models import AuthSession, Device, RecoveryCode, User
+from jarvis_core.db.models import (
+    AuthChallenge,
+    AuthSession,
+    Device,
+    RecoveryCode,
+    User,
+)
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref
 
@@ -114,6 +120,14 @@ def code_status(db: Session, owner_id: uuid.UUID) -> CodeStatus:
 def issue_codes(db: Session, settings: Settings, principal: Principal) -> list[str]:
     """Replace the owner's codes with a new set (step-up). Returned once."""
     require_recent_auth(settings, principal)
+    # Open recovery challenges die with the set they came from, so a code
+    # redeemed before the owner replaced the set can't still finish.
+    db.execute(
+        delete(AuthChallenge).where(
+            AuthChallenge.owner_id == principal.user_id,
+            AuthChallenge.purpose == PURPOSE_RECOVERY,
+        )
+    )
     replaced = len(
         db.execute(
             delete(RecoveryCode)
@@ -229,6 +243,9 @@ def recover_verify(
     row = _consume_challenge(db, challenge_id, PURPOSE_RECOVERY)
     if row.owner_id is None:  # pragma: no cover - always set for recovery
         raise AuthError("recovery challenge has no owner")
+    code = db.get(RecoveryCode, uuid.UUID(row.data["code_id"]))
+    if code is None or code.owner_id != row.owner_id:
+        raise AuthError("recovery code was replaced")  # belt and braces
     verified = _verify_registration(settings, credential, row.challenge)
     device = _add_device(db, row.owner_id, row.data["device_name"], verified)
     # No AuthError past this point.

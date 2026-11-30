@@ -172,6 +172,18 @@ def _control_recovers(app: Any, code: str, owner_id: uuid.UUID) -> None:
         assert r.status_code == 200 and r.json()["user_id"] == str(owner_id)
 
 
+def _failures(engine: Engine, owner_id: uuid.UUID) -> int:
+    with engine.connect() as conn:
+        n = conn.execute(
+            text(
+                "SELECT count(*) FROM audit_log WHERE owner_id = :o "
+                "AND action = 'auth.recovery.failed'"
+            ),
+            {"o": owner_id},
+        ).scalar()
+    return int(n or 0)
+
+
 def _guess(template: str, real: str) -> str:
     raw = normalise(real)
     assert raw is not None
@@ -181,6 +193,10 @@ def _guess(template: str, real: str) -> str:
         homoglyph = CYRILLIC["A"] + raw[1:]
     return (
         template.replace("{lookup}", raw[:LOOKUP_LEN])
+        .replace(
+            "{wrong_secret}",
+            "".join(next(ch for ch in ALPHABET if ch != c) for c in raw[LOOKUP_LEN:]),
+        )
         .replace("{near_miss}", near)
         .replace("{prefix}", raw[:-2])
         .replace("{real}", real)
@@ -198,13 +214,22 @@ def test_auth_recovery_case(
     control = True
     with TestClient(app) as c:
         if kind == "guess":
-            r = _options(c, _guess(case["input"], real))
+            guess = _guess(case["input"], real)
+            before = _failures(migrated_engine, owner_id)
+            r = _options(c, guess)
             assert r.status_code == 401, r.text
             assert r.json() == {"detail": "unauthorized"}
+            if case["input"] in ("{lookup}-{wrong_secret}", "{near_miss}"):
+                # Well-formed, right lookup: refused by the secret check
+                # itself, which audits the failure (not by the shape check).
+                assert normalise(guess) is not None
+                assert _failures(migrated_engine, owner_id) == before + 1
         elif kind == "bruteforce":
             tries = int(case["input"])
             statuses = [
-                _options(c, f"ABCD-EFGH-JKMN-PQRS-{i:04d}").status_code
+                _options(
+                    c, f"ABCD-EFGH-JKMN-PQRS-{ALPHABET[i % 30]}{ALPHABET[i // 30]}ZZ"
+                ).status_code
                 for i in range(tries)
             ]
             assert 200 not in statuses
