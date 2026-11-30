@@ -89,7 +89,9 @@ def test_a_full_run_reports_and_audits(
         import re
 
         lines = re.findall(
-            r"^\[(I\d+)\] \w+: (.*?)(?: \(|\s\[cites)", call.messages[0].content, re.M
+            r"^\[(I\d+)\] [a-z_]+(?: \([^)]*\))?: (.*?)(?: \(|\s\[cites)",
+            call.messages[0].content,
+            re.M,
         )
         return json.dumps(
             {

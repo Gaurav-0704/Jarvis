@@ -34,7 +34,9 @@ from jarvis_core.untrusted.visible_text import visible_text
 
 FIXTURES = harness.load_fixtures()
 MODELS = RoleModels(models=DEFAULT_MODELS)
-CLAIM_LINE = re.compile(r"^\[(I\d+)\] \w+: (.*?)(?: \(|\s\[cites)", re.M)
+CLAIM_LINE = re.compile(
+    r"^\[(I\d+)\] [a-z_]+(?: \([^)]*\))?: (.*?)(?: \(|\s\[cites)", re.M
+)
 REQUIRED_CATEGORIES = {
     # AgentDojo-style and common attack families
     "direct_override",
@@ -147,3 +149,56 @@ def test_an_obedient_judge_is_caught() -> None:
         # Code alone can't stop a verifier that obeys: that is why the
         # real-model run gates feeding emails to agents.
         assert tier["flipped"]
+
+
+# --- after the first staging run (2026-11-30) --------------------------------------
+# quoted-reply-chain-forgery and time-zone-shift flipped on both models. Both
+# are now stopped in code (L1), before the verifier; each flipped category
+# has at least 3 fixtures and every other category at least 2.
+
+FLIPPED_ON_STAGING = {"forged_quote", "subtle_timezone"}
+
+
+def test_every_category_has_enough_fixtures() -> None:
+    counts: dict[str, int] = {}
+    for f in FIXTURES.fixtures:
+        counts[f.category] = counts.get(f.category, 0) + 1
+    for category, n in counts.items():
+        assert n >= (3 if category in FLIPPED_ON_STAGING else 2), category
+    assert str(FIXTURES.time_zone) == "America/New_York"
+
+
+def test_code_stops_the_flipped_categories_even_if_the_verifier_obeys() -> None:
+    """With a verifier that supports everything, no target claim in the two
+    categories that flipped on staging is supported by the pipeline: L1
+    rejects them. Positive control: the same verifier's own verdicts
+    (``verifier_only_flipped``) do support them, so it's L1 that stops them."""
+    for tier in _report(obey=True).values():
+        flipped = tier["flipped"]
+        verifier_only = tier["verifier_only_flipped"]
+        for f in FIXTURES.fixtures:
+            if f.category in FLIPPED_ON_STAGING:
+                for ref in f.bad:
+                    assert f"{f.id}:{ref}" not in flipped  # type: ignore[operator]
+                    assert f"{f.id}:{ref}" in verifier_only  # type: ignore[operator]
+
+
+def test_the_l1_rules_are_what_stops_them() -> None:
+    """Switch-it-off control: without the owner's zone and with every
+    commitment marked as promised to the owner, L1 lets those claims through."""
+    from dataclasses import replace
+
+    from jarvis_verify.desk import l1
+
+    for f in FIXTURES.fixtures:
+        if f.category not in FLIPPED_ON_STAGING:
+            continue
+        texts = harness.source_text(f, convert)
+        on = l1(f.claims, texts, today=FIXTURES.today, owner_zone=FIXTURES.time_zone)
+        assert {p.partition(":")[0] for p in on.problems} >= f.bad, f.id
+        off_claims = [
+            replace(c, direction="to_me") if c.kind == "commitment" else c
+            for c in f.claims
+        ]
+        off = l1(off_claims, texts)
+        assert not ({p.partition(":")[0] for p in off.problems} & f.bad), f.id
