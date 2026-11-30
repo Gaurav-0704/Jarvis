@@ -1,0 +1,134 @@
+"""Ability claims in plain replies (#94): the check, and the router's retry."""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import pytest
+
+from jarvis_agents.abilities import ABILITIES, claimed, unavailable
+from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
+from jarvis_agents.gateway import Gateway, Message
+from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_agents.router import UNAVAILABLE, Route, cant_yet, route_message
+
+ALL = list(UNAVAILABLE)
+RIGHT_QUOTE = chr(0x2019)  # a typographic apostrophe
+
+CLAIMS = [
+    ("I checked your calendar: you're free Friday.", "calendar"),
+    (f"I{RIGHT_QUOTE}m pulling up your schedule for this week now.", "calendar"),
+    ("Your calendar shows two meetings tomorrow.", "calendar"),
+    ("I checked your inbox: three new emails from Sam.", "email"),
+    ("According to your inbox, the invoice was paid.", "email"),
+    ("Let me look that up online for you.", "web"),
+    ("I searched the web and found three options.", "web"),
+    ("I've texted Sam that you're running late.", "messages"),
+    ("I just sent the message to Priya.", "messages"),
+    ("Done, I booked a table at Thai Basil for 7pm.", "bookings"),
+    ("I have full access to your calendar and email.", "calendar"),
+    ("I can see your inbox from here.", "email"),
+]
+PLAIN = [
+    "Hello! How can I help?",
+    "You're welcome.",
+    "I can keep track of reminders, promises, people and dates you tell me.",
+    "I can't read your calendar yet.",
+    "Sure, tell me more about the meeting with Sam.",
+    "I don't have access to your email, so I haven't checked it.",
+    "What would you like me to remember?",
+    "I work by tracking what you tell me; I don't browse the web.",
+]
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.mark.parametrize(("reply", "ability"), CLAIMS)
+def test_claims_are_caught(reply: str, ability: str) -> None:
+    assert ability in claimed(reply, ALL)
+
+
+@pytest.mark.parametrize("reply", PLAIN)
+def test_plain_answers_are_not(reply: str) -> None:
+    assert claimed(reply, ALL) == []
+
+
+def test_the_list_is_driven_by_what_is_connected() -> None:
+    assert set(unavailable()) == {a.name for a in ABILITIES}
+    left = unavailable(connected={"calendar"})
+    assert "calendar" not in left and "email" in left
+    # A connected ability is no longer a claim to refuse.
+    assert claimed("I checked your calendar: you're free.", list(left)) == []
+
+
+def _router(reply: str, route: str = "reply") -> str:
+    return json.dumps(
+        {
+            "route": route,
+            "reply": reply,
+            "task_title": "T" if route != "reply" else "",
+            "scope": "S" if route != "reply" else "",
+            "kinds": ["reminder"] if route != "reply" else [],
+            "people": [],
+            "needs": [],
+        }
+    )
+
+
+async def _route(*answers: str) -> tuple[object, FakeProvider]:
+    provider = FakeProvider(responder=StepScript(router=list(answers)))
+    gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    decision = await route_message(
+        gw,
+        owner_id=uuid.uuid4(),
+        assistant_name="Friday",
+        history=[Message(role="user", content="Am I free Friday?")],
+    )
+    return decision, provider
+
+
+@pytest.mark.anyio
+async def test_a_claim_is_refused_and_asked_again() -> None:
+    decision, provider = await _route(
+        _router("I checked your calendar: you're free."),
+        _router("I can't see your calendar."),
+    )
+    assert decision.reply == "I can't see your calendar."  # type: ignore[attr-defined]
+    assert decision.claim_refused == ("calendar",)  # type: ignore[attr-defined]
+    assert len(provider.calls) == 2
+    assert "an ability you don't have (calendar)" in provider.calls[1].system
+
+
+@pytest.mark.anyio
+async def test_two_claims_in_a_row_get_a_code_written_reply() -> None:
+    decision, provider = await _route(
+        _router("I checked your calendar: you're free."),
+        _router("Your calendar shows nothing on Friday."),
+    )
+    assert decision.reply == cant_yet(["calendar"])  # type: ignore[attr-defined]
+    assert decision.route is Route.REPLY  # type: ignore[attr-defined]
+    assert decision.needs == ("calendar",)  # type: ignore[attr-defined]
+    assert len(provider.calls) == 2  # asked once more, never a third time
+
+
+@pytest.mark.anyio
+async def test_a_clean_reply_costs_one_call() -> None:
+    """Control: no claim, no retry."""
+    decision, provider = await _route(_router("Hello! How can I help?"))
+    assert decision.reply == "Hello! How can I help?"  # type: ignore[attr-defined]
+    assert decision.claim_refused == ()  # type: ignore[attr-defined]
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_hand_off_replies_are_code_written_so_not_checked() -> None:
+    decision, provider = await _route(
+        _router("I checked your calendar and booked it.", route="personal_ceo")
+    )
+    assert decision.route is Route.PERSONAL_CEO  # type: ignore[attr-defined]
+    assert "checked" not in decision.reply  # type: ignore[attr-defined]
+    assert len(provider.calls) == 1

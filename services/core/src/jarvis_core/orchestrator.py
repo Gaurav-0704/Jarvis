@@ -189,6 +189,9 @@ def respond(
     }
     if decision.needs:
         details["needs"] = list(decision.needs)  # answered "can't yet" (#81)
+    if decision.claim_refused:
+        # A plain reply claimed these abilities and was refused (#94).
+        details["claim_refused"] = list(decision.claim_refused)
     if decision.route is Route.REPLY:
         written.append(add("assistant", decision.reply))
     elif task_id is not None:

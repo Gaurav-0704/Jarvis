@@ -10,11 +10,13 @@ The router must not state facts about the owner's life (people, dates,
 commitments). Those go to the Personal CEO, whose results are verified and
 carry sources (rule 6).
 
-It must not claim abilities the system doesn't have (#81). The model lists
-what a request needs that isn't available yet (calendar, email, web,
-messages, bookings); code then answers plainly and starts no task. Every
-hand-off reply is written by code, so a model can't say it is "pulling up
-your schedule" either way.
+It must not claim abilities the system doesn't have (#81, #94). The model
+lists what a request needs that isn't connected (calendar, email, web,
+messages, bookings; the list comes from :mod:`jarvis_agents.abilities`);
+code then answers plainly and starts no task. Every hand-off reply is
+written by code. A plain reply is the model's own text, so code checks it
+for ability claims: on a hit the router is asked once more, and if that
+answer claims too, code writes the reply.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
+from jarvis_agents.abilities import claimed, unavailable
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.life_admin import ItemKind
 from jarvis_agents.output import (
@@ -48,15 +51,16 @@ class Route(StrEnum):
     PERSONAL_CEO = "personal_ceo"
 
 
-# Abilities the owner may ask for that don't exist yet (Phase 3 and later).
-# A request needing any of them is answered by code; no task starts (#81).
-UNAVAILABLE: dict[str, str] = {
-    "calendar": "read or change your calendar",
-    "email": "read or send email",
-    "web": "look things up on the web",
-    "messages": "send messages for you",
-    "bookings": "book anything for you",
-}
+# Abilities the owner may ask for that aren't connected. A request needing
+# any of them is answered by code; no task starts (#81). Driven by the
+# abilities list, so connecting one (Phase 3 slice 3) updates every check.
+UNAVAILABLE: dict[str, str] = unavailable()
+CLAIM_RETRY_NOTE = (
+    "\n\nYour previous answer said you used, or were about to use, an ability "
+    "you don't have ({names}). You can't do that. Answer the owner's last "
+    "message again without saying you checked, opened, searched, booked or "
+    "sent anything."
+)
 CANT_YET = (
     "I can't {what} yet, so I haven't started anything. Right now I can keep "
     "track of reminders, promises, people and dates you tell me."
@@ -119,11 +123,14 @@ class RouterDecision:
     people: tuple[str, ...] = ()
     # Abilities the request needs that don't exist yet (#81).
     needs: tuple[str, ...] = ()
+    # Abilities a plain reply claimed and code refused (#94), for the audit.
+    claim_refused: tuple[str, ...] = ()
 
 
 def system_prompt(assistant_name: str) -> str:
     """The router's instructions. The name is a user setting, never fixed."""
     name = " ".join(assistant_name.split())[:64] or "the assistant"
+    missing = ", ".join(UNAVAILABLE)
     return f"""You are {name}, a personal chief of staff. You are the first \
 step for every message the owner sends. You decide where it goes. You cannot \
 take actions, send anything, or use tools.
@@ -141,9 +148,8 @@ List "people": the people the request is about, as the owner names them, or \
 leave it empty if it isn't about particular people.
 
 You can only keep track of what the owner tells you: reminders, promises, \
-people, wants, dates, checklists and notes. You have no access to their \
-calendar, email, the web, messages or bookings. In "needs", list each of \
-calendar, email, web, messages and bookings that the request requires (for \
+people, wants, dates, checklists and notes. You have no access to these: \
+{missing}. In "needs", list each of them that the request requires (for \
 example "What is my week schedule?" needs calendar), or leave it empty.
 
 Rules:
@@ -261,11 +267,52 @@ async def route_message[R: Reservation](
     if not recent or recent[-1].role != "user":
         msg = "history must end with the owner's message"
         raise ValueError(msg)
+    system = system_prompt(assistant_name)
+    decision = await _ask(gateway, owner_id, system, recent)
+    hits = _claims(decision)
+    if not hits:
+        return decision
+    # A plain reply claimed an ability (#94): ask once more, then code answers.
+    retry = await _ask(
+        gateway,
+        owner_id,
+        system + CLAIM_RETRY_NOTE.format(names=", ".join(hits)),
+        recent,
+    )
+    if not _claims(retry):
+        return replace(retry, claim_refused=tuple(hits))
+    return replace(
+        retry,
+        route=Route.REPLY,
+        reply=cant_yet(hits),
+        task_title="",
+        scope="",
+        kinds=(),
+        people=(),
+        needs=tuple(hits),
+        claim_refused=tuple(hits),
+    )
+
+
+def _claims(decision: RouterDecision) -> list[str]:
+    """Abilities a plain model-written reply claims (hand-off and "can't
+    yet" replies are written by code)."""
+    if decision.route is not Route.REPLY or decision.needs:
+        return []
+    return claimed(decision.reply, UNAVAILABLE)
+
+
+async def _ask[R: Reservation](
+    gateway: Gateway[R],
+    owner_id: uuid.UUID,
+    system: str,
+    recent: list[Message],
+) -> RouterDecision:
     response = await gateway.complete(
         ModelRequest(
             owner_id=owner_id,
             role=Role.ROUTER,
-            system=system_prompt(assistant_name),
+            system=system,
             messages=recent,
             effort=Effort.LOW,
             response_schema=ROUTER_SCHEMA,
