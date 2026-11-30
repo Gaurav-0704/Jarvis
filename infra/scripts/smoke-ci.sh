@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# One local smoke run against a fresh database (#96): the real core from
+# source with the scripted fake model (smoke_core.py), then smoke.py with the
+# Phase 2 path. Used by CI and locally (inside the dev container).
+#
+#   SMOKE_ADMIN_DATABASE_URL=postgresql://user:pass@host:5432/postgres \
+#     bash infra/scripts/smoke-ci.sh [run-name] [port]
+#
+# Needs a Postgres with pgvector the URL's user can create databases on.
+# Generates throwaway keys and a bootstrap token per run; prints none of them.
+# Exit code: smoke.py's (0 only when every check passed).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+RUN=${1:-ci}
+PORT=${2:-8765}
+ADMIN=${SMOKE_ADMIN_DATABASE_URL:?set SMOKE_ADMIN_DATABASE_URL}
+DB="smoke_${RUN}"
+LOGS=${SMOKE_LOG_DIR:-/tmp}
+
+python - "$ADMIN" "$DB" <<'PY'
+import sys
+
+import psycopg
+
+admin, name = sys.argv[1], sys.argv[2]
+with psycopg.connect(admin, autocommit=True) as conn:
+    conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    conn.execute(f'CREATE DATABASE "{name}"')
+with psycopg.connect(admin.rsplit("/", 1)[0] + "/" + name, autocommit=True) as conn:
+    conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+PY
+
+key() { python -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())'; }
+export JARVIS_ENVIRONMENT=local
+export JARVIS_DATABASE_URL="${ADMIN%/*}/$DB"
+export JARVIS_ENCRYPTION_KEYS="k1:$(key)"
+export JARVIS_NAME_HASH_KEYS="n1:$(key)"
+JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+export JARVIS_BOOTSTRAP_TOKEN
+export JARVIS_RUN_JOBS=true
+
+python -m jarvis_core.migrate >"$LOGS/smoke_migrate_$RUN.log" 2>&1
+python infra/scripts/smoke_core.py "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
+CORE=$!
+trap 'kill $CORE 2>/dev/null || true; wait $CORE 2>/dev/null || true' EXIT
+for _ in $(seq 1 60); do
+  python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$PORT/health')" \
+    2>/dev/null && break
+  sleep 0.5
+done
+
+rc=0
+SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+  SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$JARVIS_DATABASE_URL" SMOKE_EXPECT_WEB=0 \
+  python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+
+# The core log must hold no session tokens.
+if grep -q "jvs_" "$LOGS/smoke_core_$RUN.log"; then
+  echo "FAIL  core log contains a session token"
+  rc=1
+fi
+exit "$rc"
