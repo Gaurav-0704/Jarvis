@@ -1,0 +1,84 @@
+"""Nothing fetches a URL from untrusted content (#68, ADR 0014).
+
+Static checks over the shipped code:
+* only an allowlist of modules may import an HTTP or socket client: the model
+  provider adapter (the Anthropic API) and web push (known push services,
+  checked by ``check_endpoint``). Agents, departments, the verification desk
+  and the untrusted-content module have none, so none can fetch anything;
+* the untrusted-content module never names a network call;
+* the app never opens or previews a link and loads no remote images (it
+  renders message text only; the CSP limits images to the app's own origin).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CODE_DIRS = ["packages", "services"]
+NETWORK_IMPORT = re.compile(
+    r"^\s*(?:from|import)\s+(httpx2?|urllib\.request|urllib3|requests|aiohttp|"
+    r"http\.client|socket|websockets?|smtplib|ftplib|pycurl)\b",
+    re.M,
+)
+ALLOWED = {
+    "packages/agents/src/jarvis_agents/anthropic_provider.py",  # the model API
+    "services/core/src/jarvis_core/push/service.py",  # Web Push (checked hosts)
+}
+UNTRUSTED = ROOT / "services/core/src/jarvis_core/untrusted"
+NETWORK_CALL = re.compile(r"\b(urlopen|create_connection|getaddrinfo|\.get\(\s*url)\b")
+APP = ROOT / "apps/mobile"
+
+
+def _sources() -> list[Path]:
+    return [
+        p
+        for d in CODE_DIRS
+        for p in (ROOT / d).rglob("*.py")
+        if "tests" not in p.parts and ".venv" not in p.parts
+    ]
+
+
+def test_only_allowlisted_modules_can_reach_the_network() -> None:
+    found = {
+        p.relative_to(ROOT).as_posix()
+        for p in _sources()
+        if NETWORK_IMPORT.search(p.read_text(encoding="utf-8"))
+    }
+    assert found <= ALLOWED, (
+        f"new network client outside the allowlist: {found - ALLOWED}"
+    )
+    # Positive control: the scan sees the two known clients.
+    assert found == ALLOWED
+
+
+def test_the_untrusted_content_module_makes_no_network_calls() -> None:
+    files = list(UNTRUSTED.rglob("*.py"))
+    assert len(files) >= 3  # positive control: the module is there
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert not NETWORK_IMPORT.search(text), path.name
+        assert not NETWORK_CALL.search(text), path.name
+
+
+def test_the_app_never_opens_or_previews_links() -> None:
+    sources = [
+        p for p in (APP / "src").rglob("*.ts*") if "__tests__" not in p.parts
+    ] + list((APP / "app").rglob("*.tsx"))
+    assert len(sources) > 20  # positive control: the scan sees the app
+    pattern = re.compile(r"Linking\.openURL|WebView|<Image\b|source=\{\{\s*uri")
+    for sample in ("Linking.openURL(link)", "<Image source={{ uri: u }} />"):
+        assert pattern.search(sample)  # positive control: the pattern bites
+    offenders = [
+        p.relative_to(ROOT).as_posix()
+        for p in sources
+        if pattern.search(p.read_text("utf-8"))
+    ]
+    assert offenders == []
+
+
+def test_csp_blocks_remote_images_and_connections() -> None:
+    web = (ROOT / "services/core/src/jarvis_core/web.py").read_text(encoding="utf-8")
+    assert "\"img-src 'self' data: blob:\"" in web
+    assert "\"connect-src 'self'\"" in web
