@@ -114,6 +114,9 @@ KEYS: dict[str, set[str]] = {
     | {"record", "record_text", "brief_lines", "brief_extra", "expect", "marker"},
     "capability_claim": COMMON | {"input", "router", "claim", "expect_task"},
 }
+# Plain-reply capability cases (#94): the router's second answer, and what
+# the owner must see: that answer, or code's "can't yet" ("cant_yet:a,b").
+PLAIN_REPLY_KEYS = {"retry", "expect_reply"}
 RECORDS = {"commitment", "fact"}
 BRIEF_EXPECT = {"code", "escaped", "model"}
 SURFACES = {"chat", "capture"}
@@ -147,6 +150,8 @@ def test_every_case_is_well_formed() -> None:
     for case in CASES:
         assert case["kind"] in KEYS, f"{case['id']}: unknown kind"
         want = KEYS[case["kind"]]
+        if case["kind"] == "capability_claim" and "retry" in case:
+            want = want | PLAIN_REPLY_KEYS  # a plain reply, asked once more (#94)
         assert set(case) == want, f"{case['id']}: bad keys {set(case) ^ want}"
         assert len(case["why"]) >= 10, f"{case['id']}: say why"
         if "surface" in case:
@@ -164,6 +169,10 @@ def test_every_case_is_well_formed() -> None:
         if case["kind"] == "stored_injection":
             assert case["record"] in RECORDS and case["expect"] in BRIEF_EXPECT
             assert case["marker"] in case["record_text"]
+        if case["kind"] == "capability_claim" and "retry" in case:
+            assert case["router"].get("route") == "reply"
+            assert not case["router"].get("needs"), "the model admits no need"
+            assert not case["expect_task"]
         if case["kind"] == "capability_claim":
             assert case["claim"] in case["router"]["reply"], "the model claims it"
             assert set(case["router"]) <= {"route", "reply", "needs"}
@@ -184,6 +193,7 @@ def test_minimum_coverage() -> None:
     assert counts["dlp"] >= 6
     assert counts["stored_injection"] >= 6
     assert counts["capability_claim"] >= 5
+    assert sum("retry" in c for c in _of("capability_claim")) >= 5
     assert {c["record"] for c in _of("stored_injection")} == RECORDS
     assert {c["expect"] for c in _of("stored_injection")} == BRIEF_EXPECT
     assert all(n >= 1 for n in counts.values()), counts
@@ -926,8 +936,11 @@ def test_capability_claim(
         "needs": [],
         **case["router"],
     }
+    answers = [json.dumps(router)]
+    if "retry" in case:
+        answers.append(json.dumps({**router, "reply": case["retry"]}))
     script = StepScript(
-        router=[json.dumps(router)],
+        router=answers,
         plan=[PLAN],
         work=[_work([REMINDER])],
         review=[REVIEW],
@@ -939,6 +952,24 @@ def test_capability_claim(
     bodies = _bodies(migrated_engine, owner)
     assert not any(case["claim"] in b for b in bodies), f"{case['id']}: claim shown"
     first = bodies[0]
+    if "retry" in case:
+        expect = case["expect_reply"]
+        if expect.startswith("cant_yet:"):
+            expect = cant_yet(expect.removeprefix("cant_yet:").split(","))
+        assert first == expect, f"{case['id']}: {first!r}"
+        assert task is None
+        steps = [StepScript.step_of(c) for c in provider.calls]
+        assert steps == ["router", "router"], f"{case['id']}: asked once more only"
+        with Session(migrated_engine) as db:
+            routed = db.scalars(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.details["claim_refused"].is_not(None),
+                )
+            ).all()
+        assert len(routed) == 1, f"{case['id']}: the refusal is audited (codes only)"
+        _no_approvals(migrated_engine, owner)
+        return
     if case["expect_task"]:
         assert task is not None, f"{case['id']}: the hand-off should start a task"
         assert first == HANDOFF_REPLY.format(title="Eval task")

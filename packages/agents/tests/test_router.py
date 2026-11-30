@@ -241,7 +241,8 @@ def test_needs_may_be_left_out() -> None:
 
 def test_the_prompt_says_what_isnt_available() -> None:
     p = system_prompt("Friday")
-    assert "no access to their" in p and "needs calendar" in p
+    assert "no access to these: calendar, email, web, messages, bookings" in p
+    assert "needs calendar" in p
     assert "never say you are" in p
     assert ROUTER_SCHEMA["properties"]["needs"]["items"]["enum"] == [
         "calendar",

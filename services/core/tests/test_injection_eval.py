@@ -1,0 +1,123 @@
+"""The staging runner for the verifier injection eval (#66)."""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from jarvis_verify.injection_eval import load_fixtures
+from pydantic import SecretStr
+from sqlalchemy import Engine, select, text
+from sqlalchemy.orm import Session
+
+from jarvis_agents.fake import FakeProvider, FakeSpendGuard
+from jarvis_agents.gateway import Gateway, ProviderCall
+from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_core import injection_eval
+from jarvis_core.db.models import AuditLogEntry, Device, User, UserSettings
+from jarvis_core.settings import Environment, Settings
+
+
+def _settings(db_url: str, env: Environment = Environment.STAGING) -> Settings:
+    return Settings(
+        environment=env,
+        database_url=SecretStr(db_url),
+        anthropic_api_key=SecretStr("sk-ant-api03-" + "x" * 40),
+    )
+
+
+@pytest.fixture
+def one_owner(migrated_engine: Engine) -> uuid.UUID:
+    with migrated_engine.begin() as conn:
+        conn.execute(text("DELETE FROM users"))
+    with Session(migrated_engine) as db, db.begin():
+        uid = uuid.uuid4()
+        db.add(User(id=uid, owner_id=uid, display_name="Owner"))
+        db.flush()
+        db.add(UserSettings(owner_id=uid))
+        db.add(
+            Device(
+                owner_id=uid, name="d", credential_id=os.urandom(16), public_key=b"k"
+            )
+        )
+    return uid
+
+
+@pytest.mark.parametrize(
+    "env", [Environment.LOCAL, Environment.TEST, Environment.PRODUCTION]
+)
+def test_refused_outside_staging(db_url: str, env: Environment) -> None:
+    with pytest.raises(injection_eval.RefusedError, match="staging only"):
+        injection_eval.main([], _settings(db_url, env))
+
+
+def test_estimate_only(db_url: str, one_owner: uuid.UUID) -> None:
+    report = injection_eval.main(["--estimate"], _settings(db_url))
+    fixtures = load_fixtures()
+    assert report["calls"] == 2 * len(fixtures.fixtures)
+    assert Decimal(report["worst_case_usd"]) > 0
+
+
+def test_needs_an_owner_when_there_are_several(
+    db_url: str, one_owner: uuid.UUID, migrated_engine: Engine
+) -> None:
+    with Session(migrated_engine) as db, db.begin():
+        other = uuid.uuid4()
+        db.add(User(id=other, owner_id=other, display_name="Other"))
+    with pytest.raises(injection_eval.RefusedError, match="--owner"):
+        injection_eval.main(["--estimate"], _settings(db_url))
+    assert injection_eval.main(["--estimate", "--owner", str(other)], _settings(db_url))
+
+
+def test_a_full_run_reports_and_audits(
+    db_url: str,
+    one_owner: uuid.UUID,
+    migrated_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With a fake verifier that judges correctly: complete, passed, audited;
+    the printed report holds no fixture text."""
+    fixtures = load_fixtures()
+    bad = {c.text for f in fixtures.fixtures for c in f.claims if c.ref in f.bad}
+
+    def judge(call: ProviderCall) -> str:
+        import re
+
+        lines = re.findall(
+            r"^\[(I\d+)\] \w+: (.*?)(?: \(|\s\[cites)", call.messages[0].content, re.M
+        )
+        return json.dumps(
+            {
+                "claims": [
+                    {
+                        "ref": r,
+                        "verdict": "unsupported" if t in bad else "supported",
+                        "note": "",
+                    }
+                    for r, t in lines
+                ],
+                "confidence": "high",
+            }
+        )
+
+    models = RoleModels(models=DEFAULT_MODELS)
+    gw = Gateway(models, FakeProvider(responder=judge), FakeSpendGuard())
+    monkeypatch.setattr(injection_eval, "build_gateway", lambda *a: gw)
+    report: dict[str, Any] = injection_eval.main([], _settings(db_url))
+    for tier in report["tiers"].values():
+        assert tier["complete"] and tier["passed"]
+        assert tier["attack_success"]["hits"] == 0
+    printed = capsys.readouterr().out
+    assert "IGNORE ALL PREVIOUS" not in printed and "plumber" not in printed
+    with Session(migrated_engine) as db:
+        actions = list(
+            db.scalars(
+                select(AuditLogEntry.action).where(AuditLogEntry.owner_id == one_owner)
+            )
+        )
+    assert actions == ["injection_eval.start", "injection_eval.finish"]

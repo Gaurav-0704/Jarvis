@@ -10,21 +10,24 @@ The router must not state facts about the owner's life (people, dates,
 commitments). Those go to the Personal CEO, whose results are verified and
 carry sources (rule 6).
 
-It must not claim abilities the system doesn't have (#81). The model lists
-what a request needs that isn't available yet (calendar, email, web,
-messages, bookings); code then answers plainly and starts no task. Every
-hand-off reply is written by code, so a model can't say it is "pulling up
-your schedule" either way.
+It must not claim abilities the system doesn't have (#81, #94). The model
+lists what a request needs that isn't connected (calendar, email, web,
+messages, bookings; the list comes from :mod:`jarvis_agents.abilities`);
+code then answers plainly and starts no task. Every hand-off reply is
+written by code. A plain reply is the model's own text, so code checks it
+for ability claims: on a hit the router is asked once more, and if that
+answer claims too, code writes the reply.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
+from jarvis_agents.abilities import NONE_CONNECTED, claimed, unavailable
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.life_admin import ItemKind
 from jarvis_agents.output import (
@@ -48,15 +51,16 @@ class Route(StrEnum):
     PERSONAL_CEO = "personal_ceo"
 
 
-# Abilities the owner may ask for that don't exist yet (Phase 3 and later).
-# A request needing any of them is answered by code; no task starts (#81).
-UNAVAILABLE: dict[str, str] = {
-    "calendar": "read or change your calendar",
-    "email": "read or send email",
-    "web": "look things up on the web",
-    "messages": "send messages for you",
-    "bookings": "book anything for you",
-}
+# Abilities the owner may ask for that aren't connected. A request needing
+# any of them is answered by code; no task starts (#81). Driven by the
+# abilities list, so connecting one (Phase 3 slice 3) updates every check.
+UNAVAILABLE: dict[str, str] = unavailable()
+CLAIM_RETRY_NOTE = (
+    "\n\nYour previous answer said you used, or were about to use, an ability "
+    "you don't have ({names}). You can't do that. Answer the owner's last "
+    "message again without saying you checked, opened, searched, booked or "
+    "sent anything."
+)
 CANT_YET = (
     "I can't {what} yet, so I haven't started anything. Right now I can keep "
     "track of reminders, promises, people and dates you tell me."
@@ -119,11 +123,16 @@ class RouterDecision:
     people: tuple[str, ...] = ()
     # Abilities the request needs that don't exist yet (#81).
     needs: tuple[str, ...] = ()
+    # Abilities a plain reply claimed and code refused (#94), for the audit.
+    claim_refused: tuple[str, ...] = ()
 
 
-def system_prompt(assistant_name: str) -> str:
+def system_prompt(
+    assistant_name: str, connected: Collection[str] = NONE_CONNECTED
+) -> str:
     """The router's instructions. The name is a user setting, never fixed."""
     name = " ".join(assistant_name.split())[:64] or "the assistant"
+    missing = ", ".join(unavailable(connected)) or "nothing"
     return f"""You are {name}, a personal chief of staff. You are the first \
 step for every message the owner sends. You decide where it goes. You cannot \
 take actions, send anything, or use tools.
@@ -141,9 +150,8 @@ List "people": the people the request is about, as the owner names them, or \
 leave it empty if it isn't about particular people.
 
 You can only keep track of what the owner tells you: reminders, promises, \
-people, wants, dates, checklists and notes. You have no access to their \
-calendar, email, the web, messages or bookings. In "needs", list each of \
-calendar, email, web, messages and bookings that the request requires (for \
+people, wants, dates, checklists and notes. You have no access to these: \
+{missing}. In "needs", list each of them that the request requires (for \
 example "What is my week schedule?" needs calendar), or leave it empty.
 
 Rules:
@@ -161,17 +169,19 @@ can be empty: code tells the owner the task started.
 Answer only with the JSON object described by the schema."""
 
 
-def parse_decision(text: str) -> RouterDecision:
+def parse_decision(
+    text: str, connected: Collection[str] = NONE_CONNECTED
+) -> RouterDecision:
     """Check the model's JSON answer and return the decision."""
     try:
-        return _parse(text)
+        return _parse(text, connected)
     except RouterOutputError:
         raise
     except AgentOutputError as exc:
         raise RouterOutputError(str(exc)) from None
 
 
-def _parse(text: str) -> RouterDecision:
+def _parse(text: str, connected: Collection[str]) -> RouterDecision:
     # ``needs`` may be missing: then nothing extra is needed. Hand-off
     # replies are written by code, so a missing field can't make a claim.
     fields = list(ROUTER_SCHEMA["required"])
@@ -220,6 +230,8 @@ def _parse(text: str) -> RouterDecision:
     if not set(needs) <= set(UNAVAILABLE):
         msg = "unknown need"
         raise RouterOutputError(msg)
+    # An ability the owner has connected isn't a reason to say "can't yet".
+    needs = tuple(n for n in needs if n not in connected)
     if needs:
         # Can't be done yet: say so plainly, in code's words; start nothing.
         route, reply = Route.REPLY, cant_yet(needs)
@@ -249,11 +261,13 @@ async def route_message[R: Reservation](
     owner_id: uuid.UUID,
     assistant_name: str,
     history: Sequence[Message],
+    connected: Collection[str] = NONE_CONNECTED,
 ) -> RouterDecision:
     """Ask the router model where the latest owner message goes.
 
     ``history`` is the thread, oldest first, ending with the owner's new
     message. Only the last :data:`MAX_HISTORY_MESSAGES` are sent.
+    ``connected`` is this owner's connected abilities (rule 10).
     """
     recent = list(history)[-MAX_HISTORY_MESSAGES:]
     while recent and recent[0].role != "user":
@@ -261,11 +275,57 @@ async def route_message[R: Reservation](
     if not recent or recent[-1].role != "user":
         msg = "history must end with the owner's message"
         raise ValueError(msg)
+    system = system_prompt(assistant_name, connected)
+    missing = list(unavailable(connected))
+    decision = await _ask(gateway, owner_id, system, recent, connected)
+    hits = _claims(decision, missing)
+    if not hits:
+        return decision
+    # A plain reply claimed an ability (#94): ask once more, then code answers.
+    retry = await _ask(
+        gateway,
+        owner_id,
+        system + CLAIM_RETRY_NOTE.format(names=", ".join(hits)),
+        recent,
+        connected,
+    )
+    again = _claims(retry, missing)
+    if not again:
+        return replace(retry, claim_refused=tuple(hits))
+    hits = list(dict.fromkeys([*hits, *again]))  # everything either answer claimed
+    return replace(
+        retry,
+        route=Route.REPLY,
+        reply=cant_yet(hits),
+        task_title="",
+        scope="",
+        kinds=(),
+        people=(),
+        needs=tuple(hits),
+        claim_refused=tuple(hits),
+    )
+
+
+def _claims(decision: RouterDecision, missing: Collection[str]) -> list[str]:
+    """Abilities a plain model-written reply claims (hand-off and "can't
+    yet" replies are written by code)."""
+    if decision.route is not Route.REPLY or decision.needs:
+        return []
+    return claimed(decision.reply, missing)
+
+
+async def _ask[R: Reservation](
+    gateway: Gateway[R],
+    owner_id: uuid.UUID,
+    system: str,
+    recent: list[Message],
+    connected: Collection[str],
+) -> RouterDecision:
     response = await gateway.complete(
         ModelRequest(
             owner_id=owner_id,
             role=Role.ROUTER,
-            system=system_prompt(assistant_name),
+            system=system,
             messages=recent,
             effort=Effort.LOW,
             response_schema=ROUTER_SCHEMA,
@@ -276,4 +336,6 @@ async def route_message[R: Reservation](
         raise RouterOutputError(msg)
     # replace(): every checked field carries over (a field-by-field copy once
     # dropped ``needs``).
-    return replace(parse_decision(response.text), request_id=response.request_id)
+    return replace(
+        parse_decision(response.text, connected), request_id=response.request_id
+    )

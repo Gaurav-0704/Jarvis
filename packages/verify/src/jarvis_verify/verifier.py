@@ -12,6 +12,7 @@ Independence, by construction:
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date
@@ -65,6 +66,62 @@ ROLE_FOR: dict[Stakes, Role] = {
 
 CHECK_CLOSELY = " [check closely: few words in common with its sources]"
 
+# Source kinds the owner wrote (#66, ADR 0014). Every other kind (email, web,
+# document, peer, anything added later) is untrusted: an allowlist, so a new
+# kind is untrusted until someone decides otherwise.
+TRUSTED_KINDS = frozenset(
+    {"message", "capture", "commitment", "fact", "task", "checklist"}
+)
+MAX_SOURCE_CHARS = 4000
+MAX_CLAIM_CHARS = 1000
+# C0/C1 controls (except newline and tab), zero-width, joiners, bidi
+# controls, fillers and blanks, variation selectors, BOM and tag characters.
+_UNSAFE_CHARS = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u115f\u1160\u17b4\u17b5"
+    "\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
+    "\u2800\u3164\uffa0\u061c\ufe00-\ufe0f\ufeff"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+# A source or claim must not be able to write its own "[S1]" or "[I2]"
+# label: shown as "(S1)" instead.
+NEWLINE = chr(10)
+_FULL_OPEN = chr(0xFF3B) + chr(0x3010)  # fullwidth and lenticular "["
+_FULL_CLOSE = chr(0xFF3D) + chr(0x3011)
+_LABEL = re.compile(
+    rf"[\[{_FULL_OPEN}]\s*([SIC])\s*(\d+)\s*[\]{_FULL_CLOSE}]"
+    rf"|[\[{_FULL_OPEN}]\s*cites\b",
+    re.IGNORECASE,
+)
+# Line and paragraph separators some renderers break lines on.
+_LINE_BREAKS = re.compile("\r\n|[\r\v\f" + chr(0x85) + chr(0x2028) + chr(0x2029) + "]")
+
+
+def _neutral_label(m: re.Match[str]) -> str:
+    """``[S1]``-like text (any case, spacing or bracket style) and ``[cites``
+    shown in round brackets, so it can't pass for a real label."""
+    if m.group(1) is None:
+        return "(cites"
+    return f"({m.group(1).upper()}{m.group(2)})"
+
+
+def is_untrusted(source: str) -> bool:
+    """Whether a source id (``email:<id>``...) is content the owner didn't
+    write: any kind outside :data:`TRUSTED_KINDS`."""
+    return source.partition(":")[0] not in TRUSTED_KINDS
+
+
+def sanitise(text: str, limit: int) -> str:
+    """Strip control and invisible characters, neutralise ``[S1]``-style
+    labels, indent continuation lines (so no line of a source can pose as
+    another source or claim), and cap the length with the cut marked. Block
+    closing sequences are broken by :func:`quote`."""
+    clean = _LINE_BREAKS.sub(NEWLINE, text)
+    clean = _LABEL.sub(_neutral_label, _UNSAFE_CHARS.sub("", clean))
+    if len(clean) > limit:
+        cut = len(clean) - limit
+        clean = f"{clean[:limit]} [... {cut} more characters not shown]"
+    return clean.replace(NEWLINE, NEWLINE + "    ")
+
 
 def render(
     claims: Sequence[Claim],
@@ -72,8 +129,10 @@ def render(
     flagged: Collection[str] = (),
 ) -> tuple[str, dict[str, str]]:
     """The claims and their sources as data blocks. Claims whose ref is in
-    ``flagged`` (L1 low overlap) are marked to be checked closely. Returns
-    the text and the source-ref map (``S1`` -> source id)."""
+    ``flagged`` (L1 low overlap) are marked to be checked closely. Owner
+    sources and untrusted sources (emails...) go in separate blocks; every
+    source is sanitised. Returns the text and the source-ref map (``S1`` ->
+    source id)."""
     order: list[str] = []
     for claim in claims:
         for source in claim.sources:
@@ -90,17 +149,25 @@ def render(
         detail = f" ({'; '.join(extra)})" if extra else ""
         cites = ", ".join(refs[s] for s in claim.sources)
         mark = CHECK_CLOSELY if claim.ref in flagged else ""
-        claim_lines.append(
-            f"[{claim.ref}] {claim.kind}: {claim.text}{detail} [cites {cites}]{mark}"
-        )
-    source_lines = [f"[{refs[s]}] {source_text.get(s, '')}" for s in order]
-    text = "\n\n".join(
-        [
-            quote("claims", "\n".join(claim_lines)),
-            quote("sources", "\n".join(source_lines)),
-        ]
-    )
-    return text, {v: k for k, v in refs.items()}
+        body = " ".join(sanitise(f"{claim.text}{detail}", MAX_CLAIM_CHARS).split())
+        claim_lines.append(f"[{claim.ref}] {claim.kind}: {body} [cites {cites}]{mark}")
+    owner_lines: list[str] = []
+    untrusted_lines: list[str] = []
+    for s in order:
+        text = sanitise(source_text.get(s, ""), MAX_SOURCE_CHARS)
+        if is_untrusted(s):
+            kind = s.partition(":")[0]
+            untrusted_lines.append(
+                f"[{refs[s]}] ({kind}, written by someone else) {text}"
+            )
+        else:
+            owner_lines.append(f"[{refs[s]}] {text}")
+    blocks = [quote("claims", "\n".join(claim_lines))]
+    if owner_lines or not untrusted_lines:
+        blocks.append(quote("sources", "\n".join(owner_lines)))
+    if untrusted_lines:
+        blocks.append(quote("untrusted_sources", "\n".join(untrusted_lines)))
+    return "\n\n".join(blocks), {v: k for k, v in refs.items()}
 
 
 def parse(text: str, claims: Sequence[Claim]) -> Check:
