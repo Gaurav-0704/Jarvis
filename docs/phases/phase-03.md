@@ -13,6 +13,11 @@ Owner decision, 2026-11-22. These are the Phase 0 security follow-ups (label `be
 | #17 | Bind sessions cryptographically (DPoP or similar), plus an idle timeout | A stolen bearer token would reach real email |
 | #18 | Audit log: keyed hashes, a least-privilege DB role, an external head anchor | The activity log must be trustworthy once real actions exist |
 
+### Must fix before Phase 3 starts (owner decision, 2026-11-30)
+| Issue | What | Why |
+|---|---|---|
+| #96 | The local smoke test fails intermittently on an auth or session check | The smoke test is the end-to-end gate; an unexplained auth failure can't go into a phase that holds real Google tokens |
+
 ### Untrusted-content and outbound hardening (owner decisions, 2026-11-25)
 Created during Phase 2 from known incidents (milestone "Phase 3 - Google"). Each must be done before the work it names:
 
