@@ -217,6 +217,24 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         1,
         lambda m: not m.group(1).startswith("[REDACTED"),
     ),
+    (
+        # A one-time recovery code (#16): five groups of four from the
+        # 30-letter recovery alphabet (no 0, 1, I, L, O, U), any case.
+        "RECOVERY_CODE",
+        re.compile(
+            r"(?i)(?<![A-Za-z0-9-])[A-HJKMNP-TV-Z2-9]{4}"
+            r"(?:[ -]?[A-HJKMNP-TV-Z2-9]{4}){4}"
+            r"(?![A-Za-z0-9-])"
+        ),
+        0,
+        # Codes as shown (upper case, dashes) always match; otherwise one
+        # digit is needed, so five ordinary four-letter words ("when next
+        # week sara says") are not taken for a code.
+        lambda m: (
+            any(ch.isdigit() for ch in m.group(0))
+            or (m.group(0).isupper() and "-" in m.group(0))
+        ),
+    ),
 ]
 
 

@@ -2,7 +2,21 @@
 
 All notable changes are recorded here, one section per phase release.
 
-## [Unreleased] (proposed tag: `v0.2.0`, Phase 2: Personal CEO)
+## [Unreleased] (Phase 3: Google integration; proposed tag `v0.3.0` when the phase closes)
+
+### Added
+- **Recovery codes** (#16, ADR 0013): ten one-time codes per set, issued behind a passkey step-up, shown once, stored as hashes only (SHA-256 lookup, salted scrypt secret), never logged. "Use a recovery code" on sign-in spends a code, registers a new passkey and revokes every other session. Settings shows how many codes are left. Audit entries for issue, redeem, failure and recovery.
+- **Rate limits on the public auth routes** (#15, ADR 0013): per client IP (Railway's `X-Real-IP` when deployed) and global, 429 with `Retry-After`; strict limits on recovery-code redemption.
+- **Security evals:** `auth_recovery` (17 cases: guessing, brute force, replay, a replaced set, challenge replay, cross-purpose use, step-up), each with a control.
+- **CI:** the end-to-end smoke test runs on every push (job "Smoke test (core + fake model)", `infra/scripts/smoke-ci.sh`).
+
+### Fixed
+- **Intermittent auth and session failures right after a write** (#96): the request's database commit now lands before the response is sent (`Depends(get_db, scope="function")`). Before, FastAPI 0.165 committed after sending, so an immediate next request could miss the write.
+
+### Changed
+- Build process: a phase is built as 2-3 slices, one PR each, with the report in the PR; scope is frozen at Step A; no automatic move to the next phase (BUILD_PROMPT.md).
+
+## [0.2.0] (Phase 2: Personal CEO)
 
 ### Added
 - **Job worker visibility** (#95): a "job worker started" log line; public `/health` reports `worker: ok | stale | off` (no timestamps); the smoke test fails unless the worker is ok.

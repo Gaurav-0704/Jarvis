@@ -176,7 +176,72 @@ def main() -> int:
     _phase1(c, bearer)
     if PHASE2:
         _phase2(c, bearer)
+    # Last: recovery revokes every session, and the flood trips the limiter.
+    _recovery_and_limits(c, bearer, auth)
     return _summary()
+
+
+def _recovery_and_limits(
+    c: httpx.Client, bearer: dict[str, str], auth: SoftAuthenticator
+) -> None:
+    """Phase 3 slice 1: recovery codes (#16) and auth rate limits (#15)."""
+    r = c.post("/auth/step-up/options", headers=bearer)
+    ceremony = r.json() if r.is_success else {}
+    r = c.post(
+        "/auth/step-up/verify",
+        json={
+            "challenge_id": ceremony.get("challenge_id"),
+            "credential": auth.assert_(ceremony.get("options", {})),
+        },
+        headers=bearer,
+    )
+    check("step-up 204", r.status_code == 204, str(r.status_code))
+    r = c.post("/auth/recovery-codes", headers=bearer)
+    codes = r.json().get("codes", []) if r.is_success else []
+    check(
+        "recovery codes issued once, not cached",
+        len(codes) == 10 and r.headers.get("cache-control") == "no-store",
+        str(r.status_code),
+    )
+    r = c.get("/auth/recovery-codes", headers=bearer)
+    check("10 codes left", r.is_success and r.json()["remaining"] == 10)
+    if not codes:
+        return
+    phone = SoftAuthenticator(rp_id=RP_ID, origin=ORIGIN)
+    r = c.post(
+        "/auth/recover/options", json={"code": codes[0], "device_name": "Smoke phone"}
+    )
+    check("recovery code accepted", r.status_code == 200, str(r.status_code))
+    ceremony = r.json() if r.is_success else {}
+    r = c.post(
+        "/auth/recover/verify",
+        json={
+            "challenge_id": ceremony.get("challenge_id"),
+            "credential": phone.register(ceremony.get("options", {})),
+        },
+    )
+    check(
+        "recovery signs in on a new passkey", r.status_code == 200, str(r.status_code)
+    )
+    new = (
+        {"Authorization": f"Bearer {r.json().get('token', '')}"} if r.is_success else {}
+    )
+    r = c.get("/auth/me", headers=bearer)
+    check("old session revoked by recovery", r.status_code == 401, str(r.status_code))
+    r = c.get("/auth/recovery-codes", headers=new)
+    check(
+        "recovered session works, 9 codes left",
+        r.is_success and r.json()["remaining"] == 9,
+    )
+    r = c.post("/auth/recover/options", json={"code": codes[0], "device_name": "x"})
+    check("spent code refused", r.status_code == 401, str(r.status_code))
+    statuses = [c.post("/auth/login/options").status_code for _ in range(40)]
+    first_429 = next((r for r in range(40) if statuses[r] == 429), None)
+    check(
+        "login flood rate limited with 429",
+        first_429 is not None and set(statuses[first_429:]) == {429},
+        str(first_429),
+    )
 
 
 def _phase1(c: httpx.Client, bearer: dict[str, str]) -> None:

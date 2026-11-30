@@ -61,7 +61,7 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_MAX_TOKENS_ROUTER`, `JARVIS_MAX_TOKENS_CEO`, `JARVIS_MAX_TOKENS_DEPARTMENT`, `JARVIS_MAX_TOKENS_VERIFIER`, `JARVIS_MAX_TOKENS_VERIFIER_HIGH_STAKES` | no | `4096` | Optional per-role output caps, 1-32000. Defaults (1024 / 4096 / 4096 / 1536 / 2048) are in `jarvis_agents/roles.py`. Lower caps mean smaller budget holds |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
-| `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy |
+| `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy. The auth rate limits don't use this: deployed apps read the client IP from `X-Real-IP`, which Railway's edge overwrites (ADR 0013) |
 | `PORT` | no | (set by Railway) | Don't set it yourself |
 
 ## Variables (pgvector service)
@@ -99,7 +99,16 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer jvs_invalid' 
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<domain>/    # 307 https://<domain>/app/
 curl -s -D - -o /dev/null https://<domain>/app/tasks | grep -i '^content-security-policy'
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/tasks              # 401
+# Recovery routes exist and refuse a made-up code (uniform 401). Don't loop
+# this: 5 tries per 15 minutes per address, then 429 (ADR 0013).
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' \
+  -d '{"code":"AAAA-AAAA-AAAA-AAAA-AAAA","device_name":"check"}' https://<domain>/auth/recover/options  # 401
 ```
+
+## Recovery codes (#16, ADR 0013)
+- After the first passkey, open Settings → Recovery codes → Create recovery codes (a passkey check), and store the ten codes offline. Each works once.
+- Lost every passkey: on the sign-in screen choose "Use a recovery code", enter one code and a device name, and create a new passkey. Every other session is signed out; revoke the lost devices in Settings afterwards.
+- Replacing the set cancels every earlier code.
 
 ## Weekly spend reconciliation (#63)
 The spend cap is only as good as the ledger. Once a week, compare the ledger with what Anthropic counted. The core never holds an Admin API key (it refuses `sk-ant-admin…` keys), so this is done by hand, outside the service.

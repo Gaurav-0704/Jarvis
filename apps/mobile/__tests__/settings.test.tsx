@@ -31,6 +31,7 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     stepUpVerify: jest.fn(async () => undefined),
     pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
     spend: jest.fn(async () => SPEND),
+    recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
@@ -121,5 +122,47 @@ describe('SettingsScreen', () => {
     expect(passkeys.create).toHaveBeenCalledWith({ challenge: 'AQ' });
     expect(addDeviceVerify).toHaveBeenCalledWith('c9', { id: 'n' });
     expect(screen.getByText('Passkey added.')).toBeTruthy();
+  });
+});
+
+describe('Recovery codes card (#16)', () => {
+  const CODES = Array.from({ length: 10 }, (_, i) => `ABCD-EFGH-JKMN-PQRS-TV${i}X`);
+  const FIRST = `ABCD-EFGH-JKMN-PQRS-TV0X`;
+
+  it('creates codes after a step-up, shows them once, then hides them', async () => {
+    let status = { remaining: 0, created_at: null as string | null };
+    let first = true;
+    const newRecoveryCodes = jest.fn(async () => {
+      if (first) {
+        first = false;
+        throw new StepUpRequiredError(403, 'step_up_required');
+      }
+      status = { remaining: 10, created_at: '2026-11-30T10:00:00Z' };
+      return { codes: CODES };
+    });
+    const { client, passkeys } = await mount({
+      newRecoveryCodes,
+      recoveryStatus: jest.fn(async () => status),
+    });
+    await waitFor(() => expect(screen.getByText(/no recovery codes/)).toBeTruthy());
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Create recovery codes' }));
+    });
+    await waitFor(() => expect(screen.getByText(FIRST)).toBeTruthy());
+    expect(client.stepUpOptions).toHaveBeenCalled();
+    expect(passkeys.get).toHaveBeenCalled();
+    expect(newRecoveryCodes).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/won't be shown again/)).toBeTruthy();
+    expect(screen.getByText('10 unused recovery codes left.')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: "I've saved them" }));
+    });
+    expect(screen.queryByText(FIRST)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Replace recovery codes' })).toBeTruthy();
+  });
+
+  it('warns when few codes are left', async () => {
+    await mount({ recoveryStatus: jest.fn(async () => ({ remaining: 1, created_at: 'x' })) });
+    await waitFor(() => expect(screen.getByText('1 unused recovery code left.')).toBeTruthy());
   });
 });

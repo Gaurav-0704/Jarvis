@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
-import { ApiClient, StepUpRequiredError, UnauthorizedError } from '@/api/client';
+import { ApiClient, ApiError, StepUpRequiredError, UnauthorizedError } from '@/api/client';
 import type { Me } from '@/api/client';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { AuthContextValue } from '@/auth/AuthContext';
@@ -32,6 +32,8 @@ function fakeApi(overrides: Partial<Record<keyof ApiClient, jest.Mock>> = {}) {
     loginVerify: jest.fn(async () => session),
     registerOptions: jest.fn(async () => ceremony),
     registerVerify: jest.fn(async () => session),
+    recoverOptions: jest.fn(async () => ceremony),
+    recoverVerify: jest.fn(async () => session),
     me: jest.fn(async () => ME),
     logout: jest.fn(async () => undefined),
     stepUpOptions: jest.fn(async () => ceremony),
@@ -169,5 +171,60 @@ describe('SignInScreen', () => {
     });
     expect(screen.getByLabelText('Setup token').props.secureTextEntry).toBe(true);
     expect(screen.getByRole('button', { name: 'Create passkey' })).toBeDisabled();
+  });
+});
+
+describe('recovery with a one-time code (#16)', () => {
+  it('spends the code, creates a passkey and signs in', async () => {
+    const store = memoryStore();
+    const api = fakeApi();
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+    await act(async () => {
+      await ctx.recover({ code: 'abcd-efgh-jkmn-pqrs-tvwx', deviceName: 'Phone' });
+    });
+    expect(api.recoverOptions).toHaveBeenCalledWith('abcd-efgh-jkmn-pqrs-tvwx', 'Phone');
+    expect(passkeys.create).toHaveBeenCalledWith({ challenge: 'AQ' });
+    expect(api.recoverVerify).toHaveBeenCalledWith('c1', { id: 'new' });
+    expect(store.value).toBe('jvs_new');
+    expect(screen.getByTestId('state')).toHaveTextContent('in:Friday');
+  });
+
+  it('the sign-in screen offers recovery and clears the code after use', async () => {
+    const api = fakeApi({
+      recoverOptions: jest.fn(async () => Promise.reject(new UnauthorizedError(401, 'unauthorized'))),
+    });
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Use a recovery code'));
+    });
+    const button = screen.getByRole('button', { name: 'Recover and create passkey' });
+    expect(button).toBeDisabled();
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Recovery code'), 'AAAA-AAAA-AAAA-AAAA-AAAA');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Recover and create passkey' }));
+    });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Each code works once/));
+    expect(screen.getByLabelText('Recovery code').props.value).toBe('');
+    expect(screen.getByLabelText('Recovery code').props.secureTextEntry).toBeFalsy();
+  });
+
+  it('says to wait when rate limited', async () => {
+    const api = fakeApi({
+      recoverOptions: jest.fn(async () => Promise.reject(new ApiError(429, 'too many requests'))),
+    });
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Use a recovery code'));
+    });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Recovery code'), 'AAAA-AAAA-AAAA-AAAA-AAAA');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Recover and create passkey' }));
+    });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Too many tries/));
   });
 });

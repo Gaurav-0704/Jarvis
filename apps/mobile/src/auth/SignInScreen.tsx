@@ -6,8 +6,14 @@ import { passkeysSupported } from '@/api/webauthn';
 
 import { useAuth } from './AuthContext';
 
-function message(err: unknown): string {
+type Mode = 'signIn' | 'setup' | 'recover';
+
+function message(err: unknown, mode: Mode): string {
   if (err instanceof ApiError) {
+    if (err.status === 429) return 'Too many tries. Wait a few minutes, then try again.';
+    if (err.status === 401 && mode === 'recover') {
+      return 'That code was not accepted. Each code works once; check it or use another.';
+    }
     if (err.status === 401) return 'That passkey was not accepted. Try again.';
     if (err.status === 403) return 'Setup is closed or the setup token is wrong.';
     if (err.status === 409) return 'This account is already set up. Sign in instead.';
@@ -19,10 +25,12 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong.';
 }
 
-/** Passkey sign-in, plus one-time owner setup with the bootstrap token. */
+/** Passkey sign-in, one-time owner setup with the bootstrap token, and
+ * recovery with a one-time code when every passkey is lost (#16). */
 export function SignInScreen({ supported = passkeysSupported() }: { supported?: boolean }) {
-  const { signIn, register } = useAuth();
-  const [mode, setMode] = useState<'signIn' | 'setup'>('signIn');
+  const { signIn, register, recover } = useAuth();
+  const [mode, setMode] = useState<Mode>('signIn');
+  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bootstrapToken, setBootstrapToken] = useState('');
@@ -35,7 +43,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
     try {
       await action();
     } catch (err) {
-      setError(message(err));
+      setError(message(err, mode));
     } finally {
       setBusy(false);
     }
@@ -51,13 +59,62 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
   }
 
   const canSetup = bootstrapToken.trim() && displayName.trim() && deviceName.trim();
+  const canRecover = code.trim() && deviceName.trim();
+  const title = { signIn: 'Sign in', setup: 'First-time setup', recover: 'Use a recovery code' }[mode];
+
+  function switchTo(next: Mode) {
+    setError(null);
+    setCode('');
+    setMode(next);
+  }
 
   return (
     <View style={styles.container}>
       <Text accessibilityRole="header" style={styles.title}>
-        {mode === 'signIn' ? 'Sign in' : 'First-time setup'}
+        {title}
       </Text>
-      {mode === 'signIn' ? (
+      {mode === 'recover' ? (
+        <View style={styles.form}>
+          <Text>
+            Lost every passkey? Enter one of your recovery codes, then create a new passkey on this
+            device. The code is used up even if the passkey step fails, and every other session is
+            signed out.
+          </Text>
+          <TextInput
+            accessibilityLabel="Recovery code"
+            placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
+            autoCapitalize="characters"
+            autoComplete="off"
+            autoCorrect={false}
+            value={code}
+            maxLength={40}
+            onChangeText={setCode}
+            style={styles.input}
+          />
+          <TextInput
+            accessibilityLabel="Device name"
+            placeholder="Device name"
+            value={deviceName}
+            onChangeText={setDeviceName}
+            maxLength={100}
+            style={styles.input}
+          />
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.button, !canRecover && styles.disabled]}
+            disabled={busy || !canRecover}
+            onPress={() =>
+              run(async () => {
+                const entered = code;
+                setCode('');
+                await recover({ code: entered, deviceName });
+              })
+            }
+          >
+            <Text style={styles.buttonText}>Recover and create passkey</Text>
+          </Pressable>
+        </View>
+      ) : mode === 'signIn' ? (
         <Pressable
           accessibilityRole="button"
           style={styles.button}
@@ -115,17 +172,20 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
           {error}
         </Text>
       )}
-      <Pressable
-        accessibilityRole="link"
-        onPress={() => {
-          setError(null);
-          setMode(mode === 'signIn' ? 'setup' : 'signIn');
-        }}
-      >
-        <Text style={styles.link}>
-          {mode === 'signIn' ? 'First-time setup' : 'Back to sign in'}
-        </Text>
-      </Pressable>
+      {mode === 'signIn' ? (
+        <>
+          <Pressable accessibilityRole="link" onPress={() => switchTo('recover')}>
+            <Text style={styles.link}>Use a recovery code</Text>
+          </Pressable>
+          <Pressable accessibilityRole="link" onPress={() => switchTo('setup')}>
+            <Text style={styles.link}>First-time setup</Text>
+          </Pressable>
+        </>
+      ) : (
+        <Pressable accessibilityRole="link" onPress={() => switchTo('signIn')}>
+          <Text style={styles.link}>Back to sign in</Text>
+        </Pressable>
+      )}
     </View>
   );
 }

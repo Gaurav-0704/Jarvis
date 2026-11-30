@@ -55,6 +55,7 @@ def test_every_suite_file_is_known() -> None:
         "data_leak",
         "app_surface",
         "agent_pipeline",  # run by test_agent_evals.py
+        "auth_recovery",  # run by test_auth_evals.py
     }, "register new suites here"
 
 

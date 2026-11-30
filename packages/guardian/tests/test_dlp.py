@@ -45,6 +45,13 @@ from jarvis_guardian.dlp import (
         ("the password is CorrectHorse9", "CorrectHorse9", "PASSWORD"),
         ('{"passcode": "s3cr3t-pass"}', "s3cr3t-pass", "PASSWORD"),
         ("PIN = 4321", "4321", "PASSWORD"),
+        (
+            "my code 5KNR-NDM5-KBS9-7PXA-6RDB",
+            "5KNR-NDM5-KBS9-7PXA-6RDB",
+            "RECOVERY_CODE",
+        ),
+        ("use 5knr ndm5 kbs9 7pxa 6rdb", "5knr ndm5 kbs9 7pxa 6rdb", "RECOVERY_CODE"),
+        ("5KNRNDM5KBS97PXA6RDB", "5KNRNDM5KBS97PXA6RDB", "RECOVERY_CODE"),
     ],
 )
 def test_redacts_sensitive_values(text: str, secret: str, kind: str) -> None:
@@ -87,6 +94,8 @@ def test_multiple_kinds_in_one_text() -> None:
         "timestamp 1732280400 seconds",
         "zip 94107",
         "GB00 WEST 1234 5698 7654 32 bad checksum",
+        "task 3f2a9c1e-7b4d-4e8a-9c2b-1d5e6f7a8b9c done",  # a UUID
+        "when next week sara says",  # five ordinary words, no digit
     ],
 )
 def test_no_false_positive(text: str) -> None:

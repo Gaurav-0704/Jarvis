@@ -17,7 +17,10 @@ UNAUTHORIZED = HTTPException(
     headers={"WWW-Authenticate": "Bearer"},
 )
 
-DbSession = Annotated[Session, Depends(get_db)]
+# scope="function": the commit after get_db's yield runs before the response is
+# sent. With the default ("request") scope FastAPI sends the response first, so
+# a client's next request could read before this one's commit landed (#96).
+DbSession = Annotated[Session, Depends(get_db, scope="function")]
 
 
 def get_settings_dep(request: Request) -> Settings:

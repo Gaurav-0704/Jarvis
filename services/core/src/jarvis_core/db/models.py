@@ -164,6 +164,22 @@ class AuthChallenge(Base):
         self.payload = json.dumps(value, separators=(",", ":"))
 
 
+class RecoveryCode(Base):
+    """A one-time recovery code (#16, ADR 0013). Never stores the code:
+    ``lookup_hash`` is a SHA-256 of its public lookup part (to find candidate
+    rows), ``code_hash`` is a 16-byte salt plus the scrypt hash of its secret
+    part. Issuing a new set deletes the old one."""
+
+    __tablename__ = "recovery_codes"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    lookup_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, index=True)
+    code_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class UserSettings(Base):
     """Per-owner settings. One row per owner."""
 
