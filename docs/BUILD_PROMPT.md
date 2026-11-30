@@ -38,7 +38,7 @@ Details for each phase are in `docs/master-brief.md` section 10.
 
 ### Step A: Prepare
 1. Read `docs/BUILD_STATE.md`. Identify the current phase and its status.
-2. `git fetch` and check what is merged. Base the phase branch on the **latest `main`**. If the previous phase's PR is **not merged yet**, base this phase on the previous phase branch (stacked PR) and say so in the PR description. Never wait idle.
+2. `git fetch` and check what is merged. Base every branch on the **latest `main`**, and **every PR targets `main`. Never stack PRs** (owner rule, 2026-11-30): a PR based on another PR's branch merged into that branch instead of `main` and its work was lost (#77). If work needs an unmerged PR, do the independent work first; if nothing else can proceed, stop and say which PR is waiting.
 3. If `docs/phases/phase-NN.md` does not exist, write it from the master brief using the same structure as `phase-00.md`: Goal, Scope (numbered tasks), Out of scope, Definition of done, Owner actions.
 4. Create the GitHub milestone and **one issue per scope task** (use `.github/ISSUE_TEMPLATE/task.md`). Skip issues that already exist.
 5. Update `BUILD_STATE.md` (phase status: `in_progress`, list of issue numbers).
@@ -50,6 +50,21 @@ For each issue, in order:
 3. Run locally before every push: lint, type check, unit tests, security evals (`evals/security`). Fix failures before moving on.
 4. Commit with conventional messages. No AI attribution lines (see section 5).
 5. Push and keep the issue updated with progress notes.
+6. Before calling an issue done, report **pass, fail or n/a (with why) on every item of the Definition of done for every issue** (section 2a), in the PR description. An issue with a failing item isn't done.
+7. **Report in batches**: one short report to Gaurav every 2-3 issues (what's done, each issue's Definition of done table, what's next, anything he must do), not after every commit. A blocker or a security finding is reported at once.
+
+### 2a. Definition of done for every issue (owner standard, 2026-11-30)
+Report pass / fail / n/a on each item before an issue is called done:
+1. New tables have `owner_id`; another owner's data returns 404.
+2. Every new text column is encrypted or allowlisted with a reason (the schema test enforces this).
+3. No database transaction stays open across a model or network call.
+4. Cancellation, retries and deploy overlap are handled and tested.
+5. Every absence test has a positive control.
+6. Model output is checked in code: sources, scope, no smuggled fields, no claimed abilities.
+7. Audit entries and logs hold only ids, never text.
+8. The OWASP LLM Top 10 2026 / Agentic Top 10 entries the issue touches are mapped, with their mitigation and eval.
+9. UI changes are tested in the real web build under `/app`, and checked on the iPhone at the gate.
+10. CI is green before it's called done.
 
 ### Step C: Verify (phase gate; all must pass)
 Produce evidence for each item, not claims:
@@ -68,7 +83,7 @@ If any gate item fails: fix it and re-run the whole gate. Never mark a phase don
 ### Step D: Record and hand off
 1. Update `docs/phases/phase-NN.md` with a **Results** section: what was built, gate evidence, reviewer findings and fixes, known gaps, follow-ups (as new issues).
 2. Update `CHANGELOG.md` and add/update ADRs for any architecture decision.
-3. Open **one phase PR** to `main` titled `Phase NN: <name>` (or the stacked base), using the PR template, linking all issues (`Closes #...`), with the gate evidence summary.
+3. Open **one phase PR** to `main` titled `Phase NN: <name>` (never to another branch), using the PR template, linking all issues (`Closes #...`), with the gate evidence summary.
 4. Update `BUILD_STATE.md`: phase status `awaiting_merge`, PR link, next phase.
 5. Post a short summary for Gaurav in the session: PR link, what changed, gate results, anything he must do.
 6. **Proceed automatically to the next phase** (back to Step A), unless a stop condition applies.
@@ -78,7 +93,7 @@ Stop and wait for Gaurav when:
 - A step needs **his account, key, or approval**: creating Expo / Anthropic Console / Google Cloud / Sentry / Langfuse / Twilio / Apple accounts, OAuth client setup, adding Railway environment variables, enabling branch protection, any paid service. Write the exact steps for him in `docs/OWNER_ACTIONS.md`, then continue with any work in the phase that does not depend on it. Only stop when nothing else can proceed.
 - A decision changes **scope, cost, security, or architecture** beyond the brief. Write the options and your recommendation, then wait.
 - The gate fails 3 times (see Step C).
-- More than **2 phase PRs are unmerged** (stacked too deep). Wait for merges.
+- The next work needs a PR that isn't merged yet (PRs are never stacked; see Step A). Wait for the merge.
 - Anything would require breaking a CLAUDE.md rule.
 
 Never: merge PRs, push to `main`, force-push, delete branches you did not create, read `.env` files, paste or log secrets, add payment/purchase code, request `gmail.send`.

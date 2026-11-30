@@ -61,7 +61,17 @@ def main() -> int:
     auth = SoftAuthenticator(rp_id=RP_ID, origin=ORIGIN)
 
     r = c.get("/health")
-    check("GET /health 200", r.status_code == 200 and r.json() == {"status": "ok"})
+    check("GET /health 200", r.status_code == 200 and r.json().get("status") == "ok")
+    # The job worker must be ticking (#95). Its first tick runs at start; allow
+    # one poll interval. A stale or missing worker fails the smoke test.
+    health = _wait(
+        lambda: c.get("/health").json(), lambda h: h.get("worker") == "ok", 35
+    )
+    check(
+        "job worker ok on /health, no timestamps",
+        health == {"status": "ok", "worker": "ok"},
+        str(health.get("worker")),
+    )
     for method, path in [
         ("GET", "/docs"),
         ("GET", "/openapi.json"),

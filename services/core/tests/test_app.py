@@ -21,7 +21,7 @@ def client() -> TestClient:
 def test_health_ok(client: TestClient) -> None:
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "worker": "off"}  # no worker here (#95)
 
 
 @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])

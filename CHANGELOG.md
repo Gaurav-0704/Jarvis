@@ -5,6 +5,7 @@ All notable changes are recorded here, one section per phase release.
 ## [Unreleased] (proposed tag: `v0.2.0`, Phase 2: Personal CEO)
 
 ### Added
+- **Job worker visibility** (#95): a "job worker started" log line; public `/health` reports `worker: ok | stale | off` (no timestamps); the smoke test fails unless the worker is ok.
 - **Model gateway** (#48, ADR 0007, 0008): the only path to a model, on the official `anthropic` SDK pinned with hashes. DLP before every call, a model and an output cap per role, no tools, explicit key and endpoint, a repo test that nothing goes around it.
 - **Spend guard** (#49, ADR 0010): $5/day and $20/month by default, worst-case holds under a per-owner lock, settled from usage, failing closed, counted in the owner's time zone, with 80% and stop notices.
 - **Jarvis router and orchestrator** (#50): chat routes to an answer or hands off to the Personal CEO as a task with a stated scope (kinds and people). One run per task, heartbeats, a 10-minute deadline and at most 3 passes.
@@ -34,6 +35,7 @@ All notable changes are recorded here, one section per phase release.
 - Captures enforce their scope's item kinds (reminder, commitment, want, date).
 
 ### Fixed
+- **Hand-offs work again** (#92): since #82 the router refused an empty hand-off reply that code would have replaced, so no task started.
 - **No claimed abilities** (#81): a request that needs the calendar, email, the web, messages or bookings gets a plain "I can't … yet" and starts no task; hand-off replies are written by code, so the assistant can't say it is "pulling up your schedule". Security eval kind `capability_claim`.
 - **Approvals opens from More, and the web chat is upright** (#81): expo-router stripped `/app` from `/approvals` (now the base path is given); react-native-web flipped the inverted chat list three times (the web chat now lists oldest first, scrolled to the newest).
 - **More opens every screen** (#78, found in the click-through): the hidden tabs were hidden as routes too (`href: null` in expo-router 58), so More opened Chat; now only their buttons are hidden, with web-build tests for every item. **Quick capture follows its filing**: "Filed. Review suggestions (N)" links to the task's Suggestions panel, highlighted.

@@ -1,6 +1,6 @@
 # Phase 2: Jarvis + Personal CEO + Life Admin
 
-Status: **awaiting merge** (Step C gate passed 2026-11-25; see Results). After merge: the staging check, the verifier eval run (#71), the measured cost per turn and the owner click-through, then `v0.2.0`.
+Status: **merged, closing** (2026-11-30). Merged and on staging: #64, #73, #75, #79, #80, #82. Measured cost per turn recorded (Results). Before `v0.2.0`: #93 (hand-offs fail since #82) merged and deployed, the owner's repeat of the reminder retest, and the verifier eval's catch and false-alarm figures from its report (#71).
 Milestone: `Phase 2 - Personal CEO`
 Branch: `phase-02/build` (one branch, one or more commits per issue, one phase PR), based on `main` at `d6c3023` (`v0.1.0`).
 Release tag at completion: `v0.2.0`
@@ -319,10 +319,10 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | Smoke: a low cap stops further calls | Yes: "budget reached", and no new ledger row |
 | Smoke: logs contain no prompt text | Yes: the core log is grepped for the messages and record texts |
 | CI fails if a migration on `main` changes | Yes (job "Migrations on main unchanged") |
-| #62 run on staging and passed | After merge (#71), against the owner's pass criteria (Verifier eval, above) |
-| Staging check after merge | After merge |
-| Measured cost per turn in Results | After merge (query below) |
-| Owner click-through on staging | After merge |
+| #62 run on staging and passed | Ran 2026-11-25 (60 calls, $0.35). Pass or fail: from the report's figures (#71), before `v0.2.0` |
+| Staging check after merge | Pass: deploy, migrations at head (the app refuses to start otherwise), `/health` 200, 401s on every new route (64/64 read-only checks, 2026-11-25) |
+| Measured cost per turn in Results | Pass: $0.039 full turn (Cost per turn, below). Brief not measured (no brief with items ran) |
+| Owner click-through on staging | Done 2026-11-25; its findings fixed in #75-#82; the reminder retest repeats after #93 |
 
 ### Independent review
 **Round 1** (13 findings, none high). Fixed, each with a test:
@@ -369,9 +369,12 @@ GROUP BY role, model ORDER BY role;
 
 | Interaction | Estimate | Measured |
 |---|---|---|
-| Simple turn (router only) | $0.013 | after merge |
-| Full turn (router, CEO plan, department, verifier, CEO review) | $0.175 | after merge |
-| Brief (department, verifier; constrained output, so a short answer) | $0.06 | after merge |
+| Simple turn (router only) | $0.013 | **$0.001-$0.004** (router calls on 2026-11-26 and 2026-11-30) |
+| Full turn (router, CEO plan, department, verifier, CEO review) | $0.175 | **$0.039** (2026-11-25 22:57 UTC: router $0.0033, CEO plan $0.0073, Life Admin $0.0058, verifier $0.0051, CEO review $0.0173). A turn with nothing to verify: $0.029 (2026-11-26) |
+| Capture with one revision round (no router) | not estimated | **$0.044** (2026-11-26 01:17 UTC: 6 calls) |
+| Brief (department, verifier; constrained output, so a short answer) | $0.06 | **not measured**: no brief with checklist items has run on staging (an empty checklist posts "Nothing today" with no model call). #95 makes the worker's state visible |
+
+Measured from the gateway's per-call log line (`cost_usd`, the same figure the ledger settles), read with the Railway CLI; no prompt or record text. Prompt caching was cold on every call (cache writes only), so repeat turns should cost less. The estimate was about 4.5x too high: real answers are far shorter than the output caps.
 
 ### Verifier eval (#62): to run on staging
 To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits/n with Wilson 95% intervals. **Pass criteria** (owner decision, 2026-11-25), per model, on a complete run (no failed calls): at least 17 of the 20 seeded claims caught; at least 3 of 4 caught in each of the five error types; at most 2 false alarms on the 15 correct claims. A miss holds `v0.2.0` until the owner decides. The run judges 30 fixtures holding 35 claims (20 seeded, 15 correct). What the error types do and don't test is in `evals/verifier/README.md`.
@@ -379,12 +382,15 @@ To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits
 | | Routine verifier | High-stakes verifier |
 |---|---|---|
 | Model | `claude-sonnet-5-5` | `claude-opus-5-5` |
-| Fixtures judged (of 30) | after merge | after merge |
+| Run | 2026-11-25 22:08-22:09 UTC on staging: 60 calls (30 per model), all 200, no error logged | same |
+| Fixtures judged (of 30) | 30 (no failed calls in the log; the report confirms) | 30 |
 | Catch rate (20 seeded claims; pass: at least 17) | after merge | after merge |
 | Wrong date / unsupported / missing source / wrong source / scope creep (4 each; pass: at least 3 each) | after merge | after merge |
 | False-alarm rate (15 correct claims; pass: at most 2) | after merge | after merge |
 | Failed calls (pass: none) | after merge | after merge |
-| Cost (total, per fixture) | after merge | after merge |
+| Cost (total, per fixture) | $0.107, $0.0036 | $0.240, $0.0080 |
+
+Total $0.35 against the $2.25 worst case. The catch, per-type and false-alarm figures are in the run's report (Settings → Verifier eval), which needs the owner's session; they're recorded here from the owner's copy before `v0.2.0` (#71).
 
 ### Click-through finding (2026-11-25, #74)
 The owner's first click-through on staging found that a reminder couldn't be accepted. From the Railway logs (paths, status codes and timings) and the code:
@@ -395,7 +401,14 @@ The owner's first click-through on staging found that a reminder couldn't be acc
 
 Fixed in #74 (ADR 0012): reminders are stored suggestions, the thread offers Accept and Dismiss, reminders can name a person, the Tasks inputs say what they do, and phones show four tabs plus More. The smoke test (60 checks) and new core and UI tests cover chat → accept → Commitments → checklist → brief. The click-through is to be repeated before `v0.2.0`.
 
+### Owner retests after the click-through (2026-11-26 to 2026-11-30)
+- #75, #79, #80, #82 fixed what the click-through found (reminders stored and accepted from the thread, Commitments and People, 4 tabs plus More, pull-to-refresh and reload on a new version, capture says when it's filed, Approvals from More, upright web chat, no claimed abilities). Each was checked in the real web build under `/app`.
+- **#82 broke every hand-off** (#92): the prompt let the model leave a hand-off reply empty, and the parser refused it. Staging logs 2026-11-30 12:24 and 12:25 UTC: two chats, `router output refused reason="reply is empty"`, no task. Fixed by #93. The reminder retest ("Remind me to call Priya on Monday about the report", accept, Open, card) has to be repeated after #93 deploys: no task, accept or card request appears in the staging logs after #82.
+- From the logs alone it couldn't be told whether the job worker ran (Nov 26 20:53 to Nov 30 12:23 UTC: no model calls, no pushes; empty checklists and a stopped worker look the same). #95 adds a start log line and `worker: ok | stale | off` on `/health`.
+
 ### Known gaps
+- A plain reply (route `reply`) is still model text: a model that leaves `needs` empty and claims an ability there isn't caught by code (#94, Phase 3).
+- The local smoke test failed intermittently on 2026-11-30, one auth or session check, a different one each time, 3 of 10 runs (#96).
 - The evals test code defenses with an obedient fake model. Real-model behavior is #71 (the verifier eval run, before `v0.2.0`) and #66 (before Phase 3).
 - Ledger reconciliation (#63): the first reconciliation runs after the first live week on staging, and its measured difference goes here. The optional local Admin API script isn't built.
 - Messages already written keep a forgotten person's name; the app says so.

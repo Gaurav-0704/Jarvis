@@ -45,6 +45,7 @@ from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
 from jarvis_core.settings import Settings, get_settings
 from jarvis_core.web import add_security_headers, mount_web_app
+from jarvis_core.worker_health import WorkerHeartbeat
 
 logger = logging.getLogger(__name__)
 
@@ -65,9 +66,13 @@ health_router = APIRouter()
 # Every route stays in the (never served) OpenAPI schema: the auth test walks
 # app.openapi() to find all routes. Never set include_in_schema=False.
 @health_router.get("/health")
-def health() -> dict[str, str]:
-    """Liveness probe. Unauthenticated by design; reveals nothing but status."""
-    return {"status": "ok"}
+def health(request: Request) -> dict[str, str]:
+    """Liveness probe. Unauthenticated by design. Reveals only status and
+    whether this process's job worker is ok, stale or off (#95), never a
+    timestamp. A stale worker doesn't fail the probe: it would restart the
+    service rather than say what's wrong."""
+    beat: WorkerHeartbeat | None = getattr(request.app.state, "worker", None)
+    return {"status": "ok", "worker": beat.status() if beat else "off"}
 
 
 def _register_error_handlers(app: FastAPI) -> None:
@@ -129,9 +134,12 @@ def _jobs_once(app: FastAPI) -> None:
         daily.tick(app.state.session_factory, app.state.gateway, app.state.settings)
     except Exception as exc:
         logger.error("job tick failed", extra={"error": type(exc).__name__})
+        return
+    app.state.worker.beat()  # only completed ticks count (#95)
 
 
 async def _jobs_forever(app: FastAPI) -> None:
+    logger.info("job worker started", extra={"poll_seconds": JOB_POLL_SECONDS})
     while True:
         await anyio.to_thread.run_sync(_jobs_once, app)
         await anyio.sleep(JOB_POLL_SECONDS)
@@ -152,9 +160,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
         return
     await anyio.to_thread.run_sync(_sweep_once, factory)
+    jobs_on = app.state.settings.jobs_on()
+    app.state.worker = WorkerHeartbeat(jobs_on, JOB_POLL_SECONDS)
     async with anyio.create_task_group() as tg:
         tg.start_soon(_sweep_forever, factory)
-        if app.state.settings.jobs_on():
+        if jobs_on:
             tg.start_soon(_jobs_forever, app)
         yield
         tg.cancel_scope.cancel()
