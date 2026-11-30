@@ -70,5 +70,30 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Results
 
-### Slice 1 (filled at the slice gate; see the slice 1 PR for the full report)
-To be completed before the PR is opened.
+### Slice 1 (gate, 2026-11-30; CI run links and the per-issue Definition of done tables are in the slice 1 PR)
+
+**#96 cause, confirmed before the fix.** `get_db` commits after its `yield`; FastAPI 0.165 runs that after the response is sent.
+- Positive control (a delay before `session.commit()`, not committed): 300 ms failed "bootstrap verify 200" in 2 of 2 smoke runs; 10 ms failed `GET /auth/me`, "bootstrap closed after first owner" and "passkey login 200" in 2 runs, and "bootstrap verify" in 2 more. "Passkey login 200" is one of the three failures in #96.
+- Fix: `DbSession = Depends(get_db, scope="function")`. With the fix and the 300 ms delay still in: 61/61.
+- No route uses the request session in a background task: the only `add_task` (chat and capture runs, `queue_ceo_run`) passes the session factory. No other `Depends(get_db)` and no streaming responses.
+- Regression test over a real socket (`services/core/tests/test_commit_before_response.py`, uvicorn plus an HTTP client, a commit delay injected with a session event): both tests fail on the old code (401 on bootstrap verify, a stale read); a positive-control test shows the old scope losing the race.
+- **20 smoke runs in a row, a fresh database each** (`infra/scripts/smoke-ci.sh`, on `bac087e`): runs 1-20 each passed **70/70** (61 earlier checks plus 9 new recovery and rate-limit checks). An earlier 20-run loop on the fix commit also passed every run (61/61), but files changed during it, so it isn't counted.
+- The smoke test now runs in CI (job "Smoke test (core + fake model)"), 70/70 on its first run.
+
+**#15 rate limits.** Per client IP and global, sliding windows, 429 with `Retry-After`. Ceremonies 30/min per IP, 1,500/min overall; recovery 5 per 15 min per IP, 250 overall. Deployed apps key on Railway's `X-Real-IP` (IPv6 per /64); locally the socket peer, ignoring client headers. The open-challenge cap stays (evicts, never refuses).
+
+**#16 recovery codes.** Ten one-time codes per set, issued behind step-up, shown once (`no-store`), stored as SHA-256 lookup + salted scrypt secret, never logged, audited by code, DLP kind `RECOVERY_CODE`. Redeeming spends the code before registration; recovery revokes every session; replacing the set kills open recovery challenges.
+- Web build under `/app` (local core serving the exported bundle, built-in browser): sign-in shows "Use a recovery code"; Settings → Recovery codes created ten codes (no step-up prompt: the session was fresh), showed "10 unused recovery codes left", and hid the codes after "I've saved them"; a wrong code on the sign-in screen got the 401 message. The final passkey step wasn't run in the browser (it opens an OS passkey prompt); it is covered by API tests, the `auth_recovery` evals and the smoke test. iPhone check: owner, at the gate.
+
+**Tests and checks** (final slice 1 commit): 1049 pytest, 168 security evals, 202 jest; ruff, mypy strict, eslint, tsc clean; gitleaks (v8.30.1, 160 commits) and actionlint (1.7.7) clean.
+
+**Switch-it-off checks on the `auth_recovery` evals:** used codes not filtered → 2 replay cases fail; secret not checked → the wrong-secret and near-miss cases fail; rate limit off → the brute-force case fails; step-up removed → the step-up case fails.
+
+**Independent review** (fresh-context subagent; CLAUDE.md, this brief and the diff only): 12 findings.
+- Fixed: 1 (global caps let a few addresses lock the owner out), 2 (IPv6 rotation), 3 (guess evals stopped at the shape check), 4 (an open recovery challenge outlived a replaced set), 6 (recovery codes not in DLP), 7 (cross-purpose unit test), 9 (this Results section), 11 (smoke-ci run name, core log tail on failure).
+- Documented: 5 (timing tells whether a lookup part exists; 29 bits, rate limited) in ADR 0013.
+- Checked, no change: 8 (no other `Depends(get_db)`, no streaming responses).
+- Owner: 10 (CLAUDE.md's branch rule `phase-NN/<issue>-<slug>` vs slice branches; CLAUDE.md is protected).
+- Later issue: 12 (confirm before replacing codes) → #100.
+
+**Known gaps.** Rate limits are in memory per replica. uvicorn's access log records client addresses (unchanged). The link-device flow (#45) is in the pairing phase.
