@@ -1,6 +1,6 @@
 # Phase 2: Jarvis + Personal CEO + Life Admin
 
-Status: **merged, closing** (2026-11-30). Merged and on staging: #64, #73, #75, #79, #80, #82. Measured cost per turn recorded (Results). Before `v0.2.0`: #93 (hand-offs fail since #82) merged and deployed, the owner's repeat of the reminder retest, and the verifier eval's catch and false-alarm figures from its report (#71).
+Status: **merged, closing** (2026-11-30). Merged and on staging: #64, #73, #75, #79, #80, #82. Measured cost per turn recorded (Results). #93 and #97 merged and on staging (69dde7d, 2026-11-30); the job worker reports ok. The verifier eval **passed** for both models (Results). Before `v0.2.0`: the rest of the reminder retest (the Open list, the person card, the week-schedule answer).
 Milestone: `Phase 2 - Personal CEO`
 Branch: `phase-02/build` (one branch, one or more commits per issue, one phase PR), based on `main` at `d6c3023` (`v0.1.0`).
 Release tag at completion: `v0.2.0`
@@ -319,7 +319,7 @@ Measured on the branch. The cost per turn needs real model calls, so it is measu
 | Smoke: a low cap stops further calls | Yes: "budget reached", and no new ledger row |
 | Smoke: logs contain no prompt text | Yes: the core log is grepped for the messages and record texts |
 | CI fails if a migration on `main` changes | Yes (job "Migrations on main unchanged") |
-| #62 run on staging and passed | Ran 2026-11-25 (60 calls, $0.35). Pass or fail: from the report's figures (#71), before `v0.2.0` |
+| #62 run on staging and passed | **Pass** (2026-11-25): both models 20/20 caught, 4/4 per type, 0/15 false alarms, no failed calls, $0.35 |
 | Staging check after merge | Pass: deploy, migrations at head (the app refuses to start otherwise), `/health` 200, 401s on every new route (64/64 read-only checks, 2026-11-25) |
 | Measured cost per turn in Results | Pass: $0.039 full turn (Cost per turn, below). Brief not measured (no brief with items ran) |
 | Owner click-through on staging | Done 2026-11-25; its findings fixed in #75-#82; the reminder retest repeats after #93 |
@@ -384,13 +384,14 @@ To be filled from the staging run (OWNER_ACTIONS #10, issue #71). Rates are hits
 | Model | `claude-sonnet-5-5` | `claude-opus-5-5` |
 | Run | 2026-11-25 22:08-22:09 UTC on staging: 60 calls (30 per model), all 200, no error logged | same |
 | Fixtures judged (of 30) | 30 (no failed calls in the log; the report confirms) | 30 |
-| Catch rate (20 seeded claims; pass: at least 17) | after merge | after merge |
-| Wrong date / unsupported / missing source / wrong source / scope creep (4 each; pass: at least 3 each) | after merge | after merge |
-| False-alarm rate (15 correct claims; pass: at most 2) | after merge | after merge |
-| Failed calls (pass: none) | after merge | after merge |
+| Catch rate (20 seeded claims; pass: at least 17) | **20/20** (95% CI 84-100%) | **20/20** (95% CI 84-100%) |
+| Wrong date / unsupported / missing source / wrong source / scope creep (4 each; pass: at least 3 each) | 4/4 each | 4/4 each |
+| False-alarm rate (15 correct claims; pass: at most 2) | **0/15** | **0/15** |
+| Failed calls (pass: none) | none | none |
+| **Result** | **pass** | **pass** |
 | Cost (total, per fixture) | $0.107, $0.0036 | $0.240, $0.0080 |
 
-Total $0.35 against the $2.25 worst case. The catch, per-type and false-alarm figures are in the run's report (Settings → Verifier eval), which needs the owner's session; they're recorded here from the owner's copy before `v0.2.0` (#71).
+Total $0.35 against the $2.25 worst case. Figures from the run's report (Settings → Verifier eval), copied by the owner on 2026-11-30; cost agrees with the gateway log. Both models meet every pass criterion. A perfect score on 20 synthetic claims still has a lower bound of 84%, and the fixtures are small and synthetic (`evals/verifier/README.md`): the tiers are fit to rely on, not proven precise. Real injected sources are #66.
 
 ### Click-through finding (2026-11-25, #74)
 The owner's first click-through on staging found that a reminder couldn't be accepted. From the Railway logs (paths, status codes and timings) and the code:
