@@ -420,7 +420,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             result = replace(result, items=tuple(kept))
         # Verification desk (#56): L0 and L1 in code, then the independent
         # L2 verifier; any failure goes back to the department as notes.
-        checks = _verify(run, name, today, thread, result)
+        checks = _verify(run, name, today, ZoneInfo(time_zone), thread, result)
         claims = verification.claims_from_items(result.items)
         desk = report(STAKES, *checks)
         run.record(
@@ -532,13 +532,14 @@ def _verify(
     run: _Run,
     name: str,
     today: date,
+    zone: ZoneInfo,
     thread: list[ThreadMessage],
     result: DepartmentResult,
 ) -> list[Check]:
     """L0, L1 and, if they pass, L2 for one department result."""
     claims = verification.claims_from_items(result.items)
     texts = verification.source_text(thread)
-    grounding = l1(claims, texts)
+    grounding = l1(claims, texts, today=today, owner_zone=zone)
     checks = [
         l0(claims, owns=verification.owner_sources(run.db, run.owner_id), today=today),
         grounding,
@@ -557,6 +558,7 @@ def _verify(
                     claims=claims,
                     source_text=texts,
                     flagged={code.partition(":")[0] for code in grounding.flags},
+                    owner_zone=zone,
                 ),
             )
         )

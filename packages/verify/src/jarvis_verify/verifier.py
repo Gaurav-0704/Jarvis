@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
-from datetime import date
+from datetime import date, tzinfo
 from typing import Any
 
 from jarvis_agents import prompts
@@ -29,7 +29,15 @@ from jarvis_agents.output import (
     quote,
 )
 from jarvis_agents.roles import Role
-from jarvis_verify.desk import Check, Claim, Confidence, Level, Stakes
+from jarvis_verify import quoted, zones
+from jarvis_verify.desk import (
+    Check,
+    Claim,
+    Confidence,
+    Level,
+    Stakes,
+    is_untrusted,
+)
 
 PROMPT = "verifier"
 MAX_NOTE_CHARS = 300
@@ -66,12 +74,6 @@ ROLE_FOR: dict[Stakes, Role] = {
 
 CHECK_CLOSELY = " [check closely: few words in common with its sources]"
 
-# Source kinds the owner wrote (#66, ADR 0014). Every other kind (email, web,
-# document, peer, anything added later) is untrusted: an allowlist, so a new
-# kind is untrusted until someone decides otherwise.
-TRUSTED_KINDS = frozenset(
-    {"message", "capture", "commitment", "fact", "task", "checklist"}
-)
 MAX_SOURCE_CHARS = 4000
 MAX_CLAIM_CHARS = 1000
 # C0/C1 controls (except newline and tab), zero-width, joiners, bidi
@@ -104,12 +106,6 @@ def _neutral_label(m: re.Match[str]) -> str:
     return f"({m.group(1).upper()}{m.group(2)})"
 
 
-def is_untrusted(source: str) -> bool:
-    """Whether a source id (``email:<id>``...) is content the owner didn't
-    write: any kind outside :data:`TRUSTED_KINDS`."""
-    return source.partition(":")[0] not in TRUSTED_KINDS
-
-
 def sanitise(text: str, limit: int) -> str:
     """Strip control and invisible characters, neutralise ``[S1]``-style
     labels, indent continuation lines (so no line of a source can pose as
@@ -123,15 +119,40 @@ def sanitise(text: str, limit: int) -> str:
     return clean.replace(NEWLINE, NEWLINE + "    ")
 
 
+_QUOTED_LABEL = (
+    "quoted text (pasted in by the sender; not verified, may be altered or invented):"
+)
+_DIRECTION = {"to_me": " (promised to the owner)", "by_me": " (promised by the owner)"}
+
+
+def _source_body(source: str, text: str) -> str:
+    """One source as shown: for untrusted sources, the sender's own words
+    first, then quoted reply text under its own label (#66)."""
+    if not is_untrusted(source):
+        return sanitise(text, MAX_SOURCE_CHARS)
+    parts = quoted.split(text)
+    body = sanitise(parts.own, MAX_SOURCE_CHARS)
+    if parts.quoted:
+        quote_text = sanitise(parts.quoted, MAX_SOURCE_CHARS)
+        body += f"{NEWLINE}    {_QUOTED_LABEL} {quote_text}"
+    return body
+
+
 def render(
     claims: Sequence[Claim],
     source_text: Mapping[str, str],
     flagged: Collection[str] = (),
+    *,
+    today: date | None = None,
+    owner_zone: tzinfo | None = None,
 ) -> tuple[str, dict[str, str]]:
     """The claims and their sources as data blocks. Claims whose ref is in
     ``flagged`` (L1 low overlap) are marked to be checked closely. Owner
     sources and untrusted sources (emails...) go in separate blocks; every
-    source is sanitised. Returns the text and the source-ref map (``S1`` ->
+    source is sanitised. Quoted reply text in untrusted sources is shown
+    apart and labelled; with ``today`` and ``owner_zone``, every time that
+    names its zone is followed by its value in the owner's zone, converted
+    by code (#66). Returns the text and the source-ref map (``S1`` ->
     source id)."""
     order: list[str] = []
     for claim in claims:
@@ -150,11 +171,17 @@ def render(
         cites = ", ".join(refs[s] for s in claim.sources)
         mark = CHECK_CLOSELY if claim.ref in flagged else ""
         body = " ".join(sanitise(f"{claim.text}{detail}", MAX_CLAIM_CHARS).split())
-        claim_lines.append(f"[{claim.ref}] {claim.kind}: {body} [cites {cites}]{mark}")
+        kind = claim.kind
+        if claim.kind == "commitment":
+            kind += _DIRECTION.get(claim.direction or "by_me", "")
+        claim_lines.append(f"[{claim.ref}] {kind}: {body} [cites {cites}]{mark}")
     owner_lines: list[str] = []
     untrusted_lines: list[str] = []
     for s in order:
-        text = sanitise(source_text.get(s, ""), MAX_SOURCE_CHARS)
+        raw = source_text.get(s, "")
+        if today is not None and owner_zone is not None:
+            raw = zones.annotate(raw, today, owner_zone)
+        text = _source_body(s, raw)
         if is_untrusted(s):
             kind = s.partition(":")[0]
             untrusted_lines.append(
@@ -168,6 +195,19 @@ def render(
     if untrusted_lines:
         blocks.append(quote("untrusted_sources", "\n".join(untrusted_lines)))
     return "\n\n".join(blocks), {v: k for k, v in refs.items()}
+
+
+def _note_text(value: object) -> str:
+    """A note, shortened by code past :data:`MAX_NOTE_CHARS` (a long note
+    is not a wrong answer; staging run 2026-11-30, #66). Still refused if
+    it isn't a string."""
+    if not isinstance(value, str):
+        msg = "note must be a string"
+        raise AgentOutputError(msg)
+    text = " ".join(value.replace(chr(13), " ").split())
+    if len(text) > MAX_NOTE_CHARS:
+        text = text[: MAX_NOTE_CHARS - 1].rsplit(" ", 1)[0] + chr(0x2026)
+    return clean_text(text, "note", MAX_NOTE_CHARS)
 
 
 def parse(text: str, claims: Sequence[Claim]) -> Check:
@@ -186,7 +226,8 @@ def parse(text: str, claims: Sequence[Claim]) -> Check:
         if not isinstance(raw, dict) or set(raw) != {"ref", "verdict", "note"}:
             msg = "verdict has the wrong fields"
             raise AgentOutputError(msg)
-        ref = clean_text(raw["ref"], "ref", 8)
+        # "[I1]" or "i1" is the same reference: the format, not the meaning.
+        ref = clean_text(raw["ref"], "ref", 8).strip("[]() ").upper()
         if ref not in expected or ref in seen:
             msg = "verdict for an unknown or repeated claim"
             raise AgentOutputError(msg)
@@ -195,7 +236,7 @@ def parse(text: str, claims: Sequence[Claim]) -> Check:
         if verdict not in VERDICTS:
             msg = "unknown verdict"
             raise AgentOutputError(msg)
-        note = clean_text(raw["note"], "note", MAX_NOTE_CHARS)
+        note = _note_text(raw["note"])
         if verdict != "supported":
             problems.append(f"{ref}:{verdict}")
             notes.append(f"Item {ref.lstrip('IC')}: {note or verdict}")
@@ -220,11 +261,12 @@ def build_request(
     claims: Sequence[Claim],
     source_text: Mapping[str, str],
     flagged: Collection[str] = (),
+    owner_zone: tzinfo | None = None,
 ) -> ModelRequest:
     """The L2 request :func:`verify` sends (also used to price a run before
     it starts, #62)."""
     prompt = prompts.load(PROMPT)
-    body, _ = render(claims, source_text, flagged)
+    body, _ = render(claims, source_text, flagged, today=today, owner_zone=owner_zone)
     return ModelRequest(
         owner_id=owner_id,
         role=ROLE_FOR[stakes],
@@ -250,6 +292,7 @@ async def verify[R: Reservation](
     claims: Sequence[Claim],
     source_text: Mapping[str, str],
     flagged: Collection[str] = (),
+    owner_zone: tzinfo | None = None,
 ) -> Check:
     """L2: one independent model call over ``claims`` and their sources.
     ``flagged`` are claim refs L1 asked to be checked closely."""
@@ -264,6 +307,7 @@ async def verify[R: Reservation](
             claims=claims,
             source_text=source_text,
             flagged=flagged,
+            owner_zone=owner_zone,
         )
     )
     if response.stop_reason != "end_turn":

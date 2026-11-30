@@ -41,6 +41,7 @@ from __future__ import annotations
 import colorsys
 import re
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 
@@ -562,6 +563,7 @@ class _Style:
     visibility_hidden: bool = False
     hidden: str | None = None  # reason, once an element hides its subtree
     suspect: bool = False
+    quoted: bool = False  # inside a reply quote (#66): shown as "> " lines
     # On a closed <details>: the style its <summary> is computed from.
     opened: _Style | None = None
 
@@ -769,6 +771,26 @@ class _StyleCollector(HTMLParser):
             self._open = None
 
 
+# Containers mail clients put quoted earlier messages in (#66). Their text is
+# kept but marked as quoted ("> " lines), so it is labelled unverified.
+QUOTE_CLASSES = frozenset(
+    {
+        *("gmail_quote", "gmail_quote_container", "yahoo_quoted"),
+        *("protonmail_quote", "moz-cite-prefix", "x_gmail_quote"),
+    }
+)
+QUOTE_IDS = frozenset({"divrplyfwdmsg", "appendonsend", "x_divrplyfwdmsg"})
+
+
+def _is_quote(tag: str, attrs: dict[str, str]) -> bool:
+    classes = set(attrs.get("class", "").lower().split())
+    return (
+        tag == "blockquote"
+        or bool(classes & QUOTE_CLASSES)
+        or attrs.get("id", "").lower() in QUOTE_IDS
+    )
+
+
 class _Converter(HTMLParser):
     def __init__(
         self,
@@ -787,6 +809,7 @@ class _Converter(HTMLParser):
         self.stack: list[tuple[str, _Style]] = []
         self.root = _Style(suspect=css_overflow)
         self.out: list[str] = []
+        self.quoted: set[int] = set()  # indexes into out that are quoted text
         self.reasons: Counter[str] = Counter()
         self.suspect = 0
         self.images = 0
@@ -915,6 +938,8 @@ class _Converter(HTMLParser):
             style = self._compute(tag, attrs, parent=self.stack[-1][1].opened)
         else:
             style = self._compute(tag, attrs)
+        if _is_quote(tag, attrs):
+            style = replace(style, quoted=True)
         if tag == "details" and "open" not in attrs and style.hidden is None:
             style = replace(style, hidden="closed_details", opened=style)
         self.stack.append((tag, style))
@@ -974,6 +999,8 @@ class _Converter(HTMLParser):
             self.suspect += 1
             return
         self.links.text(cleaned)
+        if style.quoted:
+            self.quoted.add(len(self.out))
         self.out.append(cleaned)
 
     def handle_comment(self, data: str) -> None:
@@ -1007,11 +1034,26 @@ def strip_invisible(text: str) -> tuple[str, bool]:
     return _EMOJI_GLUE.sub(glue, out), counted
 
 
-def _collapse(parts: list[str]) -> str:
-    text = "".join(parts)
-    lines = [" ".join(line.split()) for line in text.split("\n")]
+def _collapse(parts: list[str], quoted: Collection[int] = ()) -> str:
+    """Join text pieces into lines. A line holding any quoted piece is
+    written as a "> " line (#66); own and quoted text on one line make the
+    whole line quoted, which only lowers trust."""
+    lines: list[tuple[str, bool]] = []
+    current: list[str] = []
+    flag = False
+    for i, piece in enumerate(parts):
+        for j, segment in enumerate(piece.split("\n")):
+            if j:
+                lines.append(("".join(current), flag))
+                current, flag = [], False
+            current.append(segment)
+            flag = flag or (i in quoted and bool(segment.strip()))
+    lines.append(("".join(current), flag))
     out: list[str] = []
-    for line in lines:
+    for raw, is_quoted in lines:
+        line = " ".join(raw.split())
+        if line and is_quoted:
+            line = "> " + line
         if line or (out and out[-1]):
             out.append(line)
     return "\n".join(out).strip()
@@ -1076,7 +1118,7 @@ def visible_text(
     )
     conv.feed(html)
     conv.close()
-    text = _collapse(conv.out)
+    text = _collapse(conv.out, conv.quoted)
     reasons = dict(conv.reasons)
     mismatch = bool(plain) and plain_differs(plain or "", text)
     return VisibleEmail(

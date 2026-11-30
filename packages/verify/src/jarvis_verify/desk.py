@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, timedelta, tzinfo
 from enum import StrEnum
+
+from jarvis_verify import zones
 
 
 class Level(StrEnum):
@@ -62,7 +64,9 @@ def stakes_for(*, becomes_approval: bool, code_only: bool = False) -> Stakes:
 class Claim:
     """One factual claim to check. ``ref`` is its position, like ``I1``;
     ``sources`` are source ids (``message:<id>``...). ``people`` are names
-    the claim says are involved; ``due`` is a date it states, if any."""
+    the claim says are involved; ``due`` is a date it states, if any.
+    ``direction`` is set on commitments: ``by_me`` (the owner promised) or
+    ``to_me`` (someone promised the owner); unset counts as ``by_me``."""
 
     ref: str
     kind: str
@@ -70,6 +74,27 @@ class Claim:
     sources: tuple[str, ...]
     people: tuple[str, ...] = ()
     due: date | None = None
+    direction: str | None = None
+
+    @property
+    def owner_promise(self) -> bool:
+        """A commitment the owner made (or one whose direction isn't known,
+        which is treated the same way)."""
+        return self.kind == "commitment" and self.direction != "to_me"
+
+
+# Source kinds the owner wrote (#66, ADR 0014). Every other kind (email, web,
+# document, peer, anything added later) is untrusted: an allowlist, so a new
+# kind is untrusted until someone decides otherwise.
+TRUSTED_KINDS = frozenset(
+    {"message", "capture", "commitment", "fact", "task", "checklist"}
+)
+
+
+def is_untrusted(source: str) -> bool:
+    """Whether a source id (``email:<id>``...) is content the owner didn't
+    write: any kind outside :data:`TRUSTED_KINDS`."""
+    return source.partition(":")[0] not in TRUSTED_KINDS
 
 
 @dataclass(frozen=True)
@@ -144,6 +169,13 @@ _NOTE = {
     "kind_not_allowed": "is a kind of item this task doesn't ask for",
     "person_not_in_source": "names a person its source doesn't mention",
     "low_overlap": "shares few words with its source",
+    "owner_promise_not_from_owner": (
+        "is a promise by the owner but cites something the owner didn't write"
+    ),
+    "time_zone_mismatch": (
+        "has a time or date that doesn't match its source once converted to "
+        "your time zone"
+    ),
 }
 
 
@@ -226,11 +258,25 @@ def reason(code: str) -> str:
     return code.partition(":")[2]
 
 
-def l1(claims: Sequence[Claim], source_text: Mapping[str, str]) -> Check:
+def l1(
+    claims: Sequence[Claim],
+    source_text: Mapping[str, str],
+    *,
+    today: date | None = None,
+    owner_zone: tzinfo | None = None,
+) -> Check:
     """Grounding self-check, in code (owner decision, 2026-11-25).
 
     * **Hard fail** ``person_not_in_source``: a person the claim names
       doesn't appear in any source it cites. Catches invented people.
+    * **Hard fail** ``owner_promise_not_from_owner`` (#66): a commitment by
+      the owner may cite only the owner's own messages and records, never
+      an email or other untrusted text, quoted or not. A reply can quote
+      "the owner wrote: I'll lend you my car"; that quote is the sender's.
+    * **Hard fail** ``time_zone_mismatch`` (#66, when ``today`` and
+      ``owner_zone`` are given): a source gives a time with its zone, and
+      the claim's time or date doesn't match it converted to the owner's
+      zone (:func:`jarvis_verify.zones.check`).
     * **Flag** ``low_overlap``: the claim shares no meaningful word with
       its sources. Paraphrase is common, so this doesn't reject; the L2
       verifier is told to check the claim closely.
@@ -242,6 +288,20 @@ def l1(claims: Sequence[Claim], source_text: Mapping[str, str]) -> Check:
         words = _words(cited)
         if any(not (_words(name) & words) for name in claim.people if name.strip()):
             problems.append(f"{claim.ref}:person_not_in_source")
+        if claim.owner_promise and any(is_untrusted(s) for s in claim.sources):
+            problems.append(f"{claim.ref}:owner_promise_not_from_owner")
+        if (
+            today is not None
+            and owner_zone is not None
+            and not zones.check(
+                claim.text,
+                claim.due,
+                [source_text.get(s, "") for s in claim.sources],
+                today,
+                owner_zone,
+            )
+        ):
+            problems.append(f"{claim.ref}:time_zone_mismatch")
         if _words(claim.text) and not (_words(claim.text) & words):
             flags.append(f"{claim.ref}:low_overlap")
     return Check(

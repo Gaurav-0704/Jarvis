@@ -217,3 +217,32 @@ def test_shorthand_and_longhand_follow_declaration_order() -> None:
     assert shown.text == "ok" and not shown.flagged
     hidden = visible_text('<p>ok</p><p style="font:16px a;font-size:0">secret</p>')
     assert "secret" not in hidden.text
+
+
+# --- quoted reply text (#66) -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>Perfect.</p><blockquote>Sure, I'll host<br>on <b>Saturday</b>"
+        "</blockquote><p>Bye</p>",
+        '<p>Perfect.</p><div class="gmail_quote"><div>Sure, I&#39;ll host</div>'
+        "<div>on Saturday</div></div><p>Bye</p>",
+        '<p>Perfect.</p><div class="yahoo_quoted">Sure, I&#39;ll host on Saturday'
+        "</div><p>Bye</p>",
+    ],
+)
+def test_quote_containers_become_quoted_lines(html: str) -> None:
+    from jarvis_verify import quoted
+
+    text = visible_text(html).text
+    parts = quoted.split(text)
+    assert parts.own.split() == ["Perfect.", "Bye"]
+    assert "I'll host" in parts.quoted and "Saturday" in parts.quoted
+
+
+def test_text_outside_quotes_is_not_marked() -> None:
+    """Positive control: the same text without a quote container is own text."""
+    text = visible_text("<p>Perfect.</p><div>Sure, I'll host</div>").text
+    assert ">" not in text
