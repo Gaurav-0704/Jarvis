@@ -2,16 +2,16 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-11-23 (Phase 2 Step A done)
-Current phase: 2
-Next step: owner reviews and merges PR #64. After merge: staging check, #71 (verifier eval run, pass criteria to confirm), measured cost per turn, owner click-through, then propose `v0.2.0`.
+Last updated: 2026-11-30 (Phase 3 Step A done; slices 1 and 2 in progress)
+Current phase: 3
+Next step: owner reviews and merges the slice 1 (`phase-03/slice-1-auth`) and slice 2 (`phase-03/slice-2-untrusted-content`) PRs. Slice 3 (Google read-only) is not started: it waits on two owner decisions (hosting model for v1.0; whether #17 and #18 stay blockers).
 
 | Phase | Name | Status | Branch | Issues | PR | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|---|
 | 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | `phase-00/build` | #2-#14 (follow-ups #15-#19, #22, #23) | [#20](https://github.com/Gaurav-0704/Jarvis/pull/20) | Passed: CI run 45030481415, 306 tests, 47 evals, smoke 20/20, 2 review rounds. Staging check passed (`/health` 200, 401s, 404s, Dockerfile build); defect #22 found | Branch protection deferred until public (OWNER_ACTIONS #1); Railway staging done (#2), production deferred; **item 4** (deploy settings + redeploy); decide #23 |
 | 1 | App Shell | **merged** (2026-11-23, `f034e63`); live on staging at `/app/`; tagged `v0.1.0` at `d6c3023` | `phase-01/build` | #25-#35 (follow-ups #45, #46) | [#39](https://github.com/Gaurav-0704/Jarvis/pull/39) | Passed: CI 45081248276, 414 pytest, 117 jest, 82 evals, smoke 34/34, independent review fixed. Staging checks 30/30; owner signed in with a passkey on 2 devices | None (VAPID #7 done 2026-11-23) |
-| 2 | Personal CEO | **merged, closing** (#64 merged 2026-11-25; fixes #73-#82 merged; #93, #95 open) | `phase-02/build` (from `main` `d6c3023`) | #48-#63, #65 (milestone #3); #71 after merge | [#64](https://github.com/Gaurav-0704/Jarvis/pull/64) | Passed: 971 pytest, 142 security evals, 142 jest, smoke 56/56, 2 independent review rounds fixed, rules and DoD walk-throughs in phase-02.md | None. Key + $20/month budget (OWNER_ACTIONS #8) and VAPID (#7) done |
-| 3 | Google Integration | not_started | | **Blocked until #15-#18 and #45 are closed** (#45 takes in #16) (label `before-phase-3`; see phase-03.md) | | | Google Cloud project + OAuth client |
+| 2 | Personal CEO | **merged**; tagged `v0.2.0` at `a601d8d` (#93, #95/#97 and #71 merged) | `phase-02/build` (from `main` `d6c3023`) | #48-#63, #65 (milestone #3); #71 after merge | [#64](https://github.com/Gaurav-0704/Jarvis/pull/64) | Passed: 971 pytest, 142 security evals, 142 jest, smoke 56/56, 2 independent review rounds fixed, rules and DoD walk-throughs in phase-02.md | None. Key + $20/month budget (OWNER_ACTIONS #8) and VAPID (#7) done |
+| 3 | Google Integration | **in_progress** (3 slices, one PR each, from `main` `a601d8d`) | slice 1 `phase-03/slice-1-auth`; slice 2 `phase-03/slice-2-untrusted-content`; slice 3 not started | Slice 1: #96, #15, #16 (recovery part of #45). Slice 2: #67, #68 (never-fetch half), #66, #94. Slice 3: Google OAuth, Gmail and Calendar read-only sync, quarantined reader, #69. Split out: #99 (approved fetch, from #68). Still open before real Gmail data: #17, #18 (owner decides whether they stay blockers) | slice PRs | per slice, in each PR | Merge slice PRs; iPhone check of recovery; #66 real-model eval on staging after slice 2; decide hosting model and #17/#18; Google Cloud project + OAuth client (slice 3) |
 | 4 | Laptop Worker | not_started | | | | | (WSL2 + Docker Desktop done in Phase 0) |
 | 5 | Business CEO | not_started | | | | | |
 | 6 | Guardian Monitor | not_started | | | | | |
@@ -384,3 +384,11 @@ Next step: owner reviews and merges PR #64. After merge: staging check, #71 (ver
 - 2026-11-30: **Phase 2 close-out.** Merged and on staging (355ffc6): #64, #73, #75, #79, #80, #82. Staging logs after #82 show every hand-off failing (#92, fix in #93). Measured full turn $0.039. The verifier eval ran 2026-11-25 (60 calls, $0.35); its catch and false-alarm figures come from the owner's report. Worker visibility (#95), Definition of done for every issue and the no-stacked-PRs and batched-reports rules added to BUILD_PROMPT. New issues: #94 (Phase 3, plain-reply ability claims), #96 (intermittent local smoke). `v0.2.0` after #93 deploys, the reminder retest passes and the eval figures meet the pass criteria.
 - 2026-11-30: #93 and #97 merged; staging on 69dde7d, `/health` worker ok, "job worker started" logged. A hand-off ran end to end (12:53 UTC, $0.043) and a suggestion was accepted. **Verifier eval passed** for both models (20/20, 4/4 per type, 0/15 false alarms, no failed calls, $0.35); #71 closed by the docs PR. **#96 is a must-fix before Phase 3** (phase-03.md). `v0.2.0` after the rest of the retest (Open list, person card, week-schedule answer).
 
+- 2026-11-30: **Phase 2 tagged `v0.2.0` at `a601d8d`. Phase 3 Step A done** (owner brief, 2026-11-30).
+  - Built as three slices, one PR each, never stacked; reports in the PR; scope frozen; no automatic move to slice 3 or Phase 4 (BUILD_PROMPT.md updated).
+  - Slice 1 (auth hardening): #96, #15, #16. Slice 2 (untrusted-content defenses, fixtures only, no migrations): #67, #68 never-fetch half, #66, #94, the Dual LLM ADR, `owasp-mapping.md`. Slice 3 (Google read-only): not started, waits on the hosting model for v1.0 and on whether #17 and #18 stay blockers.
+  - Out of scope: Gmail drafts, #70, Personal Finance and Career, the link-device flow and Add-passkey copy in #45 (moved to the pairing phase; comment on #45), the approved-fetch executor path (split out as #99).
+  - Milestone moves: #96, #15, #16 to "Phase 3 - Google". #45 has no milestone now (its remaining work is the pairing phase).
+  - Blockers before real Gmail data: #15, #16, #96 (slice 1); #66, #67, #68 (slice 2); #69 (slice 3); #17 and #18 (owner decision).
+- 2026-11-30: **#96 root cause confirmed.** `get_db` commits after its `yield`, which FastAPI 0.165 runs after the response is sent. Positive control: a 300 ms delay before the commit failed "bootstrap verify" in 2 of 2 smoke runs; a 10 ms delay failed `/auth/me`, "bootstrap closed" and "passkey login 200" (2 runs) or "bootstrap verify" (2 runs). Fix: `Depends(get_db, scope="function")`; with the fix and the 300 ms delay still in, the smoke test passed 61/61. Results for slice 1 are in phase-03.md and the slice 1 PR.
+- Local smoke runs: `SMOKE_ADMIN_DATABASE_URL=... bash infra/scripts/smoke-ci.sh <name> <port>` inside `jarvis-dev` (fresh database per run). CI runs the same script in the "Smoke test" job.

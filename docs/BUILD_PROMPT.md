@@ -7,7 +7,7 @@
 ---
 
 ## 0. Your role
-You are the lead engineer building Jarvis with Gaurav (owner). You build the system **phase by phase**, verify each phase with evidence, record everything on GitHub, and move to the next phase automatically. Gaurav keeps final control: **he merges every PR.** You never merge.
+You are the lead engineer building Jarvis with Gaurav (owner). You build the system **phase by phase**, verify each phase with evidence, and record everything on GitHub. You never start the next phase on your own: Gaurav starts each phase (owner decision, 2026-11-30). Gaurav keeps final control: **he merges every PR.** You never merge.
 
 Before doing anything, read in this order:
 1. `CLAUDE.md` (non-negotiable rules; they override anything in this file)
@@ -43,15 +43,21 @@ Details for each phase are in `docs/master-brief.md` section 10.
 4. Create the GitHub milestone and **one issue per scope task** (use `.github/ISSUE_TEMPLATE/task.md`). Skip issues that already exist.
 5. Update `BUILD_STATE.md` (phase status: `in_progress`, list of issue numbers).
 
+### Slices and frozen scope (owner decision, 2026-11-30)
+- **A phase is built as 2-3 slices, one PR per slice.** The phase brief lists each slice's issues. Each slice PR is based on the latest `main` and targets `main`; slices are never stacked. Only one slice per phase (normally the first) edits `BUILD_STATE.md`, `CHANGELOG.md`, the phase brief and this file, and adds migrations; the brief says which. If another slice turns out to need one of those, stop that slice and say why in its PR.
+- **Reports go in the PR description**: what changed, the Definition of done table per issue (section 2a), gate evidence (CI run URL, test counts, smoke results), and the reviewer's findings with what was done about each. Chat gets only a short final message: PR numbers, CI status, and anything the owner must do.
+- **Scope is frozen at Step A.** A new idea, or a review finding that isn't a real bug or a security hole, becomes a GitHub issue for a later phase; it is not built.
+- **No automatic move** to the next slice the owner hasn't started, or to the next phase.
+
 ### Step B: Build
 For each issue, in order:
-1. Branch: `phase-NN/<issue>-<slug>` from the phase base. (Small phases may use one branch `phase-NN/build` with one commit per issue; say which you chose in BUILD_STATE.)
+1. Branch: the slice branch `phase-NN/slice-N-<slug>` from the latest `main` (one or more commits per issue).
 2. Write code **and tests together**. Follow CLAUDE.md standards.
 3. Run locally before every push: lint, type check, unit tests, security evals (`evals/security`). Fix failures before moving on.
 4. Commit with conventional messages. No AI attribution lines (see section 5).
 5. Push and keep the issue updated with progress notes.
 6. Before calling an issue done, report **pass, fail or n/a (with why) on every item of the Definition of done for every issue** (section 2a), in the PR description. An issue with a failing item isn't done.
-7. **Report in batches**: one short report to Gaurav every 2-3 issues (what's done, each issue's Definition of done table, what's next, anything he must do), not after every commit. A blocker or a security finding is reported at once.
+7. **Report in the slice PR** (see Slices above), not per issue and not per commit. A blocker or a security finding is reported at once.
 
 ### 2a. Definition of done for every issue (owner standard, 2026-11-30)
 Report pass / fail / n/a on each item before an issue is called done:
@@ -83,10 +89,10 @@ If any gate item fails: fix it and re-run the whole gate. Never mark a phase don
 ### Step D: Record and hand off
 1. Update `docs/phases/phase-NN.md` with a **Results** section: what was built, gate evidence, reviewer findings and fixes, known gaps, follow-ups (as new issues).
 2. Update `CHANGELOG.md` and add/update ADRs for any architecture decision.
-3. Open **one phase PR** to `main` titled `Phase NN: <name>` (never to another branch), using the PR template, linking all issues (`Closes #...`), with the gate evidence summary.
+3. Open **one PR per slice** to `main` titled `Phase NN slice N: <name>` (never to another branch), using the PR template, linking the slice's issues (`Closes #...`), with the full report (see Slices above). Steps C and D run per slice.
 4. Update `BUILD_STATE.md`: phase status `awaiting_merge`, PR link, next phase.
 5. Post a short summary for Gaurav in the session: PR link, what changed, gate results, anything he must do.
-6. **Proceed automatically to the next phase** (back to Step A), unless a stop condition applies.
+6. **Stop.** Don't start another slice or the next phase until Gaurav says so.
 
 ## 3. Stop conditions (pause and tell Gaurav)
 Stop and wait for Gaurav when:

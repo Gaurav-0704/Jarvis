@@ -1,4 +1,4 @@
-# Threat model (v0.3, updated for Phase 2)
+# Threat model (v0.4, updated for Phase 3 slice 1)
 
 ## Assets
 Email contents and tokens, calendar, memory (people, commitments, decisions), API keys, the approval system, the audit log, passkey credentials and session tokens, and the encryption keyring.
@@ -57,8 +57,17 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 | Verifier manipulated | Source text tells the L2 verifier to mark everything supported | L2 sees only claims and cited sources, as quoted data; L0/L1 run first in code | Code part done. Real-model behavior is #62 (before `v0.2.0`) and hardening for untrusted sources such as email is #66 (before Phase 3) |
 | Model text in logs | A prompt or response lands in logs or traces | The gateway logs metadata only; the ledger holds no text; future tracing must not store message or card text (ADR 0009) | **Done** |
 
+## Phase 3 additions (slice 1: auth hardening)
+
+| Threat | Example | Control | Phase 3 status |
+|---|---|---|---|
+| Credential stuffing or flooding of public auth | A script hammers `login/verify` or `recover/options` | Per-IP and global sliding-window limits (ADR 0013); a refused per-IP hit doesn't count globally; client IP from Railway's overwritten `X-Real-IP` only; the open-challenge cap still evicts instead of refusing | **Done** (#15). Unit, route and smoke tests; the `auth_recovery` brute-force eval |
+| Lockout | Every passkey is lost; the Google tokens and data would be stranded | One-time recovery codes, shown once, hashed (scrypt), issued only after a step-up | **Done** (#16) |
+| Recovery as a takeover path | A guessed, replayed or stolen code | About 69 secret bits per code; 5 tries per 15 min per IP, 20 overall; a code works once and is spent before registration; a new set cancels the old; recovery revokes every session and is audited; uniform 401s | **Done.** 17 `auth_recovery` eval cases, each with a control |
+| Stale read after a write | A sign-in or setting read straight after its write misses it (and an auth check fails at random) | The commit lands before the response (`scope="function"`) | **Done** (#96). Real-socket regression test with an injected delay; smoke in CI |
+
 ## Accepted risks (Phase 0)
-- No rate limiting on the public auth endpoints yet. Must land before the first public deploy.
+- ~~No rate limiting on the public auth endpoints yet.~~ Done in Phase 3 (#15).
 - The encryption keyring lives in Railway's environment variables, with no KMS.
 - Audit tail truncation is only detected with an external head anchor. DB triggers block deletes, but a database superuser could bypass them.
 
@@ -72,6 +81,12 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 - A brief can still show an injected record's own text (the owner accepted that record); it can't add, reword or label it beyond the fixed set.
 - Staging audit entries written before `aa2b2bf` still contain device names; the log is append-only and hash-chained, so they stay.
 - The spend cap can be reached early: holds count in full until they settle, and failures are charged at the hold.
+
+## Accepted risks (Phase 3 slice 1)
+- Rate limits live in process memory: per replica, reset on restart, at most doubled during a deploy overlap.
+- The client IP relies on Railway's edge overwriting `X-Real-IP` (staff guidance, not a versioned contract). If that changes, the global limit still bounds a flood.
+- Anyone holding an unused recovery code can take over the account (by design, like any recovery secret). The owner stores the codes offline; Settings shows how many are left, and every use is audited.
+- Recovery revokes sessions, not devices: a lost device's passkey stays valid until the owner revokes it in Settings.
 
 ## Out of scope (v0)
 Payments, purchases, browser logins, third-party account actions.
