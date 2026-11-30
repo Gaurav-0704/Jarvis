@@ -172,7 +172,7 @@ class Outcome:
     cost_usd: Decimal = Decimal(0)
 
 
-class _Metered[R: Reservation](Gateway[R]):
+class Metered[R: Reservation](Gateway[R]):
     """Passes one call to the real gateway and keeps its cost, so the report
     counts only the eval's own calls (other desk checks made during the run
     land in the same ledger)."""
@@ -191,7 +191,7 @@ async def _one[R: Reservation](
     gateway: Gateway[R], owner_id: uuid.UUID, fs: FixtureSet, f: Fixture, s: Stakes
 ) -> Outcome:
     flagged = _flags(f)
-    metered = _Metered(gateway)
+    metered = Metered(gateway)
     try:
         check = await verify(
             metered,

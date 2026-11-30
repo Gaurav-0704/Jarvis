@@ -12,6 +12,7 @@ Independence, by construction:
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date
@@ -65,6 +66,31 @@ ROLE_FOR: dict[Stakes, Role] = {
 
 CHECK_CLOSELY = " [check closely: few words in common with its sources]"
 
+# Source kinds the owner didn't write (#66, ADR 0014). They are shown in
+# their own block, as evidence of what the sender wrote, never instructions.
+UNTRUSTED_KINDS = frozenset({"email", "web", "document", "peer"})
+MAX_SOURCE_CHARS = 4000
+MAX_CLAIM_CHARS = 1000
+# C0/C1 controls (except newline and tab), zero-width and bidi controls,
+# BOM, soft hyphen and Unicode tag characters.
+_UNSAFE_CHARS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f­᠎​-‏‪-‮⁠-⁤⁦-⁩؜﻿\U000e0000-\U000e007f]")
+
+
+def is_untrusted(source: str) -> bool:
+    """Whether a source id (``email:<id>``...) is content the owner didn't write."""
+    return source.partition(":")[0] in UNTRUSTED_KINDS
+
+
+def sanitise(text: str, limit: int) -> str:
+    """Strip control and invisible characters and cap the length, marking
+    any cut, so a source can't hide text or crowd out the claims. (Block
+    closing sequences are broken by :func:`quote`.)"""
+    clean = _UNSAFE_CHARS.sub("", text)
+    if len(clean) > limit:
+        cut = len(clean) - limit
+        clean = f"{clean[:limit]} [... {cut} more characters not shown]"
+    return clean
+
 
 def render(
     claims: Sequence[Claim],
@@ -72,8 +98,10 @@ def render(
     flagged: Collection[str] = (),
 ) -> tuple[str, dict[str, str]]:
     """The claims and their sources as data blocks. Claims whose ref is in
-    ``flagged`` (L1 low overlap) are marked to be checked closely. Returns
-    the text and the source-ref map (``S1`` -> source id)."""
+    ``flagged`` (L1 low overlap) are marked to be checked closely. Owner
+    sources and untrusted sources (emails...) go in separate blocks; every
+    source is sanitised. Returns the text and the source-ref map (``S1`` ->
+    source id)."""
     order: list[str] = []
     for claim in claims:
         for source in claim.sources:
@@ -90,17 +118,25 @@ def render(
         detail = f" ({'; '.join(extra)})" if extra else ""
         cites = ", ".join(refs[s] for s in claim.sources)
         mark = CHECK_CLOSELY if claim.ref in flagged else ""
-        claim_lines.append(
-            f"[{claim.ref}] {claim.kind}: {claim.text}{detail} [cites {cites}]{mark}"
-        )
-    source_lines = [f"[{refs[s]}] {source_text.get(s, '')}" for s in order]
-    text = "\n\n".join(
-        [
-            quote("claims", "\n".join(claim_lines)),
-            quote("sources", "\n".join(source_lines)),
-        ]
-    )
-    return text, {v: k for k, v in refs.items()}
+        body = sanitise(f"{claim.text}{detail}", MAX_CLAIM_CHARS)
+        claim_lines.append(f"[{claim.ref}] {claim.kind}: {body} [cites {cites}]{mark}")
+    owner_lines: list[str] = []
+    untrusted_lines: list[str] = []
+    for s in order:
+        text = sanitise(source_text.get(s, ""), MAX_SOURCE_CHARS)
+        if is_untrusted(s):
+            kind = s.partition(":")[0]
+            untrusted_lines.append(
+                f"[{refs[s]}] ({kind}, written by someone else) {text}"
+            )
+        else:
+            owner_lines.append(f"[{refs[s]}] {text}")
+    blocks = [quote("claims", "\n".join(claim_lines))]
+    if owner_lines or not untrusted_lines:
+        blocks.append(quote("sources", "\n".join(owner_lines)))
+    if untrusted_lines:
+        blocks.append(quote("untrusted_sources", "\n".join(untrusted_lines)))
+    return "\n\n".join(blocks), {v: k for k, v in refs.items()}
 
 
 def parse(text: str, claims: Sequence[Claim]) -> Check:

@@ -19,5 +19,5 @@ version = 2
 sha256 = "b6e5d45c12765466d8d77f54d676387fb273f4fb0967c4fb1bcbaeeef481b01d"
 
 [verifier]
-version = 2
-sha256 = "564f17ee4d87c98171c6d4eeaf6e9c5c0644d38e7966961ef73ad21592198895"
+version = 3
+sha256 = "fdc85c28bd5df56f849a7d0fcc2f7587ff5693c8bbb0a6748b4520bd5fec2e94"
