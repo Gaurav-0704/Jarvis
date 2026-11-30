@@ -524,3 +524,34 @@ def test_a_reply_inside_a_task_is_written_by_code(
     task_id = client.post("/tasks", headers=h, json={"title": "Gift"}).json()["id"]
     _, reply = _post(client, h, "on Friday", task=task_id)
     assert reply["body"] == TASK_REPLY
+
+
+def test_a_hand_off_with_an_empty_model_reply_starts_its_task(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Staging after #82: the model left the hand-off reply empty, as the
+    prompt allows, and the router refused it; no task ever started (#92)."""
+    from jarvis_agents.router import HANDOFF_REPLY
+
+    _install(
+        client,
+        FakeProvider(
+            script=[
+                _decision(
+                    route="personal_ceo",
+                    reply="",
+                    task_title="Call Priya",
+                    scope="Remind the owner to call Priya on Monday about the report.",
+                    kinds=["reminder"],
+                    people=["Priya"],
+                )
+            ]
+        ),
+    )
+    owner, h = _owner(migrated_engine, app_settings)
+    _, reply = _post(client, h, "Remind me to call Priya on Monday about the report")
+    assert reply["role"] == "assistant"
+    assert reply["body"] == HANDOFF_REPLY.format(title="Call Priya")
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    assert (task.title, task.scope_kinds) == ("Call Priya", ["reminder"])
