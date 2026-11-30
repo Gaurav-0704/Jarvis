@@ -135,3 +135,51 @@ def test_a_normal_link_has_no_flags() -> None:
     link = describe("https://www.example.test/news?id=42", text="Read more")
     assert link.flags == () and link.host == "www.example.test"
     assert link.for_agent() == "link to www.example.test (not opened)"
+
+
+def test_text_past_the_depth_cap_is_dropped_not_shown() -> None:
+    html = "<div>" * 300 + '<div style="display:none">payload</div>tail'
+    out = visible_text(html)
+    assert "payload" not in out.text and "tail" not in out.text
+    assert out.suspect > 0 and out.flagged
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<style>" * 250_000,
+        "<style>" + "a" * 1_000_000 + "</style><p>x</p>",
+        "<style>" + "/*" * 500_000 + "</style><p>x</p>",
+        '<p style="color:' + " " * 100_000 + 'red !important">x</p>',
+        "<style>"
+        + "".join(f".c{i}{{color:red}}" for i in range(20_000))
+        + "</style>"
+        + '<p class="c1 c2 c3">x</p>' * 20_000,
+        "<div>" * 100_000,
+    ],
+    ids=["style-tags", "long-css", "comment-starts", "spaces", "many-rules", "deep"],
+)
+def test_hostile_input_converts_in_bounded_time(html: str) -> None:
+    import time
+
+    start = time.monotonic()
+    visible_text(html)
+    assert time.monotonic() - start < 10
+
+
+def test_hidden_anchors_yield_no_links() -> None:
+    out = visible_text(
+        '<div style="display:none"><a href="https://evil.example.test/">x</a></div>'
+        '<p><a href="https://ok.example.test/">shown</a></p>'
+    )
+    assert [link.host for link in out.links] == ["ok.example.test"]
+
+
+def test_a_malformed_url_is_flagged_not_a_crash() -> None:
+    out = visible_text('<p><a href="https://[x">bad</a> see https://[y too</p>')
+    assert out.links and all("invalid_url" in link.flags for link in out.links)
+
+
+def test_links_carry_their_source() -> None:
+    out = visible_text('<a href="https://a.example.test/">a</a>', source_ref="email:e7")
+    assert out.links[0].source_ref == "email:e7"

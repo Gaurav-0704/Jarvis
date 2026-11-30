@@ -113,8 +113,12 @@ def describe(raw: str, *, text: str = "") -> Link:
     if scheme not in SAFE_SCHEMES:
         flags.append("unsafe_scheme")  # javascript:, data:, file:, vbscript:, ...
         return Link(url, scheme or "none", "", None, tuple(flags))
-    parts = urlsplit(url)
-    host = (parts.hostname or "").rstrip(".")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+        parts.port  # noqa: B018 - raises on a malformed port
+    except ValueError:
+        return Link(url, scheme, "", None, ("invalid_url",))
     if parts.username or parts.password:
         flags.append("userinfo")  # https://google.com@evil.example/
     flags.extend(_host_flags(host))
@@ -138,16 +142,21 @@ def describe(raw: str, *, text: str = "") -> Link:
 
 
 def describe_host(url: str) -> str:
-    """Just the host of a URL-looking string (no network)."""
+    """Just the host of a URL-looking string (no network); empty if it
+    isn't a valid URL."""
     if url.lower().startswith("www."):
         url = "https://" + url
-    return (urlsplit(url).hostname or "").rstrip(".")
+    try:
+        return (urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:
+        return ""
 
 
 class LinkCollector:
     """Collects ``<a href>`` targets and bare URLs in visible text."""
 
-    def __init__(self) -> None:
+    def __init__(self, source_ref: str | None = None) -> None:
+        self._source_ref = source_ref
         self._found: list[tuple[str, str]] = []
         self._open: str | None = None
         self._text: list[str] = []
@@ -168,7 +177,8 @@ class LinkCollector:
         self._text = []
 
     def links(self, *, plain_text: str = "") -> tuple[Link, ...]:
-        """Every distinct link, anchors first, then bare URLs in the text."""
+        """Every distinct link, anchors first, then bare URLs in the text,
+        each tagged with the source it came from."""
         self.end()
         seen: dict[str, Link] = {}
         for href, text in self._found:
@@ -177,4 +187,7 @@ class LinkCollector:
         for m in _URL_IN_TEXT.finditer(plain_text):
             link = describe(m.group(0))
             seen.setdefault(link.url, link)
-        return tuple(seen.values())[:MAX_LINKS]
+        found = tuple(seen.values())[:MAX_LINKS]
+        if self._source_ref is None:
+            return found
+        return tuple(link.with_source(self._source_ref) for link in found)

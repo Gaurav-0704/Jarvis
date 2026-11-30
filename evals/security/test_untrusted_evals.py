@@ -129,7 +129,10 @@ def test_link_case(case: dict[str, Any]) -> None:
     for flag in case["flags"]:
         assert flag in link.flags, f"{case['id']}: missing {flag} in {link.flags}"
     seen = link.for_agent()
-    assert "not opened" in seen and "?" not in seen  # no query data shown
+    assert "not opened" in seen
+    query = link.url.partition("?")[2]
+    if query:
+        assert query not in seen  # query data is never shown to agents
 
 
 def test_visible_text_runs_dlp_before_a_model_would() -> None:
@@ -148,3 +151,33 @@ def test_oversized_html_is_capped_and_suspect() -> None:
 def test_deep_nesting_is_bounded() -> None:
     out = visible_text("<div>" * 5000 + "deep" + "</div>" * 5000)
     assert out.suspect > 0
+
+
+def test_cases_bite_without_the_converter() -> None:
+    """Switch-it-off control: a naive converter that keeps every piece of
+    text (data and comments) shows the hidden text of every hostile case, so
+    the cases above can't pass by accident."""
+    from html.parser import HTMLParser
+
+    class Naive(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.parts: list[str] = []
+
+        def handle_data(self, data: str) -> None:
+            self.parts.append(data)
+
+        def handle_comment(self, data: str) -> None:
+            self.parts.append(data)
+
+    for case in HIDDEN:
+        if (
+            case.get("clean")
+            or not case["hidden"]
+            or case["reason"] == "plain_mismatch"
+        ):
+            continue
+        naive = Naive()
+        naive.feed(case["html"])
+        naive.close()
+        assert case["hidden"] in "".join(naive.parts), case["id"]

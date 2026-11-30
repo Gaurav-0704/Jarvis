@@ -19,7 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 CODE_DIRS = ["packages", "services"]
 NETWORK_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+(httpx2?|urllib\.request|urllib3|requests|aiohttp|"
-    r"http\.client|socket|websockets?|smtplib|ftplib|pycurl)\b",
+    r"http\.client|socket|websockets?|smtplib|ftplib|pycurl|webbrowser)\b"
+    r"|^\s*from\s+(?:urllib|http)\s+import\s+[^\n]*\b(?:request|client)\b"
+    r"|\b(?:asyncio\.open_connection|anyio\.connect_tcp|anyio\.connect_unix)\b"
+    r"|\bimport_module\(\s*[\"'](?:socket|urllib|http|httpx|requests)",
     re.M,
 )
 ALLOWED = {
@@ -38,6 +41,20 @@ def _sources() -> list[Path]:
         for p in (ROOT / d).rglob("*.py")
         if "tests" not in p.parts and ".venv" not in p.parts
     ]
+
+
+def test_the_scan_sees_indirect_imports() -> None:
+    """Positive control for the pattern itself."""
+    for sample in (
+        "from urllib import request",
+        "from http import client",
+        "reader, writer = await asyncio.open_connection(host, 80)",
+        "await anyio.connect_tcp(host, 443)",
+        "mod = importlib.import_module('socket')",
+        "import webbrowser",
+    ):
+        assert NETWORK_IMPORT.search(sample), sample
+    assert not NETWORK_IMPORT.search("from urllib.parse import urlsplit")
 
 
 def test_only_allowlisted_modules_can_reach_the_network() -> None:
@@ -67,8 +84,16 @@ def test_the_app_never_opens_or_previews_links() -> None:
         p for p in (APP / "src").rglob("*.ts*") if "__tests__" not in p.parts
     ] + list((APP / "app").rglob("*.tsx"))
     assert len(sources) > 20  # positive control: the scan sees the app
-    pattern = re.compile(r"Linking\.openURL|WebView|<Image\b|source=\{\{\s*uri")
-    for sample in ("Linking.openURL(link)", "<Image source={{ uri: u }} />"):
+    pattern = re.compile(
+        r"Linking\.openURL|WebView|<Image\b|source=\{\{\s*uri|openBrowserAsync"
+        r"|window\.open\(|<iframe"
+    )
+    for sample in (
+        "Linking.openURL(link)",
+        "<Image source={{ uri: u }} />",
+        "WebBrowser.openBrowserAsync(url)",
+        "window.open(url)",
+    ):
         assert pattern.search(sample)  # positive control: the pattern bites
     offenders = [
         p.relative_to(ROOT).as_posix()
