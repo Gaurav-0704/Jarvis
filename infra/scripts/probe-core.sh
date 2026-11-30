@@ -21,7 +21,8 @@ done
 
 fail() { echo "probe failed: $*"; docker logs "$NAME" | tail -50; exit 1; }
 
-[ "$(curl -s "http://127.0.0.1:${PORT}/health")" = '{"status":"ok"}' ] || fail "/health"
+# No database here, so no job worker: it reads "off" (#95).
+[ "$(curl -s "http://127.0.0.1:${PORT}/health")" = '{"status":"ok","worker":"off"}' ] || fail "/health"
 for path in /docs /redoc /openapi.json; do
   # Print the status code on its own last line (portable; no /dev/null output).
   code=$(curl -s -w '\n%{http_code}' "http://127.0.0.1:${PORT}${path}" | tail -n1)
