@@ -69,6 +69,45 @@ jobs:
       - name: Pytest
         run: pytest
 
+  smoke:
+    # The end-to-end smoke test (#96): the real core from source with the
+    # scripted fake model, on a fresh database. No network beyond the runner,
+    # no keys; it never calls a real model.
+    name: Smoke test (core + fake model)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Same digest as the jobs above. Disposable CI-only DB.
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis-ci
+          POSTGRES_DB: jarvis_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jarvis -d jarvis_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            infra/requirements/dev.txt
+            services/*/requirements.txt
+      - name: Install locked deps and first-party packages
+        run: bash infra/scripts/install-dev.sh
+      - name: Smoke test (any failed check fails the build)
+        env:
+          SMOKE_ADMIN_DATABASE_URL: postgresql://jarvis:jarvis-ci@localhost:5432/postgres
+          SMOKE_LOG_DIR: ${{ runner.temp }}
+        run: bash infra/scripts/smoke-ci.sh ci 8765
+
   docker:
     name: Core image (build, run, probe)
     runs-on: ubuntu-24.04
