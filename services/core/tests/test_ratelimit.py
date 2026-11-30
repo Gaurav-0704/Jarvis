@@ -1,0 +1,191 @@
+"""Rate limits on the public auth endpoints (#15)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+from jarvis_core.app import create_app
+from jarvis_core.auth.ratelimit import (
+    CEREMONY,
+    LIMITS,
+    RECOVERY,
+    UNKNOWN_CLIENT,
+    Limit,
+    RateLimiter,
+    client_key,
+    rate_limited,
+)
+from jarvis_core.settings import Environment, Settings
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _limiter(per_ip: int = 3, global_: int = 5, window: float = 60) -> RateLimiter:
+    return RateLimiter({"b": Limit(per_ip, global_, window)}, clock=CLOCK)
+
+
+CLOCK = Clock()
+
+
+@pytest.fixture(autouse=True)
+def _reset_clock() -> None:
+    CLOCK.now = 1000.0
+
+
+# --- the limiter --------------------------------------------------------------
+
+
+def test_per_ip_limit_then_window_slides() -> None:
+    rl = _limiter()
+    assert [rl.check("b", "1.1.1.1") for _ in range(3)] == [None, None, None]
+    wait = rl.check("b", "1.1.1.1")
+    assert wait == 60
+    assert rl.check("b", "2.2.2.2") is None  # another address is unaffected
+    CLOCK.now += 59
+    assert rl.check("b", "1.1.1.1") == 1
+    CLOCK.now += 1.01
+    assert rl.check("b", "1.1.1.1") is None
+
+
+def test_global_limit_across_addresses() -> None:
+    rl = _limiter(per_ip=3, global_=5)
+    allowed = [rl.check("b", f"10.0.0.{i}") for i in range(5)]
+    assert allowed == [None] * 5
+    assert rl.check("b", "10.0.0.99") is not None
+
+
+def test_refused_per_ip_hits_do_not_use_the_global_budget() -> None:
+    """One flooding address can't lock everyone else out."""
+    rl = _limiter(per_ip=3, global_=5)
+    for _ in range(100):
+        rl.check("b", "6.6.6.6")
+    assert rl.check("b", "7.7.7.7") is None
+    assert rl.check("b", "8.8.8.8") is None
+
+
+def test_tracked_keys_are_bounded() -> None:
+    rl = RateLimiter({"b": Limit(1, 10**6, 60)}, clock=CLOCK, max_keys=100)
+    for i in range(1000):
+        rl.check("b", f"k{i}")
+    assert len(rl._per_key) == 100
+
+
+def test_unknown_bucket_is_refused() -> None:
+    with pytest.raises(ValueError, match="unknown"):
+        rate_limited("nope")
+
+
+def test_recovery_is_stricter_than_ceremonies() -> None:
+    rec, cer = LIMITS[RECOVERY], LIMITS[CEREMONY]
+    assert rec.per_ip / rec.window_seconds < cer.per_ip / cer.window_seconds
+    assert rec.global_ / rec.window_seconds < cer.global_ / cer.window_seconds
+
+
+# --- which address counts ---------------------------------------------------------
+
+
+def _request(env: Environment, headers: dict[str, str], peer: str) -> Request:
+    settings = Settings(environment=env)
+    app = SimpleNamespace(state=SimpleNamespace(settings=settings))
+    scope = {
+        "type": "http",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": (peer, 1234),
+        "app": app,
+    }
+    return Request(scope)
+
+
+@pytest.mark.parametrize("env", [Environment.STAGING, Environment.PRODUCTION])
+def test_deployed_uses_railway_x_real_ip_only(env: Environment) -> None:
+    req = _request(
+        env, {"X-Real-IP": "203.0.113.7", "X-Forwarded-For": "1.2.3.4"}, "100.64.0.2"
+    )
+    assert client_key(req) == "203.0.113.7"
+    # Without the header: one shared key, never the proxy's address or a pass.
+    assert client_key(_request(env, {}, "100.64.0.2")) == UNKNOWN_CLIENT
+
+
+def test_local_ignores_forwarding_headers() -> None:
+    """Locally nothing sits in front of the core, so client-set headers are
+    ignored (positive control for the deployed case above)."""
+    req = _request(
+        Environment.LOCAL,
+        {"X-Real-IP": "203.0.113.7", "X-Forwarded-For": "1.2.3.4"},
+        "127.0.0.1",
+    )
+    assert client_key(req) == "127.0.0.1"
+
+
+# --- on the real routes -----------------------------------------------------------
+
+
+def test_login_routes_answer_429_with_retry_after(
+    app_settings: Settings, clean_accounts: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = create_app(app_settings)
+    with TestClient(app) as c:
+        codes = [
+            c.post(
+                "/auth/login/options", headers={"X-Real-IP": f"198.51.100.{i}"}
+            ).status_code
+            for i in range(LIMITS[CEREMONY].per_ip + 1)
+        ]
+        verify = c.post(
+            "/auth/login/verify",
+            json={
+                "challenge_id": "00000000-0000-0000-0000-000000000000",
+                "credential": {},
+            },
+        )
+        boot = c.post(
+            "/auth/register/options",
+            json={"display_name": "x", "device_name": "y"},
+        )
+    app.state.engine.dispose()
+    # Spoofed X-Real-IP values don't spread the load locally.
+    assert codes == [200] * LIMITS[CEREMONY].per_ip + [429]
+    assert verify.status_code == 429 and int(verify.headers["Retry-After"]) >= 1
+    assert boot.status_code == 429
+    logs = capsys.readouterr().out
+    assert '"msg": "auth rate limited", "bucket": "ceremony"' in logs
+    assert "198.51.100." not in logs and "testclient" not in logs  # no address
+
+
+def test_recover_route_is_rate_limited(
+    app_settings: Settings, clean_accounts: None
+) -> None:
+    app = create_app(app_settings)
+    with TestClient(app) as c:
+        codes = [
+            c.post(
+                "/auth/recover/options",
+                json={"code": "AAAA-AAAA-AAAA-AAAA-AAAA", "device_name": "Phone"},
+            ).status_code
+            for _ in range(LIMITS[RECOVERY].per_ip + 1)
+        ]
+    app.state.engine.dispose()
+    assert codes == [401] * LIMITS[RECOVERY].per_ip + [429]
+
+
+def test_session_routes_are_not_rate_limited_by_this(
+    app_settings: Settings, clean_accounts: None
+) -> None:
+    """Control: the limiter is on the public ceremonies only."""
+    app = create_app(app_settings)
+    with TestClient(app) as c:
+        codes = {
+            c.get("/health").status_code for _ in range(LIMITS[CEREMONY].per_ip + 5)
+        }
+    app.state.engine.dispose()
+    assert codes == {200}

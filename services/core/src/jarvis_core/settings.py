@@ -126,6 +126,12 @@ class Settings(BaseSettings):
         """Staging/production, or running on Railway whatever the setting says."""
         return self.environment in DEPLOYED_ENVIRONMENTS or running_on_railway()
 
+    def client_ip_header(self) -> str | None:
+        """The header that carries the client IP for rate limits (#15), or
+        ``None`` to use the socket peer. Deployed apps sit behind Railway's
+        edge, which overwrites ``X-Real-IP`` on every request (ADR 0013)."""
+        return "x-real-ip" if self.is_deployed() else None
+
     def validate_for_environment(self) -> None:
         """Fail fast when a deployed environment is missing required config."""
         if running_on_railway() and self.environment not in DEPLOYED_ENVIRONMENTS:
