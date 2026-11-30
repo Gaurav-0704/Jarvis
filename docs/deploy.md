@@ -80,7 +80,7 @@ None needed now. Staging deploys through Railway's own GitHub integration.
 **Deferred with production:** `RAILWAY_PRODUCTION_TOKEN`. When production is set up, this is a Railway **project token** scoped to the `production` environment only (not an account token), stored as a secret of the `production` GitHub environment.
 
 ## After merging a phase PR (staging)
-1. Staging deploys automatically from `main`. Check `https://<staging-domain>/health` returns `{"status":"ok"}` and run the checks below.
+1. Staging deploys automatically from `main`. Check `https://<staging-domain>/health` returns `{"status":"ok","worker":"ok"}` and run the checks below. `worker` is `ok` once the job worker has ticked (within 30 s of start), `stale` if it hasn't ticked for 90 s, `off` where jobs are disabled (#95). A stale worker means no briefs, nudges or eval runs: check the logs for "job worker started" and "job tick failed".
 2. Tag the merge commit as the phase release (`git tag v0.0.1 && git push origin v0.0.1`). Tags are owner-only. While production is deferred, the tag marks the release, and the `Release` workflow run fails at "Production is not set up yet". That's expected and deploys nothing.
 
 ## Setting up production (later phase)
@@ -88,7 +88,7 @@ Repeat OWNER_ACTIONS 2b–2d for a `production` environment, using its own pgvec
 
 ## Checks after a deploy
 ```
-curl -s https://<domain>/health                 # {"status":"ok"}
+curl -s https://<domain>/health                 # {"status":"ok","worker":"ok"}
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/auth/me     # 401
 curl -s -o /dev/null -w '%{http_code}\n' https://<domain>/docs        # 404
 # Reaches the database with a deliberately fake token: must be 401, not 500
