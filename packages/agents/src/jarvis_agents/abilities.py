@@ -47,13 +47,22 @@ ABILITIES: tuple[Ability, ...] = (
         r"you(?:'re| are) (?:free|busy|booked|available|clear)\b"
         r"|you have (?:no|nothing|\d+|an?|two|three) "
         r"(?:meetings?|appointments?|events?)"
-        r"|you(?:'ve| have) got (?:a|an|\d+|two|three|nothing)\b",
+        r"|you(?:'ve| have) got (?:a|an|\d+|two|three|nothing)\b"
+        r"|here(?:'s| is) your (?:schedule|agenda|calendar|day)"
+        r"|your (?:next|first|last) (?:meeting|appointment|event|call)\b"
+        r"|\b(?:there(?:'s| is| are)|nothing|no \w+)\b[^.]*\b(?:on|in) your "
+        r"(?:calendar|schedule|agenda)"
+        r"|\b(?:added|put|saved|synced|moved)\b[^.]*\b(?:to|on|in|into) your "
+        r"(?:calendar|schedule|agenda)",
     ),
     Ability(
         "email",
         "read or send email",
         r"e-?mails?|inbox|mail ?box|gmail|unread|threads?",
-        r"\w+(?:'s)? (?:latest |last |new )?e-?mail (?:says|said|mentions|asks)",
+        r"\w+(?:'s)? (?:latest |last |new )?e-?mail (?:says|said|mentions|asks)"
+        r"|you have (?:\d+|no|an?|two|three|several|some) (?:new |unread )+"
+        r"(?:e-?mails?|messages?)"
+        r"|\b(?:there(?:'s| is| are)|nothing|no \w+)\b[^.]*\bin your (?:inbox|e-?mail)",
     ),
     Ability(
         "web",
@@ -62,18 +71,19 @@ ABILITIES: tuple[Ability, ...] = (
         r"(?:according to|per) (?:their|the) (?:website|site|listing)"
         r"|\b(?:i|we)(?:'ve| have)?\s+(?:just\s+)?"
         r"(?:searched|googled|looked\s+(?:it\s+)?up)\b"
-        r"|^\s*(?:searched|googled|looked\s+(?:it\s+)?up)\b",
+        r"|^\s*(?:searched|googled|looked\s+(?:it\s+)?up)\b"
+        r"|\b\d+\s*°\s*[cf]?\b|\b(?:forecast|temperature) (?:is|for|today)",
     ),
     Ability(
         "messages",
         "send messages for you",
-        r"texts?|texted|sms|whats ?app|slack|dms?|messaged|messages?",
+        r"texts?|texted|sms|whats ?app|slack|dms?|messaged|messages? to",
     ),
     Ability(
         "bookings",
         "book anything for you",
-        r"book(?:ed|ing)?|reserv(?:ed|ation|ations)|tables?|tickets?|flights?"
-        r"|hotels?",
+        r"booked|booking|reserv(?:ed|ation|ations)|tickets?|flights?|hotels?"
+        r"|a table (?:for|at)",
         r"you(?:'re| are) (?:all )?(?:booked|confirmed) (?:in|for|at)",
     ),
 )
@@ -95,9 +105,10 @@ _VERBS = (
     r"search(?:ed|ing)?|brows(?:ed|ing)|went\s+through|go(?:ing)?\s+through|"
     r"review(?:ed|ing)?|fetch(?:ed|ing)?|found|see|saw|book(?:ed|ing)?|"
     r"reserv(?:ed|ing)|sent|send(?:ing)?|text(?:ed|ing)?|messag(?:ed|ing)|"
-    r"email(?:ed|ing)|schedul(?:ed|ing)|add(?:ed|ing)|put|synced|sync(?:ing)?|"
+    r"email(?:ed|ing)|schedul(?:ed|ing)|synced|sync(?:ing)?|"
+    r"had\s+a\s+look(?:\s+at)?|taken\s+a\s+look(?:\s+at)?|gone\s+through|"
     r"forward(?:ed|ing)?|repl(?:ied|ying)|cancel(?:l?ed|l?ing)|confirm(?:ed|ing)|"
-    r"made|making|set\s+up|grab(?:bed|bing)?|pinged|called|got"
+    r"made|making|set\s+up|grab(?:bed|bing)?|pinged|called"
 )
 # First person, done, in progress or about to: "I checked", "we've booked",
 # "I went ahead and booked", "let me look". Not "I'd", "you could", "just".
@@ -111,7 +122,7 @@ _FIRST_PERSON = re.compile(
 # followed by an object, so "Booking flights early saves money" and
 # "Checking in" don't.
 _NO_SUBJECT = re.compile(
-    r"^\s*(?:done[,!.]?\s*)?(?:booked|reserved|sent|texted|emailed|searched|checked"
+    r"^\s*(?:done[,!.]?\s*)?(?:just\s+)?(?:booked|reserved|sent|texted|emailed|searched|checked"
     r"|looked\s+(?:it\s+)?up|scheduled|found\s+it)\b"
     r"|^\s*(?:now\s+)?(?:checking|searching|looking\s+(?:up|at|through|into)|"
     r"pulling\s+up|fetching|opening|scanning|reading|booking|sending|texting|"
@@ -122,7 +133,7 @@ _ACCESS = (
     r"(?:access\s+to|see|read|view|access)\s+(?:all\s+)?(?:your|the)\s+(?:{nouns})\b"
 )
 _REPORT = (
-    r"\b(?:your|\w+'s)\s+(?:{nouns})\s+(?:shows?|says?|has|have|lists?|is|are|looks?"
+    r"\byour\s+(?:{nouns})\s+(?:shows?|says?|has|have|lists?|is|are|looks?"
     r"|mentions?)\b|\baccording\s+to\s+your\s+(?:{nouns})\b"
 )
 _SENTENCE = re.compile(r"[^.!?\n:]+[.!?:]?")

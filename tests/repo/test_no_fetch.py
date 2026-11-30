@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CODE_DIRS = ["packages", "services"]
 NETWORK_IMPORT = re.compile(
     r"^\s*(?:from|import)\s+(httpx2?|urllib\.request|urllib3|requests|aiohttp|"
-    r"http\.client|socket|websockets?|smtplib|ftplib|pycurl|webbrowser)\b"
+    r"http\.client|socket|websockets?|smtplib|ftplib|pycurl|webbrowser|anthropic|"
+    r"googleapiclient|httplib2|grpc|google\.auth\.transport)\b"
     r"|^\s*from\s+(?:urllib|http)\s+import\s+[^\n]*\b(?:request|client)\b"
     r"|\b(?:asyncio\.open_connection|anyio\.connect_tcp|anyio\.connect_unix)\b"
     r"|\bimport_module\(\s*[\"'](?:socket|urllib|http|httpx|requests)",
@@ -52,6 +53,9 @@ def test_the_scan_sees_indirect_imports() -> None:
         "await anyio.connect_tcp(host, 443)",
         "mod = importlib.import_module('socket')",
         "import webbrowser",
+        "from googleapiclient.discovery import build",
+        "import httplib2",
+        "from google.auth.transport.requests import Request",
     ):
         assert NETWORK_IMPORT.search(sample), sample
     assert not NETWORK_IMPORT.search("from urllib.parse import urlsplit")

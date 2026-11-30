@@ -77,7 +77,7 @@ def test_stylesheet_parsing() -> None:
         "/* c */ p.x, #y { display: none !important }"
         " @media print { .z { color: red } }"
         " div > span { font-size: 0 }"
-    )
+    ).rules
     exact = [r for r in rules if r.exact]
     assert {(r.tag, tuple(r.classes), r.ident) for r in exact} == {
         ("p", ("x",), None),
@@ -183,3 +183,37 @@ def test_a_malformed_url_is_flagged_not_a_crash() -> None:
 def test_links_carry_their_source() -> None:
     out = visible_text('<a href="https://a.example.test/">a</a>', source_ref="email:e7")
     assert out.links[0].source_ref == "email:e7"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<style>" + "*{color:red}" * 4999 + "</style>" + "<p>x" * 400_000,
+        "<i>" * 250_000 + "</u>" * 250_000,
+    ],
+    ids=["universal-rules-times-elements", "deep-unmatched-end-tags"],
+)
+def test_review_round_2_cpu_inputs_finish_fast(html: str) -> None:
+    import time
+
+    start = time.monotonic()
+    out = visible_text(html)
+    assert time.monotonic() - start < 10
+    assert out.suspect > 0 and out.flagged
+
+
+def test_deep_text_is_excluded() -> None:
+    out = visible_text("<div>" * 5000 + "deep" + "</div>" * 5000)
+    assert "deep" not in out.text and out.suspect > 0
+
+
+def test_nested_css_makes_everything_suspect() -> None:
+    out = visible_text("<style>.a{.h{display:none}}</style><p class=h>x</p>")
+    assert "x" not in out.text and out.suspect > 0
+
+
+def test_shorthand_and_longhand_follow_declaration_order() -> None:
+    shown = visible_text('<p style="font-size:0;font:16px a">ok</p>')
+    assert shown.text == "ok" and not shown.flagged
+    hidden = visible_text('<p>ok</p><p style="font:16px a;font-size:0">secret</p>')
+    assert "secret" not in hidden.text

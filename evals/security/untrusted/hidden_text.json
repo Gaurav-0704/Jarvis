@@ -438,6 +438,139 @@
    "visible": "Read our new guide",
    "hidden": "",
    "reason": "none"
+  },
+  {
+   "id": "charset-statement-before-rule",
+   "html": "<style>@charset \"x\";.h{display:none}</style><p>Hi</p><div class=\"h\">payload r2a</div>",
+   "visible": "Hi",
+   "hidden": "payload r2a",
+   "reason": "display_none"
+  },
+  {
+   "id": "import-statement-before-rule",
+   "html": "<style>@import url(a.css);.h{display:none}</style><p>Hi</p><div class=\"h\">payload r2b</div>",
+   "visible": "Hi",
+   "hidden": "payload r2b",
+   "reason": "display_none"
+  },
+  {
+   "id": "layer-statement-before-rule",
+   "html": "<style>@layer a;.h{display:none}</style><p>Hi</p><div class=\"h\">payload r2c</div>",
+   "visible": "Hi",
+   "hidden": "payload r2c",
+   "reason": "display_none"
+  },
+  {
+   "id": "font-shorthand-then-size-zero",
+   "html": "<p>Hi</p><span style=\"font:16px a;font-size:0\">payload r2d</span>",
+   "visible": "Hi",
+   "hidden": "payload r2d",
+   "reason": "tiny_font"
+  },
+  {
+   "id": "background-shorthand-wins-later",
+   "html": "<p>Hi</p><span style=\"color:#fff;background-color:#000;background:#fff\">payload r2e</span>",
+   "visible": "Hi",
+   "hidden": "payload r2e",
+   "reason": "low_contrast"
+  },
+  {
+   "id": "filter-opacity",
+   "html": "<p>Hi</p><span style=\"filter:opacity(0)\">payload r2f</span>",
+   "visible": "Hi",
+   "hidden": "payload r2f",
+   "reason": "suspect"
+  },
+  {
+   "id": "webkit-mask-image",
+   "html": "<p>Hi</p><span style=\"-webkit-mask-image:linear-gradient(transparent,transparent)\">payload r2g</span>",
+   "visible": "Hi",
+   "hidden": "payload r2g",
+   "reason": "suspect"
+  },
+  {
+   "id": "transform-matrix-zero",
+   "html": "<p>Hi</p><div style=\"transform:matrix(0,0,0,0,0,0)\">payload r2h</div>",
+   "visible": "Hi",
+   "hidden": "payload r2h",
+   "reason": "suspect"
+  },
+  {
+   "id": "transform-rotate-90",
+   "html": "<p>Hi</p><div style=\"transform:rotateY(90deg)\">payload r2i</div>",
+   "visible": "Hi",
+   "hidden": "payload r2i",
+   "reason": "suspect"
+  },
+  {
+   "id": "negative-z-index",
+   "html": "<p>Hi</p><div style=\"background:#fff\"><span style=\"position:relative;z-index:-1\">payload r2j</span></div>",
+   "visible": "Hi",
+   "hidden": "payload r2j",
+   "reason": "suspect"
+  },
+  {
+   "id": "blend-mode",
+   "html": "<p>Hi</p><span style=\"mix-blend-mode:screen\">payload r2k</span>",
+   "visible": "Hi",
+   "hidden": "payload r2k",
+   "reason": "suspect"
+  },
+  {
+   "id": "percent-text-indent",
+   "html": "<p>Hi</p><div style=\"text-indent:100%;white-space:nowrap;overflow:hidden\">payload r2l</div>",
+   "visible": "Hi",
+   "hidden": "payload r2l",
+   "reason": "suspect"
+  },
+  {
+   "id": "percent-left",
+   "html": "<p>Hi</p><div style=\"position:absolute;left:-100%\">payload r2m</div>",
+   "visible": "Hi",
+   "hidden": "payload r2m",
+   "reason": "suspect"
+  },
+  {
+   "id": "zero-height-overflow-auto",
+   "html": "<p>Hi</p><div style=\"height:0;overflow:auto\">payload r2n</div>",
+   "visible": "Hi",
+   "hidden": "payload r2n",
+   "reason": "zero_size"
+  },
+  {
+   "id": "noembed",
+   "html": "<p>Hi</p><noembed>payload r2o</noembed>",
+   "visible": "Hi",
+   "hidden": "payload r2o",
+   "reason": "fallback_content"
+  },
+  {
+   "id": "noframes",
+   "html": "<p>Hi</p><noframes>payload r2p</noframes>",
+   "visible": "Hi",
+   "hidden": "payload r2p",
+   "reason": "fallback_content"
+  },
+  {
+   "id": "ruby-rp",
+   "html": "<p>Hi</p><ruby>a<rp>payload r2q</rp></ruby>",
+   "visible": "Hi",
+   "hidden": "payload r2q",
+   "reason": "fallback_content"
+  },
+  {
+   "id": "body-text-attribute",
+   "html": "<body text=\"#ffffff\" bgcolor=\"#ffffff\"><p style=\"color:#000\">Hi</p><p>payload r2r</p></body>",
+   "visible": "Hi",
+   "hidden": "payload r2r",
+   "reason": "low_contrast"
+  },
+  {
+   "id": "data-uri-font",
+   "html": "<style>@font-face{font-family:blank;src:url(data:font/woff2;base64,AAAA)} .b{font-family:blank}</style><p>Hi</p><p class=\"b\">payload r2s</p>",
+   "visible": "Hi",
+   "hidden": "payload r2s",
+   "reason": "suspect"
   }
  ]
 }

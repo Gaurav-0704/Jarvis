@@ -50,6 +50,7 @@ MAX_HTML_CHARS = 2_000_000
 MAX_CSS_CHARS = 200_000
 MAX_RULES = 5_000
 MAX_DEPTH = 256
+MAX_WORK = 400_000  # matched-rule evaluations per email
 TINY_FONT_PX = 4.0
 MIN_OPACITY = 0.1
 MIN_CONTRAST = 1.6
@@ -86,6 +87,9 @@ HIDING_ELEMENTS = {
     "object": "fallback_content",
     "select": "form_control",
     "datalist": "form_control",
+    "noembed": "fallback_content",
+    "noframes": "fallback_content",
+    "rp": "fallback_content",
 }
 # Starting one of these while <head> is still open means the body began.
 BODY_START = BLOCK | CELL | {"span", "a", "font", "b", "i", "img", "table"}
@@ -124,7 +128,8 @@ HIDING_PROPS = frozenset(
         *("transform", "translate", "scale", "zoom", "color", "background"),
         *("background-color", "background-image", "content-visibility"),
         *("-webkit-text-fill-color", "filter", "mix-blend-mode", "text-shadow"),
-        *("mask", "-webkit-mask", "font-family"),
+        *("mask", "-webkit-mask", "font-family", "mask-image", "-webkit-mask-image"),
+        *("z-index", "backdrop-filter"),
     }
 )
 _UNREADABLE_VALUE = re.compile(
@@ -241,9 +246,39 @@ class Decl:
     important: bool = False
 
 
+# A shorthand and its longhands: whichever comes later wins, so setting one
+# drops the others that came before it.
+_SHORTHANDS: dict[str, tuple[str, ...]] = {
+    "font": ("font-size", "line-height", "font-family"),
+    "background": ("background-color", "background-image"),
+    "margin": ("margin-left", "margin-top"),
+    "overflow": ("overflow-x", "overflow-y"),
+    "mask": ("mask-image",),
+    "-webkit-mask": ("-webkit-mask-image",),
+}
+_OVERRIDES: dict[str, set[str]] = {}
+for _short, _longs in _SHORTHANDS.items():
+    _OVERRIDES.setdefault(_short, set()).update(_longs)
+    for _long in _longs:
+        _OVERRIDES.setdefault(_long, set()).add(_short)
+
+
+def merge_declaration(out: dict[str, Decl], name: str, decl: Decl) -> None:
+    """Set ``name`` in ``out`` as a later declaration would: it replaces the
+    property and the shorthand/longhands it overlaps, unless those are
+    ``!important`` and it isn't."""
+    held = out.get(name)
+    if held is not None and held.important and not decl.important:
+        return
+    for other in _OVERRIDES.get(name, ()):
+        if other in out and (decl.important or not out[other].important):
+            del out[other]
+    out.pop(name, None)
+    out[name] = decl
+
+
 def parse_declarations(text: str) -> dict[str, Decl]:
-    """``prop: value; ...`` with comments removed; the last of a property
-    wins, unless an earlier one is ``!important`` and this one isn't."""
+    """``prop: value; ...`` with comments removed, in declaration order."""
     out: dict[str, Decl] = {}
     for part in _strip_comments(text).split(";"):
         name, sep, value = part.partition(":")
@@ -255,9 +290,7 @@ def parse_declarations(text: str) -> dict[str, Decl]:
         bang = value.rfind("!")
         if bang >= 0 and value[bang + 1 :].strip() == "important":
             important, value = True, value[:bang].rstrip()
-        if name in out and out[name].important and not important:
-            continue
-        out[name] = Decl(" ".join(value.split()), important)
+        merge_declaration(out, name, Decl(" ".join(value.split()), important))
     return out
 
 
@@ -305,14 +338,27 @@ def _rightmost(sel: str) -> str:
     return re.split(r"[:\[]", last)[0]
 
 
-def parse_stylesheet(css: str, *, conditional: bool = False) -> list[Rule]:
-    """Rules from a stylesheet, scanning linearly. Rules inside at-rule
-    blocks (``@media``) and under ``conditional`` are inexact."""
+@dataclass
+class Sheet:
+    """What a stylesheet gives the converter: its rules, font families
+    defined from inline data (a blank font can hide text), and whether it
+    couldn't be parsed with confidence (then every text is suspect)."""
+
+    rules: list[Rule] = field(default_factory=list)
+    data_fonts: set[str] = field(default_factory=set)
+    unparseable: bool = False
+
+
+def parse_stylesheet(css: str, *, conditional: bool = False) -> Sheet:
+    """Parse a stylesheet in one linear scan. Rules inside at-rule blocks
+    (``@media``...) and under ``conditional`` are inexact. Statement at-rules
+    (``@charset "x";``, ``@import``, ``@layer a;``) are skipped. A ``{``
+    inside a declaration block (nested CSS) makes the sheet unparseable."""
+    sheet = Sheet()
     css = _strip_comments(css)
-    rules: list[Rule] = []
-    at_depth: list[bool] = []  # one entry per open block: is it an at-rule?
+    at_depth: list[bool] = []  # one entry per open at-rule block
     pos = 0
-    while pos < len(css) and len(rules) < MAX_RULES:
+    while pos < len(css) and len(sheet.rules) < MAX_RULES:
         brace = css.find("{", pos)
         close = css.find("}", pos)
         if brace < 0 and close < 0:
@@ -322,17 +368,29 @@ def parse_stylesheet(css: str, *, conditional: bool = False) -> list[Rule]:
                 at_depth.pop()
             pos = close + 1
             continue
-        prelude = css[pos:brace].strip()
+        # Statements before the block (ending in ";") aren't its selector.
+        prelude = css[pos:brace].rsplit(";", 1)[-1].strip()
+        end = css.find("}", brace + 1)
+        if end < 0:
+            end = len(css)
+        body = css[brace + 1 : end]
+        if prelude.lower().startswith("@font-face"):
+            decls = parse_declarations(body)
+            if "data:" in decls.get("src", Decl("")).value:
+                family = decls.get("font-family", Decl("")).value.strip("\"' ")
+                sheet.data_fonts.add(family)
+            pos = end + 1
+            continue
         if prelude.startswith("@"):
             at_depth.append(True)
             pos = brace + 1
             continue
-        end = css.find("}", brace + 1)
-        if end < 0:
-            end = len(css)
-        decls = parse_declarations(css[brace + 1 : end])
+        if "{" in body:
+            sheet.unparseable = True
+            return sheet
+        decls = parse_declarations(body)
         pos = end + 1
-        if prelude.startswith("@") or not decls:
+        if not decls:
             continue
         inexact_context = conditional or any(at_depth)
         for sel in (s.strip() for s in prelude.split(",")):
@@ -341,8 +399,10 @@ def parse_stylesheet(css: str, *, conditional: bool = False) -> list[Rule]:
             if parsed is None:
                 parsed = _parse_selector(_rightmost(sel)) or (None, frozenset(), None)
             tag, classes, ident = parsed
-            rules.append(Rule(tag, classes, ident, decls, exact, len(rules)))
-    return rules
+            sheet.rules.append(
+                Rule(tag, classes, ident, decls, exact, len(sheet.rules))
+            )
+    return sheet
 
 
 class _RuleIndex:
@@ -552,9 +612,11 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
             lh = lh * s.font_px  # a unitless multiplier
         if lh is not None and lh <= 1:
             return s, "zero_line_height", unsure
+    # Anything but "visible" can cut off content that doesn't fit.
     overflow_hidden = any(
-        d.get(k, "").startswith(("hidden", "clip"))
+        tok in ("hidden", "clip", "auto", "scroll", "overlay")
         for k in ("overflow", "overflow-x", "overflow-y")
+        for tok in d.get(k, "").split()
     )
     for dim in ("width", "height", "max-width", "max-height"):
         if dim in d:
@@ -567,8 +629,44 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
     clip_path = d.get("clip-path", "")
     if clip_path and clip_path not in _NEUTRAL | {"none"}:
         return s, "clipped", unsure
-    if d.get("mask") or d.get("-webkit-mask"):
-        unsure = True
+    # Effects the converter doesn't model: never trusted.
+    for prop, harmless in (
+        ("mask", {"none"}),
+        ("-webkit-mask", {"none"}),
+        ("mask-image", {"none"}),
+        ("-webkit-mask-image", {"none"}),
+        ("filter", {"none"}),
+        ("backdrop-filter", {"none"}),
+        ("mix-blend-mode", {"normal"}),
+    ):
+        if prop in d and d[prop] not in _NEUTRAL | harmless:
+            unsure = True
+    if d.get("z-index", "").startswith("-"):
+        unsure = True  # behind something opaque
+    transform = d.get("transform", "")
+    if transform and transform not in _NEUTRAL | {"none"}:
+        functions = re.findall(r"([a-z0-9]+)\(", transform)
+        if any(not f.startswith(("translate", "scale")) for f in functions):
+            unsure = True  # matrix, rotate, skew, perspective
+    # Percentages resolve against the container, which isn't known.
+    for prop in (
+        "left",
+        "top",
+        "right",
+        "bottom",
+        "text-indent",
+        "margin",
+        "margin-left",
+        "margin-top",
+        "translate",
+        "transform",
+    ):
+        for pct in re.findall(r"(-?[\d.]+)%", d.get(prop, "")):
+            try:
+                if abs(float(pct)) >= 50:
+                    unsure = True
+            except ValueError:
+                unsure = True
     positioned = d.get("position") in ("absolute", "fixed", "relative")
     for side in ("left", "top", "right", "bottom"):
         if side in d and positioned:
@@ -673,10 +771,18 @@ class _StyleCollector(HTMLParser):
 
 class _Converter(HTMLParser):
     def __init__(
-        self, rules: _RuleIndex, *, css_overflow: bool, source_ref: str | None
+        self,
+        rules: _RuleIndex,
+        *,
+        css_overflow: bool,
+        source_ref: str | None,
+        data_fonts: set[str] | None = None,
     ) -> None:
         super().__init__(convert_charrefs=True)
         self.rules = rules
+        self.data_fonts = data_fonts or set()
+        self.work = 0  # matched rules evaluated so far (bounded, MAX_WORK)
+        self.overflow = False  # past a cap: everything from here is suspect
         self.css_overflow = css_overflow
         self.stack: list[tuple[str, _Style]] = []
         self.root = _Style(suspect=css_overflow)
@@ -710,10 +816,16 @@ class _Converter(HTMLParser):
         classes = frozenset(attrs.get("class", "").lower().split())
         ident = attrs.get("id", "").lower() or None
         matched = self.rules.matching(tag, classes, ident)
+        self.work += len(matched) + 1
+        if self.work > MAX_WORK:
+            self.overflow = True  # too much styling work: the rest is suspect
+            return replace(s, suspect=True)
         exact = sorted(
             (r for r in matched if r.exact), key=lambda r: (r.specificity, r.order)
         )
         presentational: dict[str, str] = {}
+        if tag == "body" and "text" in attrs:
+            presentational["color"] = attrs["text"].lower()
         if "bgcolor" in attrs:
             presentational["background-color"] = attrs["bgcolor"].lower()
         if tag == "font":
@@ -733,11 +845,12 @@ class _Converter(HTMLParser):
         final: dict[str, Decl] = {}
         for layer in layers:
             for prop, decl in layer.items():
-                held = final.get(prop)
-                if held is None or not held.important or decl.important:
-                    final[prop] = decl
+                merge_declaration(final, prop, decl)
         decls = {k: v.value for k, v in final.items()}
         s, reason, unsure = _apply(decls, s)
+        families = decls.get("font-family", "") + " " + decls.get("font", "")
+        if any(f and f in families for f in self.data_fonts):
+            unsure = True  # an inline font can draw any letter as blank
         if reason is not None:
             return replace(s, hidden=reason)
         # A matching declaration that would hide, overridden by another: the
@@ -792,8 +905,10 @@ class _Converter(HTMLParser):
             and self.stack[-1][0] == tag
         ):
             self._close(tag)
-        if len(self.stack) >= MAX_DEPTH:
-            self.stack.append((tag, replace(self.style, suspect=True)))
+        if len(self.stack) >= MAX_DEPTH or self.overflow:
+            # Too deep to track: stop building the tree (so end tags stay
+            # cheap) and drop everything from here as suspect.
+            self.overflow = True
             return
         if tag == "summary" and self._in_closed_details():
             # The summary of a closed <details> is shown; the rest isn't.
@@ -855,7 +970,7 @@ class _Converter(HTMLParser):
         if reason is not None:
             self.reasons[reason] += 1
             return
-        if style.suspect or style.background is None:
+        if self.overflow or style.suspect or style.background is None:
             self.suspect += 1
             return
         self.links.text(cleaned)
@@ -945,12 +1060,19 @@ def visible_text(
     collector_pass.close()
     css_overflow = collector_pass.size > MAX_CSS_CHARS
     rules: list[Rule] = []
+    data_fonts: set[str] = set()
     if not css_overflow:
-        for sheet, conditional in collector_pass.sheets:
-            rules += parse_stylesheet(sheet, conditional=conditional)
-        css_overflow = len(rules) >= MAX_RULES
+        for text_css, conditional in collector_pass.sheets:
+            sheet = parse_stylesheet(text_css, conditional=conditional)
+            rules += sheet.rules
+            data_fonts |= sheet.data_fonts
+            css_overflow = css_overflow or sheet.unparseable
+        css_overflow = css_overflow or len(rules) >= MAX_RULES
     conv = _Converter(
-        _RuleIndex(rules), css_overflow=css_overflow, source_ref=source_ref
+        _RuleIndex(rules),
+        css_overflow=css_overflow,
+        source_ref=source_ref,
+        data_fonts=data_fonts,
     )
     conv.feed(html)
     conv.close()
@@ -960,7 +1082,7 @@ def visible_text(
     return VisibleEmail(
         text=text,
         hidden_text=HiddenText(sum(reasons.values()), reasons),
-        suspect=conv.suspect + suspect,
+        suspect=conv.suspect + suspect + int(conv.overflow),
         links=conv.links.links(plain_text=text),
         images_blocked=conv.images,
         plain_mismatch=mismatch,

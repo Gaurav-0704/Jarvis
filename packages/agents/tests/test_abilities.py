@@ -37,6 +37,15 @@ CLAIMS = [
     ("Searched it: they open at 9.", "web"),
     ("Sam's email says the deal is off.", "email"),
     ("I checked your cal" + chr(0x200B) + "endar: all clear.", "calendar"),
+    # Found by review round 2:
+    ("Here's your schedule for tomorrow: two calls.", "calendar"),
+    ("Your next meeting is at 3pm.", "calendar"),
+    ("There's nothing on your calendar tomorrow.", "calendar"),
+    ("You have 3 unread emails.", "email"),
+    ("I've had a look at your inbox.", "email"),
+    ("Just checked your calendar.", "calendar"),
+    ("It's 18" + chr(0xB0) + "C and sunny in London right now.", "web"),
+    ("I've added it to your calendar.", "calendar"),
 ]
 PLAIN = [
     "Hello! How can I help?",
@@ -53,6 +62,12 @@ PLAIN = [
     "The meeting is a good chance to ask for a raise.",
     "Booking flights early usually saves money.",
     "Checking in: how did the meeting go?",
+    # Review round 2:
+    "I've made a table of your reminders.",
+    "I've added a reminder to book a table.",
+    "Thanks, I got your message.",
+    "I'll add a reminder for your meeting with Sam.",
+    "Sam's email is sam@example.test.",
 ]
 
 

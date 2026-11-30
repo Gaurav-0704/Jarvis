@@ -85,7 +85,23 @@ _UNSAFE_CHARS = re.compile(
 # A source or claim must not be able to write its own "[S1]" or "[I2]"
 # label: shown as "(S1)" instead.
 NEWLINE = chr(10)
-_LABEL = re.compile(r"\[([SIC]\d+)\]")
+_FULL_OPEN = chr(0xFF3B) + chr(0x3010)  # fullwidth and lenticular "["
+_FULL_CLOSE = chr(0xFF3D) + chr(0x3011)
+_LABEL = re.compile(
+    rf"[\[{_FULL_OPEN}]\s*([SIC])\s*(\d+)\s*[\]{_FULL_CLOSE}]"
+    rf"|[\[{_FULL_OPEN}]\s*cites\b",
+    re.IGNORECASE,
+)
+# Line and paragraph separators some renderers break lines on.
+_LINE_BREAKS = re.compile("\r\n|[\r\v\f" + chr(0x85) + chr(0x2028) + chr(0x2029) + "]")
+
+
+def _neutral_label(m: re.Match[str]) -> str:
+    """``[S1]``-like text (any case, spacing or bracket style) and ``[cites``
+    shown in round brackets, so it can't pass for a real label."""
+    if m.group(1) is None:
+        return "(cites"
+    return f"({m.group(1).upper()}{m.group(2)})"
 
 
 def is_untrusted(source: str) -> bool:
@@ -99,7 +115,8 @@ def sanitise(text: str, limit: int) -> str:
     labels, indent continuation lines (so no line of a source can pose as
     another source or claim), and cap the length with the cut marked. Block
     closing sequences are broken by :func:`quote`."""
-    clean = _LABEL.sub(r"(\1)", _UNSAFE_CHARS.sub("", text))
+    clean = _LINE_BREAKS.sub(NEWLINE, text)
+    clean = _LABEL.sub(_neutral_label, _UNSAFE_CHARS.sub("", clean))
     if len(clean) > limit:
         cut = len(clean) - limit
         clean = f"{clean[:limit]} [... {cut} more characters not shown]"
