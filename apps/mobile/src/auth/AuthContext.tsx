@@ -35,6 +35,8 @@ export interface AuthContextValue {
   api: ApiClient;
   signIn(): Promise<void>;
   register(input: { bootstrapToken: string; displayName: string; deviceName: string }): Promise<void>;
+  /** Spend a recovery code, create a passkey on this device, sign in. */
+  recover(input: { code: string; deviceName: string }): Promise<void>;
   signOut(): Promise<void>;
   stepUp(): Promise<void>;
   refresh(): Promise<void>;
@@ -124,6 +126,16 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     [api, keys, adopt],
   );
 
+  const recover = useCallback<AuthContextValue['recover']>(
+    async ({ code, deviceName }) => {
+      const ceremony = await api.recoverOptions(code, deviceName);
+      const credential = await keys.create(ceremony.options);
+      const session = await api.recoverVerify(ceremony.challenge_id, credential);
+      await adopt(session.token);
+    },
+    [api, keys, adopt],
+  );
+
   const signOut = useCallback(async () => {
     // The core also drops this device's push subscription on logout; here
     // we remove it from the browser too (best effort, web only).
@@ -164,8 +176,19 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
   );
 
   const value = useMemo<AuthContextValue>(
-    () => ({ state, api, signIn, register, signOut, stepUp, refresh: loadMe, addPasskey, call }),
-    [state, api, signIn, register, signOut, stepUp, loadMe, addPasskey, call],
+    () => ({
+      state,
+      api,
+      signIn,
+      register,
+      recover,
+      signOut,
+      stepUp,
+      refresh: loadMe,
+      addPasskey,
+      call,
+    }),
+    [state, api, signIn, register, recover, signOut, stepUp, loadMe, addPasskey, call],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

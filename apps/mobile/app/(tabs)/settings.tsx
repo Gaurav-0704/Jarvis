@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { ApiError } from '@/api/client';
 import type { Device, UserSettings } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { RecoveryCodes } from '@/auth/RecoveryCodes';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
@@ -206,6 +207,13 @@ export default function SettingsScreen() {
               }
             />
           </View>
+        </Section>
+
+        <Section
+          title="Recovery codes"
+          help="If you lose every passkey, a recovery code lets you sign in and create a new one. Creating or replacing codes needs a passkey check; a new set cancels the old one."
+        >
+          <RecoveryCodes />
         </Section>
 
         <Section title="Notifications">

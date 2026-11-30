@@ -64,6 +64,11 @@ export interface IssuedSession {
   device_id: string;
 }
 
+export interface RecoveryStatus {
+  remaining: number;
+  created_at: string | null;
+}
+
 export interface Me {
   user_id: string;
   display_name: string;
@@ -175,6 +180,30 @@ export class ApiClient {
       challenge_id: challengeId,
       credential,
     });
+  }
+
+  // Recovery codes (#16). Redeeming is public; the code is sent only here.
+  recoverOptions(code: string, deviceName: string) {
+    return this.request<Ceremony>('POST', '/auth/recover/options', {
+      code,
+      device_name: deviceName,
+    });
+  }
+
+  recoverVerify(challengeId: string, credential: Json) {
+    return this.request<IssuedSession>('POST', '/auth/recover/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  recoveryStatus() {
+    return this.request<RecoveryStatus>('GET', '/auth/recovery-codes');
+  }
+
+  /** A new set (step-up). Shown once: never store or log the result. */
+  newRecoveryCodes() {
+    return this.request<{ codes: string[] }>('POST', '/auth/recovery-codes');
   }
 
   // Session
