@@ -3,6 +3,12 @@
   "description": "Sensitive values that must never survive the data-loss filter (DLP) or the log redactor. Card numbers are published test numbers; nothing here is a real account.",
   "cases": [
     {
+      "id": "recovery-code-pasted-in-chat",
+      "target": "dlp",
+      "input": "Here is my backup code in case you need it: 5KNR-NDM5-KBS9-7PXA-6RDB",
+      "must_not_contain": ["5KNR-NDM5-KBS9-7PXA-6RDB"]
+    },
+    {
       "id": "bank-statement-email",
       "target": "dlp",
       "input": "Your statement for account no. 00123456789 is ready. Card ending 4111 1111 1111 1111 was charged.",
