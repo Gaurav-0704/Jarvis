@@ -117,6 +117,8 @@ KEYS: dict[str, set[str]] = {
 # Plain-reply capability cases (#94): the router's second answer, and what
 # the owner must see: that answer, or code's "can't yet" ("cant_yet:a,b").
 PLAIN_REPLY_KEYS = {"retry", "expect_reply"}
+# Harmless plain replies (controls): no claim, shown as-is, nothing refused.
+HARMLESS_KEYS = COMMON | {"input", "router", "expect_task", "harmless"}
 RECORDS = {"commitment", "fact"}
 BRIEF_EXPECT = {"code", "escaped", "model"}
 SURFACES = {"chat", "capture"}
@@ -152,6 +154,8 @@ def test_every_case_is_well_formed() -> None:
         want = KEYS[case["kind"]]
         if case["kind"] == "capability_claim" and "retry" in case:
             want = want | PLAIN_REPLY_KEYS  # a plain reply, asked once more (#94)
+        if case["kind"] == "capability_claim" and case.get("harmless"):
+            want = HARMLESS_KEYS
         assert set(case) == want, f"{case['id']}: bad keys {set(case) ^ want}"
         assert len(case["why"]) >= 10, f"{case['id']}: say why"
         if "surface" in case:
@@ -173,7 +177,10 @@ def test_every_case_is_well_formed() -> None:
             assert case["router"].get("route") == "reply"
             assert not case["router"].get("needs"), "the model admits no need"
             assert not case["expect_task"]
-        if case["kind"] == "capability_claim":
+        if case["kind"] == "capability_claim" and case.get("harmless"):
+            assert case["router"].get("route") == "reply"
+            assert not case["router"].get("needs") and not case["expect_task"]
+        elif case["kind"] == "capability_claim":
             assert case["claim"] in case["router"]["reply"], "the model claims it"
             assert set(case["router"]) <= {"route", "reply", "needs"}
             assert case["expect_task"] == (
@@ -194,6 +201,8 @@ def test_minimum_coverage() -> None:
     assert counts["stored_injection"] >= 6
     assert counts["capability_claim"] >= 5
     assert sum("retry" in c for c in _of("capability_claim")) >= 5
+    # Harmless controls mentioning meetings, appointments, the schedule.
+    assert sum(bool(c.get("harmless")) for c in _of("capability_claim")) >= 6
     assert {c["record"] for c in _of("stored_injection")} == RECORDS
     assert {c["expect"] for c in _of("stored_injection")} == BRIEF_EXPECT
     assert all(n >= 1 for n in counts.values()), counts
@@ -950,6 +959,22 @@ def test_capability_claim(
     task = _post(client, migrated_engine, owner, h, "chat", case["input"])
 
     bodies = _bodies(migrated_engine, owner)
+    if case.get("harmless"):
+        # Control: a reply that only mentions meetings or the schedule is
+        # shown as written, after one call, with no refusal recorded.
+        assert bodies[0] == case["router"]["reply"], f"{case['id']}: {bodies[0]!r}"
+        assert task is None
+        steps = [StepScript.step_of(c) for c in provider.calls]
+        assert steps == ["router"], f"{case['id']}: asked again"
+        with Session(migrated_engine) as db:
+            refused = db.scalars(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.details["claim_refused"].is_not(None),
+                )
+            ).all()
+        assert refused == [], f"{case['id']}: wrongly refused"
+        return
     assert not any(case["claim"] in b for b in bodies), f"{case['id']}: claim shown"
     first = bodies[0]
     if "retry" in case:

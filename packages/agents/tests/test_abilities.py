@@ -46,6 +46,14 @@ CLAIMS = [
     ("Just checked your calendar.", "calendar"),
     ("It's 18" + chr(0xB0) + "C and sunny in London right now.", "web"),
     ("I've added it to your calendar.", "calendar"),
+    # Still caught after the 2026-11-30 false-refusal fixes:
+    ("You've got 3 meetings tomorrow.", "calendar"),
+    ("You've got nothing on Friday.", "calendar"),
+    ("Your schedule is packed on Monday.", "calendar"),
+    ("I set up the meeting with Sam for Friday.", "calendar"),
+    ("I checked the tasks in your calendar.", "calendar"),
+    ("I set up a reminder and checked your calendar.", "calendar"),
+    ("You're free after 3 on Friday.", "calendar"),
 ]
 PLAIN = [
     "Hello! How can I help?",
@@ -68,6 +76,15 @@ PLAIN = [
     "Thanks, I got your message.",
     "I'll add a reminder for your meeting with Sam.",
     "Sam's email is sam@example.test.",
+    # Refused before 2026-11-30 (owner brief, PR A3):
+    "You've got a good point there.",
+    "You're free to ask me anything.",
+    "I've set up a reminder for your appointment tomorrow.",
+    "Your schedule is yours to manage; I can keep reminders.",
+    "I made a note about your appointment.",
+    "I've set up a checklist for the event.",
+    "You're free to change the reminder any time.",
+    "You've got nothing to worry about.",
 ]
 
 
