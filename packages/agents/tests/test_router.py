@@ -250,3 +250,47 @@ def test_the_prompt_says_what_isnt_available() -> None:
         "messages",
         "bookings",
     ]
+
+
+# --- empty model replies where code writes the reply (#92) -------------------------
+# After #82 the prompt said a hand-off reply can be empty, but the parser
+# refused it, so every hand-off on staging failed ("reply is empty").
+
+
+def test_a_hand_off_with_an_empty_reply_is_accepted() -> None:
+    from jarvis_agents.router import HANDOFF_REPLY
+
+    d = parse_decision(
+        _json(route="personal_ceo", reply="", task_title="Priya", scope="S")
+    )
+    assert d.route is Route.PERSONAL_CEO
+    assert d.reply == HANDOFF_REPLY.format(title="Priya")
+
+
+def test_a_cant_yet_answer_with_an_empty_reply_is_accepted() -> None:
+    from jarvis_agents.router import cant_yet
+
+    d = parse_decision(
+        _json(
+            route="personal_ceo",
+            reply="",
+            task_title="W",
+            scope="S",
+            needs=["calendar"],
+        )
+    )
+    assert (d.route, d.reply) == (Route.REPLY, cant_yet(["calendar"]))
+
+
+def test_an_empty_plain_reply_is_still_refused() -> None:
+    with pytest.raises(RouterOutputError, match="reply is empty"):
+        parse_decision(_json(route="reply", reply="   "))
+
+
+def test_the_prompt_and_the_parser_agree_on_empty_hand_off_replies() -> None:
+    """The prompt tells the model a hand-off reply can be empty; the parser
+    must accept exactly that."""
+    assert "the reply" in system_prompt("Friday") and "can be empty" in system_prompt(
+        "Friday"
+    )
+    parse_decision(_json(route="personal_ceo", reply="", task_title="T", scope="S"))

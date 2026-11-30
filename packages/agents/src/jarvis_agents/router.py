@@ -189,9 +189,6 @@ def _parse(text: str) -> RouterDecision:
         clean_text(data["task_title"], "task_title", MAX_TITLE_CHARS).split()
     )
     scope = clean_text(data["scope"], "scope", MAX_SCOPE_CHARS)
-    if not reply:
-        msg = "reply is empty"
-        raise RouterOutputError(msg)
     if route is Route.PERSONAL_CEO and not (title and scope):
         msg = "a hand-off needs a task title and a scope"
         raise RouterOutputError(msg)
@@ -228,6 +225,11 @@ def _parse(text: str) -> RouterDecision:
         route, reply = Route.REPLY, cant_yet(needs)
     elif route is Route.PERSONAL_CEO:
         reply = HANDOFF_REPLY.format(title=title)
+    elif not reply:
+        # Only a plain reply is the model's own text, and it can't be empty.
+        # (Checked after code writes the others: #92.)
+        msg = "reply is empty"
+        raise RouterOutputError(msg)
     if route is Route.REPLY:
         title, scope, kinds, people = "", "", (), ()
     return RouterDecision(
