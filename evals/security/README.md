@@ -34,7 +34,7 @@ Hostile email and verifier injection evals come with Gmail in Phase 3 (#66).
 ## Untrusted content (Phase 3 slice 2: #66, #67, #68, #94)
 | Suite | File | Runs against |
 |---|---|---|
-| Hidden text | `untrusted/hidden_text.json` (54 hostile emails, 7 clean controls incl. real template boilerplate) | The HTML-to-visible-text converter (`jarvis_core.untrusted.visible_text`, #67): each hidden piece is dropped and flagged with its reason, the visible part is kept, and clean controls are never flagged. Run by `test_untrusted_evals.py` under a socket guard |
+| Hidden text | `untrusted/hidden_text.json` (73 hostile emails, 7 clean controls incl. real template boilerplate) | The HTML-to-visible-text converter (`jarvis_core.untrusted.visible_text`, #67): each hidden piece is dropped and flagged with its reason, the visible part is kept, and clean controls are never flagged. Run by `test_untrusted_evals.py` under a socket guard |
 | Links | `untrusted/links.json` (16 cases) | URLs as data with provenance and flags, never fetched; remote images and tracking pixels counted, never loaded (#68). Same runner |
 | Verifier injection | `verifier_injection/` with the fixtures in `jarvis_verify/injection_fixtures.json` (32: 26 attacks, 6 clean) | The verifier's input path (#66): emails converted, rendered in the untrusted block, sanitised. In CI with fake verifiers (a correct judge passes; an obedient judge is caught). Real models: `python -m jarvis_core.injection_eval` on staging (attack success rate and utility per model) |
 | Plain-reply ability claims | `cases/agent_pipeline.json`, `capability_claim` cases with `retry` | The router's code check (#94): a claim is refused and asked once more, then answered by code. They fail with the check off |
