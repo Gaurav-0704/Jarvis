@@ -7,7 +7,7 @@ import json
 import time
 
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
 from sqlalchemy import Engine
 
 from jarvis_core import app as app_module

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session

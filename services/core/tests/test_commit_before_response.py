@@ -23,7 +23,7 @@ import httpx2 as httpx
 import pytest
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
-from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
+from softauthn import BOOTSTRAP_TOKEN, DPoPAuth, SoftAuthenticator
 from sqlalchemy import Engine, event, text
 from sqlalchemy.orm import Session
 
@@ -129,7 +129,7 @@ def test_db_session_commits_before_response(slow_commit_server: str) -> None:
 def test_auth_flow_reads_right_after_writes(slow_commit_server: str) -> None:
     """The smoke test's failed checks: each read straight after its write."""
     auth = SoftAuthenticator()
-    with httpx.Client(base_url=slow_commit_server, timeout=10) as c:
+    with httpx.Client(base_url=slow_commit_server, timeout=10, auth=DPoPAuth()) as c:
         r = c.post(
             "/auth/register/options",
             json={"display_name": "Owner", "device_name": "Laptop"},

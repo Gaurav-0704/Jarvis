@@ -15,7 +15,8 @@ from typing import Any
 import anyio
 import anyio.to_thread
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
@@ -23,7 +24,7 @@ from jarvis_agents.fake import FakeProvider
 from jarvis_agents.gateway import Gateway, ProviderCall, ProviderError, ProviderResult
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import audit, orchestrator
-from jarvis_core.auth.service import Principal, _issue_session
+from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import (
     AuditLogEntry,
     Device,
@@ -56,7 +57,7 @@ def _owner(
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

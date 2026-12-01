@@ -7,15 +7,14 @@ import uuid
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
-from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
+from signing_client import SigningTestClient as TestClient
+from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator, issue_session
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from jarvis_core.app import create_app
 from jarvis_core.auth import recovery
 from jarvis_core.auth.recovery import CODE_COUNT, normalise
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
     Device,
@@ -98,7 +97,7 @@ def _second_owner(
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

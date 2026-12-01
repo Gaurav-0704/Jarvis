@@ -15,7 +15,8 @@ from typing import Any
 import anyio
 import anyio.to_thread
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,7 +29,6 @@ from jarvis_agents.gateway import Gateway
 from jarvis_agents.life_admin import Direction, Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import daily, jobs, people, personal, scope_guard
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db import sealed
 from jarvis_core.db.models import (
     Commitment,
@@ -64,7 +64,7 @@ def _owner(engine: Engine, settings: Any) -> tuple[uuid.UUID, dict[str, str]]:
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

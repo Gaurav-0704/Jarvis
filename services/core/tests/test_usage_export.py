@@ -10,14 +10,14 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.fake import FakeProvider
 from jarvis_agents.gateway import Gateway, Message, ModelRequest, ProviderError
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import Device, LlmUsage, User, UserSettings
 from jarvis_core.llm.routes import MAX_EXPORT_DAYS
 from jarvis_core.llm.spend import DbSpendGuard, Limits, clean_request_id
@@ -45,7 +45,7 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 
