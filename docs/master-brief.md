@@ -49,6 +49,7 @@ Build first (reliable, high value):
 Not in v1 (where competitors fail): logging into websites, browser checkout, purchases, CAPTCHAs/2FA, acting inside other people's accounts.
 
 ## 6. Architecture
+- **v1.0 hosting (owner decision 2026-11-30, ADR 0017):** the user's laptop is the server; the phone pairs with it through an outbound relay (rule 13: no public ports). Railway staging stays the development environment. Nothing in the Google integration may assume Railway: OAuth redirect URIs and token storage are configuration. The cloud-core bullet below describes staging.
 - Cloud core on Railway (separate project): API, Jarvis router, CEOs, verification desk, scheduler, Guardian, Postgres + pgvector.
 - Laptop worker (Windows 11 Home, WSL2 + Docker; i9-13980HX, 16 GB, RTX 4050): heavy research and a local redaction model. It connects outbound only. Its model calls use the API key **through the gateway** (DLP, spend guard, cost ledger), like the cloud core (ADR 0008).
 - App (Expo): web first, then iPhone, Android, desktop. Tabs: Chat, Tasks (one thread per task), Approvals, Decision Log, Activity, Calendar, Settings.
@@ -79,7 +80,7 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 1. App shell: Chat, Tasks, Approvals, Decision Log, Activity, Calendar, Settings; push; assistant-name setting.
 2. Jarvis + Personal CEO + Life Admin: commitments, people cards, checklist and briefs, verification L0-L3, provenance, scope guard.
 3. Google: Gmail read + drafts, Jarvis calendar, quarantine, data-loss filter, disconnect = delete. Personal Finance (from email) + Career.
-4. Laptop worker + local redaction model (model calls through the gateway on the API key).
+4. Laptop worker + local redaction model (model calls through the gateway on the API key). **Needs redesign (ADR 0017):** the laptop now hosts the core; Phase 4 becomes laptop host, outbound relay and phone pairing. Rewritten at its Step A.
 5. Business CEO: Strategy & Research, Marketing & Content.
 6. Guardian monitor, security report, backups, security self-audit command.
 7. Engineering dept (self-upgrade): issues plus ready Claude Code prompts that the owner runs; it never runs code changes itself.
