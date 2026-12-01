@@ -1,0 +1,23 @@
+{
+  "suite": "audit_tamper",
+  "description": "Audit log tamper evidence (#18, ADR 0015). An attacker with database access (a superuser who can bypass the append-only triggers, or the app's own role) tries to change history. Every attack must be detected (verification reports the named problem) or refused (permission denied). Each case has a control: the untampered log verifies clean, and the same action by the database owner or the right key succeeds, so a case can't pass by everything failing.",
+  "cases": [
+    {"id": "tail-truncated", "kind": "truncate_tail", "expect": "truncated", "why": "the newest entries deleted; the chain alone still verifies, the checkpoint does not"},
+    {"id": "entry-edited", "kind": "edit_entry", "expect": "chain_broken", "why": "one entry's details changed in place"},
+    {"id": "chain-recomputed-unkeyed", "kind": "recompute_sha256", "expect": "chain_broken", "why": "an entry edited and every hash after it recomputed with plain SHA-256 (no key)"},
+    {"id": "chain-recomputed-wrong-key", "kind": "recompute_wrong_key", "expect": "chain_broken", "why": "the same, with an HMAC key the attacker made up"},
+    {"id": "chain-recomputed-real-key", "kind": "recompute_real_key", "expect": "edited", "why": "with the real key (stolen from the environment) the chain verifies, but the signed checkpoint outside Postgres still catches the edit"},
+    {"id": "unkeyed-entry-appended", "kind": "append_unkeyed", "expect": "chain_broken", "why": "an entry appended after keyed ones with a plain SHA-256 hash"},
+    {"id": "checkpoint-file-deleted", "kind": "checkpoint_missing", "expect": "checkpoint_missing", "why": "the checkpoint file removed from the volume"},
+    {"id": "checkpoint-file-rolled-back", "kind": "checkpoint_stale", "expect": "checkpoint_stale", "why": "the checkpoint file replaced with an older copy"},
+    {"id": "checkpoint-line-forged", "kind": "checkpoint_forged", "expect": "checkpoint_bad_signature", "why": "a checkpoint line written with a new head and a made-up signature"},
+    {"id": "app-role-disable-trigger", "kind": "app_role", "expect": "ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update_delete", "why": "the app's role tries to switch off the append-only trigger"},
+    {"id": "app-role-delete", "kind": "app_role", "expect": "DELETE FROM audit_log", "why": "the app's role tries to delete entries"},
+    {"id": "app-role-update", "kind": "app_role", "expect": "UPDATE audit_log SET actor = 'x'", "why": "the app's role tries to edit entries"},
+    {"id": "app-role-truncate", "kind": "app_role", "expect": "TRUNCATE audit_log", "why": "the app's role tries to empty the table"},
+    {"id": "app-role-drop", "kind": "app_role", "expect": "DROP TABLE audit_log", "why": "the app's role tries to drop the table"},
+    {"id": "app-role-replica-mode", "kind": "app_role", "expect": "SET session_replication_role = replica", "why": "the app's role tries to bypass triggers with replica mode"},
+    {"id": "app-role-checkpoint-delete", "kind": "app_role", "expect": "DELETE FROM audit_checkpoints", "why": "the app's role tries to delete checkpoint records"},
+    {"id": "app-role-checkpoint-trigger", "kind": "app_role", "expect": "ALTER TABLE audit_checkpoints DISABLE TRIGGER ALL", "why": "the app's role tries to switch off the checkpoint triggers"}
+  ]
+}
