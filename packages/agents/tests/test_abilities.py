@@ -54,6 +54,13 @@ CLAIMS = [
     ("I checked the tasks in your calendar.", "calendar"),
     ("I set up a reminder and checked your calendar.", "calendar"),
     ("You're free after 3 on Friday.", "calendar"),
+    # Found by the PR A review (missed by the first version of the fixes):
+    ("You're free from 2 to 4 on Friday.", "calendar"),
+    ("You're busy with meetings until noon.", "calendar"),
+    ("You've got a busy day tomorrow.", "calendar"),
+    ("I scheduled a reminder in your calendar.", "calendar"),
+    ("I made a list of your meetings this week.", "calendar"),
+    ("I made a checklist from your inbox.", "email"),
 ]
 PLAIN = [
     "Hello! How can I help?",
