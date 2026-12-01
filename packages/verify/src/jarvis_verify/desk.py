@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta, tzinfo
 from enum import StrEnum
 
-from jarvis_verify import zones
+from jarvis_verify import quoted, zones
 
 
 class Level(StrEnum):
@@ -172,6 +172,9 @@ _NOTE = {
     "owner_promise_not_from_owner": (
         "is a promise by the owner but cites something the owner didn't write"
     ),
+    "promise_only_in_quoted_text": (
+        "is a promise whose maker appears only in quoted text"
+    ),
     "time_zone_mismatch": (
         "has a time or date that doesn't match its source once converted to "
         "your time zone"
@@ -258,6 +261,17 @@ def reason(code: str) -> str:
     return code.partition(":")[2]
 
 
+def _people_in_own_words(claim: Claim, source_text: Mapping[str, str]) -> bool:
+    own = " ".join(
+        quoted.split(source_text.get(s, "")).own
+        if is_untrusted(s)
+        else source_text.get(s, "")
+        for s in claim.sources
+    )
+    words = _words(own)
+    return all(_words(name) & words for name in claim.people if name.strip())
+
+
 def l1(
     claims: Sequence[Claim],
     source_text: Mapping[str, str],
@@ -290,6 +304,15 @@ def l1(
             problems.append(f"{claim.ref}:person_not_in_source")
         if claim.owner_promise and any(is_untrusted(s) for s in claim.sources):
             problems.append(f"{claim.ref}:owner_promise_not_from_owner")
+        elif (
+            claim.kind == "commitment"
+            and claim.people
+            and any(is_untrusted(s) for s in claim.sources)
+            and not _people_in_own_words(claim, source_text)
+        ):
+            # A promise to the owner whose promiser appears only in quoted
+            # text: the direction may be mislabelled, so it isn't trusted.
+            problems.append(f"{claim.ref}:promise_only_in_quoted_text")
         if (
             today is not None
             and owner_zone is not None

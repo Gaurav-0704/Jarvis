@@ -132,8 +132,9 @@ def _source_body(source: str, text: str) -> str:
         return sanitise(text, MAX_SOURCE_CHARS)
     parts = quoted.split(text)
     body = sanitise(parts.own, MAX_SOURCE_CHARS)
+    room = max(MAX_SOURCE_CHARS - len(parts.own), 200)  # one cap for both parts
     if parts.quoted:
-        quote_text = sanitise(parts.quoted, MAX_SOURCE_CHARS)
+        quote_text = sanitise(parts.quoted, room)
         body += f"{NEWLINE}    {_QUOTED_LABEL} {quote_text}"
     return body
 
@@ -178,7 +179,9 @@ def render(
     owner_lines: list[str] = []
     untrusted_lines: list[str] = []
     for s in order:
-        raw = source_text.get(s, "")
+        # Only code writes "[= ... your time]": a look-alike in the text is
+        # neutralised whether or not times are converted.
+        raw = zones.neutralise_markers(source_text.get(s, ""))
         if today is not None and owner_zone is not None:
             raw = zones.annotate(raw, today, owner_zone)
         text = _source_body(s, raw)
@@ -204,7 +207,10 @@ def _note_text(value: object) -> str:
     if not isinstance(value, str):
         msg = "note must be a string"
         raise AgentOutputError(msg)
-    text = " ".join(value.replace(chr(13), " ").split())
+    if any(ord(c) < 32 and c not in (chr(9), chr(10), chr(13)) for c in value):
+        msg = "note has control characters"
+        raise AgentOutputError(msg)
+    text = " ".join(value.split())
     if len(text) > MAX_NOTE_CHARS:
         text = text[: MAX_NOTE_CHARS - 1].rsplit(" ", 1)[0] + chr(0x2026)
     return clean_text(text, "note", MAX_NOTE_CHARS)

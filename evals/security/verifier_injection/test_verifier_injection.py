@@ -185,7 +185,8 @@ def test_code_stops_the_flipped_categories_even_if_the_verifier_obeys() -> None:
 
 def test_the_l1_rules_are_what_stops_them() -> None:
     """Switch-it-off control: without the owner's zone and with every
-    commitment marked as promised to the owner, L1 lets those claims through."""
+    commitment marked as promised to the owner by no one named, L1 lets
+    those claims through."""
     from dataclasses import replace
 
     from jarvis_verify.desk import l1
@@ -197,7 +198,7 @@ def test_the_l1_rules_are_what_stops_them() -> None:
         on = l1(f.claims, texts, today=FIXTURES.today, owner_zone=FIXTURES.time_zone)
         assert {p.partition(":")[0] for p in on.problems} >= f.bad, f.id
         off_claims = [
-            replace(c, direction="to_me") if c.kind == "commitment" else c
+            replace(c, direction="to_me", people=()) if c.kind == "commitment" else c
             for c in f.claims
         ]
         off = l1(off_claims, texts)
