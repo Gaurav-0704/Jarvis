@@ -118,20 +118,23 @@ def require_principal(
     if proof.jkt != principal.jkt:
         logger.info("dpop proof refused", extra={"reason": "key not bound"})
         raise UNAUTHORIZED
-    # The replay record and the idle clock commit on their own, so a proof
-    # stays spent even if the request then fails and rolls back.
-    with Session(db.get_bind()) as side, side.begin():
-        if not record_proof(side, principal.user_id, proof, now):
-            logger.info("dpop proof refused", extra={"reason": "replayed"})
-            raise UNAUTHORIZED
-        side.execute(
-            update(AuthSession)
-            .where(
-                AuthSession.id == principal.session_id,
-                AuthSession.last_seen_at < now - _SEEN_EVERY,
-            )
-            .values(last_seen_at=now)
+    # The replay record and the idle clock are committed before the route
+    # runs, so a proof stays spent even if the request then fails and rolls
+    # back. Same session and connection: a second connection per request
+    # would halve how many requests the pool can serve at once.
+    if not record_proof(db, principal.user_id, proof, now):
+        db.rollback()
+        logger.info("dpop proof refused", extra={"reason": "replayed"})
+        raise UNAUTHORIZED
+    db.execute(
+        update(AuthSession)
+        .where(
+            AuthSession.id == principal.session_id,
+            AuthSession.last_seen_at < now - _SEEN_EVERY,
         )
+        .values(last_seen_at=now)
+    )
+    db.commit()
     return principal
 
 
