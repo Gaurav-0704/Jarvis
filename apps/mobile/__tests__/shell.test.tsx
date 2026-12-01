@@ -31,6 +31,8 @@ function signedInProvider() {
   const api = {
     me: jest.fn(async () => ME),
     setToken: jest.fn(),
+    newKey: jest.fn(async () => undefined),
+    forgetKey: jest.fn(async () => undefined),
     chatMessages: jest.fn(async () => EMPTY),
     tasks: jest.fn(async () => EMPTY),
     commitments: jest.fn(async () => EMPTY),

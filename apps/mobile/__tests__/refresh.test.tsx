@@ -30,7 +30,9 @@ const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', 
 
 async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest.Mock>> = {}) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const client = { me: jest.fn(async () => ME), setToken: jest.fn(), ...api } as unknown as ApiClient;
+  const client = { me: jest.fn(async () => ME), setToken: jest.fn(),
+    newKey: jest.fn(async () => undefined),
+    forgetKey: jest.fn(async () => undefined), ...api } as unknown as ApiClient;
   await render(
     <AuthProvider store={store} makeClient={() => client}>
       {ui}
