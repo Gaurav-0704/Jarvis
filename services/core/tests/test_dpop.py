@@ -15,14 +15,17 @@ from jarvis_core.auth import dpop
 
 URL = "https://app.example/auth/me"
 TOKEN = "jvs_" + "t" * 43
-NOW = datetime.fromtimestamp(time.time(), UTC)
+
+
+def _now() -> datetime:
+    return datetime.fromtimestamp(time.time(), UTC)
 
 
 def _verify(proof: str, **kw: Any) -> dpop.Proof:
     args: dict[str, Any] = {
         "method": "GET",
         "urls": (URL,),
-        "now": NOW,
+        "now": _now(),
         "access_token": TOKEN,
     }
     args.update(kw)
@@ -49,11 +52,13 @@ def test_the_url_query_and_case_of_host_are_ignored() -> None:
         ({"urls": ("https://other.example/auth/me",)}, "htu"),
         ({"access_token": "jvs_other"}, "ath"),
         ({"access_token": None}, "ath on a request"),
-        ({"now": datetime.fromtimestamp(time.time() + 120, UTC)}, "too old"),
-        ({"now": datetime.fromtimestamp(time.time() - 60, UTC)}, "future"),
+        ({"offset": 120}, "too old"),
+        ({"offset": -60}, "future"),
     ],
 )
 def test_a_proof_for_something_else_fails(change: dict[str, Any], reason: str) -> None:
+    if "offset" in change:  # relative to when the test runs, not to import
+        change = {"now": datetime.fromtimestamp(time.time() + change["offset"], UTC)}
     proof = ClientKey().proof("GET", URL, TOKEN)
     _verify(proof)  # control: as signed, it passes
     with pytest.raises(dpop.ProofError, match=reason):
