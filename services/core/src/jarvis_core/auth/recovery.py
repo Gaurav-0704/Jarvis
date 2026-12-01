@@ -238,8 +238,10 @@ def recover_verify(
     *,
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
+    jkt: str,
 ) -> IssuedSession:
-    """Register the new passkey, revoke every old session, sign in."""
+    """Register the new passkey, revoke every old session, sign in (the new
+    session bound to client key ``jkt``, #17)."""
     row = _consume_challenge(db, challenge_id, PURPOSE_RECOVERY)
     if row.owner_id is None:  # pragma: no cover - always set for recovery
         raise AuthError("recovery challenge has no owner")
@@ -259,7 +261,7 @@ def recover_verify(
             .returning(AuthSession.id)
         ).all()
     )
-    session = _issue_session(db, settings, device)
+    session = _issue_session(db, settings, device, jkt=jkt)
     audit.append(
         db,
         owner_id=row.owner_id,

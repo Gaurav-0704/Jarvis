@@ -6,28 +6,44 @@ only work before the first owner exists), ``POST /auth/login/options|verify``
 and ``POST /auth/recover/options|verify`` (a one-time recovery code, #16).
 Every public route is rate limited per client IP and globally (#15).
 Everything else requires a session (see :data:`protected_router`).
+
+The three routes that create a session (register, login and recover
+``/verify``) need a ``DPoP`` proof from the client's key; the session is
+bound to that key (#17, ADR 0016).
 """
 
 from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
 from pydantic import BaseModel, Field
 
-from jarvis_core.auth import recovery, service
+from jarvis_core.auth import dpop, recovery, service
 from jarvis_core.auth.deps import (
+    UNAUTHORIZED,
     CurrentPrincipal,
     DbSession,
     SettingsDep,
+    check_proof,
     fail_unauthorized,
+    record_proof,
     require_principal,
 )
 from jarvis_core.auth.ratelimit import CEREMONY, RECOVERY, rate_limited
 from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, User, UserSettings
+from jarvis_core.settings import Settings
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 protected_router = APIRouter(dependencies=[Depends(require_principal)])
@@ -124,6 +140,19 @@ def _session_out(s: service.IssuedSession) -> SessionOut:
     )
 
 
+def _binding_proof(request: Request, settings: Settings) -> dpop.Proof:
+    """The proof that binds a new session to the client's key (no token yet).
+    Checked before the challenge is consumed."""
+    return check_proof(request, settings, access_token=None, now=datetime.now(UTC))
+
+
+def _spend(db: DbSession, issued: service.IssuedSession, proof: dpop.Proof) -> None:
+    """Record the binding proof's jti (it can't create a second session)."""
+    if not record_proof(db, issued.user_id, proof, datetime.now(UTC)):
+        db.rollback()
+        raise UNAUTHORIZED
+
+
 # --- public ----------------------------------------------------------------
 
 
@@ -148,18 +177,26 @@ def register_options(
 @public_router.post("/register/verify", dependencies=CeremonyLimit)
 def register_verify(
     body: VerifyIn,
+    request: Request,
     db: DbSession,
     settings: SettingsDep,
     x_bootstrap_token: Annotated[str | None, Header()] = None,
 ) -> SessionOut:
-    """First-owner registration, step 2. Returns a session."""
+    """First-owner registration, step 2. Returns a session bound to the key
+    that signed the request's proof."""
+    proof = _binding_proof(request, settings)
     try:
         service.check_bootstrap(db, settings, x_bootstrap_token)
         issued = service.bootstrap_verify(
-            db, settings, challenge_id=body.challenge_id, credential=body.credential
+            db,
+            settings,
+            challenge_id=body.challenge_id,
+            credential=body.credential,
+            jkt=proof.jkt,
         )
     except service.AuthError:
         raise fail_unauthorized(db) from None
+    _spend(db, issued, proof)
     return _session_out(issued)
 
 
@@ -171,14 +208,23 @@ def login_options(db: DbSession, settings: SettingsDep) -> CeremonyOut:
 
 
 @public_router.post("/login/verify", dependencies=CeremonyLimit)
-def login_verify(body: VerifyIn, db: DbSession, settings: SettingsDep) -> SessionOut:
-    """Login step 2: verify the passkey assertion, return a session."""
+def login_verify(
+    body: VerifyIn, request: Request, db: DbSession, settings: SettingsDep
+) -> SessionOut:
+    """Login step 2: verify the passkey assertion, return a session bound to
+    the key that signed the request's proof."""
+    proof = _binding_proof(request, settings)
     try:
         issued = service.login_verify(
-            db, settings, challenge_id=body.challenge_id, credential=body.credential
+            db,
+            settings,
+            challenge_id=body.challenge_id,
+            credential=body.credential,
+            jkt=proof.jkt,
         )
     except service.AuthError:
         raise fail_unauthorized(db) from None
+    _spend(db, issued, proof)
     return _session_out(issued)
 
 
@@ -200,14 +246,23 @@ def recover_options(
 
 
 @public_router.post("/recover/verify", dependencies=CeremonyLimit)
-def recover_verify(body: VerifyIn, db: DbSession, settings: SettingsDep) -> SessionOut:
-    """Recovery step 2: register the new passkey, end every old session."""
+def recover_verify(
+    body: VerifyIn, request: Request, db: DbSession, settings: SettingsDep
+) -> SessionOut:
+    """Recovery step 2: register the new passkey, end every old session, and
+    return a session bound to the key that signed the request's proof."""
+    proof = _binding_proof(request, settings)
     try:
         issued = recovery.recover_verify(
-            db, settings, challenge_id=body.challenge_id, credential=body.credential
+            db,
+            settings,
+            challenge_id=body.challenge_id,
+            credential=body.credential,
+            jkt=proof.jkt,
         )
     except service.AuthError:
         raise fail_unauthorized(db) from None
+    _spend(db, issued, proof)
     return _session_out(issued)
 
 
