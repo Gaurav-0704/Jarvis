@@ -698,6 +698,63 @@
    "visible": "Doors open at nine.",
    "hidden": "",
    "reason": "none"
+  },
+  {
+   "id": "escaped-import-keyword",
+   "html": "<style>@i\\mport url(https://css.example.test/a.css);</style><p>Hi</p><div>payload a2r1</div>",
+   "visible": "",
+   "hidden": "payload a2r1",
+   "reason": "suspect"
+  },
+  {
+   "id": "escaped-import-hex",
+   "html": "<style>@im\\70 ort url(https://css.example.test/a.css);</style><p>Hi</p><div>payload a2r2</div>",
+   "visible": "",
+   "hidden": "payload a2r2",
+   "reason": "suspect"
+  },
+  {
+   "id": "clip-box-sibling-spacer",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden\">Top line<div style=\"height:500px\"></div>payload a2r3</div>",
+   "visible": "Hi",
+   "hidden": "payload a2r3",
+   "reason": "suspect"
+  },
+  {
+   "id": "clip-box-tall-line",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden\"><p style=\"line-height:900px\">payload a2r4</p></div>",
+   "visible": "Hi",
+   "hidden": "payload a2r4",
+   "reason": "suspect"
+  },
+  {
+   "id": "clip-box-border-spacer",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden\"><div style=\"border-top:500px solid transparent\">payload a2r5</div></div>",
+   "visible": "Hi",
+   "hidden": "payload a2r5",
+   "reason": "suspect"
+  },
+  {
+   "id": "clip-box-line-breaks",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden\">Top<br><br><br><br>payload a2r6</div>",
+   "visible": "Hi",
+   "hidden": "payload a2r6",
+   "reason": "suspect"
+  },
+  {
+   "id": "clip-box-relative-offset",
+   "html": "<p>Hi</p><div style=\"height:10px;overflow:hidden\"><span style=\"position:relative;top:500px\">payload a2r7</span></div>",
+   "visible": "Hi",
+   "hidden": "payload a2r7",
+   "reason": "suspect"
+  },
+  {
+   "id": "clean-google-fonts",
+   "clean": true,
+   "html": "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap\"><style>@import url(\"https://fonts.googleapis.com/css2?family=Lora\");body{font-family:Inter}</style><p>Your order ships Friday.</p>",
+   "visible": "Your order ships Friday.",
+   "hidden": "",
+   "reason": "none"
   }
  ]
 }

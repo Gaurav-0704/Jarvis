@@ -383,6 +383,13 @@ class Sheet:
     external: bool = False  # ``@import``: rules we never fetch
 
 
+_FONTS_IMPORT = re.compile(
+    r"@import\s+(?:url\(\s*)?[\"']?https://fonts\.googleapis\.com/css2?\?"
+    r"[^\"'\s;()<>]*[\"']?\s*\)?\s*;",
+    re.I,
+)
+
+
 def parse_stylesheet(css: str, *, conditional: bool = False) -> Sheet:
     """Parse a stylesheet in one linear scan. Rules inside at-rule blocks
     (``@media``...) and under ``conditional`` are inexact. Statement at-rules
@@ -390,7 +397,10 @@ def parse_stylesheet(css: str, *, conditional: bool = False) -> Sheet:
     inside a declaration block (nested CSS) makes the sheet unparseable."""
     sheet = Sheet()
     css = _strip_comments(css)
-    if re.search(r"@import\b|@\\", css, re.I):
+    checked = _FONTS_IMPORT.sub("", css)  # font-only imports can't hide text
+    if re.search(r"@import\b|@\\", checked, re.I) or re.search(
+        r"@import\b", css_unescape(checked)
+    ):
         # An imported sheet is never fetched, so what it hides is unknown;
         # an escaped at-keyword could be one.
         sheet.external = True
@@ -603,6 +613,7 @@ class _Style:
     quoted: bool = False  # inside a reply quote (#66): shown as "> " lines
     # Room left (px) in the nearest fixed-height box that clips overflow.
     clip_px: float | None = None
+    clip_id: int | None = None  # which clipping box, for the converter
     # On a closed <details>: the style its <summary> is computed from.
     opened: _Style | None = None
 
@@ -831,6 +842,11 @@ def _text_reason(s: _Style) -> str | None:
 _HIDES = re.compile(r"display|visibility|content-visibility|opacity|clip|zoom")
 
 
+# Stylesheets that only define fonts from a known font service: they can't
+# hide text (the converter never loads them either way).
+_FONTS_ONLY = re.compile(r"^\s*https://fonts\.googleapis\.com/css2?\?[^\s<>]*$", re.I)
+
+
 class _StyleCollector(HTMLParser):
     """First pass: the text of ``<style>`` elements the parser sees, so
     style text inside comments or attributes is never applied."""
@@ -846,7 +862,8 @@ class _StyleCollector(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() == "link":
             rel = next((v or "" for k, v in attrs if k.lower() == "rel"), "")
-            if "stylesheet" in rel.lower().split():
+            href = next((v or "" for k, v in attrs if k.lower() == "href"), "")
+            if "stylesheet" in rel.lower().split() and not _FONTS_ONLY.match(href):
                 self.external = True  # never fetched: what it hides is unknown
         if tag.lower() == "style":
             media = next((v or "" for k, v in attrs if k.lower() == "media"), "")
@@ -885,6 +902,26 @@ def _is_quote(tag: str, attrs: dict[str, str]) -> bool:
     )
 
 
+# Declarations that take up height inside a clipping box (see _clip_box).
+_SPACERS = frozenset(
+    {
+        *("height", "min-height", "line-height", "border", "border-top"),
+        *("border-width", "border-top-width", "top", "bottom", "padding"),
+        *("padding-top", "margin", "margin-top", "font-size", "font"),
+    }
+)
+
+
+def _takes_height(value: str, font_px: float) -> bool:
+    """Whether a spacer declaration can push later text down: anything but
+    zero, ``auto``, ``none`` or a neutral keyword (unreadable counts)."""
+    first = value.split()[:1]
+    if not first or first[0] in _NEUTRAL | {"auto", "none", "normal"}:
+        return False
+    px = _length_px(first[0], font_px)
+    return px is None or px > 0
+
+
 class _Converter(HTMLParser):
     def __init__(
         self,
@@ -904,6 +941,8 @@ class _Converter(HTMLParser):
         self.root = _Style(suspect=css_overflow)
         self.out: list[str] = []
         self.quoted: set[int] = set()  # indexes into out that are quoted text
+        self.clip_boxes = 0
+        self.disturbed: set[int] = set()  # clipping boxes with spacers in them
         self.reasons: Counter[str] = Counter()
         self.suspect = 0
         self.images = 0
@@ -990,6 +1029,20 @@ class _Converter(HTMLParser):
                 unsure = True
         if unsure:
             s = replace(s, suspect=True)
+        return self._clip_box(s, parent, decls)
+
+    def _clip_box(self, s: _Style, parent: _Style, decls: dict[str, str]) -> _Style:
+        """Track fixed-height boxes that clip overflow. Inside one, anything
+        that takes up height (a spacer, a border, a tall line, an offset, a
+        line break) can push later text out of view, and the converter
+        doesn't lay out boxes: text after it in that box is suspect."""
+        if parent.clip_id is not None and any(
+            _takes_height(decls[k], parent.font_px) for k in set(decls) & _SPACERS
+        ):
+            self.disturbed.add(parent.clip_id)
+        if s.clip_px is not None and {"height", "max-height"} & set(decls):
+            self.clip_boxes += 1
+            s = replace(s, clip_id=self.clip_boxes)
         return s
 
     # -- parser callbacks ------------------------------------------------------------
@@ -1011,6 +1064,8 @@ class _Converter(HTMLParser):
         if tag in VOID:
             if tag in ("br", "hr"):
                 self.out.append("\n")
+                if self.style.clip_id is not None:
+                    self.disturbed.add(self.style.clip_id)
             return
         if tag in RAW or tag == "head":
             self.raw += 1
@@ -1089,7 +1144,12 @@ class _Converter(HTMLParser):
         if reason is not None:
             self.reasons[reason] += 1
             return
-        if self.overflow or style.suspect or style.background is None:
+        if (
+            self.overflow
+            or style.suspect
+            or style.background is None
+            or (style.clip_id is not None and style.clip_id in self.disturbed)
+        ):
             self.suspect += 1
             return
         self.links.text(cleaned)
