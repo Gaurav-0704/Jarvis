@@ -36,6 +36,9 @@ export JARVIS_ENVIRONMENT=local
 export JARVIS_DATABASE_URL="${ADMIN%/*}/$DB"
 export JARVIS_ENCRYPTION_KEYS="k1:$(key)"
 export JARVIS_NAME_HASH_KEYS="n1:$(key)"
+export JARVIS_AUDIT_KEYS="a1:$(key)"
+export JARVIS_AUDIT_CHECKPOINT_PATH="$LOGS/smoke_checkpoints_$RUN.jsonl"
+rm -f "$JARVIS_AUDIT_CHECKPOINT_PATH"
 JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
 export JARVIS_BOOTSTRAP_TOKEN
 export JARVIS_RUN_JOBS=true
@@ -53,6 +56,7 @@ done
 rc=0
 SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
   SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$JARVIS_DATABASE_URL" SMOKE_EXPECT_WEB=0 \
+  SMOKE_EXPECT_KEYED_AUDIT=1 \
   python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
 
 if [ "$rc" -ne 0 ]; then

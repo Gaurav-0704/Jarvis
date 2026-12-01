@@ -127,6 +127,30 @@ class AuthSession(Base):
         DateTime(timezone=True), nullable=False
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # #17 (ADR 0016): the RFC 7638 thumbprint of the client key this session
+    # is bound to. Every request must carry a proof signed by that key. Null
+    # only on sessions from before 0024, which are refused.
+    jkt: Mapped[str | None] = mapped_column(String(64))
+    # Last request on this session; a session idle past the setting ends.
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DpopProof(Base):
+    """A proof id (``jti``) already used with one client key (#17), kept
+    until the proof is too old to be accepted anyway. Stores a hash only."""
+
+    __tablename__ = "dpop_proofs"
+    __table_args__ = (UniqueConstraint("jkt", "jti_hash", name="uq_dpop_proofs_jti"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    jkt: Mapped[str] = mapped_column(String(64), nullable=False)
+    jti_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
 
 
 class AuthChallenge(Base):
@@ -245,6 +269,28 @@ class AuditLogEntry(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # #18 (ADR 0015): the id of the key whose HMAC made ``hash``. Null on
+    # entries written before the audit keys were configured (plain SHA-256).
+    hash_kid: Mapped[str | None] = mapped_column(String(32))
+
+
+class AuditCheckpoint(Base):
+    """A record that a signed checkpoint of one owner's audit head was written
+    to the external store (#18, ADR 0015). Append-only like ``audit_log``.
+    The external file is the anchor; these rows let the verifier tell a
+    missing or rolled-back file from a first run."""
+
+    __tablename__ = "audit_checkpoints"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "seq", name="uq_audit_checkpoints_owner_seq"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # No FK, as for audit_log: the record outlives the rows it describes.
+    owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    head: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
 
 
 # --- Phase 1: app shell (issue #28) -----------------------------------------

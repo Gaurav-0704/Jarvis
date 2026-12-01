@@ -38,9 +38,21 @@ class Settings(BaseSettings):
     # postgres:// or postgresql:// URLs (as Railway provides) are accepted and
     # normalised to the psycopg 3 driver by ``sqlalchemy_url``.
     database_url: SecretStr | None = None
+    # The database owner, for migrations only (#18, ADR 0015). Once set, the
+    # app checks at startup that JARVIS_DATABASE_URL's role can't rewrite the
+    # audit log. Unset: migrations use JARVIS_DATABASE_URL (no check).
+    migration_database_url: SecretStr | None = None
     # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
     # primary. Generate a key with: python -m jarvis_guardian.crypto generate
     encryption_keys: SecretStr | None = None
+    # Audit-log keys (#18, ADR 0015): "kid:base64key[,...]", first primary.
+    # Entries are HMAC-chained with a key derived from these, and checkpoints
+    # are signed with another. Unset: plain SHA-256 entries, no checkpoints.
+    audit_keys: SecretStr | None = None
+    # Append-only file for signed audit checkpoints, outside Postgres (a
+    # Railway volume). Unset: no checkpoints. Needs audit_keys.
+    audit_checkpoint_path: str | None = None
+    audit_checkpoint_minutes: int = Field(default=60, ge=5, le=24 * 60)
     # Keys for the keyed name hash on people cards (ADR 0009). Same format
     # as encryption_keys, separate keys. Rotate with rehash-names.
     name_hash_keys: SecretStr | None = None
@@ -60,6 +72,8 @@ class Settings(BaseSettings):
     # is closed once any user exists.
     bootstrap_token: SecretStr | None = None
     session_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
+    # A session not used for this long ends (#17), whatever its expiry.
+    session_idle_hours: int = Field(default=48, ge=1, le=24 * 90)
     challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
     # Sensitive actions (add passkey, revoke device, kill switch off) need a
     # passkey proof within this window (ADR 0002).
@@ -103,6 +117,9 @@ class Settings(BaseSettings):
 
     @field_validator(
         "database_url",
+        "migration_database_url",
+        "audit_keys",
+        "audit_checkpoint_path",
         "encryption_keys",
         "name_hash_keys",
         "bootstrap_token",
@@ -158,6 +175,11 @@ class Settings(BaseSettings):
             self.keyring()  # raises CryptoError if malformed
         if self.name_hash_keys is not None:
             self.name_hash_keyring()
+        if self.audit_keys is not None:
+            self.audit_keyring()
+        if self.audit_checkpoint_path is not None and self.audit_keys is None:
+            msg = "JARVIS_AUDIT_CHECKPOINT_PATH needs JARVIS_AUDIT_KEYS"
+            raise RuntimeError(msg)
         if self.vapid_private_key is not None:
             # Fail fast on a malformed key or subject (lazy import: no cycle).
             from jarvis_core.push.webpush import Vapid
@@ -209,6 +231,19 @@ class Settings(BaseSettings):
             raise RuntimeError(msg)
         return _parse_keyring("JARVIS_NAME_HASH_KEYS", self.name_hash_keys)
 
+    def audit_keyring(self) -> Keyring | None:
+        """The parsed audit keyring, or ``None`` when unset."""
+        if self.audit_keys is None:
+            return None
+        return _parse_keyring("JARVIS_AUDIT_KEYS", self.audit_keys)
+
+    def migration_sqlalchemy_url(self) -> str:
+        """The URL migrations use: the owner's, else the app's."""
+        if self.migration_database_url is not None:
+            url = self.migration_database_url.get_secret_value()
+            return normalise_database_url(url)
+        return self.sqlalchemy_url()
+
     def sqlalchemy_url(self) -> str:
         """Return the database URL with the psycopg driver selected."""
         if self.database_url is None:
@@ -231,9 +266,11 @@ class Settings(BaseSettings):
                     for v in value.values()
                     if isinstance(v, SecretStr)
                 )
-        if self.encryption_keys is not None:
+        for ring in (self.encryption_keys, self.name_hash_keys, self.audit_keys):
+            if ring is None:
+                continue
             # Also mask each individual key, not just the whole env value.
-            for item in self.encryption_keys.get_secret_value().split(","):
+            for item in ring.get_secret_value().split(","):
                 values.append(item.strip().partition(":")[2])
         return values
 

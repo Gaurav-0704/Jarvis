@@ -49,7 +49,12 @@ COPY --from=web /web/dist /app/web
 ENV JARVIS_WEB_DIR=/app/web
 
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarvis
+# Drops root to 10001 if the platform starts the container as root (a volume
+# for the audit checkpoints, #18); otherwise runs the command as is.
+COPY services/core/entrypoint.sh /usr/local/bin/jarvis-entrypoint
+RUN chmod 0755 /usr/local/bin/jarvis-entrypoint
 USER 10001
+ENTRYPOINT ["/usr/local/bin/jarvis-entrypoint"]
 
 EXPOSE 8000
 CMD ["sh", "-c", "exec uvicorn jarvis_core.app:create_app --factory --host 0.0.0.0 --port ${PORT:-8000} --no-server-header --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-127.0.0.1}"]

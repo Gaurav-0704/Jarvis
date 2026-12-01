@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -22,7 +24,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from jarvis_core import __version__, daily, personal, settings_routes
+from jarvis_core import (
+    __version__,
+    audit,
+    audit_checkpoint,
+    daily,
+    personal,
+    settings_routes,
+)
 from jarvis_core.api import approvals as approvals_api
 from jarvis_core.api import captures as captures_api
 from jarvis_core.api import chat as chat_api
@@ -39,11 +48,13 @@ from jarvis_core.auth import service as auth_service
 from jarvis_core.auth.ratelimit import RateLimiter
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
+from jarvis_core.db.roles import check_app_role
 from jarvis_core.llm import routes as llm_routes
-from jarvis_core.llm.spend import build_gateway, settle_orphaned_holds
+from jarvis_core.llm.spend import build_gateway, push_notifier, settle_orphaned_holds
 from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
+from jarvis_core.push import service as push_service
 from jarvis_core.settings import Settings, get_settings
 from jarvis_core.web import add_security_headers, mount_web_app
 from jarvis_core.worker_health import WorkerHeartbeat
@@ -106,7 +117,7 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
         allow_origins=list(settings.allowed_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "X-Bootstrap-Token"],
+        allow_headers=["Authorization", "Content-Type", "DPoP", "X-Bootstrap-Token"],
         max_age=600,
     )
 
@@ -132,11 +143,31 @@ async def _sweep_forever(factory: Any) -> None:
 JOB_POLL_SECONDS = 30.0
 
 
+def _audit_alert(settings: Settings) -> audit_checkpoint.Alert:
+    notify = push_notifier(settings)
+
+    def alert(db: Any, owner_id: Any) -> None:
+        notify(db, owner_id, push_service.Kind.AUDIT_ALERT, datetime.now(UTC))
+
+    return alert
+
+
 def _jobs_once(app: FastAPI) -> None:
     try:
         daily.tick(app.state.session_factory, app.state.gateway, app.state.settings)
     except Exception as exc:
         logger.error("job tick failed", extra={"error": type(exc).__name__})
+        return
+    try:
+        settings: Settings = app.state.settings
+        path = settings.audit_checkpoint_path
+        app.state.audit_checkpoints.tick(
+            app.state.session_factory,
+            path=Path(path) if path else None,
+            alert=_audit_alert(settings),
+        )
+    except Exception as exc:
+        logger.error("audit verification failed", extra={"error": type(exc).__name__})
         return
     app.state.worker.beat()  # only completed ticks count (#95)
 
@@ -189,6 +220,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.rate_limiter = RateLimiter()  # public auth routes (#15)
+    # Audit keys (#18, ADR 0015): keyed chain hashes once set.
+    audit.configure(settings.audit_keyring())
+    if settings.audit_keys is None and settings.is_deployed():
+        logger.warning("JARVIS_AUDIT_KEYS is not set: audit hashes are unkeyed")
+    app.state.audit_checkpoints = audit_checkpoint.Scheduler(
+        settings.audit_checkpoint_minutes
+    )
     if settings.encryption_keys is not None and settings.name_hash_keys is not None:
         # Field-level encryption (ADR 0009). Without both keyrings, sealed
         # reads and writes fail closed; deployed apps refuse to start.
@@ -201,6 +239,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.is_deployed():
             # Fail the deploy rather than serve 500s on a missing schema (#22).
             require_schema_at_head(engine)
+        if settings.migration_database_url is not None:
+            # The owner split the URLs (#18): the app's role must not be able
+            # to rewrite the audit log. Refuse to start otherwise.
+            with engine.connect() as conn:
+                check_app_role(conn)
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
     app.state.gateway = build_gateway(

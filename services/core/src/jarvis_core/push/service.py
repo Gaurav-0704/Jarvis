@@ -62,6 +62,7 @@ class Kind(StrEnum):
     MORNING_BRIEF = "morning_brief"
     NUDGE = "nudge"
     EVENING_WRAP_UP = "evening_wrap_up"
+    AUDIT_ALERT = "audit_alert"
 
 
 _PAYLOADS: dict[Kind, dict[str, str]] = {
@@ -100,6 +101,12 @@ _PAYLOADS: dict[Kind, dict[str, str]] = {
         "title": "Your evening wrap-up",
         "body": "Open the app to see what's left.",
         "url": "/tasks",
+    },
+    # Audit log verification failed (#18): fixed text, no details.
+    Kind.AUDIT_ALERT: {
+        "title": "Activity log check failed",
+        "body": "Your activity log may have been changed. Open Settings.",
+        "url": "/settings",
     },
 }
 

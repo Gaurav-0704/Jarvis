@@ -4,7 +4,10 @@
     python -m jarvis_core.migrate downgrade base
     python -m jarvis_core.migrate revision -m "add x"   # dev only
 
-Reads ``JARVIS_DATABASE_URL``. Migrations ship inside the package.
+Reads ``JARVIS_MIGRATION_DATABASE_URL`` (the database owner), falling back
+to ``JARVIS_DATABASE_URL`` until the owner splits them (#18, ADR 0015).
+After every upgrade the app role's privileges are re-applied
+(:mod:`jarvis_core.db.roles`). Migrations ship inside the package.
 """
 
 from __future__ import annotations
@@ -16,9 +19,9 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Engine
+from sqlalchemy import Engine, create_engine
 
-from jarvis_core.db import sealed
+from jarvis_core.db import roles, sealed
 from jarvis_core.settings import Settings
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
@@ -68,8 +71,14 @@ def alembic_config(url: str) -> Config:
 
 
 def upgrade(url: str, revision: str = "head") -> None:
-    """Upgrade the database at ``url`` to ``revision``."""
+    """Upgrade the database at ``url`` to ``revision``, then re-apply the app
+    role's privileges (new tables included)."""
     command.upgrade(alembic_config(url), revision)
+    engine = create_engine(url)
+    try:
+        roles.apply_grants(engine)
+    finally:
+        engine.dispose()
 
 
 def downgrade(url: str, revision: str) -> None:
@@ -83,7 +92,7 @@ def main(argv: list[str]) -> None:
     settings = Settings()
     if argv[:1] == ["downgrade"] and settings.is_deployed():
         sys.exit(f"refusing to downgrade in {settings.environment.value} (deployed)")
-    url = settings.sqlalchemy_url()
+    url = settings.migration_sqlalchemy_url()
     if settings.encryption_keys is not None and settings.name_hash_keys is not None:
         # Migration 0013 seals existing rows (ADR 0009); it refuses to run
         # on a database with rows when no keys are configured.
