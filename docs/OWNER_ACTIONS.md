@@ -118,7 +118,8 @@ Phase 2 closes only when this has run and its results are recorded. It spends re
 1. On your own machine run `python -m jarvis_guardian.crypto generate`. It prints a key to your terminal only.
 2. Railway staging → `faithful-truth` → Variables: add `JARVIS_AUDIT_KEYS` = `a1:<that key>`. A different key from the other keyrings. Keep a copy outside Railway (password manager): without it the keyed entries can't be verified.
 3. Deploy.
-- Enforced after: every new audit entry is HMAC-keyed. From the first keyed entry on, no process can append an unkeyed entry, and an unkeyed entry after it fails verification.
+- Enforced after: every new audit entry is HMAC-keyed, and the first verification run (at startup) keys every owner's chain and records where the keyed part starts. An entry anyone adds without the key fails verification, and a rewrite of the chain is caught. Not yet: cutting off the newest entries (needs step 3).
+- Rotating this key later: put the new key **first** and keep every old `kid:key` after it (`a2:<new>,a1:<old>`). Removing an old id makes the entries and checkpoints signed with it fail verification.
 
 **Step 2: the app's least-privilege database role.**
 1. Open a SQL prompt on the staging database as its owner (`railway connect pgvector` with environment `staging`, or the Railway database tab).
@@ -135,7 +136,7 @@ Phase 2 closes only when this has run and its results are recorded. It spends re
 2. On `faithful-truth`: add a volume mounted at `/data`.
 3. Variables: add `RAILWAY_RUN_UID` = `0` (Railway mounts volumes as root; the image's entrypoint then gives `/data/audit` to the app user and drops to it, ADR 0015) and `JARVIS_AUDIT_CHECKPOINT_PATH` = `/data/audit/checkpoints.jsonl`. Optional: `JARVIS_AUDIT_CHECKPOINT_MINUTES` (default 60).
 4. Deploy. After about an hour, `railway ssh -e staging -s faithful-truth` then `ls -l /data/audit` should show the file, owned by uid 10001.
-- Enforced after: each owner's chain head is checkpointed with a signature outside Postgres; deleting the newest entries, recomputing the chain even with the real key, deleting or rolling back the checkpoint file are detected, written to the audit log and pushed to you ("Activity log check failed"), at most once a day.
+- Enforced after: each owner's chain head is checkpointed with a signature outside Postgres, at most hourly. Cutting entries back past the latest checkpoint, recomputing the chain even with the real key, and deleting or rolling back the checkpoint file are detected, written to the audit log and pushed to you ("Activity log check failed"), at most once a day. Entries newer than the latest checkpoint (up to an hour's worth) can still be removed without being detected.
 
 Tell Claude Code when each step is done; it checks variable names (never values) and records the result.
 
