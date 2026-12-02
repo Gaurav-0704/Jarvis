@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import delete, update
@@ -90,6 +90,15 @@ def record_proof(
         .returning(DpopProof.id)
     ).scalar_one_or_none()
     return inserted is not None
+
+
+def purge_expired_proofs(factory: Any, now: datetime | None = None) -> int:
+    """Delete every expired proof record (any key). Run by the periodic
+    sweep; requests only prune their own key's. Returns how many."""
+    at = now or datetime.now(UTC)
+    with factory() as db, db.begin():
+        result = db.execute(delete(DpopProof).where(DpopProof.expires_at < at))
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 def require_principal(
