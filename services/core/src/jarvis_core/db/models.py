@@ -282,7 +282,9 @@ class AuditCheckpoint(Base):
 
     __tablename__ = "audit_checkpoints"
     __table_args__ = (
-        UniqueConstraint("owner_id", "seq", name="uq_audit_checkpoints_owner_seq"),
+        UniqueConstraint(
+            "owner_id", "seq", "in_file", name="uq_audit_checkpoints_owner_seq"
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -290,6 +292,12 @@ class AuditCheckpoint(Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     head: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Where the owner's keyed chain starts (#18, review H2); null without keys.
+    keyed_since: Mapped[int | None] = mapped_column(BigInteger)
+    # True: written to the external file. False: a keyed-since record only.
+    in_file: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
     created_at: Mapped[datetime] = _created_at()
 
 

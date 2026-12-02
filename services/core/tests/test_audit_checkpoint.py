@@ -119,7 +119,17 @@ def test_checkpoints_are_written_signed_and_recorded(
     assert first.problems == () and first.checkpointed == 3
     lines = [json.loads(x) for x in path.read_text().splitlines()]
     line = next(x for x in lines if x["owner_id"] == str(owner))
-    assert set(line) == {"v", "owner_id", "seq", "head", "ts", "kid", "sig"}
+    assert set(line) == {
+        "v",
+        "owner_id",
+        "seq",
+        "head",
+        "ts",
+        "kid",
+        "keyed_since",
+        "sig",
+    }
+    assert line["keyed_since"] == 1
     assert line["owner_id"] == str(owner) and line["kid"] == "a1"
     # No new line while the head hasn't moved; one when it has.
     again = _mine(cp.run(factory, path=path, alert=alerts), owner)
@@ -128,7 +138,9 @@ def test_checkpoints_are_written_signed_and_recorded(
     assert _mine(cp.run(factory, path=path, alert=alerts), owner).checkpointed == 4
     with factory() as db:
         seqs = db.scalars(
-            select(AuditCheckpoint.seq).where(AuditCheckpoint.owner_id == owner)
+            select(AuditCheckpoint.seq).where(
+                AuditCheckpoint.owner_id == owner, AuditCheckpoint.in_file
+            )
         ).all()
     assert sorted(seqs) == [3, 4]
     assert alerts.mine(owner) == 0
@@ -292,3 +304,154 @@ def test_used_proof_ids_expire(db: Session) -> None:
         select(func.count()).select_from(DpopProof).where(DpopProof.jkt == key.jkt)
     )
     assert count == 1  # the expired one was purged
+
+
+# --- review fixes (H2/M2, L1, L2, L3) -------------------------------------------
+
+
+def test_a_dormant_unkeyed_owner_gets_a_keyed_marker(
+    factory: sessionmaker[Session], migrated_engine: Engine
+) -> None:
+    owner = uuid.uuid4()
+    _write(factory, owner, 2)  # before the keys: plain SHA-256
+    audit.configure(KEYRING)
+    try:
+        assert _mine(cp.run(factory, path=None, alert=Alerts()), owner).problems == ()
+        with factory() as db:
+            rows = db.execute(
+                select(AuditLogEntry.seq, AuditLogEntry.action, AuditLogEntry.hash_kid)
+                .where(AuditLogEntry.owner_id == owner)
+                .order_by(AuditLogEntry.seq)
+            ).all()
+            since = db.scalar(
+                select(AuditCheckpoint.keyed_since).where(
+                    AuditCheckpoint.owner_id == owner
+                )
+            )
+        assert [(r.action, r.hash_kid) for r in rows][-1] == (cp.KEYED, "a1")
+        assert since == 3
+        # From now on an unkeyed entry (the app role can INSERT) is caught.
+        last = rows[-1]
+        with factory() as db:
+            prev = db.scalar(
+                select(AuditLogEntry.hash).where(
+                    AuditLogEntry.owner_id == owner, AuditLogEntry.seq == last.seq
+                )
+            )
+        from jarvis_guardian.audit import AuditRecord, compute_hash
+
+        draft = AuditRecord(
+            owner_id=str(owner),
+            seq=last.seq + 1,
+            ts=datetime.now(UTC),
+            actor="x",
+            action="y",
+            target=f"user:{owner}",
+            prev_hash=prev or "",
+        )
+        with migrated_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO audit_log (owner_id, seq, ts, actor, action, target,"
+                    " details, prev_hash, hash) VALUES (:o, :s, :ts, 'x', 'y', :t,"
+                    " '{}', :p, :h)"
+                ),
+                {
+                    "o": owner,
+                    "s": draft.seq,
+                    "ts": draft.ts,
+                    "t": draft.target,
+                    "p": draft.prev_hash,
+                    "h": compute_hash(draft),
+                },
+            )
+        result = _mine(cp.run(factory, path=None, alert=Alerts()), owner)
+        assert cp.CHAIN_BROKEN in result.problems
+    finally:
+        audit.configure(None)
+
+
+def test_a_torn_last_line_is_ignored_and_the_next_starts_fresh(
+    keyed: None, factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    owner = uuid.uuid4()
+    path = tmp_path / "cp.jsonl"
+    _write(factory, owner, 2)
+    cp.run(factory, path=path, alert=Alerts())
+    with path.open("a") as f:
+        f.write('{"v": 1, "owner_id": "torn')  # the writer died mid-line
+    assert _mine(cp.run(factory, path=path, alert=Alerts()), owner).problems == ()
+    _write(factory, owner)
+    assert _mine(cp.run(factory, path=path, alert=Alerts()), owner).problems == ()
+    lines = path.read_text().split("\n")
+    assert lines[-1] == ""  # ends complete
+    assert any(x.startswith('{"v": 1, "owner_id": "torn') for x in lines)
+    mine = [json.loads(x) for x in lines if x.startswith("{") and str(owner) in x]
+    assert [m["seq"] for m in mine][-1] == 3
+    # Control: the file still verifies clean afterwards.
+    assert _mine(cp.run(factory, path=path, alert=Alerts()), owner).problems == ()
+
+
+def test_the_audit_tick_runs_when_the_daily_tick_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from jarvis_core import app as app_module
+    from jarvis_core import daily as daily_module
+
+    calls: list[str] = []
+
+    def broken_daily(*_: object) -> None:
+        raise RuntimeError("daily failed")
+
+    class FakeScheduler:
+        def tick(self, *_: object, **__: object) -> None:
+            calls.append("audit")
+
+    class Worker:
+        def beat(self) -> None:
+            calls.append("beat")
+
+    monkeypatch.setattr(daily_module, "tick", broken_daily)
+    fake = SimpleNamespace(
+        state=SimpleNamespace(
+            session_factory=None,
+            gateway=None,
+            settings=Settings(environment=Environment.TEST),
+            audit_checkpoints=FakeScheduler(),
+            worker=Worker(),
+        )
+    )
+    app_module._jobs_once(fake)  # type: ignore[arg-type]
+    assert calls == ["audit"]  # ran, but no heartbeat for a failed tick
+    monkeypatch.setattr(daily_module, "tick", lambda *_: None)
+    calls.clear()
+    app_module._jobs_once(fake)  # type: ignore[arg-type]
+    assert calls == ["audit", "beat"]  # control
+
+
+def test_the_sweep_purges_expired_proofs_of_every_key(
+    factory: sessionmaker[Session],
+) -> None:
+    from jarvis_core.auth.deps import purge_expired_proofs
+    from jarvis_core.db.models import DpopProof, User
+
+    owner = uuid.uuid4()
+    now = datetime.now(UTC)
+    with factory() as db, db.begin():
+        db.add(User(id=owner, owner_id=owner, display_name="T"))
+        db.flush()
+        for i, delta in enumerate((-5, -1, 60)):
+            db.add(
+                DpopProof(
+                    owner_id=owner,
+                    jkt=f"key{i}",
+                    jti_hash=bytes([i]) * 32,
+                    expires_at=now + timedelta(seconds=delta),
+                )
+            )
+    assert purge_expired_proofs(factory, now) >= 2
+    with factory() as db:
+        left = db.scalars(select(DpopProof.jkt).where(DpopProof.owner_id == owner))
+        assert list(left) == ["key2"]  # the unexpired one stays

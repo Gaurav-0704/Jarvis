@@ -45,6 +45,7 @@ from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
+from jarvis_core.auth.deps import purge_expired_proofs
 from jarvis_core.auth.ratelimit import RateLimiter
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
@@ -126,6 +127,7 @@ def _sweep_once(factory: Any) -> None:
     try:
         personal.fail_stale_runs(factory)
         settle_orphaned_holds(factory)
+        purge_expired_proofs(factory)
     except SQLAlchemyError as exc:
         # No schema yet (local dev before migrating). Deployed apps refuse
         # to start without the schema, so this doesn't hide a real failure.
@@ -152,12 +154,8 @@ def _audit_alert(settings: Settings) -> audit_checkpoint.Alert:
     return alert
 
 
-def _jobs_once(app: FastAPI) -> None:
-    try:
-        daily.tick(app.state.session_factory, app.state.gateway, app.state.settings)
-    except Exception as exc:
-        logger.error("job tick failed", extra={"error": type(exc).__name__})
-        return
+def _audit_tick(app: FastAPI) -> bool:
+    """The audit verification job; runs whatever the daily jobs did."""
     try:
         settings: Settings = app.state.settings
         path = settings.audit_checkpoint_path
@@ -168,8 +166,21 @@ def _jobs_once(app: FastAPI) -> None:
         )
     except Exception as exc:
         logger.error("audit verification failed", extra={"error": type(exc).__name__})
-        return
-    app.state.worker.beat()  # only completed ticks count (#95)
+        return False
+    return True
+
+
+def _jobs_once(app: FastAPI) -> None:
+    daily_ok = True
+    try:
+        daily.tick(app.state.session_factory, app.state.gateway, app.state.settings)
+    except Exception as exc:
+        logger.error("job tick failed", extra={"error": type(exc).__name__})
+        daily_ok = False
+    # Its own try: a failing daily job must not stop the audit check (#18).
+    audit_ok = _audit_tick(app)
+    if daily_ok and audit_ok:
+        app.state.worker.beat()  # only completed ticks count (#95)
 
 
 async def _jobs_forever(app: FastAPI) -> None:

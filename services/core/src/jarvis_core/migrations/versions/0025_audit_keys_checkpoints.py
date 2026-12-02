@@ -51,6 +51,8 @@ def upgrade() -> None:
         sa.Column("owner_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("seq", sa.BigInteger(), nullable=False),
         sa.Column("head", sa.String(64), nullable=False),
+        sa.Column("keyed_since", sa.BigInteger(), nullable=True),
+        sa.Column("in_file", sa.Boolean(), server_default=sa.true(), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -58,7 +60,9 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id", name="pk_audit_checkpoints"),
-        sa.UniqueConstraint("owner_id", "seq", name="uq_audit_checkpoints_owner_seq"),
+        sa.UniqueConstraint(
+            "owner_id", "seq", "in_file", name="uq_audit_checkpoints_owner_seq"
+        ),
     )
     # Same append-only triggers as audit_log (function from migration 0001).
     op.execute(
