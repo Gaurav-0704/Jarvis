@@ -45,6 +45,9 @@ KINDS = {
     "checkpoint_missing",
     "checkpoint_stale",
     "checkpoint_forged",
+    "rewrite_all_unkeyed",
+    "delete_all",
+    "forged_alert",
     "app_role",
 }
 KEYRING = Keyring.from_env_value("a1:" + generate_key())
@@ -151,10 +154,16 @@ def _rewrite_from(
 
 
 def _problems(
-    factory: sessionmaker[Session], owner: uuid.UUID, path: Path
+    factory: sessionmaker[Session], owner: uuid.UUID, path: Path | None
 ) -> tuple[str, ...]:
     results = cp.run(factory, path=path, alert=lambda db, o: None)
     return next(r.problems for r in results if r.owner_id == owner)
+
+
+def _alerts(factory: sessionmaker[Session], owner: uuid.UUID, path: Path) -> int:
+    sent: list[uuid.UUID] = []
+    cp.run(factory, path=path, alert=lambda db, o: sent.append(o))
+    return sent.count(owner)
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
@@ -231,6 +240,39 @@ def test_case(case: dict[str, Any], engine: Engine, tmp_path: Path) -> None:
         _write(factory, owner, 2)
         assert _problems(factory, owner, path) == ()  # a second checkpoint
         path.write_text(older, encoding="utf-8")
+    elif kind == "rewrite_all_unkeyed":
+        _rewrite_from(engine, owner, 1, None, None)
+        # The chain alone now verifies (all plain SHA-256, consistent)...
+        assert verify_chain(_records(engine, owner), keys=audit.keys()).ok
+        # ...and without the checkpoint file the keyed-since record catches it.
+        assert case["expect"] in _problems(factory, owner, None)
+    elif kind == "delete_all":
+        _as_superuser(engine, "DELETE FROM audit_log WHERE owner_id = :o", {"o": owner})
+    elif kind == "forged_alert":
+        head = _records(engine, owner)[-1]
+        with engine.begin() as conn:  # an INSERT, as the app role may do
+            conn.execute(
+                text(
+                    "INSERT INTO audit_log (owner_id, seq, ts, actor, action, target,"
+                    " details, prev_hash, hash) VALUES (:o, :s, :ts, :a, :ac, :t,"
+                    " '{}', :p, :h)"
+                ),
+                {
+                    "o": owner,
+                    "s": head.seq + 1,
+                    "ts": datetime(2099, 1, 1, tzinfo=UTC),
+                    "a": cp.ACTOR,
+                    "ac": cp.FAILED,
+                    "t": f"user:{owner}",
+                    "p": head.hash,
+                    "h": "e" * 64,
+                },
+            )
+        path.unlink()  # a real problem on top
+        assert _alerts(factory, owner, path) == 1
+        # Control: a genuine alert this job just wrote does hold the next one.
+        assert _alerts(factory, owner, path) == 0
+        return
     elif kind == "checkpoint_forged":
         line = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
         line.update(seq=ENTRIES + 5, head="f" * 64, sig="0" * 64)
