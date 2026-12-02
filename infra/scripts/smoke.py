@@ -181,6 +181,8 @@ def main() -> int:
         _phase2(c, bearer)
     if os.environ.get("SMOKE_EXPECT_KEYED_AUDIT") == "1":
         _audit_keyed()
+    if os.environ.get("SMOKE_APP_ROLE") == "1":
+        _app_role()
     # Last: recovery revokes every session, and the flood trips the limiter.
     _recovery_and_limits(c, bearer, auth)
     return _summary()
@@ -203,6 +205,31 @@ def _audit_keyed() -> None:
         total, unkeyed = conn.execute(text(KEYED_SQL)).one()
     engine.dispose()
     check("audit entries are keyed", total > 0 and unkeyed == 0, f"{unkeyed}/{total}")
+
+
+def _app_role() -> None:
+    """#18: the core ran as jarvis_app, which can't rewrite the audit log."""
+    from sqlalchemy import create_engine, text
+
+    from jarvis_core.settings import normalise_database_url
+
+    engine = create_engine(normalise_database_url(os.environ["SMOKE_DATABASE_URL"]))
+    with engine.connect() as conn:
+        users = conn.execute(
+            text(
+                "SELECT count(DISTINCT usename) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND usename = 'jarvis_app'"
+            )
+        ).scalar()
+        can = conn.execute(
+            text(
+                "SELECT has_table_privilege('jarvis_app', 'audit_log', 'DELETE') "
+                "OR has_table_privilege('jarvis_app', 'audit_log', 'UPDATE')"
+            )
+        ).scalar()
+    engine.dispose()
+    check("core connected as jarvis_app", users == 1, str(users))
+    check("jarvis_app can't update or delete audit entries", can is False, str(can))
 
 
 def _session_binding(token: str) -> None:
