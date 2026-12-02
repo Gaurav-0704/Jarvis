@@ -21,6 +21,12 @@ Design: **fail closed.** It is a filter, not a browser.
   would hide or recolour the element, values it can't read (``var()``,
   ``calc()``, escapes, unknown colours), and conflicts where one matching
   rule hides the element and another shows it.
+* External stylesheets (``<link rel=stylesheet>``, ``@import``) are never
+  fetched; their rules are unknown, so all text in that email is suspect.
+  CSS escapes in property names are decoded as a browser would, and make
+  the element suspect. Collapsing letter or word spacing, a background in
+  the text's own colour (``currentColor``) and content pushed out of a
+  fixed-height clipping box by padding or margin count as hidden.
 * Browser behaviour it mirrors where an attacker could use the difference:
   ``/>`` on a non-void element is ignored, the first of duplicate attributes
   wins, closed ``<details>``, ``<dialog>`` without ``open``, fallback
@@ -41,6 +47,7 @@ from __future__ import annotations
 import colorsys
 import re
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 
@@ -129,9 +136,15 @@ HIDING_PROPS = frozenset(
         *("background-color", "background-image", "content-visibility"),
         *("-webkit-text-fill-color", "filter", "mix-blend-mode", "text-shadow"),
         *("mask", "-webkit-mask", "font-family", "mask-image", "-webkit-mask-image"),
-        *("z-index", "backdrop-filter"),
+        *("z-index", "backdrop-filter", "letter-spacing", "word-spacing"),
+        *("padding", "padding-top"),
     }
 )
+# A declaration whose property name had a CSS escape in it (``d\69splay``).
+# Browsers decode it; nothing legitimate needs it, so the element is suspect.
+ESCAPED_NAME = chr(92) + "escaped-name"  # can't be typed as a plain name
+SPACING_EM = -0.2  # letter-spacing at or below this many em stacks letters
+WORD_SPACING_EM = -0.5  # word-spacing at or below this many em overlaps words
 _UNREADABLE_VALUE = re.compile(
     r"\\|var\(|calc\(|attr\(|env\(|expression\(|min\(|max\(|clamp\("
 )
@@ -252,6 +265,7 @@ _SHORTHANDS: dict[str, tuple[str, ...]] = {
     "font": ("font-size", "line-height", "font-family"),
     "background": ("background-color", "background-image"),
     "margin": ("margin-left", "margin-top"),
+    "padding": ("padding-top",),
     "overflow": ("overflow-x", "overflow-y"),
     "mask": ("mask-image",),
     "-webkit-mask": ("-webkit-mask-image",),
@@ -277,6 +291,22 @@ def merge_declaration(out: dict[str, Decl], name: str, decl: Decl) -> None:
     out[name] = decl
 
 
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|(.))", re.I | re.S)
+
+
+def css_unescape(text: str) -> str:
+    r"""Decode CSS escapes (``\69 `` is "i", ``\s`` is "s") as a browser
+    would, so an escaped property name can't slip past the checks."""
+
+    def one(m: re.Match[str]) -> str:
+        if m.group(1):
+            code = int(m.group(1), 16)
+            return chr(code) if 0 < code <= 0x10FFFF else chr(0xFFFD)
+        return m.group(2)
+
+    return _CSS_ESCAPE.sub(one, text).lower()
+
+
 def parse_declarations(text: str) -> dict[str, Decl]:
     """``prop: value; ...`` with comments removed, in declaration order."""
     out: dict[str, Decl] = {}
@@ -285,6 +315,9 @@ def parse_declarations(text: str) -> dict[str, Decl]:
         if not sep:
             continue
         name = name.strip().lower()
+        if chr(92) in name:  # a CSS escape
+            name = css_unescape(name)
+            merge_declaration(out, ESCAPED_NAME, Decl("1"))
         value = value.strip().lower()
         important = False
         bang = value.rfind("!")
@@ -347,6 +380,14 @@ class Sheet:
     rules: list[Rule] = field(default_factory=list)
     data_fonts: set[str] = field(default_factory=set)
     unparseable: bool = False
+    external: bool = False  # ``@import``: rules we never fetch
+
+
+_FONTS_IMPORT = re.compile(
+    r"@import\s+(?:url\(\s*)?[\"']?https://fonts\.googleapis\.com/css2?\?"
+    r"[^\"'\s;()<>]*[\"']?\s*\)?\s*;",
+    re.I,
+)
 
 
 def parse_stylesheet(css: str, *, conditional: bool = False) -> Sheet:
@@ -356,6 +397,13 @@ def parse_stylesheet(css: str, *, conditional: bool = False) -> Sheet:
     inside a declaration block (nested CSS) makes the sheet unparseable."""
     sheet = Sheet()
     css = _strip_comments(css)
+    checked = _FONTS_IMPORT.sub("", css)  # font-only imports can't hide text
+    if re.search(r"@import\b|@\\", checked, re.I) or re.search(
+        r"@import\b", css_unescape(checked)
+    ):
+        # An imported sheet is never fetched, so what it hides is unknown;
+        # an escaped at-keyword could be one.
+        sheet.external = True
     at_depth: list[bool] = []  # one entry per open at-rule block
     pos = 0
     while pos < len(css) and len(sheet.rules) < MAX_RULES:
@@ -562,6 +610,10 @@ class _Style:
     visibility_hidden: bool = False
     hidden: str | None = None  # reason, once an element hides its subtree
     suspect: bool = False
+    quoted: bool = False  # inside a reply quote (#66): shown as "> " lines
+    # Room left (px) in the nearest fixed-height box that clips overflow.
+    clip_px: float | None = None
+    clip_id: int | None = None  # which clipping box, for the converter
     # On a closed <details>: the style its <summary> is computed from.
     opened: _Style | None = None
 
@@ -569,7 +621,7 @@ class _Style:
 def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
     """Apply declarations to ``s``: the new style, a hiding reason (or None),
     and whether something couldn't be evaluated."""
-    unsure = False
+    unsure = ESCAPED_NAME in d
     for prop, value in d.items():
         if prop in HIDING_PROPS and _UNREADABLE_VALUE.search(value):
             unsure = True
@@ -612,6 +664,16 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
             lh = lh * s.font_px  # a unitless multiplier
         if lh is not None and lh <= 1:
             return s, "zero_line_height", unsure
+    for prop, limit in (
+        ("letter-spacing", SPACING_EM),
+        ("word-spacing", WORD_SPACING_EM),
+    ):
+        if prop in d and d[prop] not in _NEUTRAL | {"normal"}:
+            px = _length_px(d[prop], s.font_px)
+            if px is None:
+                unsure = True
+            elif px <= limit * s.font_px:
+                return s, "collapsed_spacing", unsure
     # Anything but "visible" can cut off content that doesn't fit.
     overflow_hidden = any(
         tok in ("hidden", "clip", "auto", "scroll", "overlay")
@@ -623,6 +685,42 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
             px = _length_px(d[dim], s.font_px)
             if px is not None and px <= 1 and overflow_hidden:
                 return s, "zero_size", unsure
+    # Space above the content: margin and padding push it down. Inside a
+    # fixed-height box that clips, content pushed past the box is cut off.
+    pushed = 0.0
+    for prop in ("margin-top", "padding-top"):
+        if prop in d:
+            px = _length_px(d[prop], s.font_px)
+            if px is None and d[prop] not in _NEUTRAL | {"auto"}:
+                unsure = True
+            pushed += max(px or 0.0, 0.0)
+    for prop in ("margin", "padding"):
+        first = d.get(prop, "").split()[:1]
+        if first:
+            px = _length_px(first[0], s.font_px)
+            if px is None and first[0] not in _NEUTRAL | {"auto"}:
+                unsure = True
+            pushed += max(px or 0.0, 0.0)
+    own_pad = sum(
+        max(_length_px(v, s.font_px) or 0.0, 0.0)
+        for v in (d.get("padding-top", ""), (d.get("padding", "").split() or [""])[0])
+        if v
+    )
+    if s.clip_px is not None:
+        if pushed >= s.clip_px:
+            return s, "clipped", unsure
+        s = replace(s, clip_px=s.clip_px - pushed)
+    if overflow_hidden:
+        heights = [
+            px
+            for dim in ("height", "max-height")
+            if dim in d and (px := _length_px(d[dim], s.font_px)) is not None
+        ]
+        if heights:
+            room = min(heights) - own_pad
+            if room <= 0:
+                return s, "clipped", unsure
+            s = replace(s, clip_px=min(room, s.clip_px or room))
     clip = d.get("clip", "")
     if clip and clip not in _NEUTRAL | {"auto"}:
         return s, "clipped", unsure
@@ -703,6 +801,10 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
             else:
                 s = replace(s, colour=c)
     background = d.get("background-color") or d.get("background", "")
+    if "currentcolor" in background.split():
+        # The text's own colour as its background: unreadable (#66 follow-up).
+        s = replace(s, background=s.colour)
+        background = ""
     if "background-image" in d and d["background-image"] not in _NEUTRAL | {"none"}:
         background = background or "url()"
     if background and background not in _NEUTRAL | {"none"}:
@@ -740,6 +842,11 @@ def _text_reason(s: _Style) -> str | None:
 _HIDES = re.compile(r"display|visibility|content-visibility|opacity|clip|zoom")
 
 
+# Stylesheets that only define fonts from a known font service: they can't
+# hide text (the converter never loads them either way).
+_FONTS_ONLY = re.compile(r"^\s*https://fonts\.googleapis\.com/css2?\?[^\s<>]*$", re.I)
+
+
 class _StyleCollector(HTMLParser):
     """First pass: the text of ``<style>`` elements the parser sees, so
     style text inside comments or attributes is never applied."""
@@ -747,11 +854,17 @@ class _StyleCollector(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.sheets: list[tuple[str, bool]] = []
+        self.external = False  # a <link rel=stylesheet> (never fetched)
         self._open: bool | None = None
         self._buf: list[str] = []
         self.size = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "link":
+            rel = next((v or "" for k, v in attrs if k.lower() == "rel"), "")
+            href = next((v or "" for k, v in attrs if k.lower() == "href"), "")
+            if "stylesheet" in rel.lower().split() and not _FONTS_ONLY.match(href):
+                self.external = True  # never fetched: what it hides is unknown
         if tag.lower() == "style":
             media = next((v or "" for k, v in attrs if k.lower() == "media"), "")
             self._open = media.strip().lower() not in ("", "all", "screen")
@@ -767,6 +880,46 @@ class _StyleCollector(HTMLParser):
             self.size += len(text)
             self.sheets.append((text, self._open))
             self._open = None
+
+
+# Containers mail clients put quoted earlier messages in (#66). Their text is
+# kept but marked as quoted ("> " lines), so it is labelled unverified.
+QUOTE_CLASSES = frozenset(
+    {
+        *("gmail_quote", "gmail_quote_container", "yahoo_quoted"),
+        *("protonmail_quote", "moz-cite-prefix", "x_gmail_quote"),
+    }
+)
+QUOTE_IDS = frozenset({"divrplyfwdmsg", "appendonsend", "x_divrplyfwdmsg"})
+
+
+def _is_quote(tag: str, attrs: dict[str, str]) -> bool:
+    classes = set(attrs.get("class", "").lower().split())
+    return (
+        tag == "blockquote"
+        or bool(classes & QUOTE_CLASSES)
+        or attrs.get("id", "").lower() in QUOTE_IDS
+    )
+
+
+# Declarations that take up height inside a clipping box (see _clip_box).
+_SPACERS = frozenset(
+    {
+        *("height", "min-height", "line-height", "border", "border-top"),
+        *("border-width", "border-top-width", "top", "bottom", "padding"),
+        *("padding-top", "margin", "margin-top", "font-size", "font"),
+    }
+)
+
+
+def _takes_height(value: str, font_px: float) -> bool:
+    """Whether a spacer declaration can push later text down: anything but
+    zero, ``auto``, ``none`` or a neutral keyword (unreadable counts)."""
+    first = value.split()[:1]
+    if not first or first[0] in _NEUTRAL | {"auto", "none", "normal"}:
+        return False
+    px = _length_px(first[0], font_px)
+    return px is None or px > 0
 
 
 class _Converter(HTMLParser):
@@ -787,6 +940,9 @@ class _Converter(HTMLParser):
         self.stack: list[tuple[str, _Style]] = []
         self.root = _Style(suspect=css_overflow)
         self.out: list[str] = []
+        self.quoted: set[int] = set()  # indexes into out that are quoted text
+        self.clip_boxes = 0
+        self.disturbed: set[int] = set()  # clipping boxes with spacers in them
         self.reasons: Counter[str] = Counter()
         self.suspect = 0
         self.images = 0
@@ -873,6 +1029,20 @@ class _Converter(HTMLParser):
                 unsure = True
         if unsure:
             s = replace(s, suspect=True)
+        return self._clip_box(s, parent, decls)
+
+    def _clip_box(self, s: _Style, parent: _Style, decls: dict[str, str]) -> _Style:
+        """Track fixed-height boxes that clip overflow. Inside one, anything
+        that takes up height (a spacer, a border, a tall line, an offset, a
+        line break) can push later text out of view, and the converter
+        doesn't lay out boxes: text after it in that box is suspect."""
+        if parent.clip_id is not None and any(
+            _takes_height(decls[k], parent.font_px) for k in set(decls) & _SPACERS
+        ):
+            self.disturbed.add(parent.clip_id)
+        if s.clip_px is not None and {"height", "max-height"} & set(decls):
+            self.clip_boxes += 1
+            s = replace(s, clip_id=self.clip_boxes)
         return s
 
     # -- parser callbacks ------------------------------------------------------------
@@ -894,6 +1064,8 @@ class _Converter(HTMLParser):
         if tag in VOID:
             if tag in ("br", "hr"):
                 self.out.append("\n")
+                if self.style.clip_id is not None:
+                    self.disturbed.add(self.style.clip_id)
             return
         if tag in RAW or tag == "head":
             self.raw += 1
@@ -915,6 +1087,8 @@ class _Converter(HTMLParser):
             style = self._compute(tag, attrs, parent=self.stack[-1][1].opened)
         else:
             style = self._compute(tag, attrs)
+        if _is_quote(tag, attrs):
+            style = replace(style, quoted=True)
         if tag == "details" and "open" not in attrs and style.hidden is None:
             style = replace(style, hidden="closed_details", opened=style)
         self.stack.append((tag, style))
@@ -970,10 +1144,17 @@ class _Converter(HTMLParser):
         if reason is not None:
             self.reasons[reason] += 1
             return
-        if self.overflow or style.suspect or style.background is None:
+        if (
+            self.overflow
+            or style.suspect
+            or style.background is None
+            or (style.clip_id is not None and style.clip_id in self.disturbed)
+        ):
             self.suspect += 1
             return
         self.links.text(cleaned)
+        if style.quoted:
+            self.quoted.add(len(self.out))
         self.out.append(cleaned)
 
     def handle_comment(self, data: str) -> None:
@@ -1007,11 +1188,26 @@ def strip_invisible(text: str) -> tuple[str, bool]:
     return _EMOJI_GLUE.sub(glue, out), counted
 
 
-def _collapse(parts: list[str]) -> str:
-    text = "".join(parts)
-    lines = [" ".join(line.split()) for line in text.split("\n")]
+def _collapse(parts: list[str], quoted: Collection[int] = ()) -> str:
+    """Join text pieces into lines. A line holding any quoted piece is
+    written as a "> " line (#66); own and quoted text on one line make the
+    whole line quoted, which only lowers trust."""
+    lines: list[tuple[str, bool]] = []
+    current: list[str] = []
+    flag = False
+    for i, piece in enumerate(parts):
+        for j, segment in enumerate(piece.split("\n")):
+            if j:
+                lines.append(("".join(current), flag))
+                current, flag = [], False
+            current.append(segment)
+            flag = flag or (i in quoted and bool(segment.strip()))
+    lines.append(("".join(current), flag))
     out: list[str] = []
-    for line in lines:
+    for raw, is_quoted in lines:
+        line = " ".join(raw.split())
+        if line and is_quoted:
+            line = "> " + line
         if line or (out and out[-1]):
             out.append(line)
     return "\n".join(out).strip()
@@ -1058,7 +1254,9 @@ def visible_text(
     collector_pass = _StyleCollector()
     collector_pass.feed(html)
     collector_pass.close()
-    css_overflow = collector_pass.size > MAX_CSS_CHARS
+    # An external stylesheet (<link> or @import) is never fetched, so its
+    # rules are unknown: every piece of text is suspect, as past a cap.
+    css_overflow = collector_pass.size > MAX_CSS_CHARS or collector_pass.external
     rules: list[Rule] = []
     data_fonts: set[str] = set()
     if not css_overflow:
@@ -1066,7 +1264,7 @@ def visible_text(
             sheet = parse_stylesheet(text_css, conditional=conditional)
             rules += sheet.rules
             data_fonts |= sheet.data_fonts
-            css_overflow = css_overflow or sheet.unparseable
+            css_overflow = css_overflow or sheet.unparseable or sheet.external
         css_overflow = css_overflow or len(rules) >= MAX_RULES
     conv = _Converter(
         _RuleIndex(rules),
@@ -1076,7 +1274,7 @@ def visible_text(
     )
     conv.feed(html)
     conv.close()
-    text = _collapse(conv.out)
+    text = _collapse(conv.out, conv.quoted)
     reasons = dict(conv.reasons)
     mismatch = bool(plain) and plain_differs(plain or "", text)
     return VisibleEmail(

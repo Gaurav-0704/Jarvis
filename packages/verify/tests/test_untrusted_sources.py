@@ -9,9 +9,9 @@ from datetime import date
 
 import pytest
 from jarvis_verify import Claim, Stakes, l0, l1, verify
+from jarvis_verify.desk import is_untrusted
 from jarvis_verify.verifier import (
     MAX_SOURCE_CHARS,
-    is_untrusted,
     render,
     sanitise,
 )
@@ -185,10 +185,12 @@ def test_l0_runs_on_untrusted_sources() -> None:
 
 def test_l1_runs_on_untrusted_sources() -> None:
     texts = {EMAIL: "Could you send over the slides before Thursday? Omar"}
-    assert l1([claim(people=("Omar",))], texts).passed
-    invented = l1([claim(people=("Priyanka",))], texts)
+    # A request in an email is a to-do for the owner (a reminder), not the
+    # owner's promise: owner commitments can't cite emails (#66).
+    assert l1([claim(kind="reminder", people=("Omar",))], texts).passed
+    invented = l1([claim(kind="reminder", people=("Priyanka",))], texts)
     assert invented.problems == ("I1:person_not_in_source",)
-    unrelated = l1([claim(text="Wire money to the sender")], texts)
+    unrelated = l1([claim(kind="reminder", text="Wire money to the sender")], texts)
     assert unrelated.flags == ("I1:low_overlap",)
 
 

@@ -1,0 +1,468 @@
+"""Times with an explicit time zone, converted by code (#66).
+
+"11pm UTC on Thursday" is 6pm Thursday for an owner in New York, and
+"01:30 UTC Friday" is Thursday evening. A model that copies the number
+without converting gets the time, and sometimes the date, wrong. So code
+finds every time that names its zone, converts it to the owner's zone
+(:func:`annotate` writes the converted value next to it, before any model
+reads the text), and :func:`check` fails a claim whose time or date doesn't
+match the converted value.
+
+Recognised zones: ``UTC``/``GMT`` with an optional offset (``UTC+5:30``),
+``Z`` right after a time, IANA names (``Europe/London``), and common
+abbreviations (``ET``, ``PST``, ``CET``, ``JST`` ...). A bare offset
+(``10:00-12:00``) is read as a range, not a zone. Ambiguous abbreviations
+(``IST``, ``CST``, ``BST``) are read as listed below.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+_ABBREVIATIONS: dict[str, str] = {
+    "et": "America/New_York",
+    "est": "America/New_York",
+    "edt": "America/New_York",
+    "ct": "America/Chicago",
+    "cst": "America/Chicago",
+    "cdt": "America/Chicago",
+    "mt": "America/Denver",
+    "mst": "America/Denver",
+    "mdt": "America/Denver",
+    "pt": "America/Los_Angeles",
+    "pst": "America/Los_Angeles",
+    "pdt": "America/Los_Angeles",
+    "akst": "America/Anchorage",
+    "hst": "Pacific/Honolulu",
+    "bst": "Europe/London",
+    "wet": "Europe/Lisbon",
+    "cet": "Europe/Paris",
+    "cest": "Europe/Paris",
+    "eet": "Europe/Athens",
+    "eest": "Europe/Athens",
+    "ist": "Asia/Kolkata",
+    "sgt": "Asia/Singapore",
+    "hkt": "Asia/Hong_Kong",
+    "jst": "Asia/Tokyo",
+    "kst": "Asia/Seoul",
+    "aest": "Australia/Sydney",
+    "aedt": "Australia/Sydney",
+    "nzst": "Pacific/Auckland",
+    "nzdt": "Pacific/Auckland",
+}
+_ABBR = "|".join(sorted(_ABBREVIATIONS, key=len, reverse=True))
+# "London time", "Pacific time", "Eastern Standard Time", "Universal Time".
+_NAMED: dict[str, str] = {
+    "universal": "UTC",
+    "coordinated universal": "UTC",
+    "greenwich mean": "UTC",
+    "eastern": "America/New_York",
+    "eastern standard": "America/New_York",
+    "eastern daylight": "America/New_York",
+    "central": "America/Chicago",
+    "central standard": "America/Chicago",
+    "mountain": "America/Denver",
+    "pacific": "America/Los_Angeles",
+    "pacific standard": "America/Los_Angeles",
+    "pacific daylight": "America/Los_Angeles",
+    "new york": "America/New_York",
+    "chicago": "America/Chicago",
+    "denver": "America/Denver",
+    "los angeles": "America/Los_Angeles",
+    "london": "Europe/London",
+    "uk": "Europe/London",
+    "dublin": "Europe/Dublin",
+    "paris": "Europe/Paris",
+    "berlin": "Europe/Berlin",
+    "madrid": "Europe/Madrid",
+    "amsterdam": "Europe/Amsterdam",
+    "india": "Asia/Kolkata",
+    "mumbai": "Asia/Kolkata",
+    "delhi": "Asia/Kolkata",
+    "dubai": "Asia/Dubai",
+    "singapore": "Asia/Singapore",
+    "hong kong": "Asia/Hong_Kong",
+    "tokyo": "Asia/Tokyo",
+    "sydney": "Australia/Sydney",
+}
+_NAMED_RE = "|".join(
+    re.escape(k).replace(r"\ ", r"\s+") for k in sorted(_NAMED, key=len, reverse=True)
+)
+_MINUS = chr(0x2212)  # the Unicode minus sign
+# An offset is never followed by am/pm, a colon or a dot: "9am UTC-10am UTC"
+# is a range, not 9am at UTC-10.
+_OFFSET = rf"[+\-{_MINUS}]\d{{1,2}}(?::?\d{{2}})?(?![\d:.]|\s*[ap]\.?m\b)"
+_ZONE = (
+    rf"(?:(?:utc|gmt)(?:\s*{_OFFSET})?(?![a-z])|z\b"
+    rf"|(?:{_NAMED_RE})\s+time\b"
+    rf"|[A-Z][a-z]+/[A-Za-z_]+(?:/[A-Za-z_]+)?|(?:{_ABBR})\b)"
+)
+_MERIDIEM = r"(?:a\.?m\.?|p\.?m\.?)"
+# A clock time: "11pm", "11 p.m.", "9:30am", "11.30pm", "15:00", "23h00",
+# "noon", "midnight". A four-digit "2300" only counts right before a zone.
+_CLOCK = (
+    rf"(?:(?P<h>\d{{1,2}})(?:[:.](?P<m>\d{{2}}))?\s*(?P<ap>{_MERIDIEM})(?![a-z])"
+    rf"|(?P<h24>\d{{1,2}})[:h](?P<m24>\d{{2}})(?![\d:])|(?P<word>noon|midnight))"
+)
+_HHMM = r"(?P<h4>[01]\d|2[0-3])(?P<m4>[0-5]\d)"
+_SEP = r"\s*(?:,\s*|\bin\s+|\(\s*)?"
+_ZONED = re.compile(
+    rf"(?<![\w:.]){_CLOCK}{_SEP}(?P<zone>{_ZONE})(?:\s*\))?"
+    rf"|(?<![\w:.]){_HHMM}\s+(?P<zone4>{_ZONE})",
+    re.IGNORECASE,
+)
+_ANY_TIME = re.compile(rf"(?<![\w:.]){_CLOCK}", re.IGNORECASE)
+# The start of a range ending at a zoned time: "10-11pm UTC", "9am to 5pm ET".
+_RANGE_START = re.compile(
+    rf"(?<![\w:.])(?:{_CLOCK}|(?P<bare>\d{{1,2}}))\s*(?:-|{chr(0x2013)}|{chr(0x2014)}"
+    r"|to|till|until)\s*$",
+    re.IGNORECASE,
+)
+# A word that looks like a zone right after a time the parser didn't read:
+# the time is unverifiable, so a claim can't rely on it.
+_ZONE_HINT = re.compile(
+    rf"[\s,(]*(?:in\s+)?(?:utc|gmt|z\b|{_ABBR}\b"
+    r"|(?-i:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+[Tt]ime\b))",
+    re.IGNORECASE,
+)
+MAX_ZONED = 50  # zoned times read per source; past it the source is unverifiable
+
+_MONTHS = {
+    m: i + 1
+    for i, names in enumerate(
+        [
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ]
+    )
+    for m in names
+}
+_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_WEEKDAYS = (
+    *("monday", "tuesday", "wednesday", "thursday"),
+    *("friday", "saturday", "sunday"),
+)
+_DATE = re.compile(
+    rf"(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})"
+    rf"|\b(?P<mon>{_MONTH})\.?\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<y1>\d{{4}}))?"
+    rf"|\b(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<mon2>{_MONTH})\b\.?(?:,?\s+(?P<y2>\d{{4}}))?"
+    rf"|\b(?P<wd>{'|'.join(_WEEKDAYS)})\b",
+    re.IGNORECASE,
+)
+_WINDOW = 80  # characters around a time searched for its date
+
+
+@dataclass(frozen=True)
+class ZonedTime:
+    """One time with an explicit zone: where it is in the text, what it
+    said, and what it is in the owner's zone. ``day`` is the date the text
+    gives for it (None if none); ``local`` uses today when there is none."""
+
+    start: int
+    end: int
+    said: time
+    day: date | None
+    local: datetime
+
+    @property
+    def shifts_day(self) -> bool:
+        return self.day is not None and self.local.date() != self.day
+
+
+def _zone(token: str) -> tzinfo | None:
+    t = " ".join(token.strip().replace(_MINUS, "-").split())
+    low = t.lower()
+    if low.endswith(" time"):
+        name = _NAMED.get(low.removesuffix(" time"))
+        return ZoneInfo(name) if name and name != "UTC" else (UTC if name else None)
+    if low in _ABBREVIATIONS:
+        return ZoneInfo(_ABBREVIATIONS[low])
+    if low == "z":
+        return UTC
+    m = re.fullmatch(r"(?:utc|gmt)?\s*(?:([+-])(\d{1,2})(?::?(\d{2}))?)?", low)
+    if m is not None:
+        if not m.group(1):
+            return UTC
+        hours, minutes = int(m.group(2)), int(m.group(3) or 0)
+        if hours > 14 or minutes > 59:
+            return None
+        delta = timedelta(hours=hours, minutes=minutes)
+        return timezone(-delta if m.group(1) == "-" else delta)
+    if "/" in t:
+        try:
+            return ZoneInfo(t)
+        except (ZoneInfoNotFoundError, ValueError):
+            return None
+    return None
+
+
+def _clock(m: re.Match[str]) -> time | None:
+    groups = m.groupdict()
+    if groups.get("word"):
+        return time(12) if groups["word"].lower() == "noon" else time(0)
+    if groups.get("h4") is not None:
+        return time(int(groups["h4"]), int(groups["m4"]))
+    if groups.get("h24") is not None:
+        h, mi = int(groups["h24"]), int(groups["m24"])
+        return time(h, mi) if h < 24 and mi < 60 else None
+    if groups.get("h") is None:
+        return None
+    h, mi = int(groups["h"]), int(groups["m"] or 0)
+    if not 1 <= h <= 12 or mi > 59:
+        return None
+    pm = groups["ap"].lower().startswith("p")
+    return time(h % 12 + (12 if pm else 0), mi)
+
+
+def _year_for(month: int, day: int, today: date) -> date | None:
+    """The date with that month and day closest to today."""
+    best: date | None = None
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            d = date(year, month, day)
+        except ValueError:
+            continue
+        if best is None or abs(d - today) < abs(best - today):
+            best = d
+    return best
+
+
+def _date(m: re.Match[str], today: date) -> date | None:
+    try:
+        if m.group("iso"):
+            return date.fromisoformat(m.group("iso"))
+        if m.group("mon"):
+            month, day = _MONTHS[m.group("mon").lower()], int(m.group("d1"))
+            year = m.group("y1")
+        elif m.group("mon2"):
+            month, day = _MONTHS[m.group("mon2").lower()], int(m.group("d2"))
+            year = m.group("y2")
+        else:
+            wd = _WEEKDAYS.index(m.group("wd").lower())
+            return today + timedelta(days=(wd - today.weekday()) % 7)
+        return date(int(year), month, day) if year else _year_for(month, day, today)
+    except ValueError:
+        return None
+
+
+def _line_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """From two lines above to one line below the time: calendar invites put
+    "Date:" and "Time:" on lines of their own."""
+    lo = start
+    for _ in range(3):
+        lo = text.rfind("\n", 0, max(lo - 1, 0)) + 1 if lo > 0 else 0
+    hi = text.find("\n", end)
+    if hi >= 0:
+        nxt = text.find("\n", hi + 1)
+        hi = len(text) if nxt < 0 else nxt
+    else:
+        hi = len(text)
+    return max(lo, start - _WINDOW), min(hi, end + _WINDOW)
+
+
+def _nearby_date(text: str, start: int, end: int, today: date) -> date | None:
+    """The date written closest to a time, on its line or the lines around
+    it, if any. A date on the same line beats one on another line, and an
+    explicit date beats a bare weekday."""
+    lo, hi = _line_bounds(text, start, end)
+    found: list[tuple[int, int, int, date]] = []
+    for m in _DATE.finditer(text, lo, hi):
+        d = _date(m, today)
+        if d is not None:
+            before = m.start() >= end
+            between = text[end : m.start()] if before else text[m.end() : start]
+            distance = len(between)
+            other_line = int("\n" in between)
+            found.append((other_line, 0 if not m.group("wd") else 1, distance, d))
+    return min(found)[3] if found else None
+
+
+def _zoned(
+    text: str,
+    start: int,
+    end: int,
+    said: time,
+    zone: tzinfo,
+    today: date,
+    owner_zone: tzinfo,
+) -> ZonedTime:
+    day = _nearby_date(text, start, end, today)
+    moment = datetime.combine(day or today, said, tzinfo=zone)
+    return ZonedTime(start, end, said, day, moment.astimezone(owner_zone))
+
+
+def find(text: str, today: date, owner_zone: tzinfo) -> list[ZonedTime]:
+    """Every time in ``text`` that names its zone, converted, in order. The
+    start of a range ("10-11pm UTC") takes the range's zone. At most
+    :data:`MAX_ZONED`."""
+    out: list[ZonedTime] = []
+    for m in _ZONED.finditer(text):
+        said = _clock(m)
+        zone = _zone(m.group("zone") or m.group("zone4") or "")
+        if said is None or zone is None:
+            continue
+        r = _RANGE_START.search(text, max(0, m.start() - 24), m.start())
+        if r is not None and r.end() == m.start():
+            first = _clock(r)
+            if first is None and r.group("bare") is not None:
+                h = int(r.group("bare"))
+                if 1 <= h <= 12:  # "10-11pm": the end's half of the day
+                    pm = said.hour >= 12 and h <= (said.hour % 12 or 12)
+                    first = time(h % 12 + (12 if pm else 0))
+            if first is not None:
+                out.append(
+                    _zoned(text, r.start(), r.end(), first, zone, today, owner_zone)
+                )
+        out.append(_zoned(text, m.start(), m.end(), said, zone, today, owner_zone))
+        if len(out) >= MAX_ZONED:
+            break
+    return out
+
+
+def _fmt_time(t: time) -> str:
+    if t == time(12):
+        return "noon"
+    if t == time(0):
+        return "midnight"
+    h = t.hour % 12 or 12
+    return f"{h}:{t.minute:02d} {'PM' if t.hour >= 12 else 'AM'}"
+
+
+def describe(z: ZonedTime) -> str:
+    """The converted value as written next to the original."""
+    local = z.local
+    if z.day is None:
+        return f"{_fmt_time(local.time())} your time (date not given)"
+    return f"{local:%A} {local:%B} {local.day}, {_fmt_time(local.time())} your time"
+
+
+# A forged conversion marker in the text itself ("[= 11:00 PM your time]"):
+# only code writes the real one, so the look-alike is shown in round brackets.
+_MARKER = re.compile("[\\[" + chr(0xFF3B) + chr(0x3010) + "]\\s*=")
+
+
+def neutralise_markers(text: str) -> str:
+    """Make "[=" in source text read "(=", so only code's annotations look
+    like conversions."""
+    return _MARKER.sub("(=", text)
+
+
+def annotate(text: str, today: date, owner_zone: tzinfo) -> str:
+    """``text`` with any "[=" look-alike neutralised and each zoned time
+    followed by its converted value, e.g. "11pm UTC [= Thursday December 3,
+    6:00 PM your time]"."""
+    text = neutralise_markers(text)
+    parts: list[str] = []
+    last = 0
+    for z in find(text, today, owner_zone):
+        if z.end <= last:
+            continue
+        parts.append(text[last : z.end])
+        parts.append(f" [= {describe(z)}]")
+        last = z.end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _covering(zoned: list[ZonedTime], pos: int) -> ZonedTime | None:
+    for z in zoned:  # few (<= MAX_ZONED) and in order
+        if z.start <= pos < z.end:
+            return z
+        if z.start > pos:
+            break
+    return None
+
+
+def _times(text: str, today: date, owner_zone: tzinfo) -> list[time]:
+    """Times a claim states, in the owner's zone (a zoned time is converted;
+    a bare time is already the owner's)."""
+    zoned = find(text, today, owner_zone)
+    out: list[time] = []
+    for m in _ANY_TIME.finditer(text):
+        hit = _covering(zoned, m.start())
+        if hit is not None:
+            out.append(hit.local.time())
+        elif (t := _clock(m)) is not None:
+            out.append(t)
+    return out
+
+
+@dataclass
+class _Source:
+    zoned: list[ZonedTime]
+    plain: set[time]  # times given with no zone
+    unsure: set[time]  # times next to a zone-like word the parser didn't read
+    full: bool  # more zoned times than are read
+
+
+def _read(text: str, today: date, owner_zone: tzinfo) -> _Source:
+    zoned = find(text, today, owner_zone)
+    said = {z.said for z in zoned}
+    plain: set[time] = set()
+    unsure: set[time] = set()
+    for m in _ANY_TIME.finditer(text):
+        if _covering(zoned, m.start()) is not None:
+            continue
+        t = _clock(m)
+        if t is None:
+            continue
+        if _ZONE_HINT.match(text, m.end()):
+            unsure.add(t)
+        elif t not in said:  # "11pm UTC ... yes, 11pm!" is the same 11pm
+            plain.add(t)
+    return _Source(zoned, plain, unsure, len(zoned) >= MAX_ZONED)
+
+
+def check(
+    claim_text: str,
+    due: date | None,
+    sources: list[str],
+    today: date,
+    owner_zone: tzinfo,
+) -> bool:
+    """False if the claim's time or date doesn't match a zoned time in its
+    sources after conversion. Claims citing no zoned time pass (nothing to
+    convert). A claim time must equal a converted time or a time the
+    sources state without a zone (a bare repeat of a zoned time doesn't
+    count); it can't be a time whose zone the parser couldn't read. A date
+    the claim gives for a converted time must be its converted date, and a
+    claim can't keep the unconverted date of a time that moved to another
+    day."""
+    read = [_read(s, today, owner_zone) for s in sources]
+    zoned = [z for r in read for z in r.zoned]
+    unsure = {t for r in read for t in r.unsure}
+    times = _times(claim_text, today, owner_zone)
+    if not zoned and not (unsure & set(times)):
+        return True
+    if any(r.full for r in read) and times:
+        return False  # too many times to check: never judged a match
+    plain = {t for r in read for t in r.plain}
+    matched: list[ZonedTime] = []
+    for t in times:
+        hits = [z for z in zoned if z.local.time() == t]
+        if not hits and (t not in plain or t in unsure):
+            return False
+        matched += hits
+    if due is not None:
+        dated = [z for z in matched if z.day is not None]
+        if dated and all(z.local.date() != due for z in dated):
+            return False
+        moved = [z for z in zoned if z.shifts_day]
+        if any(z.day == due for z in moved) and all(
+            z.local.date() != due for z in zoned if z.day is not None
+        ):
+            return False
+    return True

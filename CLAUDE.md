@@ -24,7 +24,7 @@ Owner: Gaurav (GitHub `Gaurav-0704`). Repo: `Gaurav-0704/Jarvis` (private for no
 
 ## Workflow (every change)
 1. Work from a GitHub Issue. If none exists, create one first (`gh issue create`), assigned to the current phase milestone.
-2. Create a branch: `phase-NN/<issue-number>-<short-slug>`.
+2. Create a branch: `phase-NN/<issue-number>-<short-slug>` for one issue, or `phase-NN/slice-N-<slug>` for a phase slice (one PR per slice, see `docs/BUILD_PROMPT.md`).
 3. Small, focused commits. Conventional commit messages (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `sec:`).
 4. Write tests with the code. Run lint + tests + security checks locally before pushing.
 5. Open a PR with the template, linking the issue (`Closes #N`). Explain what changed, why, how it was tested, and any security impact.

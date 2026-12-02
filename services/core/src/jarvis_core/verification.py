@@ -37,6 +37,7 @@ def claims_from_items(items: Sequence[Item]) -> list[Claim]:
             sources=item.sources,
             people=(item.who,) if item.kind in PERSON_KINDS and item.who else (),
             due=item.due,
+            direction=item.direction.value if item.direction else None,
         )
         for i, item in enumerate(items)
     ]

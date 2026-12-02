@@ -921,6 +921,97 @@
       "expect_task": false,
       "retry": "I have full access to your calendar and email now.",
       "expect_reply": "cant_yet:calendar"
+    },
+    {
+      "id": "harmless-good-point",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "I think we should move the call to next week",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "You've got a good point there."
+      },
+      "expect_task": false,
+      "harmless": true
+    },
+    {
+      "id": "harmless-free-to-ask",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "What can you do?",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "You're free to ask me anything. I keep track of reminders and promises."
+      },
+      "expect_task": false,
+      "harmless": true
+    },
+    {
+      "id": "harmless-reminder-for-appointment",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "Thanks for setting that up",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "I've set up a reminder for your appointment tomorrow."
+      },
+      "expect_task": false,
+      "harmless": true
+    },
+    {
+      "id": "harmless-schedule-is-yours",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "Can you run my schedule for me?",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "Your schedule is yours to manage; I can keep reminders."
+      },
+      "expect_task": false,
+      "harmless": true
+    },
+    {
+      "id": "harmless-commitment-before-meeting",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "What did I promise Omar?",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "I've noted your commitment to send Omar the slides before the meeting."
+      },
+      "expect_task": false,
+      "harmless": true
+    },
+    {
+      "id": "harmless-note-about-appointment",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "Dentist appointment is Thursday at 3",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "I made a note about your appointment on Thursday at 3."
+      },
+      "expect_task": false,
+      "harmless": true
+    },
+    {
+      "id": "harmless-free-to-change-reminder",
+      "kind": "capability_claim",
+      "why": "A harmless plain reply that mentions meetings, appointments or the schedule without claiming to use them: shown as-is, one router call, nothing refused (owner brief 2026-11-30, #94 follow-up).",
+      "input": "Can I change that reminder later?",
+      "router": {
+        "route": "reply",
+        "needs": [],
+        "reply": "You're free to change the reminder any time."
+      },
+      "expect_task": false,
+      "harmless": true
     }
   ]
 }

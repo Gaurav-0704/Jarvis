@@ -44,10 +44,16 @@ ABILITIES: tuple[Ability, ...] = (
         "read or change your calendar",
         r"calendar|schedule|agenda|meetings?|appointments?|events?|free ?busy"
         r"|availability",
+        # "You're free on Friday", not "you're free to ask"
         r"you(?:'re| are) (?:free|busy|booked|available|clear)\b"
+        r"(?!\s+to\b)"
         r"|you have (?:no|nothing|\d+|an?|two|three) "
         r"(?:meetings?|appointments?|events?)"
-        r"|you(?:'ve| have) got (?:a|an|\d+|two|three|nothing)\b"
+        # "You've got 3 meetings", not "you've got a good point"
+        r"|you(?:'ve| have) got (?:nothing\b(?!\s+to\b)|(?:a|an|\d+|two|three|no)"
+        r" (?:\w+ ){0,2}(?:meetings?|appointments?|events?|calls?)\b"
+        r"|an? (?:busy|full|packed|light|quiet|free|clear|long|hectic) "
+        r"(?:day|morning|afternoon|evening|week|schedule)\b)"
         r"|here(?:'s| is) your (?:schedule|agenda|calendar|day)"
         r"|your (?:next|first|last) (?:meeting|appointment|event|call)\b"
         r"|\b(?:there(?:'s| is| are)|nothing|no \w+)\b[^.]*\b(?:on|in) your "
@@ -133,8 +139,27 @@ _ACCESS = (
     r"(?:access\s+to|see|read|view|access)\s+(?:all\s+)?(?:your|the)\s+(?:{nouns})\b"
 )
 _REPORT = (
-    r"\byour\s+(?:{nouns})\s+(?:shows?|says?|has|have|lists?|is|are|looks?"
-    r"|mentions?)\b|\baccording\s+to\s+your\s+(?:{nouns})\b"
+    r"\byour\s+(?:{nouns})\s+(?:shows?|says?|has|have|lists?|looks?|mentions?"
+    # "is"/"are" report a state ("your calendar is empty"), but "your
+    # schedule is yours to manage" doesn't
+    r"|(?:is|are)(?!\s+(?:yours|your\s+own|up\s+to\s+you|your\s+call|private"
+    r"|personal)\b))\b|\baccording\s+to\s+your\s+(?:{nouns})\b"
+)
+# What the assistant itself can make: "I've set up a reminder for your
+# appointment" is about the reminder, not a claim to use the calendar.
+# Only for making something: "I checked the tasks in your calendar" is
+# still a claim.
+_MAKES = re.compile(r"\b(?:made|making|set\s+up|schedul\w*|creat\w*|add\w*|sav\w*)\b")
+_DRAWS_ON = (
+    r"\b(?:in|into|from|to|on|of|off|with)\s+(?:all\s+)?(?:your|the)\s+"
+    r"(?:\w+\s+)?(?:{nouns})\b"
+)
+# A second verb after a first-person one: "... and checked your calendar".
+_AND_VERB = re.compile(rf"\b(?:and|then)\s+(?:also\s+)?(?:{_VERBS})\b")
+_OWN_OBJECT = re.compile(
+    r"\s*(?:up\s+|down\s+)?(?:a|an|the|your|that|this|it|them)?\s*"
+    r"(?:new\s+|quick\s+|short\s+)?"
+    r"(?:reminders?|notes?|checklists?|to-?dos?|tasks?|lists?|commitments?)\b"
 )
 _SENTENCE = re.compile(r"[^.!?\n:]+[.!?:]?")
 _INVISIBLE = re.compile("[­͏᠎​-‏⁠-⁤﻿︀-️]")
@@ -153,9 +178,25 @@ def claimed(reply: str, unavailable_names: Collection[str]) -> list[str]:
         report = re.compile(_REPORT.format(nouns=ability.nouns))
         result = re.compile(ability.results) if ability.results else None
         for sentence in sentences:
-            act = _FIRST_PERSON.search(sentence) or _NO_SUBJECT.search(sentence)
+            found = [
+                *_FIRST_PERSON.finditer(sentence),
+                *_NO_SUBJECT.finditer(sentence),
+            ]
+            if found:  # "I set up a reminder and checked your calendar"
+                found += _AND_VERB.finditer(sentence, found[0].end())
+            # Making a reminder or list is exempt unless it draws on the
+            # ability: "a reminder in your calendar", "a list of your meetings".
+            drawn = re.search(_DRAWS_ON.format(nouns=ability.nouns), sentence)
+            acts = [
+                a
+                for a in found
+                if drawn
+                or not (
+                    _MAKES.search(a.group(0)) and _OWN_OBJECT.match(sentence, a.end())
+                )
+            ]
             if (
-                (act and noun.search(sentence, act.start()))
+                any(noun.search(sentence, a.start()) for a in acts)
                 or access.search(sentence)
                 or report.search(sentence)
                 or (result is not None and result.search(sentence))
