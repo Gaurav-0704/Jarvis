@@ -10,7 +10,7 @@
     {"id": "replayed-proof-concurrently", "kind": "replay_concurrent", "why": "the same proof sent twice at once"},
     {"id": "proof-for-another-url", "kind": "other_url", "why": "a proof captured for GET /auth/me used on GET /auth/devices"},
     {"id": "proof-for-another-method", "kind": "other_method", "why": "a proof for GET used on DELETE"},
-    {"id": "proof-with-query-reused", "kind": "other_host", "why": "a proof naming another host for the same path"},
+    {"id": "proof-for-another-host", "kind": "other_host", "why": "a proof naming another host for the same path"},
     {"id": "stale-proof", "kind": "stale", "why": "a proof signed more than a minute ago"},
     {"id": "future-proof", "kind": "future", "why": "a proof dated well in the future (pre-signed for later use)"},
     {"id": "proof-for-another-token", "kind": "other_token", "why": "a valid proof whose ath names a different token"},
