@@ -61,6 +61,11 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_MAX_TOKENS_ROUTER`, `JARVIS_MAX_TOKENS_CEO`, `JARVIS_MAX_TOKENS_DEPARTMENT`, `JARVIS_MAX_TOKENS_VERIFIER`, `JARVIS_MAX_TOKENS_VERIFIER_HIGH_STAKES` | no | `4096` | Optional per-role output caps, 1-32000. Defaults (1024 / 4096 / 4096 / 1536 / 2048) are in `jarvis_agents/roles.py`. Lower caps mean smaller budget holds |
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
+| `JARVIS_SESSION_IDLE_HOURS` | no | `48` | #17: a session unused this long ends (ADR 0016). Optional |
+| `JARVIS_AUDIT_KEYS` | no (yes once set) | `a1:<key>` | #18: audit-log HMAC keys (ADR 0015). Same format and generator as `JARVIS_ENCRYPTION_KEYS`, a **different** key. Unset: plain SHA-256 entries. Once a keyed entry exists, a process without it can't write audit entries. OWNER_ACTIONS #11 |
+| `JARVIS_MIGRATION_DATABASE_URL` | no | the owner-role URL | #18: migrations run as this role; `JARVIS_DATABASE_URL` then names `jarvis_app`, and the app refuses to start if its role could rewrite the audit log. Unset: migrations use `JARVIS_DATABASE_URL`, no check |
+| `JARVIS_AUDIT_CHECKPOINT_PATH` | no | `/data/audit/checkpoints.jsonl` | #18: append-only file for signed checkpoints, on a volume. Needs `JARVIS_AUDIT_KEYS` and, on Railway, `RAILWAY_RUN_UID=0` (the entrypoint drops back to the app user) |
+| `JARVIS_AUDIT_CHECKPOINT_MINUTES` | no | `60` | #18: how often chains are verified and checkpointed (5-1440) |
 | `FORWARDED_ALLOW_IPS` | no | `*` | Lets uvicorn trust Railway's proxy headers. The service is only reachable through Railway's proxy. The auth rate limits don't use this: deployed apps read the client IP from `X-Real-IP`, which Railway's edge overwrites (ADR 0013) |
 | `PORT` | no | (set by Railway) | Don't set it yourself |
 

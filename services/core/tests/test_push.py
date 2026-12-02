@@ -13,13 +13,13 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from jarvis_core.app import create_app
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import Approval, Device, PushSubscription, User
 from jarvis_core.push import service
 from jarvis_core.push.webpush import (
@@ -156,6 +156,7 @@ def test_payloads_are_fixed_and_contentless() -> None:
         "morning_brief",
         "nudge",
         "evening_wrap_up",
+        "audit_alert",
     }
     for kind in service.Kind:
         body = json.loads(service.payload(kind))
@@ -213,7 +214,7 @@ def _owner(
             db.add(d)
             db.flush()
             made.append(d)
-        token = _issue_session(db, settings, made[0]).token
+        token = issue_session(db, settings, made[0]).token
         return uid, [d.id for d in made], {"Authorization": f"Bearer {token}"}
 
 

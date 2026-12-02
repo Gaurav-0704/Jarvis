@@ -13,8 +13,8 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session

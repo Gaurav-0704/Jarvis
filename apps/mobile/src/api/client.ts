@@ -1,12 +1,16 @@
 /**
  * Typed client for the cloud core API.
  *
- * The session token goes in a bearer header and is never logged. Error
- * responses map to typed errors so screens can react: 401 means sign in
- * again; 403 `step_up_required` means a passkey step-up, then one retry.
+ * The session token is never logged. With a prover (web), every request
+ * also carries a proof signed by this tab's session key (#17, ADR 0016) and
+ * the token goes in a `DPoP` authorization header; the core refuses a token
+ * without its key. Error responses map to typed errors so screens can
+ * react: 401 means sign in again; 403 `step_up_required` means a passkey
+ * step-up, then one retry.
  */
 import { apiBaseUrl } from '@/config';
 
+import type { Prover } from './dpop';
 import type { Json } from './webauthn';
 
 /** A rate with its Wilson 95% interval (#62). */
@@ -98,6 +102,8 @@ export interface ClientOptions {
   /** Initial session token (tests); normally set with `setToken`. */
   token?: string | null;
   fetch?: Fetch;
+  /** Signs proofs of possession (web); none means plain bearer (tests). */
+  prover?: Prover | null;
 }
 
 async function detailOf(res: Response): Promise<string> {
@@ -113,16 +119,28 @@ export class ApiClient {
   private readonly baseUrl: string;
   private token: string | null;
   private readonly fetchImpl: Fetch;
+  private readonly prover: Prover | null;
 
   constructor(opts: ClientOptions) {
     this.baseUrl = (opts.baseUrl ?? apiBaseUrl()).replace(/\/+$/, '');
     this.token = opts.token ?? null;
     this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init));
+    this.prover = opts.prover ?? null;
   }
 
-  /** Set or clear the session token sent as the bearer header. */
+  /** Set or clear the session token. */
   setToken(token: string | null): void {
     this.token = token;
+  }
+
+  /** A new session key before a sign-in: the new session binds to it. */
+  async newKey(): Promise<void> {
+    await this.prover?.rotate();
+  }
+
+  /** Drop the session key (sign-out). */
+  async forgetKey(): Promise<void> {
+    await this.prover?.forget();
   }
 
   /** Low-level request. Throws a typed ApiError on any non-2xx response. */
@@ -133,9 +151,15 @@ export class ApiClient {
     headers: Record<string, string> = {},
   ): Promise<T> {
     const h: Record<string, string> = { Accept: 'application/json', ...headers };
-    if (this.token) h.Authorization = `Bearer ${this.token}`;
+    const url = this.baseUrl + path;
+    if (this.prover) {
+      h.DPoP = await this.prover.proof(method, url, this.token);
+      if (this.token) h.Authorization = `DPoP ${this.token}`;
+    } else if (this.token) {
+      h.Authorization = `Bearer ${this.token}`;
+    }
     if (body !== undefined) h['Content-Type'] = 'application/json';
-    const res = await this.fetchImpl(this.baseUrl + path, {
+    const res = await this.fetchImpl(url, {
       method,
       headers: h,
       body: body === undefined ? undefined : JSON.stringify(body),

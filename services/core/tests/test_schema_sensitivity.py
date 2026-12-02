@@ -27,7 +27,12 @@ NOT_SENSITIVE: dict[str, str] = {
     "audit_log.details": "ids, counts and codes; strings pass the DLP filter; "
     "hash-chained, so it can't be sealed without breaking verification",
     "audit_log.prev_hash": "the SHA-256 hash of the previous entry",
-    "audit_log.hash": "this entry's SHA-256 chain hash",
+    "audit_log.hash": "this entry's chain hash (SHA-256 or HMAC-SHA256, hex)",
+    "audit_log.hash_kid": "the id of the audit key that made the hash (#18)",
+    "audit_checkpoints.head": "a chain hash (hex) written to the checkpoint file",
+    "dpop_proofs.jkt": "the thumbprint of a client public key (#17)",
+    "sessions.jkt": "the thumbprint of the client public key the session is "
+    "bound to (#17)",
     "auth_challenges.purpose": CODE,
     "calendar_events.status": CODE,
     "calendar_events.source_ref": REF,

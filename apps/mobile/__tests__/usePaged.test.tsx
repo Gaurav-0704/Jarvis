@@ -38,7 +38,7 @@ it('drops a stale response when the list key changes mid-load', async () => {
   }
 
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const client = { me: jest.fn(async () => ME), setToken: jest.fn() } as unknown as ApiClient;
+  const client = { me: jest.fn(async () => ME), setToken: jest.fn(), newKey: async () => undefined, forgetKey: async () => undefined } as unknown as ApiClient;
   await render(
     <AuthProvider store={store} makeClient={() => client}>
       <List />

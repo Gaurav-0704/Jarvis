@@ -51,7 +51,7 @@ afterEach(async () => {
 
 async function renderThread(page: Page<Message>) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const api = { me: async () => ME, setToken: () => {} } as unknown as ApiClient;
+  const api = { me: async () => ME, setToken: () => {}, newKey: async () => undefined, forgetKey: async () => undefined } as unknown as ApiClient;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);

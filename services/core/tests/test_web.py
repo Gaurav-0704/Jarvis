@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
 
 from jarvis_core.app import PUBLIC_ROUTES, create_app
 from jarvis_core.settings import Settings

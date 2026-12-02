@@ -18,7 +18,9 @@ const msg = (id: string, role: Message['role'], body: string): Message => ({
 
 function mount(api: Partial<ApiClient>, props: Partial<Parameters<typeof Thread>[0]> = {}) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const client = { me: jest.fn(async () => ME), setToken: jest.fn(), ...api } as unknown as ApiClient;
+  const client = { me: jest.fn(async () => ME), setToken: jest.fn(),
+    newKey: jest.fn(async () => undefined),
+    forgetKey: jest.fn(async () => undefined), ...api } as unknown as ApiClient;
   return render(
     <AuthProvider store={store} makeClient={() => client}>
       <Thread

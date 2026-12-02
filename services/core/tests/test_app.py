@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from signing_client import SigningTestClient as TestClient
 
 from jarvis_core.app import create_app
 from jarvis_core.settings import Environment, Settings

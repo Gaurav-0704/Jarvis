@@ -6,12 +6,15 @@
  *   `step_up_required` it runs a passkey step-up and retries once.
  * - The bootstrap token is held only for the duration of registration and
  *   is never stored.
+ * - Each sign-in (login, first-owner setup, recovery) makes a new session
+ *   key first, so the new session is bound to it (#17); sign-out drops it.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { ApiClient, UnauthorizedError, withStepUp } from '@/api/client';
 import type { Me } from '@/api/client';
+import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
 import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
 
@@ -68,10 +71,14 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     () => passkeys ?? { create: createPasskey, get: getPasskey },
     [passkeys],
   );
-  const api = useMemo(() => (makeClient ?? (() => new ApiClient({})))(), [makeClient]);
+  const api = useMemo(
+    () => (makeClient ?? (() => new ApiClient({ prover: defaultProver() })))(),
+    [makeClient],
+  );
 
   const signedOut = useCallback(async () => {
     api.setToken(null);
+    await api.forgetKey().catch(() => undefined);
     await store.clear();
     setState({ status: 'signedOut' });
   }, [api, store]);
@@ -112,6 +119,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
   const signIn = useCallback(async () => {
     const ceremony = await api.loginOptions();
     const credential = await keys.get(ceremony.options);
+    await api.newKey();
     const session = await api.loginVerify(ceremony.challenge_id, credential);
     await adopt(session.token);
   }, [api, keys, adopt]);
@@ -120,6 +128,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     async ({ bootstrapToken, displayName, deviceName }) => {
       const ceremony = await api.registerOptions(bootstrapToken, displayName, deviceName);
       const credential = await keys.create(ceremony.options);
+      await api.newKey();
       const session = await api.registerVerify(bootstrapToken, ceremony.challenge_id, credential);
       await adopt(session.token);
     },
@@ -130,6 +139,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     async ({ code, deviceName }) => {
       const ceremony = await api.recoverOptions(code, deviceName);
       const credential = await keys.create(ceremony.options);
+      await api.newKey();
       const session = await api.recoverVerify(ceremony.challenge_id, credential);
       await adopt(session.token);
     },

@@ -39,6 +39,8 @@ function fakeApi(overrides: Partial<Record<keyof ApiClient, jest.Mock>> = {}) {
     stepUpOptions: jest.fn(async () => ceremony),
     stepUpVerify: jest.fn(async () => undefined),
     setToken: jest.fn(),
+    newKey: jest.fn(async () => undefined),
+    forgetKey: jest.fn(async () => undefined),
     ...overrides,
   };
   return api as unknown as ApiClient & typeof api;

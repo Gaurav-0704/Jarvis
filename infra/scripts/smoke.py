@@ -37,7 +37,7 @@ import httpx2 as httpx
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "services/core/tests/support"))
 
-from softauthn import SoftAuthenticator  # noqa: E402
+from softauthn import KEYS, ClientKey, DPoPAuth, SoftAuthenticator  # noqa: E402
 
 BASE = os.environ.get("SMOKE_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 BOOT = os.environ["SMOKE_BOOTSTRAP_TOKEN"]
@@ -57,7 +57,9 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 def main() -> int:
     """Run the smoke test. Returns a process exit code."""
-    c = httpx.Client(base_url=BASE, timeout=15)
+    # Every request is signed like the app signs it (#17): a proof by the key
+    # each session is bound to (softauthn.DPoPAuth).
+    c = httpx.Client(base_url=BASE, timeout=15, auth=DPoPAuth())
     auth = SoftAuthenticator(rp_id=RP_ID, origin=ORIGIN)
 
     r = c.get("/health")
@@ -172,13 +174,85 @@ def main() -> int:
     check("logged-out token rejected", r.status_code == 401, str(r.status_code))
     r = c.get("/auth/me", headers=bearer)
     check("other session still valid", r.status_code == 200)
+    _session_binding(token)
 
     _phase1(c, bearer)
     if PHASE2:
         _phase2(c, bearer)
+    if os.environ.get("SMOKE_EXPECT_KEYED_AUDIT") == "1":
+        _audit_keyed()
+    if os.environ.get("SMOKE_APP_ROLE") == "1":
+        _app_role()
     # Last: recovery revokes every session, and the flood trips the limiter.
     _recovery_and_limits(c, bearer, auth)
     return _summary()
+
+
+KEYED_SQL = (
+    "SELECT count(*), count(*) FILTER (WHERE hash_kid IS NULL) "  # unkeyed
+    "FROM audit_log"
+)
+
+
+def _audit_keyed() -> None:
+    """#18: with JARVIS_AUDIT_KEYS set, every audit entry is HMAC-keyed."""
+    from sqlalchemy import create_engine, text
+
+    from jarvis_core.settings import normalise_database_url
+
+    engine = create_engine(normalise_database_url(os.environ["SMOKE_DATABASE_URL"]))
+    with engine.connect() as conn:
+        total, unkeyed = conn.execute(text(KEYED_SQL)).one()
+    engine.dispose()
+    check("audit entries are keyed", total > 0 and unkeyed == 0, f"{unkeyed}/{total}")
+
+
+def _app_role() -> None:
+    """#18: the core ran as jarvis_app, which can't rewrite the audit log."""
+    from sqlalchemy import create_engine, text
+
+    from jarvis_core.settings import normalise_database_url
+
+    engine = create_engine(normalise_database_url(os.environ["SMOKE_DATABASE_URL"]))
+    with engine.connect() as conn:
+        users = conn.execute(
+            text(
+                "SELECT count(DISTINCT usename) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND usename = 'jarvis_app'"
+            )
+        ).scalar()
+        can = conn.execute(
+            text(
+                "SELECT has_table_privilege('jarvis_app', 'audit_log', 'DELETE') "
+                "OR has_table_privilege('jarvis_app', 'audit_log', 'UPDATE')"
+            )
+        ).scalar()
+    engine.dispose()
+    check("core connected as jarvis_app", users == 1, str(users))
+    check("jarvis_app can't update or delete audit entries", can is False, str(can))
+
+
+def _session_binding(token: str) -> None:
+    """#17: a session token is useless without the key it is bound to."""
+    raw = httpx.Client(base_url=BASE, timeout=15)  # signs nothing
+    url = BASE + "/auth/me"
+    me = {"Authorization": f"DPoP {token}"}
+    r = raw.get("/auth/me", headers=me)
+    check("token without a proof 401", r.status_code == 401, str(r.status_code))
+    thief = ClientKey().proof("GET", url, token)
+    r = raw.get("/auth/me", headers={**me, "DPoP": thief})
+    check(
+        "token with another key's proof 401", r.status_code == 401, str(r.status_code)
+    )
+    proof = KEYS[token].proof("GET", url, token)
+    first = raw.get("/auth/me", headers={**me, "DPoP": proof}).status_code
+    again = raw.get("/auth/me", headers={**me, "DPoP": proof}).status_code
+    check(
+        "own proof 200 once, replay 401",
+        (first, again) == (200, 401),
+        f"{first},{again}",
+    )
+    raw.close()
 
 
 def _recovery_and_limits(

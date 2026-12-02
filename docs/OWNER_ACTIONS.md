@@ -106,6 +106,40 @@ Phase 2 closes only when this has run and its results are recorded. It spends re
 
 **Pass criteria** (your decision, 2026-11-25), per model, on a complete run with no failed calls: at least 17 of the 20 seeded claims caught, at least 3 of 4 in each error type, and at most 2 false alarms on the 15 correct claims. The run judges 30 fixtures holding 35 claims. If a model misses any of these, `v0.2.0` waits for your decision: change a model, tune the prompt (a follow-up issue), or accept it with a reason.
 
+### 11. Session binding and the audit log on staging (Phase 3, #17 and #18): after merging the `phase-03/slice-2b-session-audit` PR
+- Status: open
+- Merging is safe on its own: nothing below has to happen first, and staging keeps working at every step. Do the steps **in this order**. Variable names only are listed here; never paste a value into an issue, a PR or a chat.
+
+**Step 0 (automatic at the merge deploy): sign in again.** Sessions from before #17 have no key bound, so every device is signed out once. Sign in with your passkey on the iPhone and the laptop.
+- Enforced from the merge: every request needs a proof from the key the session is bound to (ADR 0016); a session idle 48 hours ends. Check on the iPhone: sign in, use Chat and Settings, sign out, sign in again.
+- Audit log from the merge, before the steps below: unchanged (plain SHA-256 entries, the app on the owner database role, no checkpoints). A new hourly job already verifies every chain and alerts on a break.
+
+**Step 1: audit key.**
+1. On your own machine run `python -m jarvis_guardian.crypto generate`. It prints a key to your terminal only.
+2. Railway staging → `faithful-truth` → Variables: add `JARVIS_AUDIT_KEYS` = `a1:<that key>`. A different key from the other keyrings. Keep a copy outside Railway (password manager): without it the keyed entries can't be verified.
+3. Deploy.
+- Enforced after: every new audit entry is HMAC-keyed, and the first verification run (at startup) keys every owner's chain and records where the keyed part starts. An entry anyone adds without the key fails verification, and a rewrite of the chain is caught. Not yet: cutting off the newest entries (needs step 3).
+- Rotating this key later: put the new key **first** and keep every old `kid:key` after it (`a2:<new>,a1:<old>`). Removing an old id makes the entries and checkpoints signed with it fail verification.
+
+**Step 2: the app's least-privilege database role.**
+1. Open a SQL prompt on the staging database as its owner (`railway connect pgvector` with environment `staging`, or the Railway database tab).
+2. Check the role exists: `SELECT rolname FROM pg_roles WHERE rolname = 'jarvis_app';`. Migration 0025 creates it. If no row: `CREATE ROLE jarvis_app NOLOGIN;` then redeploy once so the migration step grants its privileges.
+3. Let it log in and set its password without it landing in your shell history: `ALTER ROLE jarvis_app LOGIN;` then `\password jarvis_app`. Generate the password with `python -c "import secrets; print(secrets.token_urlsafe(32))"` (URL-safe, so it needs no escaping).
+4. On `faithful-truth` → Variables, make **both** changes, then deploy **once** (stage both before deploying):
+   - add `JARVIS_MIGRATION_DATABASE_URL` = the current value of `JARVIS_DATABASE_URL` (the owner role; Railway reference variables as in `docs/deploy.md`);
+   - change `JARVIS_DATABASE_URL` to the same URL with user `jarvis_app` and the new password.
+   If only the first change deploys, the app refuses to start (it would be running as the owner role with the check on) and the old deployment keeps serving: finish the second change and deploy again.
+- Enforced after: migrations run as the owner; the app runs as `jarvis_app`, which can only SELECT and INSERT on `audit_log` and `audit_checkpoints` and owns nothing, so it can't disable their triggers, delete, update, truncate or drop them. The app refuses to start if its role is a superuser, owns an audit table or may change one.
+
+**Step 3: checkpoints outside Postgres (needs step 1).**
+1. Railway plan: volumes are available on the Hobby plan (5 GB by default) and above. Railway notes a short downtime on every deploy of a service with a volume, even with a health check.
+2. On `faithful-truth`: add a volume mounted at `/data`.
+3. Variables: add `RAILWAY_RUN_UID` = `0` (Railway mounts volumes as root; the image's entrypoint then gives `/data/audit` to the app user and drops to it, ADR 0015) and `JARVIS_AUDIT_CHECKPOINT_PATH` = `/data/audit/checkpoints.jsonl`. Optional: `JARVIS_AUDIT_CHECKPOINT_MINUTES` (default 60).
+4. Deploy. After about an hour, `railway ssh -e staging -s faithful-truth` then `ls -l /data/audit` should show the file, owned by uid 10001.
+- Enforced after: each owner's chain head is checkpointed with a signature outside Postgres, at most hourly. Cutting entries back past the latest checkpoint, recomputing the chain even with the real key, and deleting or rolling back the checkpoint file are detected, written to the audit log and pushed to you ("Activity log check failed"), at most once a day. Entries newer than the latest checkpoint (up to an hour's worth) can still be removed without being detected.
+
+Tell Claude Code when each step is done; it checks variable names (never values) and records the result.
+
 ### 2. Railway setup: staging only (Phase 0, issue #13)
 - Status: **done for staging** (2026-11-22). Production is **deferred**. **Staging only, to save cost** (owner decision, 2026-11-22).
 - Result: staging has the core service `faithful-truth` (https://faithful-truth-staging.up.railway.app) and `pgvector` (`pgvector/pgvector:pg17`, with a volume). Both are online, and the variables are set per deploy.md (names checked by Claude Code, values not read). The core deployed from `main` at `4ece1cf`. The build used `services/core/Dockerfile` (confirmed in the build log), not Railpack. One follow-up is item 4 above (deploy settings).

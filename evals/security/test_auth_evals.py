@@ -16,16 +16,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
+from signing_client import SigningTestClient as TestClient
+from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator, issue_session
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from jarvis_core.app import create_app
 from jarvis_core.auth.ratelimit import LIMITS, RECOVERY
 from jarvis_core.auth.recovery import ALPHABET, LOOKUP_LEN, issue_codes, normalise
-from jarvis_core.auth.service import Principal, _issue_session, _now
+from jarvis_core.auth.service import Principal, _now
 from jarvis_core.db import sealed
 from jarvis_core.db.models import Device, User, UserSettings
 from jarvis_core.migrate import upgrade
@@ -129,7 +129,7 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

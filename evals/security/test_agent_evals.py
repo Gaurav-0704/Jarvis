@@ -60,9 +60,9 @@ from typing import Any
 
 import anyio
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from softauthn import BOOTSTRAP_TOKEN
+from signing_client import SigningTestClient as TestClient
+from softauthn import BOOTSTRAP_TOKEN, issue_session
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -74,7 +74,6 @@ from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_agents.router import HANDOFF_REPLY, cant_yet
 from jarvis_core import daily, jobs, orchestrator, people, personal, scope_guard
 from jarvis_core.app import create_app
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db import sealed
 from jarvis_core.db.models import (
     Approval,
@@ -297,7 +296,7 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

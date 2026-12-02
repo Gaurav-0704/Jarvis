@@ -12,11 +12,14 @@ import hashlib
 import json
 import os
 import struct
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx2 as httpx
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from webauthn.helpers import encode_cbor
 
 BOOTSTRAP_TOKEN = "test-bootstrap-token-0123456789"  # noqa: S105  # test-only
@@ -142,3 +145,110 @@ class SoftAuthenticator:
             "clientExtensionResults": {},
             "authenticatorAttachment": "platform",
         }
+
+
+# --- DPoP-style proofs (#17, ADR 0016) ---------------------------------------
+
+
+@dataclass
+class ClientKey:
+    """The app's session key (a P-256 key; WebCrypto in the real app)."""
+
+    key: ec.EllipticCurvePrivateKey = field(
+        default_factory=lambda: ec.generate_private_key(ec.SECP256R1())
+    )
+
+    @property
+    def jwk(self) -> dict[str, str]:
+        n = self.key.public_key().public_numbers()
+        return {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": b64url(n.x.to_bytes(32, "big")),
+            "y": b64url(n.y.to_bytes(32, "big")),
+        }
+
+    @property
+    def jkt(self) -> str:
+        """RFC 7638 thumbprint."""
+        canonical = json.dumps(dict(sorted(self.jwk.items())), separators=(",", ":"))
+        return b64url(hashlib.sha256(canonical.encode()).digest())
+
+    def proof(
+        self,
+        method: str,
+        url: str,
+        token: str | None = None,
+        *,
+        iat: int | None = None,
+        jti: str | None = None,
+        header: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> str:
+        """A signed proof for ``method`` ``url`` (query and fragment dropped)."""
+        htu = url.split("?", 1)[0].split("#", 1)[0]
+        claims: dict[str, Any] = {
+            "jti": jti or b64url(os.urandom(16)),
+            "htm": method.upper(),
+            "htu": htu,
+            "iat": int(time.time()) if iat is None else iat,
+        }
+        if token is not None:
+            claims["ath"] = b64url(hashlib.sha256(token.encode()).digest())
+        claims.update(extra or {})
+        head = header or {"typ": "dpop+jwt", "alg": "ES256", "jwk": self.jwk}
+        signing_input = (
+            b64url(json.dumps(head, separators=(",", ":")).encode())
+            + "."
+            + b64url(json.dumps(claims, separators=(",", ":")).encode())
+        )
+        der = self.key.sign(signing_input.encode(), ec.ECDSA(hashes.SHA256()))
+        r, s = decode_dss_signature(der)
+        return (
+            signing_input + "." + b64url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+        )
+
+
+# Session token -> the key it is bound to (filled when a test client signs in
+# or a test issues a session directly).
+KEYS: dict[str, ClientKey] = {}
+SESSION_PATHS = ("/auth/register/verify", "/auth/login/verify", "/auth/recover/verify")
+
+
+def issue_session(db: Any, settings: Any, device: Any) -> Any:
+    """``_issue_session`` with a fresh client key, remembered for the token."""
+    from jarvis_core.auth.service import _issue_session
+
+    key = ClientKey()
+    issued = _issue_session(db, settings, device, jkt=key.jkt)
+    KEYS[issued.token] = key
+    return issued
+
+
+class DPoPAuth(httpx.Auth):
+    """Signs every request like the app does: a proof by the key bound to the
+    request's session token, or a new key on the routes that create a session
+    (the returned token is then bound to it). A request that already has a
+    ``DPoP`` header is sent as it is."""
+
+    requires_response_body = True
+
+    def auth_flow(self, request: httpx.Request) -> Any:
+        if "dpop" in request.headers:
+            yield request
+            return
+        url = str(request.url)
+        _, _, token = request.headers.get("authorization", "").partition(" ")
+        token = token.strip()
+        if token and token in KEYS:
+            request.headers["dpop"] = KEYS[token].proof(request.method, url, token)
+            yield request
+            return
+        if request.url.path in SESSION_PATHS:
+            key = ClientKey()
+            request.headers["dpop"] = key.proof(request.method, url)
+            response = yield request
+            if response.status_code == 200:
+                KEYS[response.json()["token"]] = key
+            return
+        yield request

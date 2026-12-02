@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
 
 from jarvis_core.app import PUBLIC_ROUTES, create_app
 from jarvis_core.settings import Settings

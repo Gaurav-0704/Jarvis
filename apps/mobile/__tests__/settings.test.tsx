@@ -25,6 +25,8 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
   const client = {
     me: jest.fn(async () => ME),
     setToken: jest.fn(),
+    newKey: jest.fn(async () => undefined),
+    forgetKey: jest.fn(async () => undefined),
     settings: jest.fn(async () => settings),
     devices: jest.fn(async () => DEVICES),
     stepUpOptions: jest.fn(async () => ({ challenge_id: 'c', options: {} })),

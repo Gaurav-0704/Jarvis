@@ -9,11 +9,20 @@ All notable changes are recorded here, one section per phase release.
 - **Rate limits on the public auth routes** (#15, ADR 0013): per client IP (Railway's `X-Real-IP` when deployed) and global, 429 with `Retry-After`; strict limits on recovery-code redemption.
 - **Security evals:** `auth_recovery` (17 cases: guessing, brute force, replay, a replaced set, challenge replay, cross-purpose use, step-up), each with a control.
 - **CI:** the end-to-end smoke test runs on every push (job "Smoke test (core + fake model)", `infra/scripts/smoke-ci.sh`).
+- **Untrusted content defenses** (slice 2, #102, ADR 0014): email HTML to visible text with hidden text dropped and counted (#67); URLs from untrusted content are data with provenance, never fetched, no fetch tool anywhere (#68, never-fetch half; the approved-fetch path is #99); the verifier treats untrusted sources as evidence only, with a 32-fixture injection eval and a staging runner (#66); a code check on plain replies for claimed abilities, driven by what is connected (#94); `docs/security/owasp-mapping.md`.
+- **Sessions bound to the app's key** (#17, ADR 0016): the web app keeps a non-extractable P-256 key (WebCrypto, IndexedDB); every authenticated request carries a DPoP-style proof (method, path, time, a single-use id, the token's hash), and a token without its key gets 401. A session unused for 48 hours ends (`JARVIS_SESSION_IDLE_HOURS`).
+- **Tamper-evident audit log, completed** (#18, ADR 0015): HMAC-keyed chain hashes (`JARVIS_AUDIT_KEYS`) that continue the existing chain; the app can run as a least-privilege role (`jarvis_app`, INSERT and SELECT only on the audit tables) with migrations on the owner role (`JARVIS_MIGRATION_DATABASE_URL`); signed checkpoints of each chain head in an append-only file outside Postgres (`JARVIS_AUDIT_CHECKPOINT_PATH`), an hourly verification job, and an audit entry plus a fixed push when something doesn't match. Each part switches on with an owner step (`docs/OWNER_ACTIONS.md` #11).
+- **Security evals:** `session_binding` (19 cases) and `audit_tamper` (20 cases), each with a control.
+- **ADR 0017:** v1.0 runs on the user's laptop, the phone pairs with it; Railway staging stays the development environment (owner decision).
 
 ### Fixed
+- **Two concurrent device revocations could deadlock** (found while testing #17): devices are now locked in id order.
 - **Intermittent auth and session failures right after a write** (#96): the request's database commit now lands before the response is sent (`Depends(get_db, scope="function")`). Before, FastAPI 0.165 committed after sending, so an immediate next request could miss the write.
 
 ### Changed
+- **Everyone signs in again once** after the #17 deploy: sessions from before it have no key bound and are refused.
+- The core image starts through an entrypoint that, only when the platform starts it as root (a volume for audit checkpoints), hands the checkpoint directory to the app user and drops privileges.
+- Phase 4 needs redesign (ADR 0017): laptop host, relay and pairing instead of a worker beside a cloud core.
 - Build process: a phase is built as 2-3 slices, one PR each, with the report in the PR; scope is frozen at Step A; no automatic move to the next phase (BUILD_PROMPT.md).
 
 ## [0.2.0] (Phase 2: Personal CEO)

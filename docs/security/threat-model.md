@@ -1,4 +1,4 @@
-# Threat model (v0.4, updated for Phase 3 slice 1)
+# Threat model (v0.5, updated for Phase 3 slice 2b)
 
 ## Assets
 Email contents and tokens, calendar, memory (people, commitments, decisions), API keys, the approval system, the audit log, passkey credentials and session tokens, and the encryption keyring.
@@ -69,12 +69,12 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 ## Accepted risks (Phase 0)
 - ~~No rate limiting on the public auth endpoints yet.~~ Done in Phase 3 (#15).
 - The encryption keyring lives in Railway's environment variables, with no KMS.
-- Audit tail truncation is only detected with an external head anchor. DB triggers block deletes, but a database superuser could bypass them.
+- Audit tampering (#18, ADR 0015): with the owner steps done, entries are HMAC-keyed (a database writer can't recompute the chain), the app's role can only SELECT and INSERT on the audit tables, and signed checkpoints outside Postgres catch tail truncation and a recompute with the real key. Removing only entries newer than the last checkpoint (at most an hour) still goes unseen, and someone with both the database and the Railway environment holds the key.
 
 ## Accepted risks (Phase 1)
 - Web push reaches iPhone only through the Home Screen web app (Apple's rule). Native push is Phase 9.
 - Approval reminders run as a command (`python -m jarvis_core.push remind`); scheduling it (Railway cron) is a later owner decision, and there are no real approvals until Phase 3 anyway.
-- The session token is readable by script on the app's origin (bearer design). The CSP is the main defence; DPoP-style binding is #17.
+- The session token is readable by script on the app's origin, but useless without the app's non-extractable key (#17, ADR 0016). Script on the origin can still have the browser sign requests while the page is open; the CSP is the main defence there.
 
 ## Accepted risks (Phase 2)
 - The security evals test code defenses with an obedient fake model and verifier. They don't measure how a real model behaves; #62 does, before `v0.2.0`.

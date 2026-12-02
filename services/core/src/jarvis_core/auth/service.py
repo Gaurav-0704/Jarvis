@@ -14,6 +14,11 @@ Challenges are single-use: consumed with an atomic UPDATE ... WHERE used_at
 IS NULL AND not expired. Every security event is written to the audit log by
 this code.
 
+Every session is bound to the client key whose thumbprint (``jkt``) came with
+the request that created it (#17, ADR 0016); ``auth.deps`` checks a proof by
+that key on every request. A session also ends after ``session_idle_hours``
+without a request.
+
 Transaction contract: routes **commit** before answering 401 on
 :class:`AuthError`, so a consumed challenge stays consumed and failure audit
 entries persist. Every function therefore raises ``AuthError`` only before
@@ -106,6 +111,8 @@ class Principal:
     device_id: uuid.UUID
     session_id: uuid.UUID
     authenticated_at: datetime
+    # The client key this session is bound to (#17).
+    jkt: str | None = None
 
     @property
     def actor(self) -> str:
@@ -198,7 +205,12 @@ def _consume_challenge(
     return row
 
 
-def _issue_session(db: Session, settings: Settings, device: Device) -> IssuedSession:
+def _issue_session(
+    db: Session, settings: Settings, device: Device, *, jkt: str
+) -> IssuedSession:
+    """A new session for ``device``, bound to client key ``jkt`` (#17)."""
+    if not jkt:
+        raise ValueError("a session must be bound to a client key")
     token = new_session_token()
     now = _now()
     expires = now + timedelta(hours=settings.session_ttl_hours)
@@ -209,6 +221,8 @@ def _issue_session(db: Session, settings: Settings, device: Device) -> IssuedSes
             authenticated_at=now,
             token_hash=hash_token(token),
             expires_at=expires,
+            jkt=jkt,
+            last_seen_at=now,
         )
     )
     db.flush()
@@ -285,6 +299,7 @@ def bootstrap_verify(
     *,
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
+    jkt: str,
 ) -> IssuedSession:
     """Finish registering the first owner and sign them in."""
     row = _consume_challenge(db, challenge_id, PURPOSE_BOOTSTRAP)
@@ -303,7 +318,7 @@ def bootstrap_verify(
     db.flush()
     db.add(UserSettings(owner_id=user_id))
     device = _add_device(db, user_id, row.data["device_name"], verified)
-    session = _issue_session(db, settings, device)
+    session = _issue_session(db, settings, device, jkt=jkt)
     audit.append(
         db,
         owner_id=user_id,
@@ -434,13 +449,14 @@ def login_verify(
     *,
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
+    jkt: str,
 ) -> IssuedSession:
     """Verify a passkey assertion and start a device-bound session."""
     row = _consume_challenge(db, challenge_id, PURPOSE_LOGIN)
     device = _verify_assertion(
         db, settings, row, credential, owner_id=None, failed_action="auth.login.failed"
     )
-    session = _issue_session(db, settings, device)
+    session = _issue_session(db, settings, device, jkt=jkt)
     audit.append(
         db,
         owner_id=device.owner_id,
@@ -581,9 +597,17 @@ def step_up_verify(
 # --- sessions and devices ---------------------------------------------------
 
 
-def authenticate(db: Session, token: str) -> Principal:
-    """Resolve a bearer token to a principal, or raise :class:`AuthError`."""
-    now = _now()
+def authenticate(
+    db: Session, token: str, *, idle_hours: int, now: datetime | None = None
+) -> Principal:
+    """Resolve a session token to a principal, or raise :class:`AuthError`.
+
+    Refused: unknown, revoked or expired sessions, sessions idle for longer
+    than ``idle_hours``, and sessions bound to no client key (from before
+    #17). The caller must still check the request's proof against
+    ``Principal.jkt``.
+    """
+    now = now or _now()
     row = db.execute(
         select(AuthSession, Device)
         .join(Device, Device.id == AuthSession.device_id)
@@ -594,6 +618,10 @@ def authenticate(db: Session, token: str) -> Principal:
     session, device = row
     if session.revoked_at is not None or session.expires_at <= now:
         raise AuthError("session revoked or expired")
+    if session.last_seen_at + timedelta(hours=idle_hours) <= now:
+        raise AuthError("session idle too long")
+    if not session.jkt:
+        raise AuthError("session is not bound to a client key")
     if device.revoked_at is not None or device.owner_id != session.owner_id:
         raise AuthError("device revoked")
     return Principal(
@@ -601,6 +629,7 @@ def authenticate(db: Session, token: str) -> Principal:
         device_id=device.id,
         session_id=session.id,
         authenticated_at=session.authenticated_at,
+        jkt=session.jkt,
     )
 
 
@@ -649,21 +678,20 @@ def revoke_device(
     (callers answer 404 either way, so ids of other owners don't leak).
     """
     require_recent_auth(settings, principal)
-    device = db.scalar(
+    # Lock every device of this owner, always in id order, before counting:
+    # two concurrent revokes can't both see "2 active" and remove the last
+    # one, and can't deadlock by locking their targets first.
+    devices = db.scalars(
         select(Device)
-        .where(Device.id == device_id, Device.owner_id == principal.user_id)
+        .where(Device.owner_id == principal.user_id)
+        .order_by(Device.id)
         .with_for_update()
-    )
+    ).all()
+    device = next((d for d in devices if d.id == device_id), None)
     if device is None:
         return False
     if device.revoked_at is None:
-        # Lock every active device of this owner before counting, so two
-        # concurrent revokes can't both see "2 active" and remove the last one.
-        active = db.scalars(
-            select(Device.id)
-            .where(Device.owner_id == principal.user_id, Device.revoked_at.is_(None))
-            .with_for_update()
-        ).all()
+        active = [d for d in devices if d.revoked_at is None]
         if len(active) <= 1:
             raise LastDeviceError
     now = _now()

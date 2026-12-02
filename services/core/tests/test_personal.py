@@ -18,7 +18,8 @@ from zoneinfo import ZoneInfo
 
 import anyio
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -33,7 +34,6 @@ from jarvis_agents.gateway import (
 from jarvis_agents.life_admin import DepartmentResult, Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import orchestrator, personal, scope_guard
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
     Commitment,
@@ -63,7 +63,7 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

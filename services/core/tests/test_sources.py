@@ -8,13 +8,13 @@ from datetime import date
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from jarvis_verify import Claim, l0
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, update
 from sqlalchemy.orm import Session
 
 from jarvis_core import people, sources, verification
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     Capture,
     Commitment,
@@ -39,7 +39,7 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return uid, {"Authorization": f"Bearer {token}"}
 
 

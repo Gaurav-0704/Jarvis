@@ -12,7 +12,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
 from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -26,7 +27,6 @@ from jarvis_agents.gateway import (
 )
 from jarvis_agents.pricing import Usage
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
-from jarvis_core.auth.service import _issue_session
 from jarvis_core.db.models import (
     AuditLogEntry,
     Device,
@@ -380,7 +380,7 @@ def _session_for(
         )
         db.add(device)
         db.flush()
-        token = _issue_session(db, settings, device).token
+        token = issue_session(db, settings, device).token
     return {"Authorization": f"Bearer {token}"}
 
 

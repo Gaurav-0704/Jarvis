@@ -6,7 +6,7 @@ import threading
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import Engine, text
 
@@ -240,7 +240,7 @@ def test_failed_login_is_audited(client: TestClient, migrated_engine: Engine) ->
 def test_invalid_session_rejected(client: TestClient, headers: dict[str, str]) -> None:
     r = client.get("/auth/me", headers=headers)
     assert r.status_code == 401
-    assert r.headers["www-authenticate"] == "Bearer"
+    assert r.headers["www-authenticate"] == 'DPoP algs="ES256"'
 
 
 def test_logout_revokes_session(client: TestClient) -> None:

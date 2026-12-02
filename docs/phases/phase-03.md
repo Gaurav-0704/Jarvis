@@ -1,14 +1,14 @@
 # Phase 3: Google integration
 
-Status: **in progress** (Step A done 2026-11-30). Slice 1 and slice 2 are being built; slice 3 is **not started** and waits on two owner decisions (below).
+Status: **in progress**. Slices 1 and 2 are merged (#101, #102; `main` `4843b2a`). Two more PRs are open: the slice 2 follow-up (`phase-03/slice-2-followup`) and slice 2b (`phase-03/slice-2b-session-audit`, #17 and #18). Slice 3 is **not started**; what it waits on is below.
 Milestone: `Phase 3 - Google`
 Base: `main` at `a601d8d` (`v0.2.0`).
 Release tag at completion: `v0.3.0`
 
 ## How this phase is built (owner decision, 2026-11-30)
-- Three slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
+- Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
-- Only slice 1 edits `BUILD_STATE.md`, `CHANGELOG.md`, this file and `BUILD_PROMPT.md`, and only slice 1 adds migrations.
+- Slices 1 and 2: only slice 1 edited `BUILD_STATE.md`, `CHANGELOG.md`, this file and `BUILD_PROMPT.md`, and only slice 1 added migrations. After them (owner brief, 2026-11-30): **slice 2b owns** `BUILD_STATE.md`, `CHANGELOG.md`, this file, `docs/master-brief.md`, all migrations and `infra/scripts/smoke.py`; the slice 2 follow-up touches none of them and writes its results in its PR and `docs/phases/phase-03-eval-66.md`.
 - No automatic move to slice 3 or to Phase 4.
 
 ## Goal
@@ -30,15 +30,32 @@ No Google account, no network, fixture emails only. No migrations.
 8. **#94, option (a):** a code check on plain replies for ability claims, driven by the list of abilities actually connected; on a hit, refuse and re-ask once, then a code-written reply. Plain-reply `capability_claim` eval cases that fail with the check off.
 9. **ADR "Dual LLM for untrusted content"** (a quarantined reader with no tools returns typed fields validated by code; planners and CEOs never see raw email text) and **`docs/security/owasp-mapping.md`** (OWASP LLM Top 10 2026 and Agentic Top 10: one mitigation and one eval per entry that applies, N/A with a reason otherwise).
 
+### Slice 2 follow-up (`phase-03/slice-2-followup`; owner brief 2026-11-30)
+- The #66 real-model eval failed on staging (both models: 2 flipped verdicts, failed calls). Find why the calls failed; separate quoted reply text in code (quoted and unverified; an owner commitment may only cite the owner's own message); convert explicit time zones to the owner's zone in code before a claim is formed; more fixtures (3 per flipped category, 2 per other); record the first run in `docs/phases/phase-03-eval-66.md`. The owner re-runs the eval after merge.
+- Converter (#67) gaps: CSS escapes in property names, external stylesheets, negative letter and word spacing, `background: currentColor`, padding pushing text out of a fixed-height box.
+- Ability-claim check (#94): false refusals of harmless replies.
+- CLAUDE.md allows slice branches; two new issues (cap concurrent scrypt checks on recovery; notify other devices after a recovery).
+
+### Slice 2b: sessions and the audit log (`phase-03/slice-2b-session-audit`; owner brief 2026-11-30)
+14. **#17 session binding:** a DPoP-style proof (RFC 9449) on every authenticated request, signed by a non-extractable P-256 key the app keeps in IndexedDB; the session is bound to the key's thumbprint at sign-in, first-owner setup and recovery (adding a passkey creates no session, so there is nothing to bind there: those requests are signed by the existing session's key); a 48-hour idle timeout (configurable) next to the absolute expiry. ADR 0016.
+15. **#18 audit log, all three parts:** keyed chain hashes (HMAC, `JARVIS_AUDIT_KEYS`), with old and new entries verifying together; the app on a least-privilege role (INSERT and SELECT only on the audit tables, not the owner); signed checkpoints of each owner's head in an append-only file on a Railway volume, a verification job and an alert (audit entry plus the fixed push). Ordered owner steps in `docs/OWNER_ACTIONS.md` #11. ADR 0015.
+16. **ADR 0017** "v1.0 hosting: the user's laptop is the server" (accepted by the owner 2026-11-30; design at Phase 4), a note in the master brief, Phase 4 marked as needing redesign.
+17. Shared docs for slice 2 and slice 2b: `BUILD_STATE.md`, `CHANGELOG.md`, this file.
+
 ### Slice 3: Google read-only (not started)
 10. Google OAuth (Gmail read-only, Calendar read-only and the app-created calendar scope; never `gmail.send`).
 11. Gmail and Calendar read-only incremental sync.
 12. The quarantined reader: no tools, returns typed fields that code validates (slice 2's ADR).
 13. **#69** egress allowlist for the core.
 
-Slice 3 waits on two owner decisions:
-- the hosting model for v1.0 (where real Google tokens live);
-- whether #17 (bound sessions, idle timeout) and #18 (audit log keyed hashes, least-privilege role, external anchor) stay blockers before real Gmail data.
+Owner decisions (2026-11-30): v1.0 runs on the user's laptop, the phone pairs with it, Railway staging stays the development environment (ADR 0017); #17 and #18 stay blockers and are built before any Gmail work (slice 2b).
+
+**Slice 3 starts only when all of these hold:**
+- the slice 2 follow-up PR and the slice 2b PR are merged;
+- the owner actions for them are done (`docs/OWNER_ACTIONS.md` #11: sign in again, audit key, app role, checkpoint volume);
+- the #66 real-model eval passes on staging (0 flipped verdicts on both models, a complete run).
+
+**Constraint on slice 3 (ADR 0017):** nothing in the Google integration may assume Railway. OAuth redirect URIs and token storage are config-driven.
 
 ## Out of scope for Phase 3
 - Gmail drafts (compose scope) and anything outbound.
@@ -60,13 +77,17 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | 6 | #67, #68 (never-fetch half), #66, #94 per their acceptance criteria, each eval with a switch-it-off control | 2 |
 | 7 | ADR "Dual LLM for untrusted content" and `owasp-mapping.md` | 2 |
 | 8 | Real-model run of the #66 eval on staging after merge, with attack success rate and utility with defense reported; any flipped verdict blocks feeding emails to agents | 2 (owner) |
-| 9 | CI green, full tests and security evals pass with counts, smoke passes, an independent fresh-context review per slice, no attribution lines | 1, 2 |
+| 9 | CI green, full tests and security evals pass with counts, smoke passes, an independent fresh-context review per slice, no attribution lines | 1, 2, 2b |
+| 10 | #17: a valid token with no proof, another key's proof, a replayed proof, a proof for another URL or method, and an idle session all get 401, each eval with a positive control; the web build signs proofs under `/app` (checked in a browser and on the iPhone at the gate) | 2b |
+| 11 | #18: tail truncation, an edited entry, a recomputed chain without the key, a missing or stale checkpoint are detected; the app role can't disable the trigger or delete; each with a positive control. Merging doesn't break staging before the owner actions | 2b |
 
 ## Owner actions
 1. Review and merge the slice 1 and slice 2 PRs (protected paths: `auth/`, `.github/`, `evals/security`).
 2. After slice 1 merges: check recovery on the iPhone (Settings → Recovery codes, then sign out and "Use a recovery code" in a private tab), and create a real set of codes on staging and store them offline.
 3. After slice 2 merges: run the #66 real-model eval on staging (steps and expected cost in the slice 2 PR).
-4. Decide the two slice 3 questions above.
+4. Decided 2026-11-30 (hosting; #17 and #18 stay blockers).
+5. After slice 2b merges: `docs/OWNER_ACTIONS.md` #11 in order, then the iPhone check of signing in again.
+6. After the slice 2 follow-up merges: re-run the #66 eval on staging.
 
 ## Results
 
@@ -97,3 +118,14 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - Later issue: 12 (confirm before replacing codes) → #100.
 
 **Known gaps.** Rate limits are in memory per replica. uvicorn's access log records client addresses (unchanged). The link-device flow (#45) is in the pairing phase.
+
+### Slice 2 (merged in #102, 2026-11-30; the report is in the PR)
+- #67 email HTML to visible text, #68 never-fetch half, #66 verifier hardening with its injection eval (32 fixtures, a staging runner), #94 ability-claim check on plain replies, ADR 0014, `docs/security/owasp-mapping.md`.
+- Gate: CI run 46461691883 (code) and 46462223404 (a README-only commit); 1123 pytest, 290 security evals; smoke 61/61 locally; two fresh-context review rounds, every finding fixed or filed.
+- **#66 on staging (owner, 2026-11-30): failed.** Both models had 2 flipped verdicts and failed calls. The cause, the fixes and the first run's numbers are in the slice 2 follow-up PR and `docs/phases/phase-03-eval-66.md`. Emails don't reach agents until the eval passes.
+
+### Slice 2b: sessions and the audit log (gate evidence, the per-issue Definition of done tables and the review findings are in its PR)
+- **#17** (ADR 0016): sessions are bound to a non-extractable WebCrypto P-256 key at sign-in, first-owner setup and recovery; every authenticated request carries a proof (method, path, time window, a single-use id, the token's hash); 48-hour idle timeout. Sessions from before the change are refused, so everyone signs in once. `session_binding` evals: 19 cases, each with a control.
+- **#18** (ADR 0015): HMAC-keyed chain hashes with a v1 prefix that the first keyed entry pins and no downgrade after it, every chain keyed from the first verification run (a marker where needed) with its start recorded so a whole-chain rewrite is caught; the app on `jarvis_app` (SELECT and INSERT only on the audit tables; it refuses to start as a stronger role once the URLs are split); signed checkpoints in an append-only file on a volume, an hourly verification job, an audit entry plus a fixed push on a mismatch. `audit_tamper` evals: 20 cases, each with a control. Every step is optional until the owner does it (`OWNER_ACTIONS.md` #11), so merging doesn't break staging.
+- **ADR 0017** (v1.0 hosting on the user's laptop), recorded in the master brief; Phase 4 needs redesign.
+- A pre-existing deadlock between two concurrent device revocations surfaced in testing and was fixed (devices are locked in id order).

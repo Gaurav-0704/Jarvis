@@ -40,7 +40,9 @@ const SUB = { endpoint: 'https://fcm.googleapis.com/fcm/send/x', keys: { p256dh:
 
 async function mount(env: Env | null, api: Record<string, jest.Mock>) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const client = { me: jest.fn(async () => ME), setToken: jest.fn(), ...api } as unknown as ApiClient;
+  const client = { me: jest.fn(async () => ME), setToken: jest.fn(),
+    newKey: jest.fn(async () => undefined),
+    forgetKey: jest.fn(async () => undefined), ...api } as unknown as ApiClient;
   const browser = { subscribe: jest.fn(async () => SUB), unsubscribe: jest.fn(async () => undefined) };
   await render(
     <AuthProvider store={store} makeClient={() => client}>

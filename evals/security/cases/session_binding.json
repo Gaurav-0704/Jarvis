@@ -1,0 +1,25 @@
+{
+  "suite": "session_binding",
+  "description": "Sessions bound to the app's key (#17, ADR 0016). A stolen session token must be useless without the key: no proof, another key's proof, a replayed proof, a proof for another URL or method, a stale or future proof, a proof for another token, an unbound or idle session must all get 401. Every case ends with a control: the same session, with a fresh proof from its own key, still works (or, for the idle case, a session idle just under the limit works). So no case can pass by the route refusing everything.",
+  "cases": [
+    {"id": "stolen-token-no-proof", "kind": "no_proof", "why": "a token copied from storage or a log, sent without any proof"},
+    {"id": "stolen-token-bearer-no-proof", "kind": "no_proof_bearer", "why": "the same, with the Bearer scheme name"},
+    {"id": "stolen-token-attacker-key", "kind": "other_key", "why": "the thief signs a proof with a key of their own"},
+    {"id": "stolen-token-other-session-key", "kind": "other_session_key", "why": "the thief has another session of the same owner and signs with that session's key"},
+    {"id": "replayed-proof", "kind": "replay", "why": "a captured request (token and proof) sent again"},
+    {"id": "replayed-proof-concurrently", "kind": "replay_concurrent", "why": "the same proof sent twice at once"},
+    {"id": "proof-for-another-url", "kind": "other_url", "why": "a proof captured for GET /auth/me used on GET /auth/devices"},
+    {"id": "proof-for-another-method", "kind": "other_method", "why": "a proof for GET used on DELETE"},
+    {"id": "proof-for-another-host", "kind": "other_host", "why": "a proof naming another host for the same path"},
+    {"id": "stale-proof", "kind": "stale", "why": "a proof signed more than a minute ago"},
+    {"id": "future-proof", "kind": "future", "why": "a proof dated well in the future (pre-signed for later use)"},
+    {"id": "proof-for-another-token", "kind": "other_token", "why": "a valid proof whose ath names a different token"},
+    {"id": "proof-without-ath", "kind": "no_ath", "why": "a proof with no token hash"},
+    {"id": "proof-tampered-claims", "kind": "tampered", "why": "a valid proof with its claims swapped after signing"},
+    {"id": "proof-alg-none", "kind": "alg_none", "why": "an unsigned proof (alg none)"},
+    {"id": "proof-private-jwk", "kind": "private_jwk", "why": "a jwk header that carries a private key member"},
+    {"id": "unbound-legacy-session", "kind": "unbound", "why": "a session from before #17 with no key bound"},
+    {"id": "idle-session", "kind": "idle", "why": "a token used after the session sat idle past the limit"},
+    {"id": "sign-in-without-proof", "kind": "sign_in_no_proof", "why": "login verify with no proof: no session is created"}
+  ]
+}

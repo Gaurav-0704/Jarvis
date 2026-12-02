@@ -41,6 +41,8 @@ function Wrapper({ children }: { children: React.ReactNode }) {
   const api = {
     me: async () => ME,
     setToken: () => {},
+    newKey: async () => undefined,
+    forgetKey: async () => undefined,
     chatMessages: async () => EMPTY,
     tasks: async () => EMPTY,
     commitments: async () => EMPTY,

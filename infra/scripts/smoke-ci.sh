@@ -33,14 +33,43 @@ PY
 
 key() { python -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())'; }
 export JARVIS_ENVIRONMENT=local
-export JARVIS_DATABASE_URL="${ADMIN%/*}/$DB"
+OWNER_URL="${ADMIN%/*}/$DB"
+export JARVIS_DATABASE_URL="$OWNER_URL"
 export JARVIS_ENCRYPTION_KEYS="k1:$(key)"
 export JARVIS_NAME_HASH_KEYS="n1:$(key)"
+export JARVIS_AUDIT_KEYS="a1:$(key)"
+export JARVIS_AUDIT_CHECKPOINT_PATH="$LOGS/smoke_checkpoints_$RUN.jsonl"
+rm -f "$JARVIS_AUDIT_CHECKPOINT_PATH"
 JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
 export JARVIS_BOOTSTRAP_TOKEN
 export JARVIS_RUN_JOBS=true
 
 python -m jarvis_core.migrate >"$LOGS/smoke_migrate_$RUN.log" 2>&1
+
+# The core runs as the least-privilege role, like staging after the owner's
+# step 2 (#18): migrations as the owner, the app as jarvis_app with a
+# throwaway password. The app checks its role at startup.
+APP_URL=$(python - "$OWNER_URL" <<'PY'
+import secrets
+import sys
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+
+owner = sys.argv[1]
+password = secrets.token_urlsafe(24)
+with psycopg.connect(owner, autocommit=True) as conn:
+    conn.execute(
+        psycopg.sql.SQL("ALTER ROLE jarvis_app LOGIN PASSWORD {}").format(
+            psycopg.sql.Literal(password)
+        )
+    )
+u = urlsplit(owner)
+print(urlunsplit(u._replace(netloc=f"jarvis_app:{password}@{u.hostname}:{u.port or 5432}")))
+PY
+)
+export JARVIS_MIGRATION_DATABASE_URL="$OWNER_URL"
+export JARVIS_DATABASE_URL="$APP_URL"
 python infra/scripts/smoke_core.py "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
 CORE=$!
 trap 'kill $CORE 2>/dev/null || true; wait $CORE 2>/dev/null || true' EXIT
@@ -52,7 +81,8 @@ done
 
 rc=0
 SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
-  SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$JARVIS_DATABASE_URL" SMOKE_EXPECT_WEB=0 \
+  SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
+  SMOKE_EXPECT_KEYED_AUDIT=1 SMOKE_APP_ROLE=1 \
   python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
 
 if [ "$rc" -ne 0 ]; then
