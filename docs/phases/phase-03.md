@@ -11,6 +11,9 @@ Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gat
 - The #112 entrypoint (start as root only when the platform does, hand `/data/audit` to the app user, drop privileges) is confirmed.
 - The master brief's phase order stands after Phase 3.
 
+## Owner decisions (2026-12-04)
+- The master brief's Phase 3 "data-loss filter" is in slice 3: the URL one-time-token rule and the `dlp.md` update. The outbound filter is in slice 4. The other v0 DLP gaps for email are tracked in #120 and are not slice 3 scope.
+
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
@@ -49,18 +52,20 @@ No Google account, no network, fixture emails only. No migrations.
 17. Shared docs for slice 2 and slice 2b: `BUILD_STATE.md`, `CHANGELOG.md`, this file.
 
 ### Slice 3: Google read-only (not started)
-- OAuth (never `gmail.send`).
+- OAuth: Gmail read-only, Calendar read-only and the app-created calendar scope; never `gmail.send`.
 - Gmail and Calendar read-only incremental sync.
-- The quarantined reader (no tools) returning typed fields into the checklist.
+- The quarantined reader: no tools, returns typed fields that code validates (ADR 0014), into the checklist.
 - **#69** egress allowlist.
 - Disconnect = delete, with a deletion receipt.
 - **#106** flag-only.
+- Data-loss filter for email (master brief, Phase 3): a DLP rule for one-time tokens in URLs (password-reset and magic sign-in links), and `docs/security/dlp.md` brought up to date.
 
 ### Slice 4: Drafts and calendar (not started)
 - Gmail drafts (compose scope).
 - Jarvis calendar event proposals on the app-created calendar.
 - First use of approval to executor.
 - **#70** outbound rate limits and stop-all.
+- The outbound data-loss filter (with the executor).
 
 ### Slice 5: Departments (not started)
 - Personal Finance (from email) and Career.
