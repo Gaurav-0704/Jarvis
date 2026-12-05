@@ -6,6 +6,7 @@ lines that matter, and a positive control proves each pattern matches.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -78,9 +79,42 @@ def test_no_secret_is_set_inline() -> None:
     assert "POSTGRES_PASSWORD:" not in TEXT
 
 
-def test_core_is_least_privilege_and_keys_rate_limits_on_the_peer() -> None:
+def test_core_is_least_privilege() -> None:
     core = _service("core")
     assert 'JARVIS_REQUIRE_APP_ROLE: "true"' in core
-    assert "JARVIS_CLIENT_IP_SOURCE: peer" in core
     assert "migration_database_url" not in core  # only the migrate step holds it
     assert "migration_database_url" in _service("migrate")  # control
+
+
+def test_the_trusted_proxy_is_the_tailnet_sidecar_and_nothing_else() -> None:
+    """#201: the core believes X-Forwarded-For only from the sidecar's fixed
+    address, and the sidecar proxies to the core's fixed address (by name it
+    could reach the core over another network, as an untrusted peer)."""
+    sidecar = re.search(
+        r"^  tailscale:\n(?:    .*\n|\n)*?\s+tailnet:\n\s+ipv4_address: (\S+)",
+        TEXT,
+        re.MULTILINE,
+    )
+    core = re.search(
+        r"^  core:\n(?:    .*\n|\n)*?\s+tailnet:\n\s+ipv4_address: (\S+)",
+        TEXT,
+        re.MULTILINE,
+    )
+    assert sidecar and core
+    trusted = re.search(r"JARVIS_TRUSTED_PROXIES: '\[\"([^\"]+)\"\]'", TEXT)
+    assert trusted, "exactly one trusted proxy"
+    assert trusted.group(1) == sidecar.group(1)
+    assert "JARVIS_CLIENT_IP_SOURCE: proxy" in _service("core")
+    serve = json.loads((COMPOSE.parent / "tailscale" / "serve.json").read_text())
+    proxies = [
+        handler["Proxy"]
+        for site in serve["Web"].values()
+        for handler in site["Handlers"].values()
+    ]
+    assert proxies == [f"http://{core.group(1)}:8000"]
+    assert serve["TCP"] == {"443": {"HTTPS": True}}  # HTTPS only, on the tailnet
+    assert re.search(r"^  tailnet:\n    internal: true$", TEXT, re.MULTILINE), (
+        "the sidecar-to-core network has no route out"
+    )
+    assert "TS_AUTHKEY" not in TEXT  # signed in once by the owner, no key stored
+    assert "Funnel" not in json.dumps(serve) and "AllowFunnel" not in TEXT

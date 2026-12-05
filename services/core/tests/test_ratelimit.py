@@ -226,3 +226,82 @@ def test_session_routes_are_not_rate_limited_by_this(
         }
     app.state.engine.dispose()
     assert codes == {200}
+
+
+# --- the laptop behind its tailnet sidecar (#201) --------------------------
+
+
+PROXY = "172.30.47.2"
+
+
+def _proxied(headers: list[tuple[str, str]], peer: str) -> Request:
+    settings = Settings(
+        environment=Environment.LOCAL,
+        client_ip_source="proxy",
+        trusted_proxies=[PROXY],
+    )
+    app = SimpleNamespace(state=SimpleNamespace(settings=settings))
+    scope = {
+        "type": "http",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers],
+        "client": (peer, 1234),
+        "app": app,
+    }
+    return Request(scope)
+
+
+def test_proxy_source_keys_each_tailnet_device_separately() -> None:
+    phone = client_key(_proxied([("X-Forwarded-For", "100.101.1.7")], PROXY))
+    laptop = client_key(_proxied([("X-Forwarded-For", "100.101.1.9")], PROXY))
+    assert (phone, laptop) == ("100.101.1.7", "100.101.1.9")
+
+
+def test_proxy_source_uses_only_the_entry_the_proxy_appended() -> None:
+    # A client's own X-Forwarded-For is further left; the proxy's is last.
+    forged = _proxied([("X-Forwarded-For", "203.0.113.1, 100.101.1.7")], PROXY)
+    assert client_key(forged) == "100.101.1.7"
+    two_headers = _proxied(
+        [("X-Forwarded-For", "203.0.113.1"), ("X-Forwarded-For", "100.101.1.7")],
+        PROXY,
+    )
+    assert client_key(two_headers) == "100.101.1.7"
+
+
+def test_proxy_header_from_anyone_else_is_ignored() -> None:
+    # Not the trusted proxy: the header is ignored, the socket peer is the key.
+    other = _proxied([("X-Forwarded-For", "203.0.113.1")], "172.30.47.3")
+    assert client_key(other) == "172.30.47.3"
+    # Control: the same header from the proxy is believed.
+    assert client_key(_proxied([("X-Forwarded-For", "203.0.113.1")], PROXY)) == (
+        "203.0.113.1"
+    )
+
+
+def test_proxy_without_header_falls_back_to_the_peer() -> None:
+    assert client_key(_proxied([], PROXY)) == PROXY
+    junk = _proxied([("X-Forwarded-For", "not-an-address")], PROXY)
+    assert client_key(junk) == UNKNOWN_CLIENT
+
+
+def test_one_flooding_device_does_not_lock_out_another() -> None:
+    limiter = RateLimiter()
+    flooder = client_key(_proxied([("X-Forwarded-For", "100.101.1.66")], PROXY))
+    owner = client_key(_proxied([("X-Forwarded-For", "100.101.1.7")], PROXY))
+    bucket = RECOVERY
+    while limiter.check(bucket, flooder) is None:
+        pass
+    assert limiter.check(bucket, flooder) is not None  # the flooder is limited
+    assert limiter.check(bucket, owner) is None  # the owner still gets through
+
+
+@pytest.mark.parametrize(
+    "proxies", [[], ["0.0.0.0/0"], ["172.30.47.0/29"], ["::/0"], ["*"]]
+)
+def test_proxy_source_needs_exact_addresses(proxies: list[str]) -> None:
+    settings = Settings(client_ip_source="proxy", trusted_proxies=proxies)
+    with pytest.raises(RuntimeError, match="JARVIS_TRUSTED_PROXIES"):
+        settings.validate_for_environment()
+    # Control: an exact address is accepted.
+    Settings(
+        client_ip_source="proxy", trusted_proxies=[PROXY]
+    ).validate_for_environment()

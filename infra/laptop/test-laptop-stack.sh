@@ -66,8 +66,8 @@ modes=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE
   'for f in /s/*; do stat -c "%n %a %u" "$f"; done')
 echo "$modes" | grep -v " 400 " && fail "a secret file isn't 0400"
 echo "$modes" | grep -q "/s/postgres_password 400 999" || fail "postgres_password owner"
-[ "$(echo "$modes" | grep -c " 400 10001")" = 9 ] || fail "core secret owners"
-ok "10 secret files, 0400, owned by 10001 (postgres_password by 999)"
+[ "$(echo "$modes" | grep -c " 400 10001")" = 10 ] || fail "core secret owners"
+ok "11 secret files, 0400, owned by 10001 (postgres_password by 999)"
 sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c 'sha256sum /s/*'; }
 first=$(sums)
 bash init-secrets.sh </dev/null >/dev/null
@@ -75,7 +75,7 @@ bash init-secrets.sh </dev/null >/dev/null
 ok "rerunning init-secrets keeps every existing file"
 
 # 2. up
-"${COMPOSE[@]}" up -d --wait --wait-timeout 180 >/dev/null 2>&1
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
 healthy || fail "health"
 ok "stack up; /health ok"
 role=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc \
@@ -88,6 +88,40 @@ core_ports=$(docker port "$PROJECT-core-1")
 [ "$core_ports" = "8000/tcp -> 127.0.0.1:$PORT" ] || fail "core published as: $core_ports"
 [ -z "$(docker port "$PROJECT-db-1")" ] || fail "db is published"
 ok "core published on 127.0.0.1:$PORT only; db not published"
+
+# 3b. per-device rate limits through the tailnet sidecar (#201). The sidecar
+# isn't started here (it would contact Tailscale); a stand-in container takes
+# its fixed address and sends what `tailscale serve` sends: X-Forwarded-For
+# set to the device's tailnet address. Recovery allows 5 tries per 15 min.
+probe='
+import sys, urllib.request, urllib.error
+xff, n = sys.argv[1], int(sys.argv[2])
+codes = []
+for _ in range(n):
+    req = urllib.request.Request("http://172.30.47.3:8000/auth/recover/options",
+                                 data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json",
+                                          "X-Forwarded-For": xff})
+    try:
+        codes.append(urllib.request.urlopen(req, timeout=10).status)
+    except urllib.error.HTTPError as e:
+        codes.append(e.code)
+print(" ".join(map(str, codes)))
+'
+as_proxy() { # address xff count
+  docker run --rm --network "${PROJECT}_tailnet" --ip "$1" --entrypoint python "$IMAGE" -c "$probe" "$2" "$3"
+}
+flood=$(as_proxy 172.30.47.2 100.101.1.66 6)
+[ "${flood##* }" = 429 ] || fail "the flooding device was not limited: $flood"
+other=$(as_proxy 172.30.47.2 100.101.1.7 1)
+[ "$other" != 429 ] || fail "another device was locked out by the flood"
+ok "per-device limits: the flooding device gets 429, another device still gets in ($other)"
+# Control: the same header from any other address is ignored (keyed by peer).
+spoof=$(as_proxy 172.30.47.4 100.101.1.8 6)
+[ "${spoof##* }" = 429 ] || fail "untrusted sender not limited by its own address: $spoof"
+fresh=$(as_proxy 172.30.47.2 100.101.1.8 1)
+[ "$fresh" != 429 ] || fail "a header from an untrusted sender was believed"
+ok "control: X-Forwarded-For from an untrusted address is ignored"
 
 # 4. data
 seed='
@@ -163,7 +197,7 @@ with Session(create_engine(s.sqlalchemy_url())) as db:
 ' | tail -n 1)
 [ "$name" = "Restore Marker" ] || fail "sealed card after restore: '$name'"
 ok "the sealed card decrypts with the same keyring after restore"
-"${COMPOSE[@]}" up -d --wait --wait-timeout 180 >/dev/null 2>&1
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
 healthy || fail "health after restore"
 ok "core starts again after restore"
 
@@ -174,6 +208,9 @@ ok "control: restore refuses a database that has tables"
 
 # 7c. the core refuses the owner role. The owner URL goes in as a 0400 file
 # owned by the service user, never on a command line.
+# The running core holds its fixed tailnet address, so a one-off core
+# container needs it stopped first.
+"${COMPOSE[@]}" stop core >/dev/null 2>&1
 docker run --rm --user 0 -v "$TMP:/t" --entrypoint sh "$IMAGE" -c \
   'cp /t/secrets/migration_database_url /t/owner_url && chown 10001:10001 /t/owner_url && chmod 0400 /t/owner_url'
 out=$("${COMPOSE[@]}" run --rm -T --no-deps -v "$TMP/owner_url:/run/secrets/owner_url:ro" \
