@@ -108,7 +108,7 @@ export function SecurityReport() {
           <Text style={{ color: f.severity === 'info' ? t.text : t.danger }}>
             {`${findingText(f.kind)}${f.count > 1 ? ` (${f.count} times)` : ''}`}
           </Text>
-          <Text style={{ color: t.muted }}>{formatDateTime(f.ts)}</Text>
+          <Text style={{ color: t.muted }}>{`Noticed ${formatDateTime(f.ts)}`}</Text>
           <Button label="Mark as seen" disabled={busy} onPress={() => void acknowledge(f)} />
         </View>
       ))}
