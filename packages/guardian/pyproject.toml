@@ -9,7 +9,10 @@ description = "Guardian: policy gate, data-loss filter, encryption, audit log."
 requires-python = ">=3.13"
 license = "MIT"
 dependencies = [
+  "anyio==4.16.0",
   "cryptography==50.0.2",
+  "httpcore2==2.16.2",
+  "httpx2==2.16.2",
 ]
 
 [tool.hatch.build.targets.wheel]

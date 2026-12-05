@@ -1,0 +1,393 @@
+"""Egress allowlist: the one place an outbound HTTP client is built (#69, ADR 0020).
+
+Every HTTP client in the core comes from :func:`client` or :func:`async_client`,
+for one :class:`Purpose`. A repo test fails CI if any other module builds one.
+Each client can reach only its purpose's hosts:
+
+* **before a request:** https only, port 443, a host name (never an IP
+  literal) on the purpose's allowlist;
+* **at connect time:** the host is resolved here and *every* address must be
+  public (not private, loopback, link-local, reserved, multicast, or a cloud
+  metadata address). The connection goes to the address that was checked, so
+  a second DNS answer can't swap in another one (DNS rebinding). TLS still
+  verifies the certificate for the host name;
+* **redirects are refused**, whatever the client's settings: a 3xx with a
+  ``Location`` is closed and raised as a block;
+* environment proxies are ignored (``trust_env=False``), so ``HTTPS_PROXY``
+  can't route around the checks.
+
+A refused request raises :class:`EgressBlockedError` (a transport error, so
+SDKs treat it as "unreachable") and is reported to the handler the core
+installs (:func:`set_block_handler`): logged, audited, and the owner told
+once per host per day. The owner is taken from :func:`acting_for`.
+
+This is the code layer. The network-level layer (a firewall or proxy) and
+its status per host are in ADR 0020.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import ipaddress
+import logging
+import socket
+import uuid
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+import anyio
+import anyio.to_thread
+import httpcore2
+import httpx2
+
+logger = logging.getLogger(__name__)
+
+
+class Purpose(StrEnum):
+    """Why a client exists. Each purpose has its own host allowlist."""
+
+    MODEL = "model"  # the model provider (ADR 0007)
+    GOOGLE = "google"  # Google OAuth token endpoint and the Gmail API (ADR 0021)
+    PUSH = "push"  # browser push services (#32)
+
+
+# Exact hosts, or a leading dot for "this domain and its subdomains".
+ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
+    Purpose.MODEL: ("api.anthropic.com",),
+    Purpose.GOOGLE: ("oauth2.googleapis.com", "gmail.googleapis.com"),
+    Purpose.PUSH: (
+        "fcm.googleapis.com",  # Chrome, Edge (Chromium), Android
+        "updates.push.services.mozilla.com",  # Firefox
+        ".push.apple.com",  # Safari (web.push.apple.com)
+        ".notify.windows.com",  # legacy Edge / Windows
+    ),
+}
+
+# Cloud metadata services. Already non-public; named so the intent is explicit.
+METADATA_ADDRESSES = frozenset(
+    {
+        ipaddress.ip_address("169.254.169.254"),
+        ipaddress.ip_address("169.254.170.2"),
+        ipaddress.ip_address("fd00:ec2::254"),
+    }
+)
+
+
+# Any failed request (timeout, reset, refused, blocked). Callers catch this
+# instead of importing the HTTP library themselves.
+HTTPError = httpx2.HTTPError
+Response = httpx2.Response
+
+
+class EgressBlockedError(httpx2.TransportError):
+    """An outbound request the allowlist refused. The message holds the
+    purpose, host and a reason code: never a URL path, query or body."""
+
+
+@dataclass(frozen=True)
+class Block:
+    """One refused request, as reported to the block handler."""
+
+    purpose: Purpose
+    host: str
+    reason: str
+    owner_id: uuid.UUID | None
+
+
+BlockHandler = Callable[[Block], None]
+_handler: BlockHandler | None = None
+_owner: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
+    "egress_owner", default=None
+)
+
+
+def set_block_handler(handler: BlockHandler | None) -> None:
+    """Install the core's handler (log, audit, notify). ``None`` removes it."""
+    global _handler
+    _handler = handler
+
+
+@contextlib.contextmanager
+def acting_for(owner_id: uuid.UUID) -> Iterator[None]:
+    """Requests made inside this block are on behalf of ``owner_id``, so a
+    block is audited in that owner's log."""
+    token = _owner.set(owner_id)
+    try:
+        yield
+    finally:
+        _owner.reset(token)
+
+
+def host_allowed(purpose: Purpose, host: str) -> bool:
+    """Whether ``host`` is on ``purpose``'s allowlist (exact or suffix)."""
+    host = host.lower().rstrip(".")
+    for entry in ALLOWED_HOSTS[purpose]:
+        if entry.startswith("."):
+            if host.endswith(entry) and len(host) > len(entry):
+                return True
+        elif host == entry:
+            return True
+    return False
+
+
+def address_allowed(address: str) -> bool:
+    """Whether a resolved address is public (and not a metadata service)."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast and ip not in METADATA_ADDRESSES
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def _block(purpose: Purpose, host: str, reason: str) -> EgressBlockedError:
+    """Report a block (never raises) and return the error to raise."""
+    block = Block(purpose, host[:253], reason, _owner.get())
+    logger.warning(
+        "egress blocked",
+        extra={"purpose": purpose.value, "host": block.host, "reason": reason},
+    )
+    if _handler is not None:
+        try:
+            _handler(block)
+        except Exception as exc:  # reporting must never hide the block
+            logger.error(
+                "egress block report failed", extra={"error": type(exc).__name__}
+            )
+    return EgressBlockedError(f"egress blocked: {purpose.value} {block.host} {reason}")
+
+
+def url_problem(purpose: Purpose, url: httpx2.URL) -> str | None:
+    """Why a request URL is refused (a reason code), or ``None`` if it is
+    https to an allowed host name on port 443."""
+    if url.scheme != "https":
+        return "scheme"
+    if url.port not in (None, 443):
+        return "port"
+    if not url.host or _is_ip_literal(url.host):
+        return "ip_literal"
+    if not host_allowed(purpose, url.host):
+        return "host_not_allowed"
+    return None
+
+
+def check_url(purpose: Purpose, url: httpx2.URL) -> None:
+    """Raise :class:`EgressBlockedError` (and report it) for a refused URL."""
+    reason = url_problem(purpose, url)
+    if reason is not None:
+        raise _block(purpose, url.host, reason)
+
+
+# --- resolution and connection (DNS rebinding) ---------------------------------------
+
+
+def resolve(host: str, port: int) -> list[str]:
+    """Addresses for ``host`` (tests replace this to simulate DNS answers)."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+def _checked_address(purpose: Purpose, host: str, addresses: Iterable[str]) -> str:
+    found = list(addresses)
+    if not found:
+        raise _block(purpose, host, "no_address")
+    if not all(address_allowed(a) for a in found):
+        # Any private answer refuses the host: an attacker who controls DNS
+        # could otherwise mix one public and one private address.
+        raise _block(purpose, host, "private_address")
+    return found[0]
+
+
+class _PinnedBackend(httpcore2.NetworkBackend):
+    """Resolves and checks the host, then connects to the checked address."""
+
+    def __init__(self, purpose: Purpose) -> None:
+        self._purpose = purpose
+        self._inner = httpcore2.SyncBackend()
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore2.NetworkStream:
+        if not host_allowed(self._purpose, host):
+            raise _block(self._purpose, host, "host_not_allowed")
+        address = _checked_address(self._purpose, host, resolve(host, port))
+        return self._inner.connect_tcp(
+            address, port, timeout, local_address, socket_options
+        )
+
+    def connect_unix_socket(self, *args: Any, **kwargs: Any) -> httpcore2.NetworkStream:
+        raise _block(self._purpose, "unix", "unix_socket")
+
+
+class _AsyncPinnedBackend(httpcore2.AsyncNetworkBackend):
+    """The async twin of :class:`_PinnedBackend`."""
+
+    def __init__(self, purpose: Purpose) -> None:
+        self._purpose = purpose
+        self._inner = httpcore2.AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore2.AsyncNetworkStream:
+        if not host_allowed(self._purpose, host):
+            raise await _report_async(self._purpose, host, "host_not_allowed")
+        addresses = await anyio.to_thread.run_sync(resolve, host, port)
+        try:
+            address = _checked_address_quiet(addresses)
+        except ValueError as exc:
+            raise await _report_async(self._purpose, host, str(exc)) from None
+        return await self._inner.connect_tcp(
+            address, port, timeout, local_address, socket_options
+        )
+
+    async def connect_unix_socket(
+        self, *args: Any, **kwargs: Any
+    ) -> httpcore2.AsyncNetworkStream:
+        raise await _report_async(self._purpose, "unix", "unix_socket")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def _checked_address_quiet(addresses: list[str]) -> str:
+    if not addresses:
+        raise ValueError("no_address")
+    if not all(address_allowed(a) for a in addresses):
+        raise ValueError("private_address")
+    return addresses[0]
+
+
+async def _report_async(purpose: Purpose, host: str, reason: str) -> Exception:
+    """Report from async code: the handler does database work, so it runs in
+    a worker thread (the owner context is copied with it)."""
+    ctx = contextvars.copy_context()
+    return await anyio.to_thread.run_sync(
+        lambda: ctx.run(_block, purpose, host, reason)
+    )
+
+
+# --- transports and clients ----------------------------------------------------------
+
+
+def _is_redirect(response: httpx2.Response) -> bool:
+    return 300 <= response.status_code < 400 and "location" in response.headers
+
+
+class _GuardedTransport(httpx2.BaseTransport):
+    """Checks every request URL and refuses redirects, around ``inner``."""
+
+    def __init__(self, purpose: Purpose, inner: httpx2.BaseTransport) -> None:
+        self._purpose = purpose
+        self._inner = inner
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        check_url(self._purpose, request.url)
+        response = self._inner.handle_request(request)
+        if _is_redirect(response):
+            response.close()
+            raise _block(self._purpose, request.url.host, "redirect")
+        return response
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class _AsyncGuardedTransport(httpx2.AsyncBaseTransport):
+    """The async twin of :class:`_GuardedTransport`."""
+
+    def __init__(self, purpose: Purpose, inner: httpx2.AsyncBaseTransport) -> None:
+        self._purpose = purpose
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        reason = url_problem(self._purpose, request.url)
+        if reason is not None:
+            raise await _report_async(self._purpose, request.url.host, reason)
+        response = await self._inner.handle_async_request(request)
+        if _is_redirect(response):
+            await response.aclose()
+            raise await _report_async(self._purpose, request.url.host, "redirect")
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def _pinned_transport(purpose: Purpose) -> httpx2.HTTPTransport:
+    transport = httpx2.HTTPTransport(trust_env=False)
+    transport._pool = httpcore2.ConnectionPool(
+        ssl_context=httpx2.create_ssl_context(trust_env=False),
+        max_connections=20,
+        max_keepalive_connections=10,
+        keepalive_expiry=5.0,
+        network_backend=_PinnedBackend(purpose),
+    )
+    return transport
+
+
+def _async_pinned_transport(purpose: Purpose) -> httpx2.AsyncHTTPTransport:
+    transport = httpx2.AsyncHTTPTransport(trust_env=False)
+    transport._pool = httpcore2.AsyncConnectionPool(
+        ssl_context=httpx2.create_ssl_context(trust_env=False),
+        max_connections=20,
+        max_keepalive_connections=10,
+        keepalive_expiry=5.0,
+        network_backend=_AsyncPinnedBackend(purpose),
+    )
+    return transport
+
+
+def client(
+    purpose: Purpose,
+    *,
+    timeout: float = 20.0,
+    transport: httpx2.BaseTransport | None = None,
+) -> httpx2.Client:
+    """A sync client for ``purpose``. ``transport`` replaces only the network
+    layer *below* the checks (tests use a mock); the URL and redirect checks
+    always apply."""
+    inner = transport if transport is not None else _pinned_transport(purpose)
+    return httpx2.Client(
+        transport=_GuardedTransport(purpose, inner),
+        follow_redirects=False,
+        trust_env=False,
+        timeout=timeout,
+    )
+
+
+def async_client(
+    purpose: Purpose,
+    *,
+    timeout: float = 20.0,
+    transport: httpx2.AsyncBaseTransport | None = None,
+) -> httpx2.AsyncClient:
+    """An async client for ``purpose`` (same checks as :func:`client`)."""
+    inner = transport if transport is not None else _async_pinned_transport(purpose)
+    return httpx2.AsyncClient(
+        transport=_AsyncGuardedTransport(purpose, inner),
+        follow_redirects=False,
+        trust_env=False,
+        timeout=timeout,
+    )
