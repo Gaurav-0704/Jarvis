@@ -75,6 +75,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "task_runs.status": CODE,
     "tasks.status": CODE,
     "tasks.scope_kinds": "item kind codes",
+    "tasks.ceo": CODE,
     "verifications.stakes": CODE,
     "verifications.confidence": CODE,
     "verifications.levels": "levels with problem and flag codes only",

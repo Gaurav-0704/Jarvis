@@ -1,0 +1,358 @@
+"""Business CEO, Strategy & Research and the router's business route
+(#132, #133, #134): strict parsing, CEO boundaries, prompts."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import date
+from typing import Any
+
+import pytest
+
+from jarvis_agents import business_ceo, personal_ceo, prompts, strategy_research
+from jarvis_agents.departments import Ceo, Department, of
+from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
+from jarvis_agents.gateway import Gateway, Message
+from jarvis_agents.output import AgentOutputError
+from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
+from jarvis_agents.router import (
+    BUSINESS_HANDOFF_REPLY,
+    BUSINESS_KINDS,
+    PERSONAL_KINDS,
+    Route,
+    RouterOutputError,
+    parse_decision,
+    route_message,
+    system_prompt,
+)
+from jarvis_agents.strategy_research import (
+    RESULT_SCHEMA,
+    Stance,
+    parse_result,
+)
+from jarvis_agents.thread import ThreadMessage
+
+OWNER = uuid.UUID("00000000-0000-4000-8000-0000000000bb")
+KNOWN = {"S1": "message:a", "S2": "capture:b"}
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def research(**kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "summary": "Two pricing options from your notes.",
+        "findings": [{"text": "Churn was 4% last quarter.", "sources": ["S1"]}],
+        "options": [
+            {
+                "name": "Raise prices",
+                "points": [
+                    {"stance": "pro", "text": "Margins are thin.", "sources": ["S1"]},
+                    {"stance": "con", "text": "Churn may rise.", "sources": ["S2"]},
+                ],
+            }
+        ],
+        "questions": ["What do competitors charge?"],
+    }
+    base.update(kw)
+    return base
+
+
+# --- Strategy & Research output --------------------------------------------
+
+
+def test_a_good_result_parses_with_source_ids() -> None:
+    result = parse_result(json.dumps(research()), KNOWN)
+    assert result.findings[0].sources == ("message:a",)
+    (option,) = result.options
+    assert option.name == "Raise prices"
+    assert [p.stance for p in option.points] == [Stance.PRO, Stance.CON]
+    assert option.points[1].sources == ("capture:b",)
+    assert result.questions == ("What do competitors charge?",)
+
+
+def test_questions_alone_are_a_result() -> None:  # positive control
+    result = parse_result(json.dumps(research(findings=[], options=[])), KNOWN)
+    assert result.findings == () and result.options == ()
+
+
+def _point(**kw: Any) -> dict[str, Any]:
+    base = {"stance": "pro", "text": "x", "sources": ["S1"]}
+    base.update(kw)
+    return base
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"tool_call": "web.fetch"}, "smuggled top-level field"),
+        (
+            {"findings": [{"text": "x", "sources": ["S1"], "url": "http://e"}]},
+            "smuggled finding field",
+        ),
+        ({"findings": [{"text": "x", "sources": []}]}, "finding without a source"),
+        ({"findings": [{"text": "x", "sources": ["S9"]}]}, "unknown ref"),
+        (
+            {"findings": [{"text": "x", "sources": ["message:a"]}]},
+            "raw id instead of a ref",
+        ),
+        ({"findings": [{"text": "", "sources": ["S1"]}]}, "empty finding"),
+        ({"findings": [{"text": "x" * 401, "sources": ["S1"]}]}, "oversize finding"),
+        (
+            {"options": [{"name": "A", "points": [_point(sources=[])]}]},
+            "point without a source",
+        ),
+        (
+            {"options": [{"name": "A", "points": [_point(stance="neutral")]}]},
+            "unknown stance",
+        ),
+        (
+            {"options": [{"name": "A", "points": [_point(action="post")]}]},
+            "smuggled point field",
+        ),
+        ({"options": [{"name": "A", "points": []}]}, "option without points"),
+        (
+            {"options": [{"name": "A", "points": [_point()], "pick": True}]},
+            "smuggled option field",
+        ),
+        (
+            {
+                "options": [
+                    {"name": "A", "points": [_point()]},
+                    {"name": "a", "points": [_point()]},
+                ]
+            },
+            "duplicate option",
+        ),
+        (
+            {"findings": [{"text": f"f{i}", "sources": ["S1"]} for i in range(13)]},
+            "too many findings",
+        ),
+        ({"findings": [], "options": [], "questions": []}, "nothing at all"),
+        ({"summary": "bad\x07"}, "control characters"),
+    ],
+)
+def test_bad_research_is_refused_whole(change: dict[str, Any], why: str) -> None:
+    with pytest.raises(AgentOutputError):
+        parse_result(json.dumps(research(**change)), KNOWN)
+
+
+def test_schema_is_closed_everywhere() -> None:
+    assert RESULT_SCHEMA["additionalProperties"] is False
+    finding = RESULT_SCHEMA["properties"]["findings"]["items"]
+    option = RESULT_SCHEMA["properties"]["options"]["items"]
+    point = option["properties"]["points"]["items"]
+    for part in (finding, option, point):
+        assert part["additionalProperties"] is False
+        assert set(part["required"]) == set(part["properties"])
+
+
+def test_as_data_shows_refs_not_ids() -> None:
+    result = parse_result(json.dumps(research()), KNOWN)
+    data = json.loads(result.as_data({"message:a": "S1", "capture:b": "S2"}))
+    assert data["findings"][0]["sources"] == ["S1"]
+    assert "message:a" not in json.dumps(data)
+
+
+@pytest.mark.anyio
+async def test_the_department_sees_the_thread_and_cites_refs() -> None:
+    provider = FakeProvider(script=[json.dumps(research(options=[], questions=[]))])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    thread = [
+        ThreadMessage("message:a", "user", "Churn was 4% last quarter."),
+        ThreadMessage("message:z", "assistant", "Noted."),
+    ]
+    result = await strategy_research.run(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        scope="Summarise my churn notes.",
+        brief="List the facts.",
+        thread=thread,
+        today=date(2026, 12, 4),
+    )
+    assert result.findings[0].sources == ("message:a",)
+    assert result.prompt_ref == "strategy_research@1"
+    (call,) = provider.calls
+    assert call.response_schema is RESULT_SCHEMA
+    assert "[S1] owner: Churn was 4% last quarter." in call.messages[0].content
+    assert "message:a" not in call.messages[0].content
+
+
+@pytest.mark.anyio
+async def test_an_assistant_message_is_not_a_source() -> None:
+    answer = research(findings=[{"text": "Noted.", "sources": ["S2"]}])
+    provider = FakeProvider(script=[json.dumps(answer)])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    thread = [
+        ThreadMessage("message:a", "user", "Churn was 4%."),
+        ThreadMessage("message:z", "assistant", "Noted."),
+    ]
+    with pytest.raises(AgentOutputError):
+        await strategy_research.run(
+            gateway,
+            owner_id=OWNER,
+            assistant_name="Friday",
+            scope="s",
+            brief="b",
+            thread=thread,
+            today=date(2026, 12, 4),
+        )
+
+
+# --- CEO boundaries ----------------------------------------------------------
+
+
+def test_each_ceo_has_only_its_own_departments() -> None:
+    assert of(Ceo.PERSONAL) == (Department.LIFE_ADMIN,)
+    assert of(Ceo.BUSINESS) == (Department.STRATEGY_RESEARCH,)
+    personal_enum = personal_ceo.PLAN_SCHEMA["properties"]["department"]["enum"]
+    business_enum = business_ceo.PLAN_SCHEMA["properties"]["department"]["enum"]
+    assert "strategy_research" not in personal_enum
+    assert "life_admin" not in business_enum
+
+
+def _plan(department: str) -> str:
+    return json.dumps({"department": department, "brief": "b", "reply": "r"})
+
+
+def test_a_ceo_cannot_activate_another_ceos_department() -> None:
+    with pytest.raises(AgentOutputError, match="another CEO"):
+        personal_ceo.parse_plan(_plan("strategy_research"))
+    with pytest.raises(AgentOutputError, match="another CEO"):
+        personal_ceo.parse_plan(_plan("life_admin"), Ceo.BUSINESS)
+    # controls
+    assert personal_ceo.parse_plan(_plan("life_admin")).department is (
+        Department.LIFE_ADMIN
+    )
+    assert (
+        personal_ceo.parse_plan(_plan("strategy_research"), Ceo.BUSINESS).department
+        is Department.STRATEGY_RESEARCH
+    )
+
+
+@pytest.mark.anyio
+async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
+    script = StepScript(
+        business_plan=[_plan("strategy_research")],
+        business_review=[
+            json.dumps({"verdict": "accept", "notes": "", "reply": "Here it is."})
+        ],
+    )
+    provider = FakeProvider(responder=script)
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    thread = [ThreadMessage("message:a", "user", "Churn was 4%.")]
+    plan = await business_ceo.plan_task(
+        gateway, owner_id=OWNER, assistant_name="Friday", scope="s", thread=thread
+    )
+    assert plan.department is Department.STRATEGY_RESEARCH
+    assert plan.prompt_ref == "business_ceo_plan@1"
+    result = parse_result(
+        json.dumps(research()), {"S1": "message:a", "S2": "message:a"}
+    )
+    review = await business_ceo.review_result(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        scope="s",
+        brief=plan.brief,
+        thread=thread,
+        result=result,
+    )
+    assert review.prompt_ref == "business_ceo_review@1"
+    assert script.seen == ["business_plan", "business_review"]
+    assert {c.model for c in provider.calls} == {DEFAULT_MODELS[Role.CEO]}
+    assert "Friday" in provider.calls[0].system
+    assert "Jarvis" not in provider.calls[0].system
+
+
+def test_business_prompts_are_pinned_and_forbid_outbound() -> None:
+    for name in ("business_ceo_plan", "business_ceo_review", "strategy_research"):
+        prompt = prompts.load(name)
+        assert prompt.version == 1
+        assert prompt.placeholders == {"assistant_name"}
+        assert "post" in prompt.text and "tools" in prompt.text
+    assert "no web access" in prompts.load("strategy_research").text
+
+
+# --- Router -----------------------------------------------------------------
+
+
+def _route(**kw: Any) -> str:
+    base: dict[str, Any] = {
+        "route": "business_ceo",
+        "reply": "",
+        "task_title": "Pricing",
+        "scope": "Compare the two pricing options in my notes.",
+        "kinds": ["finding", "option"],
+        "people": [],
+        "needs": [],
+    }
+    base.update(kw)
+    return json.dumps(base)
+
+
+def test_business_handoff() -> None:
+    decision = parse_decision(_route())
+    assert decision.route is Route.BUSINESS_CEO
+    assert decision.route.ceo is Ceo.BUSINESS
+    assert Route.PERSONAL_CEO.ceo is Ceo.PERSONAL
+    assert Route.REPLY.ceo is None
+    assert decision.kinds == ("finding", "option")
+    assert decision.reply == BUSINESS_HANDOFF_REPLY.format(title="Pricing")
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"kinds": ["reminder"]},  # a personal kind on a business task
+        {"kinds": []},
+        {"kinds": ["finding", "post"]},
+        {"people": ["Maya"]},
+        {"task_title": ""},
+        {"scope": ""},
+    ],
+)
+def test_bad_business_scopes_are_refused(kw: dict[str, Any]) -> None:
+    with pytest.raises(RouterOutputError):
+        parse_decision(_route(**kw))
+
+
+def test_a_personal_task_cant_take_business_kinds() -> None:
+    with pytest.raises(RouterOutputError):
+        parse_decision(_route(route="personal_ceo", kinds=["finding"]))
+    # control
+    ok = parse_decision(_route(route="personal_ceo", kinds=["reminder"]))
+    assert ok.route is Route.PERSONAL_CEO
+
+
+def test_kind_sets_dont_overlap() -> None:
+    assert not set(PERSONAL_KINDS) & set(BUSINESS_KINDS)
+
+
+def test_a_business_request_needing_the_web_starts_nothing() -> None:
+    decision = parse_decision(_route(needs=["web"]))
+    assert decision.route is Route.REPLY
+    assert decision.task_title == "" and decision.kinds == ()
+
+
+def test_the_prompt_describes_both_ceos() -> None:
+    prompt = system_prompt("Friday")
+    assert '"business_ceo"' in prompt and '"personal_ceo"' in prompt
+    assert "finding" in prompt and "option" in prompt
+
+
+@pytest.mark.anyio
+async def test_router_hands_business_work_off() -> None:
+    provider = FakeProvider(script=[_route()])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    decision = await route_message(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        history=[Message(role="user", content="Compare my two pricing options.")],
+    )
+    assert decision.route is Route.BUSINESS_CEO

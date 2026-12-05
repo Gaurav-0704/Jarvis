@@ -1,0 +1,505 @@
+"""Business CEO turn on a task (#132, #133, #134): routing, the run,
+scope, verification, rendering. Against Postgres, with the fake model."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from signing_client import SigningTestClient as TestClient
+from softauthn import issue_session
+from sqlalchemy import Engine, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from jarvis_agents.fake import FakeProvider, StepScript
+from jarvis_agents.gateway import Gateway, ProviderCall
+from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_core import business, personal
+from jarvis_core.db.models import (
+    AuditLogEntry,
+    Device,
+    LlmUsage,
+    Message,
+    Task,
+    User,
+    UserSettings,
+    Verification,
+)
+from jarvis_core.llm.spend import DbSpendGuard, Limits
+from jarvis_core.settings import Settings
+
+ASK = (
+    "Help me decide on pricing. Churn was 4% last quarter and margins are thin. "
+    "A price rise might push churn up."
+)
+_OWNER_REF = re.compile(r"\[(S\d+)\] owner:")
+
+
+def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str]]:
+    with Session(engine) as db, db.begin():
+        uid = uuid.uuid4()
+        db.add(User(id=uid, owner_id=uid, display_name="Owner"))
+        db.flush()
+        db.add(UserSettings(owner_id=uid, assistant_name="Friday", kill_switch=False))
+        device = Device(
+            owner_id=uid, name="d", credential_id=os.urandom(16), public_key=b"k"
+        )
+        db.add(device)
+        db.flush()
+        token = issue_session(db, settings, device).token
+    return uid, {"Authorization": f"Bearer {token}"}
+
+
+def _install(client: TestClient, provider: FakeProvider) -> FakeProvider:
+    app: Any = client.app
+    with app.state.engine.begin() as conn:
+        conn.execute(text("DELETE FROM llm_budget_alerts"))
+        conn.execute(text("DELETE FROM llm_usage"))
+    guard = DbSpendGuard(
+        app.state.session_factory,
+        Limits(daily_usd=Decimal(5), monthly_usd=Decimal(20)),
+        lambda *a: None,
+    )
+    app.state.gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, guard)
+    return provider
+
+
+def handoff(**kw: Any) -> str:
+    base: dict[str, Any] = {
+        "route": "business_ceo",
+        "reply": "",
+        "task_title": "Pricing",
+        "scope": "Help me decide on pricing from my notes.",
+        "kinds": ["finding", "option"],
+        "people": [],
+        "needs": [],
+    }
+    base.update(kw)
+    return json.dumps(base)
+
+
+def plan(**kw: str) -> str:
+    base = {
+        "department": "strategy_research",
+        "brief": "Pull the facts and lay out the pricing options.",
+        "reply": "I've asked Strategy & Research to lay this out.",
+    }
+    base.update(kw)
+    return json.dumps(base)
+
+
+def review(**kw: str) -> str:
+    base = {"verdict": "accept", "notes": "", "reply": "Here is what your notes say."}
+    base.update(kw)
+    return json.dumps(base)
+
+
+def research(
+    call: ProviderCall,
+    *,
+    sources: list[str] | None = None,
+    findings: bool = True,
+    options: bool = True,
+    extra: dict[str, Any] | None = None,
+) -> str:
+    """A Strategy & Research answer citing the owner messages it was shown."""
+    cited = (
+        sources
+        if sources is not None
+        else _OWNER_REF.findall(call.messages[0].content)[:1]
+    )
+    answer: dict[str, Any] = {
+        "summary": "Your notes on pricing.",
+        "findings": [{"text": "Churn was 4% last quarter.", "sources": cited}]
+        if findings
+        else [],
+        "options": [
+            {
+                "name": "Raise prices",
+                "points": [
+                    {"stance": "pro", "text": "Margins are thin.", "sources": cited},
+                    {
+                        "stance": "con",
+                        "text": "A price rise might push churn up.",
+                        "sources": cited,
+                    },
+                ],
+            }
+        ]
+        if options
+        else [],
+        "questions": ["What do competitors charge?"],
+    }
+    answer.update(extra or {})
+    return json.dumps(answer)
+
+
+def _start(
+    client: TestClient,
+    engine: Engine,
+    settings: Settings,
+    script: StepScript,
+    body: str = ASK,
+) -> tuple[uuid.UUID, dict[str, str], FakeProvider, Task]:
+    provider = _install(client, FakeProvider(responder=script))
+    owner, h = _owner(engine, settings)
+    r = client.post("/chat/messages", headers=h, json={"body": body})
+    assert r.status_code == 201, r.text
+    with Session(engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    return owner, h, provider, task
+
+
+def _thread(engine: Engine, task: Task) -> list[Message]:
+    with Session(engine) as db:
+        return list(
+            db.scalars(
+                select(Message)
+                .where(Message.task_id == task.id)
+                .order_by(Message.created_at, Message.id)
+            ).all()
+        )
+
+
+def _audit(engine: Engine, owner: uuid.UUID, *actions: str) -> list[AuditLogEntry]:
+    with Session(engine) as db:
+        return list(
+            db.scalars(
+                select(AuditLogEntry)
+                .where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action.in_(
+                        actions or ("agent.plan", "agent.work", "agent.review")
+                    ),
+                )
+                .order_by(AuditLogEntry.seq)
+            ).all()
+        )
+
+
+def test_business_request_is_planned_researched_verified_and_reviewed(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan()],
+        research=[research],
+        business_review=[review()],
+    )
+    owner, h, provider, task = _start(client, migrated_engine, app_settings, script)
+
+    assert task.ceo == "business"
+    assert script.seen == [
+        "router",
+        "business_plan",
+        "research",
+        "verify",
+        "business_review",
+    ]
+    notes = _thread(migrated_engine, task)
+    reply, final = notes[-2].body, notes[-1].body
+    assert reply.startswith("Here is what your notes say.")
+    assert business.QUESTIONS_HEADER in reply
+    assert "- What do competitors charge?" in reply
+    assert reply.endswith(personal.REPLY_NOT_VERIFIED)
+    assert final == (
+        f"{business.FINDINGS_HEADER}\n"
+        "- Churn was 4% last quarter. [I1]\n"
+        "\n"
+        f"{business.OPTIONS_HEADER}\n"
+        "- Raise prices\n"
+        "  - For: Margins are thin. [I2]\n"
+        "  - Against: A price rise might push churn up. [I3]"
+    )
+
+    # The department saw the origin message by ref, never its id.
+    work_call = next(c for c in provider.calls if StepScript.step_of(c) == "research")
+    assert f"[S1] owner: {ASK}" in work_call.messages[0].content
+    assert str(task.origin_message_id) not in work_call.messages[0].content
+
+    entries = _audit(migrated_engine, owner)
+    assert [(e.actor, e.action) for e in entries] == [
+        ("agent:business_ceo", "agent.plan"),
+        ("agent:strategy_research", "agent.work"),
+        ("agent:business_ceo", "agent.review"),
+    ]
+    assert entries[0].details["prompt"] == "business_ceo_plan@1"
+    assert entries[1].details["findings"] == 1
+    assert entries[1].details["points"] == 2
+    assert entries[2].details["level"] == "L3"
+    assert "Churn" not in json.dumps([e.details for e in entries])
+
+    # The verification sits on the rendered findings, one claim per point.
+    items = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
+    shown, said = items[0], items[1]
+    assert said["verification"] is None
+    claims = shown["verification"].pop("claims")
+    assert [c["ref"] for c in claims] == ["I1", "I2", "I3"]
+    origin = f"message:{task.origin_message_id}"
+    assert all(c["sources"][0]["ref"] == origin for c in claims)
+    assert shown["verification"]["passed"] is True
+    assert [lv["level"] for lv in shown["verification"]["levels"]] == [
+        "L0",
+        "L1",
+        "L2",
+        "L3",
+    ]
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(
+            select(Verification).where(Verification.owner_id == owner)
+        ).all()
+        assert row.subject == business.SUBJECT
+        roles = sorted(
+            r.role
+            for r in db.scalars(select(LlmUsage).where(LlmUsage.owner_id == owner))
+        )
+    assert roles == ["ceo", "ceo", "department", "router", "verifier"]
+
+
+def test_a_personal_request_still_goes_to_the_personal_ceo(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Control for the business route: the Phase 2 path is unchanged."""
+    script = StepScript(
+        router=[
+            json.dumps(
+                {
+                    "route": "personal_ceo",
+                    "reply": "",
+                    "task_title": "Gift",
+                    "scope": "Remind me to buy Maya's gift.",
+                    "kinds": ["reminder"],
+                    "people": [],
+                    "needs": [],
+                }
+            )
+        ],
+        plan=[json.dumps({"department": "none", "brief": "", "reply": "Which Maya?"})],
+    )
+    _, _, _, task = _start(
+        client, migrated_engine, app_settings, script, "remind me about Maya's gift"
+    )
+    assert task.ceo == "personal"
+    assert script.seen == ["router", "plan"]
+
+
+def test_a_follow_up_stays_with_the_tasks_ceo(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The router can't move a task: even a personal route in a business
+    task's thread is worked by the Business CEO."""
+    script = StepScript(
+        router=[
+            handoff(),
+            json.dumps(
+                {
+                    "route": "personal_ceo",
+                    "reply": "",
+                    "task_title": "Something else",
+                    "scope": "Remind me to call Sam.",
+                    "kinds": ["reminder"],
+                    "people": [],
+                    "needs": [],
+                }
+            ),
+        ],
+        business_plan=[
+            plan(department="none", brief="", reply="Which product?"),
+            plan(department="none", brief="", reply="Got it."),
+        ],
+    )
+    owner, h, _, task = _start(client, migrated_engine, app_settings, script)
+    r = client.post(
+        f"/tasks/{task.id}/messages", headers=h, json={"body": "The main product."}
+    )
+    assert r.status_code == 201, r.text
+    assert script.seen == ["router", "business_plan", "router", "business_plan"]
+    with Session(migrated_engine) as db:
+        tasks = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    assert [(t.id, t.ceo) for t in tasks] == [(task.id, "business")]
+
+
+def test_bad_research_leaves_the_business_note(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    def foreign(call: ProviderCall) -> str:
+        return research(call, sources=[f"message:{uuid.uuid4()}"])
+
+    script = StepScript(router=[handoff()], business_plan=[plan()], research=[foreign])
+    _, _, _, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == ["router", "business_plan", "research"]  # no verifier
+    last = _thread(migrated_engine, task)[-1]
+    assert (last.role, last.body) == ("system", business.BUSINESS_NO_USABLE_RESULT)
+
+
+@pytest.mark.parametrize(
+    "reviews",
+    [
+        [review(verdict="reject", notes="Out of scope.")],
+        [review(verdict="revise", notes="Fix."), review(verdict="revise", notes="No.")],
+    ],
+    ids=["reject", "revise-twice"],
+)
+def test_unaccepted_research_is_never_shown(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    reviews: list[str],
+) -> None:
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan()],
+        research=[research] * len(reviews),
+        business_review=reviews,
+    )
+    _, _, _, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen.count("research") == len(reviews)
+    thread = _thread(migrated_engine, task)
+    assert (thread[-1].role, thread[-1].body) == (
+        "system",
+        business.BUSINESS_NOT_ACCEPTED,
+    )
+    assert all(business.FINDINGS_HEADER not in m.body for m in thread)
+
+
+def test_a_verifier_objection_goes_back_once(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    supported = json.dumps(
+        {
+            "claims": [
+                {"ref": f"I{i}", "verdict": "supported", "note": ""} for i in (1, 2, 3)
+            ],
+            "confidence": "high",
+        }
+    )
+    unsupported = json.dumps(
+        {
+            "claims": [
+                {"ref": "I1", "verdict": "unsupported", "note": "Not in the notes."},
+                {"ref": "I2", "verdict": "supported", "note": ""},
+                {"ref": "I3", "verdict": "supported", "note": ""},
+            ],
+            "confidence": "high",
+        }
+    )
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan()],
+        research=[research, research],
+        verify=[unsupported, supported],
+        business_review=[review()],
+    )
+    owner, _, provider, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == [
+        "router",
+        "business_plan",
+        "research",
+        "verify",
+        "research",
+        "verify",
+        "business_review",
+    ]
+    second = [c for c in provider.calls if StepScript.step_of(c) == "research"][1]
+    assert "<revision_notes>" in second.messages[0].content
+    assert business.FINDINGS_HEADER in _thread(migrated_engine, task)[-1].body
+    with Session(migrated_engine) as db:
+        rows = db.scalars(
+            select(Verification)
+            .where(Verification.owner_id == owner)
+            .order_by(Verification.round)
+        ).all()
+    assert [(r.round, r.passed) for r in rows] == [(0, False), (1, True)]
+
+
+def test_out_of_scope_options_are_held_back_and_audited(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff(kinds=["finding"])],
+        business_plan=[plan()],
+        research=[research],
+        business_review=[review()],
+    )
+    owner, _, provider, task = _start(client, migrated_engine, app_settings, script)
+    final = _thread(migrated_engine, task)[-1].body
+    assert "- Churn was 4% last quarter. [I1]" in final  # control: in scope
+    assert "Raise prices" not in final
+    assert "1 entry outside what you asked for was held back" in final
+    (entry,) = _audit(migrated_engine, owner, "scope.blocked")
+    assert entry.actor == "system" and entry.target == f"task:{task.id}"
+    assert entry.details["blocked"] == [
+        {"item": 2, "kind": "option", "reason": "kind_not_in_scope"}
+    ]
+    verify_call = next(c for c in provider.calls if StepScript.step_of(c) == "verify")
+    assert "Raise prices" not in verify_call.messages[0].content  # not verified
+
+
+def test_when_everything_is_out_of_scope_the_department_is_told_why(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    def only_options(call: ProviderCall) -> str:
+        return research(call, findings=False, extra={"questions": []})
+
+    script = StepScript(
+        router=[handoff(kinds=["finding"])],
+        business_plan=[plan()],
+        research=[only_options, only_options],
+    )
+    _, _, provider, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == ["router", "business_plan", "research", "research"]
+    second = [c for c in provider.calls if StepScript.step_of(c) == "research"][1]
+    assert "asks only for finding" in second.messages[0].content
+    last = _thread(migrated_engine, task)[-1]
+    assert (last.role, last.body) == ("system", business.BUSINESS_NOT_ACCEPTED)
+
+
+def test_kill_switch_stops_a_business_run(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    def plan_then_pause(call: ProviderCall) -> str:
+        with Session(migrated_engine) as db, db.begin():
+            db.execute(update(UserSettings).values(kill_switch=True))
+        return plan()
+
+    script = StepScript(router=[handoff()], business_plan=[plan_then_pause])
+    _, _, _, task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == ["router", "business_plan"]  # no department call
+    assert _thread(migrated_engine, task)[-1].body == personal.PAUSED
+
+
+def test_task_ceo_is_checked_by_the_database(migrated_engine: Engine) -> None:
+    with Session(migrated_engine) as db, db.begin():
+        uid = uuid.uuid4()
+        db.add(User(id=uid, owner_id=uid, display_name="Owner"))
+        db.flush()
+        db.add(Task(owner_id=uid, title="t"))  # control: defaults to personal
+        db.flush()
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == uid)).all()
+        assert task.ceo == "personal"
+    with pytest.raises(IntegrityError), Session(migrated_engine) as db, db.begin():
+        db.add(Task(owner_id=uid, title="t", ceo="finance"))
+        db.flush()
+
+
+def test_render_marks_every_line_with_its_claim() -> None:
+    result = business.strategy_research.parse_result(
+        research(ProviderCall("m", "", (), 1, "low"), sources=["S1"]),  # type: ignore[arg-type]
+        {"S1": "message:a"},
+    )
+    claims = business.claims_of(result)
+    body = business.render_result(result)
+    assert body is not None
+    for claim in claims:
+        assert f"[{claim.ref}]" in body
+    assert [c.kind for c in claims] == ["finding", "option_pro", "option_con"]
+    assert business.render_result(result, held_back=2) is not None
+    empty = business.strategy_research.ResearchResult("s", (), (), ("q",))
+    assert business.render_result(empty) is None
