@@ -310,3 +310,39 @@ async def test_can_afford_is_six_worst_case_holds() -> None:
     assert await poor.can_afford(OWNER, Role.BOARD, 5, text)  # control
     assert await tight.remaining_usd(OWNER) == one * 5
     assert tight.limit_usd == one * Decimal(5)
+
+
+@pytest.mark.parametrize(
+    ("body", "fact", "ok"),
+    [
+        ("Churn was 40% last year.", "Churn was 4", False),
+        ("We grew 3x. Join us!", "We grew 3", False),
+        ("We grew 3x. Join us!", "We grew 3x.", True),
+        ("Churn was 4% last quarter.", "Churn was 4% last quarter.", True),
+    ],
+)
+def test_a_fact_must_match_on_word_and_number_boundaries(
+    body: str, fact: str, ok: bool
+) -> None:
+    raw = json.dumps(
+        content(draft={"body": body, "facts": [{"text": fact, "sources": ["S1"]}]})
+    )
+    if ok:
+        assert parse_result(raw, KNOWN).drafts[0].facts[0].text == fact
+    else:
+        with pytest.raises(AgentOutputError):
+            parse_result(raw, KNOWN)
+
+
+def test_an_option_named_none_is_refused() -> None:
+    from jarvis_agents.strategy_research import parse_result as research
+
+    point = {"stance": "pro", "text": "x", "sources": ["S1"]}
+    data = {
+        "summary": "s",
+        "findings": [],
+        "options": [{"name": "None", "points": [point]}],
+        "questions": [],
+    }
+    with pytest.raises(AgentOutputError, match="none"):
+        research(json.dumps(data), KNOWN)

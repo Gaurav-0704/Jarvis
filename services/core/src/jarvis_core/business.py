@@ -558,9 +558,11 @@ def _work(
                 notes = revision_note(kinds)
                 continue
         claims = dept.claims(result)
-        if not claims:
+        if not dept.has_entries(result):
             # Only questions (and maybe held-back entries): nothing to verify
             # or review, so no verifier or CEO call (#174). Shown unverified.
+            # A draft of pure copy has entries but no claims: it still goes
+            # through the desk and L3 below before it is shown or stored.
             lines = [QUESTIONS_ONLY]
             if held:
                 lines += ["", _held_line(held)]
@@ -749,15 +751,20 @@ def _board(
         raise _Stop(BOARD_TOO_FEW_OPTIONS)
     seat = board_input(task.scope or task.title, thread, research)
     run.db.commit()  # no transaction open during the budget check
-    affordable = anyio.from_thread.run(
-        partial(
-            run.gateway.can_afford,
-            run.owner_id,
-            Role.BOARD,
-            board.CALLS,
-            board.input_text(seat, name),
+    text = board.input_text(seat, name)
+
+    async def fits() -> bool:
+        # Six member calls plus the verifier and the CEO review that follow,
+        # each at its role's worst case (review finding M3).
+        gw = run.gateway
+        need = (
+            gw.worst_case_usd(Role.BOARD, text) * board.CALLS
+            + gw.worst_case_usd(Role.VERIFIER, text)
+            + gw.worst_case_usd(Role.CEO, text)
         )
-    )
+        return bool(need <= await gw.remaining_usd(run.owner_id))
+
+    affordable = anyio.from_thread.run(fits)
     if not affordable:
         run.record(SYSTEM_ACTOR, "board.refused", {"reason": "budget"})
         raise _Stop(BOARD_NO_BUDGET)
@@ -811,7 +818,10 @@ def _board(
         {
             "pick": _code(seat.options, outcome.pick) if outcome.pick else "split",
             "votes": {_code(seat.options, o): n for o, n in outcome.votes.items()},
-            "dissents": [v.member.value for v in outcome.dissents],
+            # Same as the rendered message: dissents exist only against a pick.
+            "dissents": [v.member.value for v in outcome.dissents]
+            if outcome.pick
+            else [],
         },
     )
     claims = board_claims(outcome)

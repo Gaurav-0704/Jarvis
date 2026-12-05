@@ -293,6 +293,9 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> ResearchResult:
         for o in clean_list(data["options"], "options", MAX_OPTIONS)
     )
     names = [o.name.casefold() for o in options]
+    if "none" in names:  # "none" is the Board's "no pick" (#141)
+        msg = "an option can't be named none"
+        raise AgentOutputError(msg)
     if len(set(names)) != len(names):
         msg = "two options have the same name"
         raise AgentOutputError(msg)

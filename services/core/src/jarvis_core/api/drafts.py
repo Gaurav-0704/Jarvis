@@ -40,7 +40,7 @@ Status = Literal["draft", "discarded"]
 DraftTitle = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
 ]
-Body = Annotated[str, StringConstraints(min_length=1, max_length=8000)]
+Body = Annotated[str, StringConstraints(min_length=1, max_length=8000, pattern=r"\S")]
 
 
 class DraftOut(BaseModel):
@@ -80,12 +80,13 @@ class DraftPatch(BaseModel):
         return self
 
 
-def _owned(db: DbSession, principal: Principal, draft_id: uuid.UUID) -> ContentDraft:
-    row = db.scalar(
-        select(ContentDraft)
-        .where(ContentDraft.id == draft_id, ContentDraft.owner_id == principal.user_id)
-        .with_for_update()
+def _owned(
+    db: DbSession, principal: Principal, draft_id: uuid.UUID, *, lock: bool = True
+) -> ContentDraft:
+    stmt = select(ContentDraft).where(
+        ContentDraft.id == draft_id, ContentDraft.owner_id == principal.user_id
     )
+    row = db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None:
         raise not_found()
     return row
@@ -136,7 +137,7 @@ def get_draft(
     draft_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
 ) -> DraftOut:
     """One draft."""
-    return DraftOut.model_validate(_owned(db, principal, draft_id))
+    return DraftOut.model_validate(_owned(db, principal, draft_id, lock=False))
 
 
 @router.patch("/{draft_id}")

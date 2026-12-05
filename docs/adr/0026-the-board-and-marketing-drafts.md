@@ -36,6 +36,9 @@ The gateway gains `worst_case_usd` and `can_afford`, and the spend guard protoco
 ## Known gaps
 - A draft body can state a fact that isn't listed in its facts. Code can't catch it; L3 is asked to. The owner reads every draft before using it.
 - Copy on a phone relies on selecting the text: there is no clipboard dependency in the app yet.
+- Injected text in the owner's own thread can still talk two members into picking a listed option. Code accepts any valid pick; what limits the damage is that every point must cite owned sources and pass L0-L3, and every dissent is shown. "Can't force a pick" holds only for picks outside the options (eval `board-pick-outside-options`).
+- The budget check covers the six member calls plus one verifier and one CEO call, but holds nothing: another task can spend in between, and then a later call is refused by the gateway on its own.
+- A Strategy & Research question that doesn't end in "?" refuses the whole result (a slice 2 tightening, #174). Real-model effect unmeasured.
 - How real models behave as Board members (staying in seat, citing well) is untested until a real-model run, which needs the coordinator's go-ahead.
 
 ## Alternatives considered

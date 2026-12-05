@@ -174,7 +174,12 @@ def respond(
         # "Ask the board" in a business task (#141): code recognises the
         # exact request; no router call. The task's run does the rest.
         task = db.get(Task, task_id)
-        if task is not None and task.owner_id == owner_id and task.ceo == "business":
+        if (
+            task is not None
+            and task.owner_id == owner_id
+            and task.ceo == "business"
+            and task.status == "open"  # a closed task gets no run (review M2)
+        ):
             reply = add("assistant", BOARD_REPLY)
             audit.append(
                 db,

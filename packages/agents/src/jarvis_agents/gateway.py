@@ -235,7 +235,11 @@ class Gateway[R: Reservation]:
         now. A pre-check for multi-call steps (the Board, #141); each call is
         still held and refused on its own by :meth:`complete`."""
         need = self.worst_case_usd(role, input_text) * calls
-        return need <= await self._guard.remaining_usd(owner_id)
+        return need <= await self.remaining_usd(owner_id)
+
+    async def remaining_usd(self, owner_id: uuid.UUID) -> Decimal:
+        """What ``owner_id`` can still spend now (the spend guard's view)."""
+        return await self._guard.remaining_usd(owner_id)
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
         """Redact, reserve budget, call the model, settle, log metadata."""

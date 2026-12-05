@@ -22,6 +22,7 @@ and shows them; the owner edits, copies or discards them.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -174,7 +175,8 @@ class ContentResult:
 def _fact(raw: object, known: Mapping[str, str], body: str) -> Fact:
     data = exact_fields(raw, _FACT_FIELDS, "fact")
     text = nonempty_text(data["text"], "fact text", MAX_TEXT_CHARS)
-    if text not in body:
+    # Word and number boundaries: "Churn was 4" isn't in "Churn was 40%".
+    if not re.search(rf"(?<![\w.,]){re.escape(text)}(?![\w%])", body):
         msg = "a fact isn't in its draft's body"
         raise AgentOutputError(msg)
     return Fact(text=text, sources=cited_sources(data["sources"], known))

@@ -587,3 +587,75 @@ def test_tasks_say_which_ceo_works_them(
         ("b", "business"),
         ("p", "personal"),
     ]
+
+
+def test_a_draft_of_pure_copy_still_goes_through_l3_and_is_kept(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Review B1: a draft with no facts has no claims, but it is still
+    reviewed (L3) before it is shown and stored."""
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan("marketing_content")],
+        content=[lambda c: drafts(c, body="Join our demo day!", facts=[])],
+        business_review=[ACCEPT],
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, h, NOTES)
+    assert script.seen == ["router", "business_plan", "content", "business_review"]
+    final = _bodies(migrated_engine, task.id)[-1]
+    assert final.startswith(business.DRAFTS_HEADER) and "Join our demo day!" in final
+    (d,) = client.get("/drafts", headers=h).json()["items"]
+    assert d["body"] == "Join our demo day!"
+
+
+def test_a_rejected_draft_is_not_kept(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    reject = json.dumps({"verdict": "reject", "notes": "Off brief.", "reply": ""})
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan("marketing_content")],
+        content=[drafts],
+        business_review=[reject],
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, h, NOTES)
+    assert _bodies(migrated_engine, task.id)[-1] == business.BUSINESS_NOT_ACCEPTED
+    assert client.get("/drafts", headers=h).json()["items"] == []
+
+
+def test_ask_the_board_on_a_closed_task_goes_to_the_router(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Review M2: no "Asking the board" promise on a task that won't run."""
+    script = StepScript(
+        router=[
+            json.dumps(
+                {
+                    "route": "reply",
+                    "reply": "It's closed.",
+                    "task_title": "",
+                    "scope": "",
+                    "kinds": [],
+                    "people": [],
+                    "needs": [],
+                }
+            )
+        ]
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        task = Task(owner_id=owner, title="b", ceo="business", status="done")
+        db.add(task)
+        db.flush()
+        task_id = task.id
+    r = client.post(
+        f"/tasks/{task_id}/messages", headers=h, json={"body": "Ask the board"}
+    )
+    assert r.status_code == 201
+    assert script.seen == ["router"]
+    assert orchestrator.BOARD_REPLY not in _bodies(migrated_engine, task_id)
