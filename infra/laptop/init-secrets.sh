@@ -15,7 +15,10 @@
 #   files, Postgres's 999 owns its password, all mode 0400.
 #
 # Afterwards copy every file into your password manager (lost keys = lost
-# data, ADR 0009):  docker run --rm --user 0 -v ~/.jarvis/secrets:/s:ro --entrypoint cat jarvis-core:laptop /s/<name>
+# data, ADR 0009) through the Windows clipboard, never the terminal: for
+# each <name>, run this, paste into the password manager, then clear the
+# clipboard (copy anything else):
+#   docker run --rm --user 0 -v ~/.jarvis/secrets:/s:ro --entrypoint cat jarvis-core:laptop /s/<name> | clip.exe
 set -euo pipefail
 umask 077
 
@@ -105,4 +108,4 @@ docker run --rm --user 0 -v "$DIR:/s" --entrypoint sh "$IMAGE" -c "
   for f in /s/*; do chown $CORE_UID:$CORE_UID \"\$f\"; chmod 0400 \"\$f\"; done
   chown $PG_UID:$PG_UID /s/postgres_password
 "
-echo "secrets ready in $DIR (owner-only, 0400). Copy each into your password manager."
+echo "secrets ready in $DIR (owner-only, 0400). Copy each into your password manager via clip.exe (see the top of this script)."

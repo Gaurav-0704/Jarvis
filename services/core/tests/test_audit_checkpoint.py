@@ -484,3 +484,32 @@ def test_read_only_verify_after_restore(
     bad = dict(audit_verify.verify(factory, rolled))
     assert cp.CHECKPOINT_MISSING in bad[str(owner)]
     assert counts() == before  # read only
+
+
+def test_read_only_verify_fails_on_an_unreadable_or_forged_file(
+    keyed: None, factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """An unreadable or forged checkpoint file fails as a whole, whatever
+    the owners (re-review of #196)."""
+    from jarvis_core import audit_verify
+
+    owner = uuid.uuid4()
+    good = tmp_path / "cp.jsonl"
+    _write(factory, owner, 1)
+    cp.run(factory, path=good, alert=Alerts())
+    assert "file" not in dict(audit_verify.verify(factory, good))  # control
+
+    unreadable = tmp_path / "dir.jsonl"
+    unreadable.mkdir()  # reading a directory is an OSError
+    assert dict(audit_verify.verify(factory, unreadable))["file"] == [
+        cp.CHECKPOINT_UNREADABLE
+    ]
+
+    forged = tmp_path / "forged.jsonl"
+    line = json.loads(good.read_text().splitlines()[-1])
+    line["seq"] += 1  # the signature no longer matches
+    forged.write_text(json.dumps(line) + "\n")
+    assert (
+        cp.CHECKPOINT_BAD_SIGNATURE
+        in dict(audit_verify.verify(factory, forged))["file"]
+    )

@@ -182,4 +182,12 @@ out=$("${COMPOSE[@]}" run --rm -T --no-deps -v "$TMP/owner_url:/run/secrets/owne
 echo "$out" | grep -q "the app's database role is a superuser" \
   || fail "core started as the database owner"
 ok "control: the core refuses to start as the owner role"
+
+# 7d. wiping only the database and restoring an older backup must not replace
+# the newer signed checkpoints in their own volume.
+"${COMPOSE[@]}" down >/dev/null 2>&1
+docker volume rm "${PROJECT}_db-data" >/dev/null
+dout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1) && fail "restore replaced the live checkpoint file"
+echo "$dout" | grep -q "refusing: the audit-checkpoints volume already holds" || fail "7d failed for another reason"
+ok "control: restore refuses to overwrite a live checkpoint file"
 echo "all $pass checks passed"

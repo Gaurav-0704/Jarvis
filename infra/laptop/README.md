@@ -32,10 +32,12 @@ holds the owner's database URL.
    bash infra/laptop/init-secrets.sh
    ```
    Files land in `~/.jarvis/secrets`, mode 0400. Nothing is printed.
-3. Copy every secret into your password manager. **Lost keys mean lost data**
+3. Copy every secret into your password manager through the Windows
+   clipboard (never printed in the terminal); paste, then clear the clipboard.
+   **Lost keys mean lost data**
    (ADR 0009). For each file name in `~/.jarvis/secrets`:
    ```bash
-   docker run --rm --user 0 -v ~/.jarvis/secrets:/s:ro --entrypoint cat jarvis-core:laptop /s/encryption_keys
+   docker run --rm --user 0 -v ~/.jarvis/secrets:/s:ro --entrypoint cat jarvis-core:laptop /s/encryption_keys | clip.exe
    ```
 4. Settings that aren't secret:
    ```bash

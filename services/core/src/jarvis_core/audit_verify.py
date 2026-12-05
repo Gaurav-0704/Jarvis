@@ -33,6 +33,22 @@ def verify(factory: sessionmaker, path: Path | None) -> list[tuple[str, list[str
             return [("-", ["no_audit_keys_for_checkpoint_file"])]
         file = audit_checkpoint.read_file(path, keys)
     out: list[tuple[str, list[str]]] = []
+    if file is not None:
+        # The file as a whole: unreadable or holding a forged line fails
+        # even when no owner is left to check it against (re-review, #196).
+        whole = []
+        if file.unreadable:
+            whole.append(audit_checkpoint.CHECKPOINT_UNREADABLE)
+        if file.bad_signature:
+            whole.append(audit_checkpoint.CHECKPOINT_BAD_SIGNATURE)
+        if whole:
+            out.append(("file", whole))
+        if file.skipped:
+            # Torn or junk lines are skipped by the live job too (a crash
+            # mid-write leaves one); worth a look, not a failure.
+            print(
+                f"note: {file.skipped} non-checkpoint line(s) skipped", file=sys.stderr
+            )
     with factory() as db:
         for owner_id in audit_checkpoint.owners_to_check(db, file):
             state = audit_checkpoint.check_owner(db, owner_id, file, keys)

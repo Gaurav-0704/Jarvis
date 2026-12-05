@@ -40,6 +40,20 @@ def test_every_published_port_is_loopback() -> None:
     assert PORT_LINE.search('    ports:\n      - "8000:8000"\n')
 
 
+def test_no_service_shares_the_host_network() -> None:
+    # network_mode: host would bypass every port binding above (rule 13).
+    pattern = re.compile(r"^\s+network_mode:", re.MULTILINE)
+    assert not pattern.search(TEXT)
+    assert pattern.search("  core:\n    network_mode: host\n")  # control
+
+
+def test_long_form_ports_are_refused() -> None:
+    # Long form (target/published/host_ip) is not allowed at all, so the
+    # quoted short form above is the only way to publish, and it is checked.
+    for key in ("published:", "host_ip:", "target:"):
+        assert key not in TEXT, key
+
+
 def test_database_is_unpublished_and_on_an_internal_network() -> None:
     db = _service("db")
     assert "ports:" not in db
