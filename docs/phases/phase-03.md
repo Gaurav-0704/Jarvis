@@ -56,7 +56,7 @@ No Google account, no network, fixture emails only. No migrations.
 16. **ADR 0017** "v1.0 hosting: the user's laptop is the server" (accepted by the owner 2026-11-30; design at Phase 4), a note in the master brief, Phase 4 marked as needing redesign.
 17. Shared docs for slice 2 and slice 2b: `BUILD_STATE.md`, `CHANGELOG.md`, this file.
 
-### Slice 3: Google read-only (not started)
+### Slice 3: Google read-only (`phase-03/slice-3-google-readonly`, PR #182; issues #161-#165, #69, #106)
 - OAuth: Gmail read-only; never `gmail.send`. No Calendar scope in this slice (owner decision 2026-12-04).
 - Gmail read-only incremental sync.
 - The quarantined reader: no tools, returns typed fields that code validates (ADR 0014), into the checklist.
@@ -108,6 +108,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | 9 | CI green, full tests and security evals pass with counts, smoke passes, an independent fresh-context review per slice, no attribution lines | 1, 2, 2b |
 | 10 | #17: a valid token with no proof, another key's proof, a replayed proof, a proof for another URL or method, and an idle session all get 401, each eval with a positive control; the web build signs proofs under `/app` (checked in a browser and on the iPhone at the gate) | 2b |
 | 11 | #18: tail truncation, an edited entry, a recomputed chain without the key, a missing or stale checkpoint are detected; the app role can't disable the trigger or delete; each with a positive control. Merging doesn't break staging before the owner actions | 2b |
+| 12 | Slice 3 acceptance (Step A, 2026-12-04): only `gmail.readonly`, a wider grant refused and revoked, no Calendar scope; OAuth state single use and bound to owner and session, PKCE, step-up, no public callback route; incremental sync with a bounded fallback and nothing written after a disconnect; the reader has no tools and returns typed fields only, refused whole otherwise, checklist lines rendered by code; egress allowlist per purpose with rebinding, metadata, IP literals and redirects refused, blocks audited and notified once per host per day; disconnect deletes with a receipt tied to the audit chain; #106 flag only; URL one-time tokens redacted; redirect URI and token storage config-driven (no Railway assumption). Evidence per row in PR #182 | 3 |
 
 ## Owner actions
 1. Review and merge the slice 1 and slice 2 PRs (protected paths: `auth/`, `.github/`, `evals/security`).
