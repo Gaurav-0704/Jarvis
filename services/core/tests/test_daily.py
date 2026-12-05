@@ -186,13 +186,19 @@ def _brief(cite: Callable[[list[str]], list[str]] = lambda refs: refs[:1]) -> An
     ("local", "expected"),
     [
         ("00:10", ["checklist"]),
-        ("05:59", ["checklist"]),  # the midnight build waits up to 6 h
-        ("07:45", ["morning_brief"]),
-        ("10:15", ["morning_brief", "nudge"]),
-        ("11:00", []),
-        ("12:40", ["nudge"]),
-        ("20:30", ["evening_wrap_up"]),
-        ("23:30", []),
+        ("05:59", ["checklist"]),
+        # Catch-up windows for a laptop that slept (#145): the checklist all
+        # day, the morning brief until 12:00, the wrap-up until midnight.
+        ("07:45", ["checklist", "morning_brief"]),
+        ("10:15", ["checklist", "morning_brief", "nudge"]),
+        ("11:00", ["checklist", "morning_brief"]),
+        ("11:59", ["checklist", "morning_brief"]),
+        ("12:00", ["checklist"]),  # the brief's window has closed
+        ("12:40", ["checklist", "nudge"]),
+        ("12:30", ["checklist", "nudge"]),
+        ("13:15", ["checklist"]),  # a missed nudge is dropped after 45 min
+        ("20:30", ["checklist", "evening_wrap_up"]),
+        ("23:59", ["checklist", "evening_wrap_up"]),
     ],
 )
 def test_due_slots(local: str, expected: list[str]) -> None:
@@ -521,3 +527,33 @@ def test_code_rendered_lines_link_to_their_records(
     with factory() as db:
         found = sources.resolve_many(db, owner, [f"commitment:{first}"])
     assert found[f"commitment:{first}"].link == f"/commitments/{first}"
+
+
+def test_wake_after_sleep_catches_up_once_and_drops_late_nudges(
+    factory: sessionmaker[Session],
+) -> None:
+    """The laptop sleeps from 22:30 to 11:10 (#145): on wake the day's
+    checklist and morning brief run once, the 10:00 nudge is dropped, and
+    the next ticks add nothing (no job runs twice)."""
+    owner = _owner(factory, zone="America/New_York")
+    zone = ZoneInfo("America/New_York")
+    before = datetime(2026, 11, 24, 22, 30, tzinfo=zone)  # last tick before sleep
+    wake = datetime(2026, 11, 25, 11, 10, tzinfo=zone)  # first tick after it
+
+    def today() -> list[tuple[str, str]]:
+        with factory() as db:
+            rows = db.execute(
+                select(Job.kind, Job.key).where(
+                    Job.owner_id == owner, Job.key.like("2026-11-25%")
+                )
+            ).all()
+        return sorted((kind, key) for kind, key in rows)
+
+    for at in (before, wake, wake + timedelta(seconds=30), wake + timedelta(minutes=5)):
+        with factory() as db, db.begin():
+            daily.schedule_due(db, at)
+    assert today() == [("checklist", "2026-11-25"), ("morning_brief", "2026-11-25")]
+    # Control: awake at 10:05 the nudge would have been scheduled.
+    with factory() as db, db.begin():
+        daily.schedule_due(db, datetime(2026, 11, 25, 10, 5, tzinfo=zone))
+    assert ("nudge", "2026-11-25T10:00") in today()
