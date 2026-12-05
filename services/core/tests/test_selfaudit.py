@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping
 
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 from sqlalchemy import Connection, Engine, func, select, text
 
 from jarvis_core.app import api_routes, create_app
@@ -225,3 +225,131 @@ def test_identical_database_urls_warn() -> None:
         update={"database_url": SecretStr("postgresql://jarvis_app:pw@db/jarvis")}
     )
     assert config.check_database_roles(split, {}).status is Status.PASS
+
+
+class _ProbeBody(BaseModel):
+    text: str = "x"
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, str], bytes | None]] = []
+
+    def __call__(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> probe.Response:
+        self.sent.append((method, dict(headers), body))
+        return probe.Response(200 if url.endswith("/health") else 401, {})
+
+
+def test_unsafe_methods_go_without_a_body_and_with_a_probe_content_type() -> None:
+    fetch = _Recorder()
+    routes = [
+        ("GET", "/a"),
+        ("POST", "/b"),
+        ("PUT", "/c"),
+        ("PATCH", "/d"),
+        ("DELETE", "/e"),
+    ]
+    probe.run("http://h", routes, frozenset(), fetch)
+    sent = {m: (h, b) for m, h, b in fetch.sent[1:6]}
+    assert sent["GET"] == ({}, None)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        assert sent[method] == ({"content-type": probe.PROBE_CONTENT_TYPE}, None)
+
+
+def test_an_open_route_with_a_body_fails_validation_instead_of_running() -> None:
+    """The point of the probe's request shape: an open route is reported,
+    and its code doesn't run."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    ran: list[str] = []
+    app = FastAPI()
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post("/open")
+    def open_route(body: _ProbeBody) -> dict[str, str]:
+        ran.append(body.text)
+        return {}
+
+    client = TestClient(app)
+
+    def fetch(
+        method: str, url: str, headers: Mapping[str, str], body: bytes | None
+    ) -> probe.Response:
+        r = client.request(method, url, headers=dict(headers), content=body)
+        return probe.Response(r.status_code, dict(r.headers))
+
+    results = probe.run("http://testserver", [("POST", "/open")], frozenset(), fetch)
+    auth = next(r for r in results if r.check == "exposure.auth_required")
+    assert auth.status is Status.FAIL
+    assert "POST /open (422)" in auth.reason
+    assert ran == []
+    # Control: the same route does run when sent the JSON body it expects.
+    assert client.post("/open", json={}).status_code == 200
+    assert ran == ["x"]
+
+
+def test_no_routes_to_probe_is_a_skip() -> None:
+    results = probe.run("http://h", [], frozenset(), _Recorder())
+    auth = next(r for r in results if r.check == "exposure.auth_required")
+    assert auth.status is Status.SKIP
+
+
+def test_route_list_failure_is_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    import jarvis_core.app
+    from jarvis_core.selfaudit import run_all
+
+    def broken() -> list[tuple[str, str]]:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(jarvis_core.app, "api_routes", broken)
+    results = run_all(
+        Settings(environment=Environment.TEST),
+        env={},
+        url="http://h",
+        fetch=_Recorder(),
+    )
+    probed = [r for r in results if r.check.startswith("exposure.")]
+    assert len(probed) == len(probe.PROBE_CHECKS)
+    assert {r.status for r in probed} == {Status.SKIP}
+
+
+def test_probe_ignores_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP(S)_PROXY must not route the probe (or its proxy credentials)
+    anywhere else: with a dead proxy set, the local server still answers."""
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+            monkeypatch.setenv(var, "http://user:pw@127.0.0.1:9")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        port = server.server_address[1]
+        assert (
+            probe.http_fetch("GET", f"http://127.0.0.1:{port}/", {}, None).status == 200
+        )
+        # Control: an opener that honours the environment goes to the dead proxy.
+        import urllib.request
+
+        default = urllib.request.build_opener()
+        with pytest.raises(OSError):
+            default.open(f"http://127.0.0.1:{port}/", timeout=5)
+    finally:
+        server.shutdown()

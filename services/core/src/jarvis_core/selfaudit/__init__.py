@@ -46,9 +46,6 @@ def run_all(
     fetch: probe.Fetch = probe.http_fetch,
 ) -> list[Result]:
     """Run every check. ``url=None`` skips the HTTP probe."""
-    # The app module is heavy (every router); import it only when run.
-    from jarvis_core.app import PUBLIC_ROUTES, api_routes
-
     environ = dict(os.environ if env is None else env)
     results = [
         _guarded(
@@ -62,5 +59,20 @@ def run_all(
     if url is None:
         results += [skip(n, "The probe was turned off.") for n in probe.PROBE_CHECKS]
     else:
-        results += probe.run(url, api_routes(), PUBLIC_ROUTES, fetch)
+        results += _probe(url, fetch)
     return results
+
+
+def _probe(url: str, fetch: probe.Fetch) -> list[Result]:
+    """The HTTP probe; if the route list can't be built, every probe check
+    is a skip (never a crash or a pass)."""
+    try:
+        # The app module is heavy (every router); import it only when run.
+        from jarvis_core.app import PUBLIC_ROUTES, api_routes
+
+        routes = api_routes()
+    except Exception:  # one check must not hide the rest
+        return [
+            skip(n, "The route list could not be built.") for n in probe.PROBE_CHECKS
+        ]
+    return probe.run(url, routes, PUBLIC_ROUTES, fetch)

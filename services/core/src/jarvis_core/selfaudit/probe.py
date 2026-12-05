@@ -29,6 +29,10 @@ PROBE_CHECKS = (
 )
 _PLACEHOLDER = "00000000-0000-0000-0000-000000000001"
 _SHOWN = 5  # routes named in a failure, at most
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Unsafe methods go with no body and a content type no route accepts, so a
+# route that is open by mistake fails validation instead of running.
+PROBE_CONTENT_TYPE = "application/x-jarvis-probe"
 
 
 @dataclass(frozen=True)
@@ -47,7 +51,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No ProxyHandler entries: the probe goes straight to the given host, never
+# through an HTTP(S)_PROXY from the environment (which could also get the
+# proxy's credentials).
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 def http_fetch(
@@ -81,12 +88,15 @@ def check_auth_required(
     for method, path in routes:
         if (method, path) in public:
             continue
-        r = fetch(
-            method, base + _concrete(path), {"content-type": "application/json"}, b"{}"
+        headers = (
+            {} if method in _SAFE_METHODS else {"content-type": PROBE_CONTENT_TYPE}
         )
+        r = fetch(method, base + _concrete(path), headers, None)
         checked += 1
         if r.status != 401:
             open_routes.append(f"{method} {path} ({r.status})")
+    if not checked:
+        return skip(name, "There were no non-public routes to probe.")
     if open_routes:
         shown = ", ".join(open_routes[:_SHOWN])
         return fail(
