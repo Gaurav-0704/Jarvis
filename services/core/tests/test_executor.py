@@ -586,3 +586,35 @@ def test_the_job_runner_lets_the_executor_record_a_kill_switch_refusal(
     handlers = execute_job.handlers(owner.app.state.settings)
     anyio.run(anyio.to_thread.run_sync, lambda: jobs.run_due(owner.factory, handlers))
     assert _refusal(owner, approval_id) == "kill_switch"
+
+
+def test_no_transaction_is_open_while_the_executor_calls_google(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """S4-11 (probe with a positive control, as in slice 3)."""
+    from sqlalchemy import text as sql
+
+    approval_id = _approved_draft(owner, fake)
+    engine = owner.app.state.engine
+    seen: list[int] = []
+
+    def probe(request: Any) -> None:
+        with engine.connect() as conn:
+            seen.append(
+                conn.scalar(
+                    sql(
+                        "SELECT count(*) FROM pg_stat_activity WHERE "
+                        "datname = current_database() AND pid <> pg_backend_pid() "
+                        "AND state LIKE 'idle in transaction%'"
+                    )
+                )
+                or 0
+            )
+
+    with owner.factory() as db, db.begin():  # positive control
+        db.execute(sql("SELECT 1"))
+        probe(None)
+    assert seen.pop() >= 1
+    fake.on_request = probe
+    assert _run(owner, fake, approval_id) == "executed"
+    assert len(seen) >= 2 and set(seen) == {0}
