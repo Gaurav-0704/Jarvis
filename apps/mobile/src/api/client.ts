@@ -445,6 +445,15 @@ export class ApiClient {
     return this.request<unknown>('POST', `/held/${encodeURIComponent(id)}/${action}`);
   }
 
+  // Security report (#146): read-only, plus marking a finding as seen.
+  securityReport() {
+    return this.request<SecurityReport>('GET', '/security/report');
+  }
+
+  acknowledgeFinding(seq: number) {
+    return this.request<void>('POST', `/security/findings/${encodeURIComponent(String(seq))}/ack`);
+  }
+
   // Model spend (#49)
   spend() {
     return this.request<Spend>('GET', '/llm/spend');
@@ -599,6 +608,28 @@ export interface SpendPeriod {
   spent_usd: string;
   limit_usd: string;
   remaining_usd: string;
+}
+
+/** One Guardian finding (#143): a fixed kind and severity, counts only. */
+export interface SecurityFinding {
+  seq: number;
+  ts: string;
+  kind: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  count: number;
+  acknowledged: boolean;
+}
+
+/** The owner's security report (#146). */
+export interface SecurityReport {
+  findings: SecurityFinding[];
+  open_findings: number;
+  active_devices: number;
+  active_sessions: number;
+  recovery_codes_left: number;
+  audit_log_ok: boolean;
+  audit_entries: number;
+  kill_switch: boolean;
 }
 
 export interface Spend {

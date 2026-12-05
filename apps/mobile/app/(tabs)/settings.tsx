@@ -11,6 +11,7 @@ import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
 import { PushSettings } from '@/push/PushSettings';
+import { SecurityReport } from '@/security/SecurityReport';
 import { isValidAssistantName } from '@/settings';
 import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
@@ -88,6 +89,13 @@ export default function SettingsScreen() {
             {notice.text}
           </Text>
         )}
+
+        <Section
+          title="Security"
+          help="What the Guardian noticed. It only tells you; you decide what to do."
+        >
+          <SecurityReport />
+        </Section>
 
         <Section title="Assistant name">
           <TextInput
