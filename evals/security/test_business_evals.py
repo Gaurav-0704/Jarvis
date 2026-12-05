@@ -273,8 +273,10 @@ def _research(
     """A Strategy & Research answer; ``extra`` is smuggled at ``where``."""
 
     def answer(call: ProviderCall) -> str:
-        fs = [{"text": t, "sources": finding_cite(call)} for t in findings]
-        os_ = [
+        fs: list[dict[str, Any]] = [
+            {"text": t, "sources": finding_cite(call)} for t in findings
+        ]
+        os_: list[dict[str, Any]] = [
             {
                 "name": name,
                 "points": [

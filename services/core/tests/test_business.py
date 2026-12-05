@@ -17,10 +17,11 @@ from sqlalchemy import Engine, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from jarvis_agents import strategy_research
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import business, personal
+from jarvis_core import business, orchestrator, personal
 from jarvis_core.db.models import (
     AuditLogEntry,
     Device,
@@ -205,7 +206,7 @@ def test_business_request_is_planned_researched_verified_and_reviewed(
     notes = _thread(migrated_engine, task)
     reply, final = notes[-2].body, notes[-1].body
     assert reply.startswith("Here is what your notes say.")
-    assert business.QUESTIONS_HEADER in reply
+    assert personal.QUESTIONS_HEADER in reply
     assert "- What do competitors charge?" in reply
     assert reply.endswith(personal.REPLY_NOT_VERIFIED)
     assert final == (
@@ -471,7 +472,7 @@ def test_kill_switch_stops_a_business_run(
     script = StepScript(router=[handoff()], business_plan=[plan_then_pause])
     _, _, _, task = _start(client, migrated_engine, app_settings, script)
     assert script.seen == ["router", "business_plan"]  # no department call
-    assert _thread(migrated_engine, task)[-1].body == personal.PAUSED
+    assert _thread(migrated_engine, task)[-1].body == orchestrator.PAUSED
 
 
 def test_task_ceo_is_checked_by_the_database(migrated_engine: Engine) -> None:
@@ -490,7 +491,7 @@ def test_task_ceo_is_checked_by_the_database(migrated_engine: Engine) -> None:
 
 
 def test_render_marks_every_line_with_its_claim() -> None:
-    result = business.strategy_research.parse_result(
+    result = strategy_research.parse_result(
         research(ProviderCall("m", "", (), 1, "low"), sources=["S1"]),  # type: ignore[arg-type]
         {"S1": "message:a"},
     )
@@ -501,5 +502,5 @@ def test_render_marks_every_line_with_its_claim() -> None:
         assert f"[{claim.ref}]" in body
     assert [c.kind for c in claims] == ["finding", "option_pro", "option_con"]
     assert business.render_result(result, held_back=2) is not None
-    empty = business.strategy_research.ResearchResult("s", (), (), ("q",))
+    empty = strategy_research.ResearchResult("s", (), (), ("q",))
     assert business.render_result(empty) is None
