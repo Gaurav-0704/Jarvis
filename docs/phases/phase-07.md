@@ -1,6 +1,6 @@
 # Phase 7: Engineering department (self-upgrade)
 
-Status: **Step A** (2026-12-05). Not started. Slice 1 waits on this doc's PR and the owner decisions below; slice 2 also waits on the executor (Phase 3 slice 4, ADR 0022, PR #207).
+Status: **Step A** (2026-12-05). The owner's decisions are in (below). Slice 1 starts from the latest `main`; slice 2 waits on the executor (Phase 3 slice 4, ADR 0022, PR #207).
 Milestone: `Phase 7 - Self-Upgrade` (#8). Issues: slice 1 #209-#212, slice 2 #213-#215; Step A #216.
 Track: B (Agents), per `docs/ROADMAP.md` (ADR 0019): "Phase 7 needs slice 4's executor merged". The owner's approval of the roadmap (2026-12-04) is his word to start this phase.
 Base: the latest `main` per slice (`main` at `7eb0df3` when this was written).
@@ -112,6 +112,17 @@ Starts only after the executor (Phase 3 slice 4) is on `main` and decision 2 is 
 6. **Models and review.** Department role (Sonnet 5.5) for the department; an "engineering review" step on the CEO role (Opus 5.5) as L3; the high-stakes verifier for every item (each becomes an approval proposal). About $0.05-$0.10 per item at Phase 2's measured scale. Recommendation: yes.
 7. **Rate limit for filing.** 5 issues per hour and 20 per day per repository; raising it needs step-up. Recommendation: yes.
 8. **Which repository.** `JARVIS_ENGINEERING_REPO`, set per instance (here `Gaurav-0704/Jarvis`); after the public release each self-hoster points it at their own fork. Recommendation: yes; a model never chooses it.
+
+## Owner decisions (2026-12-05)
+The owner answered "Accept all recommendations" to decisions 1-8 above (relayed by the coordinator, 2026-12-05):
+1. Build slice 1 now, before the executor; slice 2 after the executor is on `main`.
+2. GitHub credential: a fine-grained personal access token for one repository, permission "Issues: read and write" only, 90-day expiry. The owner sets it in config (`JARVIS_GITHUB_TOKEN`); its value is never shown or asked for in chat.
+3. Protected paths: an issue labelled `owner-only-review` and **no** ready-to-run prompt.
+4. The department reads only the owner's request plus code-built context (the `CLAUDE.md` rules, the repo layout, the protected-path list). No repository, GitHub issues, pull requests, comments or web.
+5. Only the owner starts it, in chat. No automatic issues.
+6. Department role (Sonnet 5.5) for the department, an engineering review on the CEO role (Opus 5.5) as L3, and the high-stakes verifier for every item.
+7. Filing limit: 5 issues per hour and 20 per day per repository; raising it needs step-up.
+8. `JARVIS_ENGINEERING_REPO` per instance; a model never chooses the repository.
 
 ## Out of scope
 - Any repository read or write by the system: contents, branches, pull requests, comments, workflows, releases.
