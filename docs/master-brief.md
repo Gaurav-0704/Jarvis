@@ -61,6 +61,7 @@ Not in v1 (where competitors fail): logging into websites, browser checkout, pur
 - Jarvis (chief of staff) -> Personal CEO (Life Admin, Personal Finance, Career, Health & Routine, Learning), Business CEO (Strategy & Research, Product & Engineering, Marketing & Content, Sales & Customers, Finance & Admin), Guardian, Engineering, Verification desk.
 - Departments are roles activated on demand.
 - Verification: L0 code checks, L1 self-check, L2 independent verifier, L3 CEO review, L4 Guardian policy, L5 my approval. Depth by risk.
+- **Board (owner decision 2026-12-04):** an on-demand council for judgment calls, before L3 CEO review. Three members with fixed roles (Advocate, Skeptic, Owner's lens) write independent views, then one rebuttal round. Output: the options, the board's pick and every dissent, each point with sources. No tools, never sees raw untrusted content, never replaces the L2 verifier. Runs only on high-stakes decisions or when the owner asks ("ask the board"); its calls count against the spend cap.
 
 ## 8. Self-upgrade
 Owner decision, 2026-11-23 (ADR 0008):
@@ -81,7 +82,7 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 2. Jarvis + Personal CEO + Life Admin: commitments, people cards, checklist and briefs, verification L0-L3, provenance, scope guard.
 3. Google: Gmail read + drafts, Jarvis calendar, quarantine, data-loss filter, disconnect = delete. Personal Finance (from email) + Career.
 4. Laptop worker + local redaction model (model calls through the gateway on the API key). **Needs redesign (ADR 0017):** the laptop now hosts the core; Phase 4 becomes laptop host, outbound relay and phone pairing. Rewritten at its Step A.
-5. Business CEO: Strategy & Research, Marketing & Content.
+5. Business CEO: Strategy & Research, Marketing & Content; the Board (section 7).
 6. Guardian monitor, security report, backups, security self-audit command.
 7. Engineering dept (self-upgrade): issues plus ready Claude Code prompts that the owner runs; it never runs code changes itself.
 8. Emergency calls.
