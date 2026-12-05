@@ -460,3 +460,61 @@ def test_the_sweep_purges_expired_proofs_of_every_key(
     with factory() as db:
         left = db.scalars(select(DpopProof.jkt).where(DpopProof.owner_id == owner))
         assert list(left) == ["key2"]  # the unexpired one stays
+
+
+def test_read_only_verify_after_restore(
+    keyed: None, factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """``audit_verify`` (#148): reports each owner against the checkpoint file
+    carried in a backup, and writes nothing (no checkpoint, no alert)."""
+    from jarvis_core import audit_verify
+
+    owner = uuid.uuid4()
+    path = tmp_path / "cp.jsonl"
+    _write(factory, owner, 2)
+    cp.run(factory, path=path, alert=Alerts())
+
+    def counts() -> tuple[int, int, str]:
+        with factory() as db:
+            entries = db.scalar(select(func.count()).select_from(AuditLogEntry)) or 0
+            records = db.scalar(select(func.count()).select_from(AuditCheckpoint)) or 0
+        return entries, records, path.read_text()
+
+    before = counts()
+    ok = dict(audit_verify.verify(factory, path))
+    assert ok[str(owner)] == []
+    # A backup whose checkpoint file was rolled back (emptied) is reported.
+    rolled = tmp_path / "rolled.jsonl"
+    rolled.write_text("")
+    bad = dict(audit_verify.verify(factory, rolled))
+    assert cp.CHECKPOINT_MISSING in bad[str(owner)]
+    assert counts() == before  # read only
+
+
+def test_read_only_verify_fails_on_an_unreadable_or_forged_file(
+    keyed: None, factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """An unreadable or forged checkpoint file fails as a whole, whatever
+    the owners (re-review of #196)."""
+    from jarvis_core import audit_verify
+
+    owner = uuid.uuid4()
+    good = tmp_path / "cp.jsonl"
+    _write(factory, owner, 1)
+    cp.run(factory, path=good, alert=Alerts())
+    assert "file" not in dict(audit_verify.verify(factory, good))  # control
+
+    unreadable = tmp_path / "dir.jsonl"
+    unreadable.mkdir()  # reading a directory is an OSError
+    assert dict(audit_verify.verify(factory, unreadable))["file"] == [
+        cp.CHECKPOINT_UNREADABLE
+    ]
+
+    forged = tmp_path / "forged.jsonl"
+    line = json.loads(good.read_text().splitlines()[-1])
+    line["seq"] += 1  # the signature no longer matches
+    forged.write_text(json.dumps(line) + "\n")
+    assert (
+        cp.CHECKPOINT_BAD_SIGNATURE
+        in dict(audit_verify.verify(factory, forged))["file"]
+    )

@@ -6,6 +6,10 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { SignInScreen } from '@/auth/SignInScreen';
 import { Button } from '@/components/Button';
+import { FALLBACK_ASSISTANT_NAME } from '@/config';
+import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
+import { registerShell } from '@/offline/registerShell';
+import { lastContact } from '@/offline/status';
 import { watchForNewVersion } from '@/refresh/appVersion';
 
 function Gate() {
@@ -19,20 +23,28 @@ function Gate() {
   }
   if (state.status === 'signedOut') return <SignInScreen />;
   if (state.status === 'unreachable') {
+    // The core runs on the owner's laptop, which may be asleep (#145).
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 16 }}>
-        <Text accessibilityRole="alert">Can&apos;t reach the server. Check your connection.</Text>
+        <Text accessibilityRole="alert">{offlineMessage(FALLBACK_ASSISTANT_NAME, lastContact())}</Text>
         <Button label="Retry" onPress={() => void refresh().catch(() => undefined)} />
       </View>
     );
   }
-  return <Stack screenOptions={{ headerShown: false }} />;
+  return (
+    <View style={{ flex: 1 }}>
+      <OfflineBanner assistantName={state.me.assistant_name} />
+      <Stack screenOptions={{ headerShown: false }} />
+    </View>
+  );
 }
 
 /** Root layout: everything is behind sign-in; tabs live in app/(tabs). */
 export default function RootLayout() {
   // Web: reload when a new deploy is live and the app comes back (#76).
   useEffect(() => watchForNewVersion(), []);
+  // Web: cache the app shell so it opens while the laptop is away (#145).
+  useEffect(() => void registerShell(), []);
   return (
     <AuthProvider>
       <Gate />

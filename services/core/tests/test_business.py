@@ -230,7 +230,7 @@ def test_business_request_is_planned_researched_verified_and_reviewed(
         ("agent:strategy_research", "agent.work"),
         ("agent:business_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "business_ceo_plan@1"
+    assert entries[0].details["prompt"] == "business_ceo_plan@2"
     assert entries[1].details["findings"] == 1
     assert entries[1].details["points"] == 2
     assert entries[2].details["level"] == "L3"

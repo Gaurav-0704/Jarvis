@@ -11,7 +11,9 @@ Status values: `pending`, `deferred`, `done`.
 - Apple Developer enrollment and Google Play Console: **deferred** (owner decision 2026-12-05) until after months of personal use; Phase 9 builds store-ready, nothing is submitted.
 - Google Cloud project `Jarvis`, Gmail API enabled, consent screen in Testing with the owner as test user, OAuth client "Jarvis staging" (Web application) with no redirect URI yet (Phase 3 slice 3 gives the URI). Client ID and secret go only into the password manager and later Railway; Claude checks variable names only.
 - While the Google app is in Testing, refresh tokens last 7 days: reconnect Google weekly (owner accepted 2026-12-05).
-- Twilio account and one voice-capable number (Phase 8).
+- Twilio account: **done** (2026-12-05). Voice number: **deferred** (Twilio requires a paid upgrade; owner skipped 2026-12-05). Needed only for the live call test at the Phase 8 gate, with the cost stated first.
+- Google Cloud project, Gmail API, consent screen (Testing, owner as test user), OAuth client, redirect URI and the 3 `JARVIS_GOOGLE_*` variables on staging: **done** (2026-12-05); live connect/sync/disconnect/reconnect and the iPhone card check passed.
+- Claude app at sign-in, sleep Never and lid Do nothing when plugged in: **done** (2026-12-05).
 - Claude desktop app opens at Windows sign-in; laptop never sleeps when plugged in; closing the lid does nothing when plugged in (hourly resume task and laptop host, Phase 4 D6).
 - Phase 4 (decisions 2026-12-05): Tailscale on the laptop and the phone (D1); Windows Device Encryption on (D5); the backup key stored offline in the password manager (D4). Exact steps come with the Phase 4 slice that needs them.
 

@@ -119,6 +119,7 @@ export default function TasksScreen() {
             <CardTitle>{task.title}</CardTitle>
             <CardMeta>Created {formatDateTime(task.created_at)}</CardMeta>
             <Badge label={task.status} tone={task.status === 'done' ? 'ok' : 'neutral'} />
+            {task.ceo === 'business' && <Badge label="Business" />}
           </Card>
         )}
       />

@@ -1,0 +1,268 @@
+"""The Marketing & Content department (#138): drafts that stay in the app.
+
+It has no tools and can't post, send, publish or schedule anything: there
+is no such path in the system (owner decision 2026-12-05). It works only
+from the task thread and returns typed drafts, checked here:
+
+* each draft has a fixed **kind** (post, email, article, page copy,
+  outline), a title, the audience and channel the owner asked for, and a
+  **body** of copy;
+* every factual statement in the body is also listed in its **facts**,
+  word for word, each citing the owner messages it comes from (rule 6).
+  Code checks that each fact appears in the body, so the verifier checks
+  the statements the owner will actually publish. Whether the body holds
+  a factual statement that isn't listed is checked by the CEO (L3), not by
+  code: that limit is recorded in ADR 0026;
+* **questions** for the owner.
+
+Service code verifies the facts (L0-L3), stores accepted drafts sealed,
+and shows them; the owner edits, copies or discards them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from enum import StrEnum
+from typing import Any
+
+from jarvis_agents import prompts
+from jarvis_agents import thread as threads
+from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
+from jarvis_agents.output import (
+    AgentOutputError,
+    clean_list,
+    clean_name,
+    clean_text,
+    load_object,
+    quote,
+)
+from jarvis_agents.roles import Role
+from jarvis_agents.strategy_research import (
+    MAX_TEXT_CHARS,
+    cited_sources,
+    clean_questions,
+    exact_fields,
+    nonempty_text,
+)
+
+PROMPT = "marketing_content"
+MAX_SUMMARY_CHARS = 600
+MAX_TITLE_CHARS = 120
+MAX_LABEL_CHARS = 120
+MAX_BODY_CHARS = 4000
+MAX_DRAFTS = 3
+MAX_FACTS = 10
+
+
+class DraftKind(StrEnum):
+    """What a draft is (owner decision 2026-12-05)."""
+
+    POST = "post"
+    EMAIL = "email"
+    ARTICLE = "article"
+    PAGE_COPY = "page_copy"
+    OUTLINE = "outline"
+
+
+_STRINGS = {"type": "array", "items": {"type": "string"}}
+_FACT_FIELDS = ("text", "sources")
+_DRAFT_FIELDS = ("kind", "title", "audience", "channel", "body", "facts")
+
+RESULT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "drafts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": [k.value for k in DraftKind]},
+                    "title": {"type": "string"},
+                    "audience": {"type": "string"},
+                    "channel": {"type": "string"},
+                    "body": {"type": "string"},
+                    "facts": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": {"type": "string"},
+                                "sources": _STRINGS,
+                            },
+                            "required": list(_FACT_FIELDS),
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": list(_DRAFT_FIELDS),
+                "additionalProperties": False,
+            },
+        },
+        "questions": _STRINGS,
+    },
+    "required": ["summary", "drafts", "questions"],
+    "additionalProperties": False,
+}
+
+
+@dataclass(frozen=True)
+class Fact:
+    """A factual statement from a draft's body, with its sources."""
+
+    text: str
+    sources: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Draft:
+    """One draft. ``body`` is copy for the owner to use; ``facts`` are the
+    factual statements in it, each sourced."""
+
+    kind: DraftKind
+    title: str
+    audience: str
+    channel: str
+    body: str
+    facts: tuple[Fact, ...]
+
+
+@dataclass(frozen=True)
+class ContentResult:
+    """A checked Marketing & Content result."""
+
+    summary: str
+    drafts: tuple[Draft, ...]
+    questions: tuple[str, ...]
+    request_id: uuid.UUID | None = None
+    prompt_ref: str = ""
+
+    def as_data(self, refs: Mapping[str, str] | None = None) -> str:
+        """The result as JSON, for the CEO's review (code-serialised)."""
+        refs = refs or {}
+        return json.dumps(
+            {
+                "summary": self.summary,
+                "drafts": [
+                    {
+                        "kind": d.kind.value,
+                        "title": d.title,
+                        "audience": d.audience,
+                        "channel": d.channel,
+                        "body": d.body,
+                        "facts": [
+                            {
+                                "text": f.text,
+                                "sources": [refs.get(s, s) for s in f.sources],
+                            }
+                            for f in d.facts
+                        ],
+                    }
+                    for d in self.drafts
+                ],
+                "questions": list(self.questions),
+            },
+            ensure_ascii=False,
+            indent=1,
+        )
+
+
+def _fact(raw: object, known: Mapping[str, str], body: str) -> Fact:
+    data = exact_fields(raw, _FACT_FIELDS, "fact")
+    text = nonempty_text(data["text"], "fact text", MAX_TEXT_CHARS)
+    # Word and number boundaries: "Churn was 4" isn't in "Churn was 40%".
+    if not re.search(rf"(?<![\w.,]){re.escape(text)}(?![\w%])", body):
+        msg = "a fact isn't in its draft's body"
+        raise AgentOutputError(msg)
+    return Fact(text=text, sources=cited_sources(data["sources"], known))
+
+
+def _draft(raw: object, known: Mapping[str, str]) -> Draft:
+    data = exact_fields(raw, _DRAFT_FIELDS, "draft")
+    try:
+        kind = DraftKind(data["kind"])
+    except ValueError:
+        msg = "unknown draft kind"
+        raise AgentOutputError(msg) from None
+    body = nonempty_text(data["body"], "body", MAX_BODY_CHARS)
+    facts = tuple(
+        _fact(f, known, body) for f in clean_list(data["facts"], "facts", MAX_FACTS)
+    )
+    return Draft(
+        kind=kind,
+        title=" ".join(nonempty_text(data["title"], "title", MAX_TITLE_CHARS).split()),
+        audience=" ".join(
+            clean_text(data["audience"], "audience", MAX_LABEL_CHARS).split()
+        ),
+        channel=" ".join(
+            clean_text(data["channel"], "channel", MAX_LABEL_CHARS).split()
+        ),
+        body=body,
+        facts=facts,
+    )
+
+
+def parse_result(text: str, known_sources: Mapping[str, str]) -> ContentResult:
+    """Check the department's JSON answer (see the module docstring)."""
+    data = load_object(text, RESULT_SCHEMA["required"], "marketing content")
+    summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
+    drafts = tuple(
+        _draft(d, known_sources)
+        for d in clean_list(data["drafts"], "drafts", MAX_DRAFTS)
+    )
+    questions = clean_questions(data["questions"])
+    if not (summary and (drafts or questions)):
+        msg = "result has no summary, drafts or questions"
+        raise AgentOutputError(msg)
+    return ContentResult(summary=summary, drafts=drafts, questions=questions)
+
+
+async def run[R: Reservation](
+    gateway: Gateway[R],
+    *,
+    owner_id: uuid.UUID,
+    assistant_name: str,
+    scope: str,
+    brief: str,
+    thread: Sequence[threads.ThreadMessage],
+    today: date,
+    time_zone: str = "UTC",
+    notes: str = "",
+) -> ContentResult:
+    """Do one brief, like :func:`jarvis_agents.strategy_research.run`."""
+    prompt = prompts.load(PROMPT)
+    parts = [
+        f"Today's date: {today.isoformat()} "
+        f"(time zone {clean_text(time_zone, 'time_zone', 64)})",
+        quote("scope", scope),
+        quote("brief", brief),
+    ]
+    if notes:
+        parts.append(quote("revision_notes", notes))
+    parts.append(threads.render(thread))
+    response = await gateway.complete(
+        ModelRequest(
+            owner_id=owner_id,
+            role=Role.DEPARTMENT,
+            system=prompt.render(assistant_name=clean_name(assistant_name)),
+            messages=[Message(role="user", content="\n\n".join(parts))],
+            effort=Effort.MEDIUM,
+            response_schema=RESULT_SCHEMA,
+        )
+    )
+    if response.stop_reason != "end_turn":
+        msg = f"marketing content stopped early ({response.stop_reason})"
+        raise AgentOutputError(msg)
+    result = parse_result(response.text, threads.owner_refs(thread))
+    return ContentResult(
+        summary=result.summary,
+        drafts=result.drafts,
+        questions=result.questions,
+        request_id=response.request_id,
+        prompt_ref=prompt.ref,
+    )

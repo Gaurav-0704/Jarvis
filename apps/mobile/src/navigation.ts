@@ -42,6 +42,7 @@ export const TABS: Tab[] = [
     icon: 'git-branch-outline',
     phone: false,
   },
+  { name: 'drafts', title: 'Drafts', short: 'Drafts', icon: 'create-outline', phone: false },
   { name: 'activity', title: 'Activity', short: 'Activity', icon: 'pulse-outline', phone: false },
   { name: 'calendar', title: 'Calendar', short: 'Calendar', icon: 'calendar-outline', phone: false },
   { name: 'settings', title: 'Settings', short: 'Settings', icon: 'settings-outline', phone: false },

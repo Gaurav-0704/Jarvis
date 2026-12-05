@@ -37,8 +37,10 @@ def test_prompt_matches_its_pin(name: str) -> None:
 def test_prompt_uses_the_configured_name_only(name: str) -> None:
     prompt = prompts.load(name)
     assert "Jarvis" not in prompt.text
-    assert prompt.placeholders == {"assistant_name"}
-    assert "Friday" in prompt.render(assistant_name="Friday")
+    # The Board prompt also names the member's seat, filled from code (#141).
+    extra = {"member": "Skeptic"} if name == "board_member" else {}
+    assert prompt.placeholders == {"assistant_name", *extra}
+    assert "Friday" in prompt.render(assistant_name="Friday", **extra)
 
 
 def test_render_needs_exactly_the_placeholders() -> None:

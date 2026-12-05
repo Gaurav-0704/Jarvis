@@ -156,6 +156,7 @@ async def ask_ceo[R: Reservation](
     assistant_name: str,
     parts: Sequence[str],
     schema: dict[str, Any],
+    budget: R | None = None,
 ) -> tuple[str, uuid.UUID]:
     """One CEO-role call (plan or review), shared by both CEOs. Returns the
     answer text and the gateway's request id."""
@@ -167,6 +168,7 @@ async def ask_ceo[R: Reservation](
             messages=[Message(role="user", content="\n\n".join(parts))],
             effort=Effort.MEDIUM,
             response_schema=schema,
+            budget=budget,
         )
     )
     if response.stop_reason != "end_turn":

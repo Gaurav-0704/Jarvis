@@ -10,13 +10,19 @@ import os
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from jarvis_agents.anthropic_provider import check_no_anthropic_env
 from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
+from jarvis_core.secret_files import SecretFileSource
 from jarvis_guardian.crypto import CryptoError, Keyring
 
 
@@ -43,6 +49,14 @@ class Settings(BaseSettings):
     # app checks at startup that JARVIS_DATABASE_URL's role can't rewrite the
     # audit log. Unset: migrations use JARVIS_DATABASE_URL (no check).
     migration_database_url: SecretStr | None = None
+    # Password for the app role `jarvis_app` (#136). When set, the migrate
+    # step lets the role log in with it (sent to Postgres as a SCRAM
+    # verifier, never in plain text). The laptop host sets it from a file.
+    app_role_password: SecretStr | None = None
+    # Refuse to start unless the app's own database role is least-privilege
+    # (the check below runs anyway once migration_database_url is set). The
+    # laptop host sets it, so its core never holds the owner's URL (#136).
+    require_app_role: bool = False
     # Envelope-encryption keyring: "kid:base64key[,kid2:base64key]". First is
     # primary. Generate a key with: python -m jarvis_guardian.crypto generate
     encryption_keys: SecretStr | None = None
@@ -60,6 +74,12 @@ class Settings(BaseSettings):
     # The job scheduler and worker (#55). Unset: on, except in tests (which
     # drive jobs directly).
     run_jobs: bool | None = None
+
+    # Where rate limits (ADR 0013) read the client address: "x-real-ip" (a
+    # proxy that overwrites the header, as Railway's edge does), "peer" (the
+    # socket peer: the laptop host, #136), or "auto" (x-real-ip when
+    # deployed, else peer). Deployed off Railway it must be set explicitly.
+    client_ip_source: Literal["auto", "x-real-ip", "peer"] = "auto"
 
     # --- Auth (passkeys / WebAuthn) ---
     # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
@@ -103,11 +123,13 @@ class Settings(BaseSettings):
     model_department: str | None = None
     model_verifier: str | None = None
     model_verifier_high_stakes: str | None = None
+    model_board: str | None = None
     # Per-role output caps; unset means DEFAULT_MAX_TOKENS (jarvis_agents.roles).
     max_tokens_router: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_ceo: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_department: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_verifier: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_board: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_verifier_high_stakes: int | None = Field(
         default=None, ge=1, le=MAX_OUTPUT_TOKENS
     )
@@ -146,6 +168,7 @@ class Settings(BaseSettings):
     @field_validator(
         "database_url",
         "migration_database_url",
+        "app_role_password",
         "audit_keys",
         "audit_checkpoint_path",
         "encryption_keys",
@@ -161,6 +184,7 @@ class Settings(BaseSettings):
         "model_department",
         "model_verifier",
         "model_verifier_high_stakes",
+        "model_board",
         mode="before",
     )
     @classmethod
@@ -169,6 +193,23 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Environment variables, then ``JARVIS_<NAME>_FILE`` secret files
+        (#139). Setting both for one secret is refused by the file source."""
+        return (
+            init_settings,
+            env_settings,
+            SecretFileSource(settings_cls, prefix="JARVIS_"),
+        )
 
     @model_validator(mode="after")
     def _guardian_windows_fit(self) -> Settings:
@@ -193,8 +234,13 @@ class Settings(BaseSettings):
 
     def client_ip_header(self) -> str | None:
         """The header that carries the client IP for rate limits (#15), or
-        ``None`` to use the socket peer. Deployed apps sit behind Railway's
-        edge, which overwrites ``X-Real-IP`` on every request (ADR 0013)."""
+        ``None`` to use the socket peer. Deployed apps on Railway sit behind
+        its edge, which overwrites ``X-Real-IP`` on every request (ADR 0013).
+        The laptop host (#136) uses the socket peer."""
+        if self.client_ip_source == "peer":
+            return None
+        if self.client_ip_source == "x-real-ip":
+            return "x-real-ip"
         return "x-real-ip" if self.is_deployed() else None
 
     def validate_for_environment(self) -> None:
@@ -219,6 +265,16 @@ class Settings(BaseSettings):
             if any(not o.startswith("https://") for o in self.allowed_origins):
                 msg = "JARVIS_ALLOWED_ORIGINS must all be https:// when deployed"
                 raise RuntimeError(msg)
+            if not running_on_railway() and self.client_ip_source == "auto":
+                # Off Railway nothing is known to overwrite X-Real-IP: a
+                # guess either trusts a client-set header or puts every
+                # client in one rate-limit bucket (#136).
+                msg = "JARVIS_CLIENT_IP_SOURCE must be peer or x-real-ip off Railway"
+                raise RuntimeError(msg)
+        if running_on_railway() and self.client_ip_source == "peer":
+            # The socket peer on Railway is its edge: one bucket for everyone.
+            msg = "JARVIS_CLIENT_IP_SOURCE=peer is wrong on Railway (peer = its edge)"
+            raise RuntimeError(msg)
         if self.encryption_keys is not None:
             self.keyring()  # raises CryptoError if malformed
         if self.name_hash_keys is not None:
@@ -290,6 +346,7 @@ class Settings(BaseSettings):
                 Role.DEPARTMENT: self.model_department,
                 Role.VERIFIER: self.model_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.model_verifier_high_stakes,
+                Role.BOARD: self.model_board,
             },
             {
                 Role.ROUTER: self.max_tokens_router,
@@ -297,6 +354,7 @@ class Settings(BaseSettings):
                 Role.DEPARTMENT: self.max_tokens_department,
                 Role.VERIFIER: self.max_tokens_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.max_tokens_verifier_high_stakes,
+                Role.BOARD: self.max_tokens_board,
             },
         )
 
