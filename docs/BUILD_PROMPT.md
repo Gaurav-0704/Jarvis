@@ -24,7 +24,7 @@ Before doing anything, read in this order:
 | 1 | App shell | Phase 1 - App Shell |
 | 2 | Jarvis + Personal CEO + Life Admin | Phase 2 - Personal CEO |
 | 3 | Google + Personal Finance + Career | Phase 3 - Google |
-| 4 | Laptop worker | Phase 4 - Laptop Worker |
+| 4 | Laptop host, phone path, pairing (ADR 0017) | Phase 4 - Laptop host |
 | 5 | Business CEO | Phase 5 - Business CEO |
 | 6 | Guardian monitor | Phase 6 - Guardian Monitor |
 | 7 | Engineering dept (self-upgrade) | Phase 7 - Self-Upgrade |
