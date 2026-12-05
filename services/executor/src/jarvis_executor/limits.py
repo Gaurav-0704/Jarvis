@@ -76,7 +76,7 @@ def check_and_record(
     owner_id: uuid.UUID,
     kind: str,
     recipients: list[str],
-    approval_id: uuid.UUID,
+    approval_id: uuid.UUID | None,
     now: datetime,
     limits: Limits = DEFAULT_LIMITS,
 ) -> str | None:
