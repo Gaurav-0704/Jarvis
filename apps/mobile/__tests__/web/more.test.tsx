@@ -18,6 +18,7 @@ import type { TokenStore } from '@/auth/tokenStore';
 import { MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../../app/(tabs)/activity';
+import DraftsScreen from '../../app/(tabs)/drafts';
 import ApprovalsScreen from '../../app/(tabs)/approvals';
 import CalendarScreen from '../../app/(tabs)/calendar';
 import CommitmentsScreen from '../../app/(tabs)/commitments';
@@ -50,6 +51,7 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     approvals: async () => EMPTY,
     decisions: async () => EMPTY,
     activity: async () => EMPTY,
+    drafts: async () => EMPTY,
     calendarEvents: async () => [],
     settings: async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' }),
     devices: async () => [],
@@ -96,6 +98,7 @@ const ROUTES = {
   '(tabs)/people': PeopleScreen,
   '(tabs)/approvals': ApprovalsScreen,
   '(tabs)/decisions': DecisionsScreen,
+  '(tabs)/drafts': DraftsScreen,
   '(tabs)/activity': ActivityScreen,
   '(tabs)/calendar': CalendarScreen,
   '(tabs)/settings': SettingsScreen,
@@ -131,6 +134,7 @@ async function click(label: string) {
 const SHOWN: Record<string, string> = {
   approvals: 'Nothing waiting for approval',
   decisions: 'No decisions logged yet',
+  drafts: 'No drafts yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
   settings: 'Assistant name',
