@@ -204,18 +204,24 @@ Answer only with the JSON object described by the schema."""
 
 
 def parse_decision(
-    text: str, connected: Collection[str] = NONE_CONNECTED
+    text: str, connected: Collection[str] = NONE_CONNECTED, *, in_task: bool = False
 ) -> RouterDecision:
-    """Check the model's JSON answer and return the decision."""
+    """Check the model's JSON answer and return the decision.
+
+    ``in_task``: the message is in an existing task's thread. That task's
+    CEO, scope, kinds and people are already fixed and a hand-off can't
+    change them, so a hand-off's scope fields aren't checked and are
+    dropped (review finding: a follow-up was refused over fields that are
+    thrown away anyway)."""
     try:
-        return _parse(text, connected)
+        return _parse(text, connected, in_task)
     except RouterOutputError:
         raise
     except AgentOutputError as exc:
         raise RouterOutputError(str(exc)) from None
 
 
-def _parse(text: str, connected: Collection[str]) -> RouterDecision:
+def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecision:
     # ``needs`` may be missing: then nothing extra is needed. Hand-off
     # replies are written by code, so a missing field can't make a claim.
     fields = list(ROUTER_SCHEMA["required"])
@@ -234,7 +240,8 @@ def _parse(text: str, connected: Collection[str]) -> RouterDecision:
     )
     scope = clean_text(data["scope"], "scope", MAX_SCOPE_CHARS)
     ceo = route.ceo
-    if ceo is not None and not (title and scope):
+    check = ceo is not None and not in_task  # a new task's fixed scope
+    if check and not (title and scope):
         msg = "a hand-off needs a task title and a scope"
         raise RouterOutputError(msg)
     kinds = tuple(
@@ -243,7 +250,8 @@ def _parse(text: str, connected: Collection[str]) -> RouterDecision:
             for k in clean_list(data["kinds"], "kinds", len(SCOPE_KINDS))
         )
     )
-    if not set(kinds) <= set(KINDS_FOR[ceo] if ceo is not None else SCOPE_KINDS):
+    allowed = KINDS_FOR[ceo] if ceo is not None and check else SCOPE_KINDS
+    if not set(kinds) <= set(allowed):
         msg = "unknown kind in the scope"
         raise RouterOutputError(msg)
     people = tuple(
@@ -253,10 +261,10 @@ def _parse(text: str, connected: Collection[str]) -> RouterDecision:
         )
     )
     people = tuple(p for p in people if p)
-    if ceo is Ceo.BUSINESS and people:
+    if check and ceo is Ceo.BUSINESS and people:
         msg = "a business scope names no people"
         raise RouterOutputError(msg)
-    if ceo is not None and not kinds:
+    if check and not kinds:
         msg = "a hand-off needs the kinds of item it covers"
         raise RouterOutputError(msg)
     needs = tuple(
@@ -282,7 +290,7 @@ def _parse(text: str, connected: Collection[str]) -> RouterDecision:
         # (Checked after code writes the others: #92.)
         msg = "reply is empty"
         raise RouterOutputError(msg)
-    if route is Route.REPLY:
+    if route is Route.REPLY or in_task:
         title, scope, kinds, people = "", "", (), ()
     return RouterDecision(
         route=route,
@@ -302,12 +310,14 @@ async def route_message[R: Reservation](
     assistant_name: str,
     history: Sequence[Message],
     connected: Collection[str] = NONE_CONNECTED,
+    in_task: bool = False,
 ) -> RouterDecision:
     """Ask the router model where the latest owner message goes.
 
     ``history`` is the thread, oldest first, ending with the owner's new
     message. Only the last :data:`MAX_HISTORY_MESSAGES` are sent.
     ``connected`` is this owner's connected abilities (rule 10).
+    ``in_task``: the message is in an existing task's thread.
     """
     recent = list(history)[-MAX_HISTORY_MESSAGES:]
     while recent and recent[0].role != "user":
@@ -317,7 +327,7 @@ async def route_message[R: Reservation](
         raise ValueError(msg)
     system = system_prompt(assistant_name, connected)
     missing = list(unavailable(connected))
-    decision = await _ask(gateway, owner_id, system, recent, connected)
+    decision = await _ask(gateway, owner_id, system, recent, connected, in_task)
     hits = _claims(decision, missing)
     if not hits:
         return decision
@@ -328,6 +338,7 @@ async def route_message[R: Reservation](
         system + CLAIM_RETRY_NOTE.format(names=", ".join(hits)),
         recent,
         connected,
+        in_task,
     )
     again = _claims(retry, missing)
     if not again:
@@ -360,6 +371,7 @@ async def _ask[R: Reservation](
     system: str,
     recent: list[Message],
     connected: Collection[str],
+    in_task: bool = False,
 ) -> RouterDecision:
     response = await gateway.complete(
         ModelRequest(
@@ -377,5 +389,6 @@ async def _ask[R: Reservation](
     # replace(): every checked field carries over (a field-by-field copy once
     # dropped ``needs``).
     return replace(
-        parse_decision(response.text, connected), request_id=response.request_id
+        parse_decision(response.text, connected, in_task=in_task),
+        request_id=response.request_id,
     )

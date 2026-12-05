@@ -504,3 +504,126 @@ def test_render_marks_every_line_with_its_claim() -> None:
     assert business.render_result(result, held_back=2) is not None
     empty = strategy_research.ResearchResult("s", (), (), ("q",))
     assert business.render_result(empty) is None
+
+
+def test_a_follow_up_with_scope_fields_still_reaches_the_task_ceo(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Review finding 2: a follow-up whose routing names people or the other
+    CEO's kinds isn't refused; those fields are dropped, the scope stays."""
+    script = StepScript(
+        router=[
+            handoff(),
+            handoff(people=["Sam"], task_title="", scope=""),
+            handoff(route="personal_ceo", kinds=["finding", "reminder"]),
+        ],
+        business_plan=[
+            plan(department="none", brief="", reply="Which product?"),
+            plan(department="none", brief="", reply="Sam's proposal, noted."),
+            plan(department="none", brief="", reply="Noted."),
+        ],
+    )
+    owner, h, _, task = _start(client, migrated_engine, app_settings, script)
+    for body in ("What about Sam's proposal?", "And remind me later."):
+        r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": body})
+        assert r.status_code == 201, r.text
+    assert script.seen.count("business_plan") == 3
+    bodies = [m.body for m in _thread(migrated_engine, task)]
+    assert orchestrator.NOT_UNDERSTOOD not in bodies
+    assert any(b.startswith("Sam's proposal, noted.") for b in bodies)
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+        assert (row.ceo, row.scope_kinds, row.scope_people) == (
+            "business",
+            ["finding", "option"],
+            None,
+        )
+
+
+def test_the_plan_reply_is_marked_unverified(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan(department="none", brief="", reply="Acme charges $49.")],
+    )
+    _, _, _, task = _start(client, migrated_engine, app_settings, script)
+    assert _thread(migrated_engine, task)[-1].body == (
+        f"Acme charges $49.\n\n{personal.REPLY_NOT_VERIFIED}"
+    )
+
+
+def test_scope_kinds_fail_closed() -> None:
+    hand_made = Task(owner_id=uuid.uuid4(), title="t", scope_kinds=[])
+    personal_kinds = Task(owner_id=uuid.uuid4(), title="t", scope_kinds=["reminder"])
+    findings = Task(owner_id=uuid.uuid4(), title="t", scope_kinds=["finding", "x"])
+    assert business.scope_kinds(hand_made) == business.ALL_KINDS
+    assert business.scope_kinds(personal_kinds) == frozenset()
+    assert business.scope_kinds(findings) == {"finding"}
+
+
+def test_l0_checks_claim_kinds_behind_the_scope_guard() -> None:
+    from datetime import date
+
+    from jarvis_verify import l0
+
+    result = strategy_research.parse_result(
+        research(ProviderCall("m", "", (), 1, "low"), sources=["S1"]),  # type: ignore[arg-type]
+        {"S1": "message:a"},
+    )
+    claims = business.claims_of(result)
+    only_findings = business.claim_kinds(frozenset({"finding"}))
+    check = l0(
+        claims,
+        owns=lambda s: True,
+        today=date(2026, 12, 4),
+        allowed_kinds=only_findings,
+    )
+    assert not check.passed
+    assert {p.partition(":")[2] for p in check.problems} == {"kind_not_allowed"}
+    both = business.claim_kinds(business.ALL_KINDS)
+    ok = l0(claims, owns=lambda s: True, today=date(2026, 12, 4), allowed_kinds=both)
+    assert ok.passed  # control
+
+
+def test_migration_makes_existing_tasks_personal(
+    db_url: str, migrated_engine: Engine
+) -> None:
+    """Definition of done row 2: rows from before 0026 become personal, and
+    the column is not null with a server default."""
+    from sqlalchemy import inspect
+
+    from jarvis_core.migrate import downgrade, upgrade
+
+    uid, old, new = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    try:
+        downgrade(db_url, "0025")
+        with migrated_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, owner_id, display_name) "
+                    "VALUES (:u, :u, 'o')"
+                ),
+                {"u": uid},
+            )
+            conn.execute(
+                text("INSERT INTO tasks (id, owner_id, title) VALUES (:t, :u, 't')"),
+                {"t": old, "u": uid},
+            )
+    finally:
+        upgrade(db_url)
+    with migrated_engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO tasks (id, owner_id, title) VALUES (:t, :u, 't')"),
+            {"t": new, "u": uid},
+        )
+        rows: dict[uuid.UUID, str] = dict(
+            conn.execute(
+                text("SELECT id, ceo FROM tasks WHERE owner_id = :u"), {"u": uid}
+            ).all()
+        )
+    assert rows == {old: "personal", new: "personal"}
+    (col,) = [
+        c for c in inspect(migrated_engine).get_columns("tasks") if c["name"] == "ceo"
+    ]
+    assert col["nullable"] is False

@@ -80,8 +80,11 @@ _NOTES = {
 
 
 def scope_kinds(task: Task) -> frozenset[str]:
-    """The task's fixed business kinds; a task with none named allows both."""
-    return frozenset(task.scope_kinds or ()) & ALL_KINDS or ALL_KINDS
+    """The task's fixed business kinds. Only a task with no kinds at all
+    (made by hand) allows both; kinds of another CEO allow nothing."""
+    if not task.scope_kinds:
+        return ALL_KINDS
+    return frozenset(task.scope_kinds) & ALL_KINDS
 
 
 def claims_of(result: ResearchResult) -> list[Claim]:
@@ -102,6 +105,16 @@ def claims_of(result: ResearchResult) -> list[Claim]:
         for p in o.points
     ]
     return [replace(c, ref=f"I{i + 1}") for i, c in enumerate(claims)]
+
+
+def claim_kinds(kinds: frozenset[str]) -> frozenset[str]:
+    """The claim kinds (:func:`claims_of`) a task's scope kinds allow."""
+    allowed: set[str] = set()
+    if ResearchKind.FINDING.value in kinds:
+        allowed.add("finding")
+    if ResearchKind.OPTION.value in kinds:
+        allowed |= {f"option_{s.value}" for s in Stance}
+    return frozenset(allowed)
 
 
 def check_scope(
@@ -209,7 +222,9 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             thread=thread,
         ),
     )
-    run.add("assistant", plan.reply)
+    # The plan's reply is the CEO's own text, unchecked: marked as such,
+    # since a business answer can carry claims (review finding 6).
+    run.add("assistant", f"{plan.reply}\n\n{REPLY_NOT_VERIFIED}")
     run.record(
         BUSINESS_CEO_ACTOR,
         "agent.plan",
@@ -265,7 +280,9 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 notes = revision_note(kinds)
                 continue
         claims = claims_of(result)
-        checks = _verify(run, name, today, ZoneInfo(time_zone), thread, claims)
+        checks = _verify(
+            run, name, today, ZoneInfo(time_zone), thread, claims, claim_kinds(kinds)
+        )
         desk = report(STAKES, *checks)
         run.record(
             VERIFIER_ACTOR,
@@ -339,12 +356,19 @@ def _verify(
     zone: ZoneInfo,
     thread: Sequence[ThreadMessage],
     claims: Sequence[Claim],
+    allowed_kinds: frozenset[str],
 ) -> list[Check]:
-    """L0, L1 and, if they pass, L2 for one result's claims."""
+    """L0, L1 and, if they pass, L2 for one result's claims. L0 checks the
+    claim kinds again, behind the scope guard."""
     texts = verification.source_text(thread)
     grounding = l1(claims, texts, today=today, owner_zone=zone)
     checks = [
-        l0(claims, owns=verification.owner_sources(run.db, run.owner_id), today=today),
+        l0(
+            claims,
+            owns=verification.owner_sources(run.db, run.owner_id),
+            today=today,
+            allowed_kinds=allowed_kinds,
+        ),
         grounding,
     ]
     if all(c.passed for c in checks):

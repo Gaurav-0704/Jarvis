@@ -356,3 +356,29 @@ async def test_router_hands_business_work_off() -> None:
         history=[Message(role="user", content="Compare my two pricing options.")],
     )
     assert decision.route is Route.BUSINESS_CEO
+
+
+def test_a_follow_up_in_a_task_drops_scope_fields_instead_of_refusing() -> None:
+    """In a task thread the task's scope is fixed; the router's scope fields
+    are ignored, so they can't make a follow-up fail (review finding 2)."""
+    for text in (
+        _route(people=["Sam"]),
+        _route(route="personal_ceo", kinds=["finding"]),
+        _route(task_title="", scope="", kinds=[]),
+    ):
+        with pytest.raises(RouterOutputError):  # control: a new task refuses
+            parse_decision(text)
+        decision = parse_decision(text, in_task=True)
+        assert (
+            decision.task_title,
+            decision.scope,
+            decision.kinds,
+            decision.people,
+        ) == (
+            "",
+            "",
+            (),
+            (),
+        )
+    # A need still answers "can't yet" in a task thread.
+    assert parse_decision(_route(needs=["web"]), in_task=True).route is Route.REPLY

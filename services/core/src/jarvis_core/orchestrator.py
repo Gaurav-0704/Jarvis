@@ -173,7 +173,7 @@ def respond(
     db.commit()  # hold no transaction open during the model call
     try:
         decision: RouterDecision = anyio.from_thread.run(
-            _route, gateway, owner_id, name, history
+            _route, gateway, owner_id, name, history, task_id is not None
         )
     except BudgetExceededError:
         return Turn([add("system", BUDGET_REACHED)])
@@ -236,6 +236,7 @@ async def _route(
     owner_id: uuid.UUID,
     assistant_name: str,
     history: list[ModelMessage],
+    in_task: bool = False,
 ) -> RouterDecision:
     return await route_message(
         gateway,
@@ -243,6 +244,7 @@ async def _route(
         assistant_name=assistant_name,
         history=history,
         connected=connected_abilities(owner_id),
+        in_task=in_task,
     )
 
 
