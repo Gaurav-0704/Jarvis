@@ -81,3 +81,12 @@ def read_status_from(body: dict[str, Any]) -> Any:
 
     with tempfile.TemporaryDirectory() as d:
         return read_status(_write(Path(d), body))
+
+
+def test_a_success_time_in_the_future_is_stale() -> None:
+    """A wrong clock or a leftover test override must not keep 'fresh' forever."""
+    at = datetime(2026, 12, 6, 3, 0, tzinfo=UTC)
+    future = read_status_from({**GOOD, "last_success": "2026-12-07T03:00:00Z"})
+    assert stale(future, at, timedelta(hours=36))
+    near = read_status_from({**GOOD, "last_success": "2026-12-06T03:05:00Z"})
+    assert not stale(near, at, timedelta(hours=36))  # control: clock slack

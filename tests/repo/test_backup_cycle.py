@@ -53,7 +53,7 @@ printf 'changed' > jarvis-{stamp}.dump.age
 """,
     }[mode]
     script.write_text("#!/usr/bin/env bash\nset -e\n" + body, encoding="utf-8")
-    return f"bash {script}"
+    return str(script)
 
 
 def _old_backup(directory: Path, at: datetime) -> str:
@@ -74,7 +74,7 @@ def _old_backup(directory: Path, at: datetime) -> str:
 
 
 def _run(
-    tmp: Path, mode: str = "ok", offsite: Path | None = None, keep: int = 7
+    tmp: Path, mode: str = "ok", offsite: Path | None = None, keep: int | str = 7
 ) -> tuple[int, dict[str, object]]:
     backups = tmp / "backups"
     env = {
@@ -83,7 +83,8 @@ def _run(
         "JARVIS_ENV_FILE": str(tmp / "none.env"),
         "JARVIS_BACKUP_DIR": str(backups),
         "JARVIS_BACKUP_KEEP_DAYS": str(keep),
-        "JARVIS_BACKUP_CMD": _fake_backup(tmp, mode),
+        "JARVIS_BACKUP_TEST_SCRIPT": _fake_backup(tmp, mode),
+        "JARVIS_BACKUP_LOG": str(tmp / "wsl" / "backup-cycle.log"),
         "JARVIS_BACKUP_NOW": str(int(NOW.timestamp())),
     }
     if offsite is not None:
@@ -194,3 +195,37 @@ def test_a_failure_keeps_the_last_success_time(tmp_path: Path) -> None:
     code, status = _run(tmp_path, "fail")
     assert code == 1
     assert status["last_success"] == "2026-12-06T03:00:00Z"
+
+
+def test_leading_zero_days_are_decimal(tmp_path: Path) -> None:
+    """'08' is eight days (bash would read it as invalid octal and abort)."""
+    code, status = _run(tmp_path, keep="08")
+    assert code == 0
+    assert status["keep_days"] == 8
+
+
+def test_the_log_stays_out_of_the_backup_folder(tmp_path: Path) -> None:
+    """The backup folder may be synced (Documents to OneDrive); the log may
+    name paths, so it lives inside WSL instead."""
+    _run(tmp_path, "fail")
+    backups = tmp_path / "backups"
+    assert not [p for p in backups.iterdir() if p.name.endswith(".log")]
+    assert (tmp_path / "wsl" / "backup-cycle.log").exists()
+
+
+def test_a_second_cycle_at_the_same_time_is_refused(tmp_path: Path) -> None:
+    import fcntl
+
+    lock = tmp_path / "wsl" / "backup-cycle.lock"
+    lock.parent.mkdir(parents=True)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / "status.json").write_text('{"before": true}', encoding="utf-8")
+    with lock.open("w") as held:  # another cycle holds the lock
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, status = _run(tmp_path)
+        assert code == 3
+        assert status == {"before": True}  # the other run's status is untouched
+    # Control: once the other run is done, the cycle runs.
+    code, _ = _run(tmp_path)
+    assert code == 0

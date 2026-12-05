@@ -2,11 +2,11 @@
 # Restore drill without restoring (Phase 6 slice 3, #150). Run in WSL:
 #   bash infra/laptop/verify-backup.sh /mnt/c/.../jarvis-20261205T030000Z /dev/shm/age.key
 #
-# Proves a backup can be restored, without touching the live database:
-# the checksums match, the dump decrypts with your key and pg_restore can
-# read its table of contents, and the checkpoint file decrypts. Nothing is
-# written to disk in plain text (the streams go straight into pg_restore's
-# --list and a line count). For a full restore, use restore.sh on a fresh
+# Checks a backup without touching the live database: the checksums match,
+# the whole dump decrypts with your key (age authenticates every chunk) and
+# pg_restore reads every entry, and the checkpoint file decrypts. Nothing is
+# written to disk in plain text (the streams go straight into pg_restore,
+# whose output is /dev/null, and a line count). For a full restore, use restore.sh on a fresh
 # stack (test-laptop-stack.sh shows the whole cycle).
 #
 # Like restore.sh, it never copies or deletes the key file you pass; delete
@@ -29,10 +29,16 @@ done
 (cd "$(dirname "$BASE")" && sha256sum --check --quiet "$(basename "$BASE").sha256")
 echo "ok - checksums match"
 
+# The whole stream: age authenticates every chunk and pg_restore reads every
+# entry (its SQL output goes to /dev/null inside the db container). A cut or
+# corrupted file fails here, not only one with a bad table of contents.
+$AGE -d -i "$IDENTITY" "$BASE.dump.age" \
+  | "${COMPOSE[@]}" exec -T db pg_restore -f /dev/null
+echo "ok - the whole dump decrypts and pg_restore reads every entry"
 entries=$($AGE -d -i "$IDENTITY" "$BASE.dump.age" \
   | "${COMPOSE[@]}" exec -T db pg_restore --list | grep -c ' TABLE DATA ' || true)
 [ "${entries:-0}" -gt 0 ] || { echo "FAIL - the dump has no table data" >&2; exit 1; }
-echo "ok - the dump decrypts and lists $entries tables with data"
+echo "ok - it has $entries tables with data"
 
 lines=$($AGE -d -i "$IDENTITY" "$BASE.checkpoints.age" | wc -l)
 echo "ok - the checkpoint file decrypts ($lines lines)"

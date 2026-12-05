@@ -32,6 +32,10 @@ ADR 0017 puts the v1.0 data on the owner's laptop. Phase 4 D4 and D8 (owner deci
 - **Losing the age private key or the keyrings**: the backups become unreadable. Both live in the password manager (Phase 4 D4, D5).
 - **The laptop being off for days**: no cycle runs. The stale finding appears when the core next runs, and the self-audit fails.
 - **Up to 24 hours of data** since the last cycle.
+- **A faked status file.** `status.json` isn't signed: any Windows program that can write the backup folder can write "ok". The core treats a success time in the future as stale, and the self-audit and Settings show the last good time. A program with that much access to the laptop can do worse anyway.
+- **"Nothing leaves" depends on where the backup folder is.** If `JARVIS_BACKUP_DIR` is under `Documents` and Windows redirects Documents to OneDrive (common on Windows 11), the encrypted backups sync to the cloud even with no off-site setting. The cycle's own log is kept inside WSL (`~/.jarvis/backup-cycle.log`), not in that folder. Pick a folder outside OneDrive if you want backups to stay local.
+- **The scripts run on the host every night** with Docker access. `infra/laptop/` isn't a protected path (CLAUDE.md rule 11), so a change there isn't owner-reviewed by rule. **Recommendation for the owner:** add `infra/laptop/backup*.sh`, `verify-backup.sh` and `schedule-backup.ps1` to the protected paths (a CLAUDE.md and CODEOWNERS change, the owner's own PR).
+- **The default mount folder.** If `JARVIS_BACKUP_DIR` isn't set, Docker creates `~/.jarvis/backups` owned by root for the core's read-only mount; set `JARVIS_BACKUP_DIR` before the first `compose up` (the README's setup does).
 
 ## Consequences
 - New settings: `JARVIS_BACKUP_STATUS_PATH` (set by `infra/laptop/compose.yaml`), `JARVIS_BACKUP_MAX_AGE_HOURS` (36). New laptop variables: `JARVIS_BACKUP_KEEP_DAYS` (7), `JARVIS_BACKUP_OFFSITE_DIR` (unset).

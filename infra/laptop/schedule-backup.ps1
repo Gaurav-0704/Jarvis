@@ -19,6 +19,14 @@ param(
 $ErrorActionPreference = "Stop"
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+# The task runs this checkout every night: it must be the permanent one, on
+# a drive letter WSL can map, with no apostrophe (it would break the quoting).
+if ($repo -like "*\.claude\worktrees\*") {
+  throw "Run this from your main checkout, not a temporary worktree: $repo"
+}
+if ($repo -notmatch '^[A-Za-z]:\\' -or $repo.Contains("'")) {
+  throw "The repo must be on a local drive letter, with no apostrophe in its path: $repo"
+}
 # The repo as WSL sees it, e.g. D:\Projects\Jarvis -> /mnt/d/Projects/Jarvis.
 $drive = $repo.Substring(0, 1).ToLower()
 $wslRepo = "/mnt/$drive" + ($repo.Substring(2) -replace '\\', '/')

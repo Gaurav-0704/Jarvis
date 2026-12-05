@@ -91,8 +91,15 @@ def read_status(path: Path) -> BackupStatus | None:
     )
 
 
+CLOCK_SLACK = timedelta(minutes=10)
+
+
 def stale(status: BackupStatus | None, now: datetime, max_age: timedelta) -> bool:
-    """No good backup within ``max_age`` (or none at all)."""
+    """No good backup within ``max_age`` (or none at all). A success time in
+    the future (a wrong clock, a test override left set) can't be trusted,
+    so it counts as stale too."""
     if status is None or status.last_success is None:
+        return True
+    if status.last_success > now + CLOCK_SLACK:
         return True
     return now - status.last_success > max_age

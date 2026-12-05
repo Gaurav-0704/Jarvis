@@ -79,9 +79,17 @@ in your password manager.
 copies the new backup to `JARVIS_BACKUP_OFFSITE_DIR` **only if you set it**
 (checksums verified there), and writes `status.json` (times and fixed codes
 only). The core reads that file (read-only) and the Guardian alerts on a
-failed or stale backup; Settings, Security shows the last good backup.
+failed or stale backup; Settings, Security shows the last good backup. The
+cycle's log is `~/.jarvis/backup-cycle.log` (inside WSL); one cycle runs at a
+time.
 
-Schedule it once, in your own PowerShell (no admin; one task for your user):
+**Where backups go:** if `JARVIS_BACKUP_DIR` is under `Documents` and Windows
+redirects Documents to OneDrive, the encrypted backups sync to the cloud even
+without an off-site setting. Choose a folder outside OneDrive to keep them
+local.
+
+Schedule it once, from your **main checkout** (not a temporary worktree), in
+your own PowerShell (no admin; one task for your user):
 ```powershell
 powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-backup.ps1
 ```
