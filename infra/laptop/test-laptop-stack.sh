@@ -105,6 +105,16 @@ core_ports=$(docker port "$PROJECT-core-1")
 [ -z "$(docker port "$PROJECT-db-1")" ] || fail "db is published"
 ok "core published on 127.0.0.1:$PORT only; db not published"
 
+# 3a. the sidecar refuses a prefix that disagrees with serve.json (it never
+# reaches containerboot, so nothing contacts Tailscale). This stack's own
+# prefix ($NET) differs from serve.json's: refused. Control: check-only with
+# the default prefix passes.
+tout=$("${COMPOSE[@]}" run --rm --no-deps tailscale 2>&1) && fail "sidecar started with a mismatched prefix"
+echo "$tout" | grep -q "refusing to start" || { echo "$tout" | tail -3 >&2; fail "sidecar refused for another reason"; }
+"${COMPOSE[@]}" run --rm --no-deps -e JARVIS_TAILNET_PREFIX=172.30.47 -e TS_CHECK_ONLY=1 tailscale \
+  2>&1 | grep -q "serve config matches" || fail "control: sidecar check with the default prefix"
+ok "sidecar refuses a prefix that disagrees with serve.json (control: default prefix matches)"
+
 # 3b. per-device rate limits through the tailnet sidecar (#201). The sidecar
 # isn't started here (it would contact Tailscale); a stand-in container takes
 # its fixed address and sends what `tailscale serve` sends: X-Forwarded-For

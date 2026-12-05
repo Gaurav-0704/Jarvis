@@ -36,6 +36,16 @@ Slice 1 (ADR 0031) runs the core on the laptop. The core is reachable only on `1
   - Revoking a device doesn't cancel links it started. Confirming still needs another signed-in device and a passkey check.
   - A hit on a live 4-character lookup with a wrong secret costs more time than a miss. That shows a live prefix exists, but the attempt cap, the rate limit and the 10-minute life make it useless.
 
+## After the coordinator's re-review (same PR)
+- **The owner types the number; it is never shown on the signed-in device.** Comparing two numbers fails when an attacker redeems the code first: the owner's phone got a refusal, yet the laptop showed a waiting device with a number. Now:
+  - the status endpoint never returns the number;
+  - confirm needs the number typed in (spaces ignored);
+  - a wrong number answers 400 `match_wrong` with the tries left, and three close the link.
+- **A code redeemed twice closes the link.** The correct code for a link that was already redeemed answers 409 `code_already_used`. A link still waiting is closed (`auth.link.reuse`). The second device is told plainly not to confirm anything. Only the holder of the whole code learns this, so it is not an oracle.
+- **Starts are serialised per owner** (a transaction advisory lock), so concurrent starts leave one open code.
+- **Ended links are purged** by the sweep a day after they expire (the sealed name, the pending public key and credential id, the thumbprint). The audit log keeps the ids.
+- **The sidecar refuses to start** when `JARVIS_TAILNET_PREFIX` and `serve.json` disagree (`tailscale/check-serve.sh` as its entrypoint). A repo test runs the script; the stack test runs the real container.
+
 ## What this does not protect against
 - **Tailscale itself.** The coordination server could add a node to the tailnet. Tailnet Lock (an owner step) stops that. DERP relays see only WireGuard ciphertext.
 - **A device already on the tailnet** reaches the core's public auth routes, like any client. It needs a passkey, a recovery code or a confirmed link to get further.

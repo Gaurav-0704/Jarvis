@@ -152,9 +152,11 @@ Then:
    It shows a QR code and a code like `ABCD-EFGH-JKMN` (10 minutes, once).
 2. On the phone, with Tailscale on: scan the QR code (or open the app and
    choose **I have a link code**). Name the phone, create its passkey.
-3. The phone shows a six-digit number. The laptop shows the same number and
-   the phone's name. If they match, **Confirm new device** (a passkey check);
-   if not, **Refuse**.
+3. The phone shows a six-digit number. The laptop shows the phone's name and
+   asks for that number: type it and **Confirm new device** (a passkey check).
+   The laptop is never sent the number, so only the device you hold can be
+   confirmed. If the phone shows no number, or says the code was already
+   used, **Refuse** and start again.
 4. The phone signs in by itself.
 
 ## Secrets you type later

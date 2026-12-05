@@ -133,7 +133,11 @@ services:
     image: tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
     restart: unless-stopped
     hostname: ${JARVIS_TAILNET_HOSTNAME:-jarvis}
+    # Refuses to start when serve.json and JARVIS_TAILNET_PREFIX disagree,
+    # then runs Tailscale's containerboot (tailscale/check-serve.sh).
+    entrypoint: ["/bin/sh", "/config/check-serve.sh"]
     environment:
+      JARVIS_TAILNET_PREFIX: ${JARVIS_TAILNET_PREFIX:-172.30.47}
       TS_HOSTNAME: ${JARVIS_TAILNET_HOSTNAME:-jarvis}
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "true"
@@ -142,6 +146,7 @@ services:
     volumes:
       - tailscale-state:/var/lib/tailscale
       - ./tailscale/serve.json:/config/serve.json:ro
+      - ./tailscale/check-serve.sh:/config/check-serve.sh:ro
     networks:
       egress: {}
       tailnet:
@@ -158,7 +163,8 @@ networks:
   # Sidecar to core only, fixed addresses: the core believes X-Forwarded-For
   # only from 172.30.47.2 (#201). No route out.
   # JARVIS_TAILNET_PREFIX exists for the stack test only (its own subnet
-  # next to a running stack); tailscale/serve.json proxies to the default.
+  # next to a running stack); tailscale/serve.json proxies to the default,
+  # and the sidecar refuses to start when the two disagree.
   tailnet:
     internal: true
     ipam:

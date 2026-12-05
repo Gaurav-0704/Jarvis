@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from jarvis_core.secret_files import secret_field_names
 from jarvis_core.settings import Settings
@@ -121,3 +124,44 @@ def test_the_trusted_proxy_is_the_tailnet_sidecar_and_nothing_else() -> None:
     )
     assert "TS_AUTHKEY" not in TEXT  # signed in once by the owner, no key stored
     assert "Funnel" not in json.dumps(serve) and "AllowFunnel" not in TEXT
+
+
+CHECK = COMPOSE.parent / "tailscale" / "check-serve.sh"
+SERVE = COMPOSE.parent / "tailscale" / "serve.json"
+
+
+def _check(prefix: str, serve: Path) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "JARVIS_TAILNET_PREFIX": prefix,
+        "TS_SERVE_CONFIG": str(serve),
+        "TS_CHECK_ONLY": "1",
+    }
+    return subprocess.run(  # noqa: S603 - a repo script, fixed arguments
+        ["/bin/sh", str(CHECK)], env=env, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.skipif(not Path("/bin/sh").exists(), reason="needs a POSIX shell")
+def test_the_sidecar_refuses_a_prefix_that_disagrees_with_serve_json(
+    tmp_path: Path,
+) -> None:
+    """#233 re-review: JARVIS_TAILNET_PREFIX and serve.json must agree, or
+    the core trusts one address while the sidecar proxies to another."""
+    mismatch = _check("172.30.48", SERVE)
+    assert mismatch.returncode == 1
+    assert "refusing to start" in mismatch.stderr
+    # Control: the shipped serve.json and the default prefix agree.
+    match = _check("172.30.47", SERVE)
+    assert match.returncode == 0, match.stderr
+    # A reformatted file (other spacing) still matches; a dot isn't a wildcard.
+    spaced = tmp_path / "serve.json"
+    spaced.write_text(
+        '{"Web":{"x:443":{"Handlers":{"/":{"Proxy" :"http://172.30.47.3:8000"}}}}}'
+    )
+    assert _check("172.30.47", spaced).returncode == 0
+    lookalike = tmp_path / "lookalike.json"
+    lookalike.write_text('{"Proxy": "http://172x30x47x3:8000"}')
+    assert _check("172.30.47", lookalike).returncode == 1
+    # The compose file runs the check as the sidecar's entrypoint.
+    assert 'entrypoint: ["/bin/sh", "/config/check-serve.sh"]' in _service("tailscale")
