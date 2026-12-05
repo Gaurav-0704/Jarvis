@@ -164,10 +164,34 @@ def test_a_wrong_rp_is_refused() -> None:
         verify_approval(row, device, rp_id=RP, origins=ORIGINS)
 
 
-def test_the_cases_bite_without_the_check() -> None:
-    """Switch-it-off control: 'an assertion is stored' accepts nearly all."""
-    accepted = 0
-    for case in CASES:
-        row, _ = _make((case[0], case[1], dict(case[2]), case[3]))
-        accepted += bool(row.assertion)
-    assert accepted == len(CASES) - 1  # all but the one with nothing stored
+CRYPTO_CODES = {"payload_changed", "bad_signature"}
+
+
+@pytest.mark.parametrize(
+    "case", [c for c in CASES if c[3] in CRYPTO_CODES], ids=lambda c: c[0]
+)
+def test_the_cases_bite_without_the_crypto_checks(
+    case: tuple[str, Tamper | None, dict[str, Any], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Switch-it-off control: a weakened verifier that trusts the challenge
+    as it was at signing time and skips the signature check (the shortcut
+    an executor might take) accepts every payload-edit and signature case,
+    so those cases are refused only because the real checks run."""
+    from jarvis_executor import verify as verify_mod
+
+    _, tamper, kwargs, _ = case
+    row, device = _signed(SoftAuthenticator(), **dict(kwargs))
+    signed_challenge = challenge_for(row)
+    if tamper is not None:
+        tamper(row, device)
+    with pytest.raises(SignatureError):  # control: the real verifier refuses
+        verify_approval(row, device, rp_id=RP, origins=ORIGINS)
+    monkeypatch.setattr(verify_mod, "challenge_for", lambda _row: signed_challenge)
+    monkeypatch.setattr(verify_mod, "verify_signature", lambda **_: None)
+    verify_mod.verify_approval(row, device, rp_id=RP, origins=ORIGINS)  # accepted
+
+
+def test_every_crypto_code_has_cases() -> None:
+    assert {c[3] for c in CASES} >= CRYPTO_CODES
+    assert sum(c[3] in CRYPTO_CODES for c in CASES) >= 6

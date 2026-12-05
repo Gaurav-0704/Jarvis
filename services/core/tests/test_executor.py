@@ -751,7 +751,10 @@ def test_an_unknown_challenge_is_a_refusal_and_audited(
     assert r.status_code == 400 and r.json()["detail"] == "invalid_challenge"
     with owner.factory() as db:
         entry = db.scalars(
-            select(AuditLogEntry).where(AuditLogEntry.action == "approval.refused")
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner.owner,
+                AuditLogEntry.action == "approval.refused",
+            )
         ).one()
         assert entry.details == {"reason": "invalid_challenge"}
 
