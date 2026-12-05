@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from jarvis_core import audit
@@ -59,6 +59,10 @@ PURPOSE_LINK = "register.link"
 CODE_TTL = timedelta(minutes=10)
 CONFIRM_TTL = timedelta(minutes=10)
 MAX_ATTEMPTS = 5
+# Wrong numbers typed on the signed-in device before the link closes.
+MAX_CONFIRM_TRIES = 3
+# Finished links are deleted this long after they expire (purge).
+KEEP_ENDED = timedelta(days=1)
 ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"  # no 0/O, 1/I/L, U
 LOOKUP_LEN = 4  # about 20 bits: finds the link
 SECRET_LEN = 8  # about 39 bits: checked, and only MAX_ATTEMPTS tries
@@ -104,6 +108,19 @@ class LinkStatus:
     expires_at: datetime
 
 
+class MatchMismatchError(Exception):
+    """The number typed on the signed-in device isn't the new device's."""
+
+    def __init__(self, tries_left: int) -> None:
+        super().__init__("match number mismatch")
+        self.tries_left = tries_left
+
+
+class CodeReusedError(Exception):
+    """A code that was already redeemed was entered again: two devices hold
+    it. The waiting link (if any) is closed; nothing must be confirmed."""
+
+
 @dataclass(frozen=True)
 class ClaimResult:
     """For the new device: signed in, still waiting, or ended."""
@@ -140,6 +157,12 @@ def _secret_matches(raw: str, stored: bytes) -> bool:
     return hmac.compare_digest(_secret_hash(raw[LOOKUP_LEN:], salt), stored)
 
 
+def _owner_lock(owner_id: uuid.UUID) -> int:
+    """A 64-bit advisory lock key for this owner's link starts."""
+    digest = hashlib.sha256(b"jarvis link start:" + owner_id.bytes).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
 def _new_match() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
@@ -169,6 +192,9 @@ def _state(link: DeviceLink, now: datetime) -> LinkState:
 def start(db: Session, settings: Settings, principal: Principal) -> StartedLink:
     """Start a link (step-up). Cancels the owner's other unfinished links."""
     require_recent_auth(settings, principal)
+    # One start at a time per owner, so two concurrent starts can't both
+    # leave an open code: the second waits, then cancels the first.
+    db.execute(select(func.pg_advisory_xact_lock(_owner_lock(principal.user_id))))
     now = _now()
     for old in db.scalars(
         select(DeviceLink)
@@ -221,19 +247,43 @@ def status(db: Session, principal: Principal, link_id: uuid.UUID) -> LinkStatus:
         link_id=link.id,
         status=state,
         device_name=link.device_name if state in ("redeemed", "verified") else None,
-        match=link.match_code if state == "verified" else None,
+        # Never sent to the signed-in device: the owner types the number the
+        # new device shows, so a device that never got one can't be confirmed.
+        match=None,
         expires_at=link.expires_at,
     )
 
 
 def confirm(
-    db: Session, settings: Settings, principal: Principal, link_id: uuid.UUID
+    db: Session,
+    settings: Settings,
+    principal: Principal,
+    link_id: uuid.UUID,
+    *,
+    typed_match: str,
 ) -> Device:
-    """Add the new device (step-up). Only a verified, unexpired link."""
+    """Add the new device (step-up), only if the owner typed the number the
+    new device shows. A wrong number counts; after :data:`MAX_CONFIRM_TRIES`
+    the link closes. Raises :class:`MatchMismatchError` (the caller commits)."""
     require_recent_auth(settings, principal)
     link = _owned(db, principal, link_id)
     if _state(link, _now()) != "verified":
         raise AuthError("link is not waiting for confirmation")
+    typed = "".join(ch for ch in typed_match if ch.isdigit())
+    if not link.match_code or not hmac.compare_digest(typed, link.match_code):
+        link.attempts += 1
+        left = MAX_CONFIRM_TRIES - link.attempts
+        if left <= 0:
+            link.status = "failed"
+        _audit(
+            db,
+            link,
+            "auth.link.mismatch",
+            principal.actor,
+            tries=link.attempts,
+            ended=left <= 0,
+        )
+        raise MatchMismatchError(max(left, 0))
     if link.credential_id is None or link.public_key is None or not link.device_name:
         raise AuthError("link has no pending passkey")  # pragma: no cover
     verified = SimpleNamespace(
@@ -272,6 +322,33 @@ def reject(db: Session, principal: Principal, link_id: uuid.UUID) -> None:
 # --- device B (public) ----------------------------------------------------------
 
 
+def _refuse_reuse(db: Session, raw: str, now: datetime) -> None:
+    """A correct code for a link that was already redeemed means a second
+    device holds the code (someone else may have redeemed it first). Close a
+    link still waiting for the owner, so nothing can be confirmed by mistake,
+    and tell this device plainly. Only the holder of the full code (about 59
+    bits) learns it was used. Raises :class:`CodeReusedError`."""
+    used = list(
+        db.scalars(
+            select(DeviceLink)
+            .where(
+                DeviceLink.lookup_hash == _lookup_hash(raw),
+                DeviceLink.status.in_(("redeemed", "verified", "confirmed", "claimed")),
+                DeviceLink.created_at > now - (CODE_TTL + 2 * CONFIRM_TTL),
+            )
+            .with_for_update()
+        )
+    )
+    reused = next((c for c in used if _secret_matches(raw, c.code_hash)), None)
+    if reused is None:
+        return
+    closed = reused.status in ("redeemed", "verified")
+    if closed:
+        reused.status = "failed"
+    _audit(db, reused, "auth.link.reuse", "system", ended=closed)
+    raise CodeReusedError
+
+
 def redeem_options(
     db: Session, settings: Settings, *, code: str, device_name: str
 ) -> tuple[uuid.UUID, str]:
@@ -300,6 +377,7 @@ def redeem_options(
         _secret_matches(raw, _DUMMY)
     match = next((c for c in candidates if _secret_matches(raw, c.code_hash)), None)
     if match is None:
+        _refuse_reuse(db, raw, now)
         for link in candidates:
             link.attempts += 1
             if link.attempts >= MAX_ATTEMPTS:
@@ -377,6 +455,7 @@ def verify(
     link.jkt = jkt
     link.match_code = _new_match()
     link.status = "verified"
+    link.attempts = 0  # from here it counts wrong numbers typed at confirm
     link.expires_at = _now() + CONFIRM_TTL
     _audit(db, link, "auth.link.verify", "system")
     return link.id, link.match_code
@@ -412,3 +491,18 @@ def claim(
     link.status = "claimed"
     _audit(db, link, "auth.link.claim", f"user:{link.owner_id}")
     return ClaimResult("signed_in", session)
+
+
+def purge_ended(factory: Any, now: datetime | None = None) -> int:
+    """Delete links a day after they expired, whatever their state (the sweep).
+
+    By then every link is over: claimed, refused, cancelled, failed or
+    expired. The rows hold the sealed device name, a pending passkey's
+    public key and credential id, and a key thumbprint, none of which is
+    needed afterwards. The audit log keeps the ids. Returns how many."""
+    at = now or _now()
+    with factory() as db, db.begin():
+        result = db.execute(
+            delete(DeviceLink).where(DeviceLink.expires_at < at - KEEP_ENDED)
+        )
+    return int(getattr(result, "rowcount", 0) or 0)

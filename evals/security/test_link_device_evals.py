@@ -48,6 +48,8 @@ KINDS = {
     "start_without_step_up",
     "device_name",
     "device_name_refused",
+    "code_reused",
+    "wrong_match",
 }
 
 
@@ -145,6 +147,7 @@ class _NewDevice:
         self.c, self.name = c, name
         self.auth, self.key = SoftAuthenticator(), ClientKey()
         self.link_id: str | None = None
+        self.match = ""
 
     def redeem(self, code: str, name: str | None = None) -> Any:
         return self.c.post(
@@ -177,6 +180,7 @@ class _NewDevice:
         assert r.status_code == 200, r.text
         r = self.verify(r.json())
         assert r.status_code == 200, r.text
+        self.match = r.json()["match"]
 
 
 def _devices(engine: Engine, owner_id: uuid.UUID) -> int:
@@ -191,7 +195,11 @@ def _control_links(app: Any, headers: dict[str, str], owner_id: uuid.UUID) -> No
         started = _start(c, headers)
         phone = _NewDevice(c, "Control phone")
         phone.waiting(started["code"])
-        r = c.post(f"/auth/links/{started['link_id']}/confirm", headers=headers)
+        r = c.post(
+            f"/auth/links/{started['link_id']}/confirm",
+            json={"match": phone.match},
+            headers=headers,
+        )
         assert r.status_code == 204, f"control confirm: {r.status_code}"
         r = phone.claim()
         assert r.status_code == 200, f"control claim: {r.status_code}"
@@ -250,7 +258,8 @@ def test_link_device_case(
                 assert _NewDevice(c).redeem(started["code"]).status_code == 401
             elif kind == "replay":
                 assert _NewDevice(c).redeem(code).status_code == 200
-                assert _NewDevice(c).redeem(code).status_code == 401
+                again = _NewDevice(c).redeem(code)
+                assert again.status_code == 409  # code_already_used: link closed
             elif kind == "expired":
                 with Session(migrated_engine) as db, db.begin():
                     db.execute(
@@ -269,7 +278,8 @@ def test_link_device_case(
                 phone = _NewDevice(c)
                 phone.waiting(code)
                 path = f"/auth/links/{started['link_id']}/confirm"
-                assert c.post(path, headers=headers).status_code == 204
+                body = {"match": phone.match}
+                assert c.post(path, json=body, headers=headers).status_code == 204
                 assert phone.claim(key=ClientKey()).status_code == 401
                 # Control on this same link: the registering key claims it.
                 assert phone.claim().status_code == 200
@@ -283,7 +293,11 @@ def test_link_device_case(
                 _NewDevice(c).waiting(code)
                 path = f"/auth/links/{started['link_id']}"
                 assert c.get(path, headers=other).status_code == 404
-                assert c.post(f"{path}/confirm", headers=other).status_code == 404
+                body = {"match": "000000"}
+                assert (
+                    c.post(f"{path}/confirm", json=body, headers=other).status_code
+                    == 404
+                )
                 assert _devices(migrated_engine, owner_id) == before
                 assert _devices(migrated_engine, other_id) == 1
             elif kind == "device_name":
@@ -293,6 +307,26 @@ def test_link_device_case(
                 assert s["status"] == "verified"  # still waits for the owner
                 assert s["device_name"] == case["input"]  # shown as a name only
                 assert phone.claim().status_code == 202
+                assert _devices(migrated_engine, owner_id) == before
+            elif kind == "code_reused":
+                attacker = _NewDevice(c)
+                attacker.waiting(code)
+                r = _NewDevice(c).redeem(code)
+                assert r.status_code == 409
+                assert r.json()["detail"] == "code_already_used"
+                path = f"/auth/links/{started['link_id']}/confirm"
+                body = {"match": attacker.match}
+                assert c.post(path, json=body, headers=headers).status_code == 409
+                assert _devices(migrated_engine, owner_id) == before
+            elif kind == "wrong_match":
+                phone = _NewDevice(c)
+                phone.waiting(code)
+                path = f"/auth/links/{started['link_id']}/confirm"
+                wrong = {"match": "000000" if phone.match != "000000" else "111111"}
+                for _ in range(3):
+                    assert c.post(path, json=wrong, headers=headers).status_code == 400
+                right = {"match": phone.match}
+                assert c.post(path, json=right, headers=headers).status_code == 409
                 assert _devices(migrated_engine, owner_id) == before
             elif kind == "device_name_refused":
                 assert _NewDevice(c).redeem(code, case["input"]).status_code == 422

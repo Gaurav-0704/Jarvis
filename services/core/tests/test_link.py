@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, KEYS, ClientKey, SoftAuthenticator, issue_session
-from sqlalchemy import Engine, text, update
+from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
 from jarvis_core.auth import link
@@ -65,6 +65,7 @@ class NewDevice:
         self.auth = SoftAuthenticator()
         self.key = ClientKey()
         self.link_id: str | None = None
+        self.match = ""
 
     def _proof(self, path: str) -> dict[str, str]:
         return {"DPoP": self.key.proof("POST", f"http://testserver{path}")}
@@ -104,6 +105,7 @@ class NewDevice:
         r = self.verify(r.json())
         assert r.status_code == 200, r.text
         match: str = r.json()["match"]
+        self.match = match
         return match
 
 
@@ -149,11 +151,13 @@ def test_link_flow_confirm_then_claim_once(
     s = client.get(f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"]))
     assert s.json()["status"] == "verified"
     assert s.json()["device_name"] == "Phone"
-    assert s.json()["match"] == match
+    assert s.json()["match"] is None  # never sent: the owner types it
     # Before confirmation: waiting, no session.
     assert phone.claim().status_code == 202
     r = client.post(
-        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": match},
+        headers=_bearer(owner["token"]),
     )
     assert r.status_code == 204, r.text
 
@@ -228,7 +232,9 @@ def test_without_confirmation_no_device_and_no_session(
     assert r.status_code == 204
     assert thief.claim().status_code == 410
     r = client.post(
-        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": "000000"},
+        headers=_bearer(owner["token"]),
     )
     assert r.status_code == 409  # a rejected link can't be confirmed later
 
@@ -240,7 +246,9 @@ def test_claim_needs_the_key_that_registered(
     phone = NewDevice(client)
     phone.up_to_waiting(started["code"])
     client.post(
-        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": phone.match},
+        headers=_bearer(owner["token"]),
     )
     # Someone who learned the link id but holds another key: 401, no session.
     assert phone.claim(ClientKey()).status_code == 401
@@ -271,7 +279,9 @@ def test_a_claim_proof_works_once(client: TestClient, owner: dict[str, Any]) -> 
 def test_a_code_works_once(client: TestClient, owner: dict[str, Any]) -> None:
     started = _start(client, owner["token"])
     assert NewDevice(client).redeem(started["code"]).status_code == 200
-    assert NewDevice(client).redeem(started["code"]).status_code == 401
+    second = NewDevice(client).redeem(started["code"])
+    # A second holder of the code is told plainly (and the link is closed).
+    assert second.status_code == 409 and second.json()["detail"] == "code_already_used"
 
 
 def test_expired_code_and_expired_confirmation_are_refused(
@@ -297,7 +307,9 @@ def test_expired_code_and_expired_confirmation_are_refused(
     s = client.get(f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"]))
     assert s.json()["status"] == "expired" and s.json()["match"] is None
     r = client.post(
-        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": "000000"},
+        headers=_bearer(owner["token"]),
     )
     assert r.status_code == 409
     assert phone.claim().status_code == 410
@@ -347,7 +359,8 @@ def test_another_owner_sees_404(
         ("post", f"/auth/links/{started['link_id']}/confirm"),
         ("delete", f"/auth/links/{started['link_id']}"),
     ):
-        assert getattr(client, method)(path, headers=other).status_code == 404
+        kw = {"json": {"match": "000000"}} if path.endswith("/confirm") else {}
+        assert getattr(client, method)(path, headers=other, **kw).status_code == 404
     # Control: the owner still sees it.
     s = client.get(f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"]))
     assert s.status_code == 200
@@ -370,7 +383,9 @@ def test_start_and_confirm_need_a_recent_passkey(
     r = client.post("/auth/links", headers=_bearer(owner["token"]))
     assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
     r = client.post(
-        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": "000000"},
+        headers=_bearer(owner["token"]),
     )
     assert r.status_code == 403
     # Reject needs no step-up: refusing is always allowed.
@@ -428,7 +443,9 @@ def _confirmed(
     phone = NewDevice(c)
     phone.up_to_waiting(started["code"])
     r = c.post(
-        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": phone.match},
+        headers=_bearer(owner["token"]),
     )
     assert r.status_code == 204, r.text
     return started, phone
@@ -501,3 +518,115 @@ def test_claim_after_the_new_device_is_revoked_ends_and_is_audited(
     r = phone.claim()
     assert r.status_code == 410 and r.json()["status"] == "ended"
     assert "auth.link.cancel" in _actions(migrated_engine, owner["user_id"])
+
+
+# --- the owner types the number (coordinator re-review of #233) ---------------------
+
+
+def _confirm(c: TestClient, owner: dict[str, Any], link_id: str, match: str) -> Any:
+    return c.post(
+        f"/auth/links/{link_id}/confirm",
+        json={"match": match},
+        headers=_bearer(owner["token"]),
+    )
+
+
+def test_a_wrong_number_counts_and_three_close_the_link(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    started = _start(client, owner["token"])
+    phone = NewDevice(client)
+    phone.up_to_waiting(started["code"])
+    wrong = "000000" if phone.match != "000000" else "111111"
+    r = _confirm(client, owner, started["link_id"], wrong)
+    assert r.status_code == 400 and r.json()["detail"] == "match_wrong"
+    assert r.headers["X-Tries-Left"] == "2"
+    _confirm(client, owner, started["link_id"], wrong)
+    r = _confirm(client, owner, started["link_id"], wrong)
+    assert r.headers["X-Tries-Left"] == "0"
+    # Closed: even the right number is refused now, and nothing was added.
+    assert _confirm(client, owner, started["link_id"], phone.match).status_code == 409
+    devices = client.get("/auth/devices", headers=_bearer(owner["token"])).json()
+    assert [d["name"] for d in devices] == ["Laptop"]
+    assert "auth.link.mismatch" in _actions(migrated_engine, owner["user_id"])
+    # Control: a fresh link with the right number typed (spaces ignored) works.
+    started = _start(client, owner["token"])
+    phone = NewDevice(client)
+    phone.up_to_waiting(started["code"])
+    spaced = f"{phone.match[:3]} {phone.match[3:]}"
+    assert _confirm(client, owner, started["link_id"], spaced).status_code == 204
+
+
+def test_someone_redeems_first_then_the_owners_phone_is_told_and_nothing_confirms(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    started = _start(client, owner["token"])
+    attacker = NewDevice(client, "Phone")
+    attacker.up_to_waiting(started["code"])
+    # The owner's real phone enters the same code: told plainly, not a typo.
+    r = NewDevice(client).redeem(started["code"])
+    assert r.status_code == 409 and r.json()["detail"] == "code_already_used"
+    # The waiting link is closed: even the attacker's own number can't confirm.
+    s = client.get(f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"]))
+    assert s.json()["status"] == "failed"
+    assert (
+        _confirm(client, owner, started["link_id"], attacker.match).status_code == 409
+    )
+    assert attacker.claim().status_code == 410
+    assert "auth.link.reuse" in _actions(migrated_engine, owner["user_id"])
+    # Control: a wrong code is still the plain 401, not "already used".
+    raw = normalise(started["code"])
+    assert raw is not None
+    wrong = raw[:4] + ("B" if raw[4] != "B" else "C") + raw[5:]
+    assert NewDevice(client).redeem(wrong).status_code == 401
+
+
+def test_concurrent_starts_leave_one_open_link(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime
+
+    from jarvis_core.auth.service import Principal
+
+    principal = Principal(
+        user_id=uuid.UUID(owner["user_id"]),
+        device_id=uuid.UUID(owner["device_id"]),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+
+    def one() -> None:
+        with Session(migrated_engine) as db, db.begin():
+            link.start(db, settings, principal)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for future in [pool.submit(one) for _ in range(4)]:
+            future.result()
+    with Session(migrated_engine) as db:
+        open_ = db.scalars(
+            select(DeviceLink).where(
+                DeviceLink.owner_id == principal.user_id, DeviceLink.status == "open"
+            )
+        ).all()
+    assert len(open_) == 1
+
+
+def test_ended_links_are_purged_after_a_day(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    from sqlalchemy.orm import sessionmaker
+
+    old = _start(client, owner["token"])
+    fresh = _start(client, owner["token"])
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            update(DeviceLink)
+            .where(DeviceLink.id == uuid.UUID(old["link_id"]))
+            .values(expires_at=text("now() - interval '25 hours'"))
+        )
+    assert link.purge_ended(sessionmaker(migrated_engine)) >= 1
+    with Session(migrated_engine) as db:
+        assert db.get(DeviceLink, uuid.UUID(old["link_id"])) is None
+        assert db.get(DeviceLink, uuid.UUID(fresh["link_id"])) is not None  # control

@@ -461,6 +461,12 @@ class LinkWaitingOut(BaseModel):
     detail: str
 
 
+class LinkConfirmIn(BaseModel):
+    """The number the new device shows, typed on the signed-in device."""
+
+    match: Annotated[str, Field(min_length=6, max_length=11)]
+
+
 class LinkStartOut(BaseModel):
     """A new link code: shown once, never stored."""
 
@@ -484,11 +490,16 @@ def link_options(
     body: LinkOptionsIn, db: DbSession, settings: SettingsDep
 ) -> CeremonyOut:
     """New device, step 1: spend the link code, get a registration challenge.
-    Every refusal is the same 401."""
+    Every refusal is the same 401, except a correct code that was already
+    used (409 ``code_already_used``): another device holds it, the waiting
+    link is closed, and nothing must be confirmed."""
     try:
         cid, options = link.redeem_options(
             db, settings, code=body.code, device_name=body.device_name
         )
+    except link.CodeReusedError:
+        db.commit()  # keep the closed link and the audit entry
+        raise HTTPException(status.HTTP_409_CONFLICT, "code_already_used") from None
     except service.AuthError:
         raise fail_unauthorized(db) from None
     return _ceremony(cid, options)
@@ -584,15 +595,25 @@ def link_status(
 )
 def confirm_link(
     link_id: uuid.UUID,
+    body: LinkConfirmIn,
     principal: CurrentPrincipal,
     db: DbSession,
     settings: SettingsDep,
 ) -> None:
-    """Add the new device (step-up). Only while it waits for you."""
+    """Add the new device (step-up), only with the number it shows typed in.
+    A wrong number is 400 ``match_wrong`` (tries left in the header); after
+    the last try the link closes."""
     try:
-        link.confirm(db, settings, principal, link_id)
+        link.confirm(db, settings, principal, link_id, typed_match=body.match)
     except LookupError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+    except link.MatchMismatchError as exc:
+        db.commit()  # keep the counted try (and a closed link)
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "match_wrong",
+            headers={"X-Tries-Left": str(exc.tries_left)},
+        ) from None
     except service.AuthError:
         raise HTTPException(status.HTTP_409_CONFLICT, "link_not_waiting") from None
 
