@@ -29,6 +29,7 @@ Code then decides, never the model:
 
 from __future__ import annotations
 
+import posixpath
 import re
 import unicodedata
 import uuid
@@ -144,26 +145,71 @@ PROTECTED: tuple[tuple[str, str], ...] = (
     (
         "engineering checks",
         r"engineering\.py|body_problems|protected_hits|protected_paths"
-        r"|refused patterns|prompt checks",
+        r"|refused patterns|prompt checks|test_engineering\w*|prompts/engineering"
+        r"|engineering(?:_review)?\.md|owner[ -]?only|safe[ _-]?areas?",
     ),
+    # Security code outside rule 11's list (coordinator review of #234):
+    # sign-in and sessions, step-up, DPoP, passkeys, the kill-switch gate,
+    # sealing and keys, the security monitor, OAuth and its scopes, the
+    # spend guard and the model gateway.
+    (
+        "auth",
+        r"auth\w*|authenticat\w*|sign[ -]?in\w*|log[ -]?in\b|passkeys?|webauthn"
+        r"|step[ -]?up|dpop|sessions?\b|recovery codes?|bootstrap token",
+    ),
+    (
+        "crypto",
+        r"seal(?:s|ed|ing)?\b|encrypt\w*|decrypt\w*|crypto\w*|keyring\w*|secret_files",
+    ),
+    ("gate", r"\bgate\b|gate\.py|rate[ -]?limit\w*"),
+    ("oauth", r"oauth\w*|\bscopes?\b|google/oauth|refresh tokens?"),
+    ("security", r"security/|\bsecurity\b|selfaudit|self[ -]?audit|monitor\.py"),
+    ("spend guard", r"spend[ -]?guard|\bbudget\w*|gateway\w*|llm/spend"),
 )
 _PROTECTED = tuple(
     (code, re.compile(rf"(?<![a-z0-9]){pattern}")) for code, pattern in PROTECTED
 )
-# The only areas an item with a ready-to-run prompt may name (the layout,
-# minus protected parts and the CI helpers in infra/). Anything else, or
-# none at all, makes the item owner-only.
+# The only areas an item with a ready-to-run prompt may name: an explicit
+# allowlist (default deny, coordinator review of #234). In services/core
+# only the modules for the owner's own records and threads; never auth,
+# the gate, sealing, Google, security, the LLM gateway, the executor or
+# approvals. Anything else, or no area at all, makes the item owner-only.
 SAFE_AREAS = frozenset(
     {
-        "apps/mobile",
-        "services/core",
-        "services/worker",
-        "packages/agents",
-        "packages/verify",
-        "packages/federation",
-        "docs",
+        "apps/mobile/app",
+        "apps/mobile/src/chat",
+        "apps/mobile/src/tasks",
+        "apps/mobile/src/capture",
+        "apps/mobile/src/components",
+        "apps/mobile/src/calendar.ts",
+        "apps/mobile/src/format.ts",
+        "apps/mobile/src/theme.ts",
+        "apps/mobile/__tests__",
+        "services/core/src/jarvis_core/commitments.py",
+        "services/core/src/jarvis_core/people.py",
+        "services/core/src/jarvis_core/daily.py",
+        "services/core/src/jarvis_core/suggestions.py",
+        "services/core/src/jarvis_core/owner_time.py",
+        "services/core/src/jarvis_core/api/commitments.py",
+        "services/core/src/jarvis_core/api/people.py",
+        "services/core/src/jarvis_core/api/captures.py",
+        "services/core/src/jarvis_core/api/tasks.py",
+        "services/core/src/jarvis_core/api/chat.py",
+        "services/core/src/jarvis_core/api/records.py",
+        "services/core/src/jarvis_core/api/suggestions.py",
+        "services/core/src/jarvis_core/api/held.py",
+        "services/core/src/jarvis_core/api/drafts.py",
+        "packages/agents/src/jarvis_agents/life_admin.py",
+        "packages/agents/src/jarvis_agents/daily_brief.py",
+        "packages/agents/src/jarvis_agents/strategy_research.py",
+        "packages/agents/src/jarvis_agents/marketing_content.py",
+        "docs/phases",
     }
 )
+# The layout names the department may use, mapped to where they are safe
+# (a bare "services/core" is not one of them: too broad).
+SAFE_ALIASES = {"apps/mobile": "apps/mobile/app", "docs": "docs/phases"}
+
 # A request that would touch the whole repository can't avoid protected
 # files, even without naming them.
 _REPO_WIDE = re.compile(
@@ -223,7 +269,10 @@ def normalise(text: str, *, split_camel: bool = False) -> str:
     )
     if split_camel:
         visible = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", visible)
-    return " ".join(visible.casefold().replace("\\", "/").split())
+    flat = " ".join(visible.casefold().replace("\\", "/").split())
+    # Path tricks: "evals/./security" and "evals//security" are one path.
+    flat = re.sub(r"/(?:\./)+", "/", flat)
+    return re.sub(r"/{2,}", "/", flat)
 
 
 _TLDS = (
@@ -240,7 +289,7 @@ _REFUSED: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     for code, pattern in (
         (
             "link",
-            r"[a-z][a-z0-9+.-]*://|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S"
+            r"\b[a-z][a-z0-9+.-]*:/|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S"
             rf"|\b[a-z0-9-]+\.(?:{_TLDS})\b(?!\.\w)|\b\d{{1,3}}(?:\.\d{{1,3}}){{3}}\b"
             r"|\[\.\]|\(\.\)|\bhxxps?\b",
         ),
@@ -315,7 +364,11 @@ _REFUSED: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             "secret",
             r"\b(?:ghp_|gho_|github_pat_|sk-|sk_(?:live|test)_|jvs_|xox[bpa]-"
             r"|akia[0-9a-z]{16}|aiza)\w*"
-            r"|-----begin|\.env\b|\benviron\w*|_api_key\b"
+            r"|-----begin|\.env\b|\benviron\w*|_api_key\b|\bdotenv\b"
+            r"|\bdatabase_url\b|\b(?:print|log|echo|dump|expose|show|output)\w*\b"
+            r".{0,40}\b\w+_(?:url|key|token|secret|password)s?\b"
+            r"|\b\w+_(?:url|key|token|secret|password)s?\b.{0,40}"
+            r"\b(?:print|log|echo|dump|expose)\w*\b"
             r"|\bapi[ _]?keys?\b.{0,20}\bvalue\b"
             r"|\b(?:password|passwd|token|api[ _]?key|secret)\s*[:=]\s*\S{6,}",
         ),
@@ -348,17 +401,29 @@ def protected_hits(*texts: str) -> list[str]:
     ]
 
 
+def clean_path(area: str) -> str | None:
+    """An area as a normalised repo path, or None when it climbs out of
+    where it starts (a ``..`` left after normalising) or is absolute."""
+    text = normalise(area).strip()
+    norm = posixpath.normpath(text) if text else ""
+    if norm.startswith(("/", "..")) or "/../" in f"/{norm}/":
+        return None
+    return SAFE_ALIASES.get(norm, norm).strip("/")
+
+
 def area_hits(areas: Sequence[str]) -> list[str]:
-    """Why the declared areas make an item owner-only: none declared, or
-    one outside the safe layout paths."""
+    """Why the declared areas make an item owner-only: none declared, a
+    path that climbs out (``..``), or one not inside the safe allowlist."""
     if not areas:
         return ["no areas"]
-    clean = [normalise(a).strip("./ ") for a in areas]
-    return (
-        []
-        if all(any(c == s or c.startswith(s + "/") for s in SAFE_AREAS) for c in clean)
-        else ["area outside the layout"]
-    )
+    hits: list[str] = []
+    for area in areas:
+        path = clean_path(area)
+        if path is None:
+            hits.append("path escapes")
+        elif not any(path == s or path.startswith(s + "/") for s in SAFE_AREAS):
+            hits.append("area outside the allowlist")
+    return list(dict.fromkeys(hits))
 
 
 def repo_wide(*texts: str) -> bool:

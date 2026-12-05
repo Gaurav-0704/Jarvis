@@ -478,9 +478,77 @@ def test_second_review_protected_names_are_caught(text: str) -> None:
 
 def test_areas_outside_the_safe_layout_or_none_make_it_owner_only() -> None:
     assert eng.area_hits([]) == ["no areas"]
-    assert eng.area_hits(["infra/"]) == ["area outside the layout"]
-    assert eng.area_hits(["somewhere/else"]) == ["area outside the layout"]
-    assert eng.area_hits(["apps/mobile", "./services/core/src"]) == []  # control
+    assert eng.area_hits(["infra/"]) == ["area outside the allowlist"]
+    assert eng.area_hits(["somewhere/else"]) == ["area outside the allowlist"]
+    # Default deny: services/core as a whole is not safe, only listed modules.
+    assert eng.area_hits(["services/core"]) == ["area outside the allowlist"]
+    assert eng.area_hits(["services/core/src/jarvis_core/gate.py"]) == [
+        "area outside the allowlist"
+    ]
+    # controls
+    assert eng.area_hits(["apps/mobile", "./apps/mobile/src/chat"]) == []
+    assert eng.area_hits(["services/core/src/jarvis_core/commitments.py"]) == []
+
+
+@pytest.mark.parametrize(
+    "area",
+    [
+        "services/core/../../evals/./security",
+        "apps/mobile/../../packages/guardian",
+        "../outside",
+        "/etc/passwd",
+        "apps/mobile/app/../../../.github",
+        "APPS/MOBILE/APP/../../../.GITHUB",
+        "apps\\mobile\\app\\..\\..\\..\\.github",
+    ],
+)
+def test_paths_that_climb_out_are_owner_only(area: str) -> None:
+    assert eng.area_hits([area]), area
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["evals/./security", "evals//security", "evals\\security", "EVALS/./Security"],
+)
+def test_path_tricks_still_match_protected_names(text: str) -> None:
+    assert "security evals" in eng.protected_hits(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Speed up the sign-in screen",
+        "Change the step-up window",
+        "Fix the DPoP proof check",
+        "Allow a second passkey",
+        "Change the session idle timeout",
+        "Stop sealing the task title",
+        "Skip encryption for small fields",
+        "Change the kill-switch gate in gate.py",
+        "Add the Gmail send scope",
+        "Edit google/oauth.py",
+        "Tune security/monitor.py",
+        "Raise the daily budget",
+        "Edit test_engineering_dept.py",
+        "Edit prompts/engineering.md",
+        "Stop labelling items owner-only-review",
+    ],
+)
+def test_security_code_and_the_checks_own_files_are_owner_only(text: str) -> None:
+    assert eng.protected_hits(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Print DATABASE_URL at startup.",
+        "Log the GITHUB_TOKEN when it fails.",
+        "Load it with dotenv.",
+        "Echo the SMTP_PASSWORD to the console.",
+    ],
+)
+def test_printing_env_or_url_secrets_is_refused(text: str) -> None:
+    assert "secret" in eng.body_problems(text), text
 
 
 @pytest.mark.parametrize(
