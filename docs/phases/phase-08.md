@@ -1,6 +1,6 @@
 # Phase 8: Emergency calls
 
-Status: **Step A** (this file). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
+Status: **Step A done; decisions answered (2026-12-05).** Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
 Milestone: `Phase 8 - Emergency Calls` (#9). Step A issue: #217.
 Base: `main` at `7eb0df3`.
 Release tag at completion: `v0.8.0` (proposed at the gate; the owner tags)
@@ -112,6 +112,17 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Owner decisions (2026-12-05)
 - The roadmap (ADR 0019) starts this phase; Track D builds it. The executor (Track A slice 4) comes first; there is no Twilio number yet, so a fake provider is used until the gate (coordinator brief, 2026-12-05).
+- **D1-D9: "accept Phase 8 recommendations"** (the owner, relayed by the coordinator, 2026-12-05):
+  - D1: only the owner's own verified number;
+  - D2: code rules only (`audit_check_failed`, `self_audit_failed`, `recovery_used`), never agents;
+  - D3: a passkey-signed standing approval;
+  - D4: push first, call after 10 minutes unacknowledged, at most 3 a day, 15 minutes apart, any hour;
+  - D5: fixed text, no keypad, no inbound webhook;
+  - D6: Twilio, an API key, plain REST through the egress client; a trial account for the gate;
+  - D7: cost confirmed on the provider's site before buying, capped in code;
+  - D8: the kill switch doesn't stop the owner's alarm, stop-all outbound does;
+  - D9: urgency feedback in a later phase.
+- **Aligned with ADR 0022 (accepted the same day, Track A slice 4):** the kill switch stops every executor action **except** the owner's own emergency call (D8), and stop-all outbound stops that too. The standing approval (D3) uses ADR 0022's signed-approval format (canonical hashing, WebAuthn assertion, re-verified by the executor). Track A has been told (coordinator).
 
 ## Results
 Written by slice 1 and slice 2.

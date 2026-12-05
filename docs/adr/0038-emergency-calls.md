@@ -1,11 +1,11 @@
 # ADR 0038: Emergency calls to the owner, under a standing approval
 
-Status: **proposed for the owner's review** at Phase 8 Step A (2026-12-05). No code yet. It depends on ADR 0022 (the executor and signed approvals, Track A) and extends it. Details, options and recommendations are in `docs/phases/phase-08.md` (decisions D1-D9).
+Status: **accepted by the owner, 2026-12-05** ("accept Phase 8 recommendations"). No code yet: it waits for the executor (ADR 0022, accepted the same day). ADR 0022's executor lets the owner's emergency call through the kill switch (D8); stop-all outbound stops it. It depends on ADR 0022 (the executor and signed approvals, Track A) and extends it. Details, options and recommendations are in `docs/phases/phase-08.md` (decisions D1-D9).
 
 ## Context
 The master brief says "phone call only for emergencies" (section 6) and lists "Emergency calls" as Phase 8. A call is an outbound message, so rule 1 applies. ADR 0022 makes every outbound action a passkey assertion over one exact payload. But an emergency call happens precisely because the owner isn't answering, so a per-call approval can't work. The v1.0 host is the owner's laptop with no public port (ADR 0017, rule 13), so the provider can't call back into it.
 
-## Proposed decisions
+## Decisions
 | # | Decision | Why |
 |---|---|---|
 | 1 | **Only the owner's own verified number is ever called**, verified by a spoken code typed into the app. No contacts, no emergency services | Calling anyone else is a message to them without their consent (rule 1) |
