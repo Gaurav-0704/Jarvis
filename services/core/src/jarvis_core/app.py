@@ -216,6 +216,45 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         tg.cancel_scope.cancel()
 
 
+def include_api_routers(app: FastAPI) -> None:
+    """Mount every API router: public ones (health, passkey ceremonies) and
+    the rest, each behind a session (router-level dependency)."""
+    # Public: health + passkey ceremonies only.
+    app.include_router(health_router)
+    app.include_router(auth_routes.public_router)
+    # Everything else: session required (router-level dependency).
+    app.include_router(auth_routes.protected_router)
+    app.include_router(settings_routes.router)
+    app.include_router(tasks_api.router)
+    app.include_router(chat_api.router)
+    app.include_router(captures_api.router)
+    app.include_router(commitments_api.router)
+    app.include_router(drafts_api.router)
+    app.include_router(people_api.router)
+    app.include_router(verifications_api.router)
+    app.include_router(sources_api.router)
+    app.include_router(held_api.router)
+    app.include_router(suggestions_api.router)
+    app.include_router(approvals_api.router)
+    app.include_router(records_api.router)
+    app.include_router(push_routes.router)
+    app.include_router(llm_routes.router)
+
+
+def api_routes() -> list[tuple[str, str]]:
+    """Every API ``(METHOD, path)`` pair, read from a bare app with the same
+    routers (no settings, no database). The self-audit probes these."""
+    bare = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    include_api_routers(bare)
+    methods = {"get", "post", "put", "patch", "delete"}
+    return sorted(
+        (method.upper(), path)
+        for path, ops in bare.openapi()["paths"].items()
+        for method in ops
+        if method in methods
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the application. ``uvicorn jarvis_core.app:create_app --factory``."""
     settings = settings or get_settings()
@@ -262,26 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings, getattr(app.state, "session_factory", None)
     )
 
-    # Public: health + passkey ceremonies only.
-    app.include_router(health_router)
-    app.include_router(auth_routes.public_router)
-    # Everything else: session required (router-level dependency).
-    app.include_router(auth_routes.protected_router)
-    app.include_router(settings_routes.router)
-    app.include_router(tasks_api.router)
-    app.include_router(chat_api.router)
-    app.include_router(captures_api.router)
-    app.include_router(commitments_api.router)
-    app.include_router(drafts_api.router)
-    app.include_router(people_api.router)
-    app.include_router(verifications_api.router)
-    app.include_router(sources_api.router)
-    app.include_router(held_api.router)
-    app.include_router(suggestions_api.router)
-    app.include_router(approvals_api.router)
-    app.include_router(records_api.router)
-    app.include_router(push_routes.router)
-    app.include_router(llm_routes.router)
+    include_api_routers(app)
     # Static web app at /app/ (public, no data) plus GET / redirect (#33).
     mount_web_app(app, settings.web_dir)
 
