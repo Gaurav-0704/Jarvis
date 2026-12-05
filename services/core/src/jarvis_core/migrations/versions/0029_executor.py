@@ -125,6 +125,7 @@ def upgrade() -> None:
     op.add_column(
         "google_connections", sa.Column("calendar_id", sa.String(255), nullable=True)
     )
+    op.add_column("email_messages", sa.Column("message_id", sa.Text(), nullable=True))
     op.alter_column(
         "google_connections",
         "scope",
@@ -153,6 +154,7 @@ def downgrade() -> None:
         existing_type=sa.String(400),
         existing_nullable=False,
     )
+    op.drop_column("email_messages", "message_id")
     op.drop_column("google_connections", "calendar_id")
     op.drop_column("settings", "outbound_stopped")
     op.drop_table("outbound_events")

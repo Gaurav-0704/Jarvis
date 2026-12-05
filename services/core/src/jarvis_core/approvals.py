@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -42,6 +43,7 @@ from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref, redact
 
 PURPOSE_APPROVAL = "approval"
+_NONCE = re.compile(r"[0-9a-f]{32}")
 HASH_DOMAIN = b"jarvis/approval/v1\x00"
 DEFAULT_TTL = timedelta(days=7)
 
@@ -69,14 +71,20 @@ def canonical_proposal(row: Approval) -> bytes:
             "action": row.action,
             "mode": row.mode,
             "payload": json.loads(row.payload or "{}"),
-            "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+            # UTC whatever the database session's time zone (review round 2).
+            "expires_at": (
+                row.expires_at.astimezone(UTC).isoformat() if row.expires_at else None
+            ),
         }
     ).encode()
 
 
 def challenge_for(row: Approval) -> bytes:
     """The WebAuthn challenge for ``row``: a hash of the canonical proposal
-    with the row's random nonce."""
+    with the row's random nonce. A malformed nonce raises
+    :class:`ApprovalError` (``bad_nonce``): a refusal, never a retry."""
+    if not _NONCE.fullmatch(row.nonce or ""):
+        raise ApprovalError("bad_nonce")
     nonce = bytes.fromhex(row.nonce or "")
     return hashlib.sha256(HASH_DOMAIN + nonce + canonical_proposal(row)).digest()
 
@@ -90,7 +98,12 @@ def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     out: dict[str, Any] = {}
     kinds: list[str] = []
     for key, value in data.items():
-        if isinstance(value, str) and key not in ("to", "thread_id", "time_zone"):
+        if isinstance(value, str) and key not in (
+            "to",
+            "thread_id",
+            "time_zone",
+            "in_reply_to",
+        ):
             result = redact(value)
             kinds += [f.kind for f in result.findings]
             out[key] = result.text
@@ -186,6 +199,10 @@ def approve_options(
 ) -> tuple[uuid.UUID, str]:
     """A passkey challenge over this exact proposal."""
     row = _pending(db, principal.user_id, approval_id, datetime.now(UTC))
+    # A fresh nonce per ceremony: an assertion for an earlier challenge (an
+    # abandoned prompt, a captured one) can never be redeemed later.
+    row.nonce = secrets.token_hex(16)
+    db.flush()
     creds = list(
         db.scalars(
             select(Device.credential_id).where(
@@ -224,8 +241,42 @@ def approve_verify(
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
 ) -> Approval:
-    """Check the passkey assertion, store it, mark approved, queue execution."""
+    """Check the passkey assertion, store it, mark approved, queue execution.
+    Every refusal is audited (ids and codes only); the caller commits it."""
     at = datetime.now(UTC)
+    try:
+        return _approve_verify(
+            db,
+            settings,
+            principal,
+            approval_id=approval_id,
+            challenge_id=challenge_id,
+            credential=credential,
+            at=at,
+        )
+    except ApprovalError as exc:
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="approval.refused",
+            target=Ref.of("approval", approval_id),
+            details={"reason": exc.code},
+            now=at,
+        )
+        raise
+
+
+def _approve_verify(
+    db: Session,
+    settings: Settings,
+    principal: auth.Principal,
+    *,
+    approval_id: uuid.UUID,
+    challenge_id: uuid.UUID,
+    credential: dict[str, Any],
+    at: datetime,
+) -> Approval:
     try:
         challenge = auth._consume_challenge(db, challenge_id, PURPOSE_APPROVAL)
     except auth.AuthError:

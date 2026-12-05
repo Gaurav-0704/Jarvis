@@ -21,7 +21,7 @@ from webauthn.helpers import (
     verify_signature,
 )
 
-from jarvis_core.approvals import challenge_for
+from jarvis_core.approvals import ApprovalError, challenge_for
 from jarvis_core.db.models import Approval, Device
 
 
@@ -66,7 +66,11 @@ def verify_approval(
         raise SignatureError("malformed_assertion") from None
     if not isinstance(client, dict) or client.get("type") != "webauthn.get":
         raise SignatureError("wrong_type")
-    expected = base64.urlsafe_b64encode(challenge_for(row)).decode().rstrip("=")
+    try:
+        challenge = challenge_for(row)
+    except ApprovalError:
+        raise SignatureError("bad_nonce") from None
+    expected = base64.urlsafe_b64encode(challenge).decode().rstrip("=")
     if client.get("challenge") != expected:
         raise SignatureError("payload_changed")
     if client.get("origin") not in origins:

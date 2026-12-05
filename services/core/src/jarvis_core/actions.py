@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from jarvis_core.google.connection import CALENDAR_APP, GMAIL_COMPOSE
+from jarvis_core.google.mail import MESSAGE_ID
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}")
 _THREAD = re.compile(r"[0-9a-f]{1,32}")
@@ -41,6 +42,16 @@ class EmailDraft(BaseModel):
     subject: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=10_000)
     thread_id: str | None = None
+    # The original email's Message-ID, so the draft threads in every client.
+    in_reply_to: str | None = Field(default=None, max_length=512)
+
+    @field_validator("in_reply_to")
+    @classmethod
+    def _in_reply_to(cls, value: str | None) -> str | None:
+        if value is not None and not MESSAGE_ID.fullmatch(value):
+            msg = "in_reply_to must be one Message-ID"
+            raise ValueError(msg)
+        return value
 
     @field_validator("to")
     @classmethod

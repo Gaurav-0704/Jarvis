@@ -114,6 +114,12 @@ class GoogleWriter:
         mime["To"] = draft.to
         mime["Subject"] = draft.subject
         mime["Message-ID"] = message_id(approval_id)
+        # The marker ADR 0022 D4 names; the Message-ID above is what a retry
+        # searches for (rfc822msgid:).
+        mime["X-Jarvis-Approval"] = approval_id.hex
+        if draft.in_reply_to:
+            mime["In-Reply-To"] = draft.in_reply_to
+            mime["References"] = draft.in_reply_to
         mime.set_content(draft.body)
         raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
         message: dict[str, Any] = {"raw": raw}
@@ -161,6 +167,10 @@ class GoogleWriter:
         )
         if status == 409:  # created by an earlier try
             status, data = self._call("GET", f"{base}/{event_id(approval_id)}", token)
+            if status == 200 and data.get("status") == "cancelled":
+                # The id was used and the event deleted: never report a
+                # cancelled event as created (review round 2).
+                raise WriteError("event_cancelled")
         created = data.get("id")
         if status != 200 or not isinstance(created, str):
             raise WriteError(f"http_{status}")

@@ -325,3 +325,20 @@ def test_redaction_is_stable_on_a_second_pass() -> None:
     )
     assert once.redacted  # control
     assert redact(once.text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[REDACTEDabcd0123456789secret",
+        "[REDACTED:URL_TOKEN]tail0123456789",
+        "[REDACTED]x99",
+    ],
+)
+def test_only_the_exact_marker_is_skipped(value: str) -> None:
+    """Review round 2: a value that merely starts like a marker is still a
+    token (control: the exact marker is skipped above)."""
+    text = f"https://a.example/cb?access_token={value}"
+    result = redact(text)
+    assert value not in result.text
+    assert [f.kind for f in result.findings] == ["URL_TOKEN"]

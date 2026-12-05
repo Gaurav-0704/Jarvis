@@ -38,6 +38,7 @@ def gmail_message(
     subject: str = "Your bill",
     ms: int = 1_764_806_400_000,  # 2025-12-04T00:00:00Z
     attachment: bool = False,
+    message_id: str | None = None,
 ) -> dict[str, Any]:
     """A ``format=full`` message as Gmail returns it."""
     parts: list[dict[str, Any]] = []
@@ -71,6 +72,7 @@ def gmail_message(
             "headers": [
                 {"name": "From", "value": sender},
                 {"name": "Subject", "value": subject},
+                *([{"name": "Message-ID", "value": message_id}] if message_id else []),
             ],
             "parts": parts,
         },

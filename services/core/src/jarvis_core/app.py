@@ -30,6 +30,7 @@ from jarvis_core import (
     audit_checkpoint,
     daily,
     egress_events,
+    execute_job,
     personal,
     settings_routes,
 )
@@ -135,6 +136,7 @@ def _sweep_once(factory: Any) -> None:
         personal.fail_stale_runs(factory)
         settle_orphaned_holds(factory)
         purge_expired_proofs(factory)
+        execute_job.sweep(factory)  # stuck executions → failed (ADR 0022 D4)
     except SQLAlchemyError as exc:
         # No schema yet (local dev before migrating). Deployed apps refuse
         # to start without the schema, so this doesn't hide a real failure.

@@ -1126,6 +1126,8 @@ class EmailMessage(Base):
     sender_domain: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     subject: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # The RFC 5322 Message-ID, to thread a draft reply (slice 4).
+    message_id: Mapped[str | None] = mapped_column(Text)  # sealed
     flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     read_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default="pending"
@@ -1315,4 +1317,6 @@ sealed.register(Person, "name")
 sealed.register(PersonFact, "text")
 sealed.register(GoogleConnection, "account_email", "refresh_token", "access_token")
 sealed.register(OAuthState, "verifier")
-sealed.register(EmailMessage, "sender", "sender_domain", "subject", "body")
+sealed.register(
+    EmailMessage, "sender", "sender_domain", "subject", "body", "message_id"
+)

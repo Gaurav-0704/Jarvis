@@ -6,7 +6,8 @@
    fails); stop-all outbound is off (every kind); the kill switch is off
    (except ``owner_alarm`` kinds, Phase 8 D8); the payload is still valid
    and the DLP filter finds nothing; the Google connection grants the
-   kind's scope; the rate limits allow it (#70, recorded on success). Then
+   kind's scope; the rate limits allow it (#70; the action is recorded in the
+   ledger in this same step, before any call). Then
    ``exec_status = executing`` and ``execute.started`` are committed.
 2. The Google call, with no transaction open.
 3. ``executed`` (with Google's id) or ``failed`` and its audit entry.
@@ -26,7 +27,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -78,7 +79,12 @@ def _refuse(db: Session, row: Approval, code: str, at: datetime) -> str:
 def _dlp_findings(payload: dict[str, Any]) -> list[str]:
     found: list[str] = []
     for key, value in payload.items():
-        if isinstance(value, str) and key not in ("to", "thread_id", "time_zone"):
+        if isinstance(value, str) and key not in (
+            "to",
+            "thread_id",
+            "time_zone",
+            "in_reply_to",
+        ):
             found += [f.kind for f in redact(value).findings]
     return found
 
@@ -272,6 +278,22 @@ def execute(
         row = db.get(Approval, plan.approval_id, with_for_update=True)
         if row is None:
             return "missing"
+        if row.exec_status != "executing":
+            # Swept or failed meanwhile (a lost lease): say what Google did,
+            # but never overwrite the recorded status (review round 2).
+            audit.append(
+                db,
+                owner_id=plan.owner_id,
+                actor=ACTOR,
+                action="execute.done_late",
+                target=Ref.of("approval", plan.approval_id),
+                details={
+                    "kind": plan.action,
+                    "status": row.exec_status,
+                    "google_id": object_id[:128],
+                },
+            )
+            return f"late:{row.exec_status}"
         row.exec_status = "executed"
         row.executed_at = now()
         row.exec_ref = object_id[:128]
@@ -284,3 +306,36 @@ def execute(
             details={"kind": plan.action},
         )
     return "executed"
+
+
+def sweep_interrupted(
+    factory: sessionmaker[Session], *, older_than: timedelta, now: datetime
+) -> int:
+    """ADR 0022 D4: an approval stuck in ``executing`` longer than any run can
+    last (its job's lease lapsed, or the final write failed) becomes
+    ``failed`` (``interrupted``), audited, and is never re-run by itself.
+    Returns how many were swept."""
+    swept = 0
+    with factory() as db, db.begin():
+        rows = db.scalars(
+            select(Approval)
+            .where(
+                Approval.exec_status == "executing",
+                Approval.exec_started_at < now - older_than,
+            )
+            .with_for_update(skip_locked=True)
+        ).all()
+        for row in rows:
+            row.exec_status = "failed"
+            row.exec_error = "interrupted"
+            audit.append(
+                db,
+                owner_id=row.owner_id,
+                actor=ACTOR,
+                action="execute.failed",
+                target=Ref.of("approval", row.id),
+                details={"error": "interrupted", "kind": row.action, "swept": True},
+                now=now,
+            )
+            swept += 1
+    return swept

@@ -10,12 +10,13 @@ principal lookup opened it), so no transaction is open during the call.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from email.utils import getaddresses
 from typing import Annotated, Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, StringConstraints
@@ -370,6 +371,9 @@ def _connection_scopes(db: Session, owner_id: uuid.UUID) -> set[str]:
     )
 
 
+_HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+
+
 class ProposalOut(BaseModel):
     """The pending approval the owner now signs or rejects."""
 
@@ -409,6 +413,7 @@ def propose_reply_draft(
                 "subject": subject[:200] or "Re:",
                 "body": body.body,
                 "thread_id": row.thread_id,
+                "in_reply_to": row.message_id,
             },
             summary="Create a Gmail draft reply (not sent)",
             target=f"Draft to {address}",
@@ -448,8 +453,14 @@ def propose_event(
         )
         or "UTC"
     )
+    if not _HHMM.fullmatch(item.at_time):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_time")
     hours, minutes = (int(p) for p in item.at_time.split(":"))
-    start = datetime.combine(item.on_date, time(hours, minutes), ZoneInfo(zone_name))
+    try:
+        zone = ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        zone_name, zone = "UTC", ZoneInfo("UTC")
+    start = datetime.combine(item.on_date, time(hours, minutes), zone)
     source = short_domain(email.sender_domain) if email is not None else "email"
     title = f"Meeting ({source})"
     try:

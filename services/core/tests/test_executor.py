@@ -133,7 +133,12 @@ def _connect(o: Owner, fake: FakeGoogle, *, drafts: bool, calendar: bool) -> Non
 
 def _email_with_meeting(o: Owner, fake: FakeGoogle) -> tuple[uuid.UUID, uuid.UUID]:
     fake.add(
-        gmail_message("e1", html=BILL_HTML, sender="Power Co <bills@power.example>")
+        gmail_message(
+            "e1",
+            html=BILL_HTML,
+            sender="Power Co <bills@power.example>",
+            message_id="<bill-123@mail.power.example>",
+        )
     )
     sync(o.factory, o.app.state.settings, o.owner, fake.client())
     with o.factory() as db, db.begin():
@@ -696,3 +701,181 @@ def test_the_options_return_what_the_signature_covers(
         f"/approvals/{approval_id}/approve/options", headers=owner.auth
     )
     assert r.json()["payload"]["to"] == "bills@power.example"
+
+
+# --- review round 2 ----------------------------------------------------------------
+
+
+def test_drafts_thread_and_carry_the_marker(owner: Owner, fake: FakeGoogle) -> None:
+    approval_id = _approved_draft(owner, fake)
+    assert _run(owner, fake, approval_id) == "executed"
+    (draft,) = fake.drafts.values()
+    mime = draft["mime"]
+    assert mime["In-Reply-To"] == "<bill-123@mail.power.example>"
+    assert mime["References"] == "<bill-123@mail.power.example>"
+    assert mime["X-Jarvis-Approval"] == approval_id.hex
+    assert mime["Subject"].startswith("Re: ")
+
+
+def test_an_assertion_for_an_earlier_challenge_cannot_be_redeemed(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """Each approve/options call rotates the nonce: the first prompt's
+    assertion is refused once a second prompt was issued."""
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    url = f"/approvals/{approval_id}/approve/options"
+    first = owner.client.post(url, headers=owner.auth).json()
+    owner.client.post(url, headers=owner.auth)  # a second prompt
+    credential = owner.passkey.assert_(first["options"])
+    r = owner.client.post(
+        f"/approvals/{approval_id}/approve/verify",
+        json={"challenge_id": first["challenge_id"], "credential": credential},
+        headers=owner.auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "payload_changed"
+    assert "approval.refused" in _actions(owner)  # every refusal is audited
+    assert _approve(owner, approval_id).status_code == 200  # control
+
+
+def test_an_unknown_challenge_is_a_refusal_and_audited(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    r = owner.client.post(
+        f"/approvals/{approval_id}/approve/verify",
+        json={"challenge_id": str(uuid.uuid4()), "credential": {}},
+        headers=owner.auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "invalid_challenge"
+    with owner.factory() as db:
+        entry = db.scalars(
+            select(AuditLogEntry).where(AuditLogEntry.action == "approval.refused")
+        ).one()
+        assert entry.details == {"reason": "invalid_challenge"}
+
+
+def test_the_signed_expiry_is_utc_whatever_the_session_zone(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    from sqlalchemy import text as sql
+
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    with owner.factory() as db:
+        utc = approvals.canonical_proposal(db.get(Approval, approval_id))  # type: ignore[arg-type]
+    with owner.factory() as db, db.begin():
+        db.execute(sql("SET LOCAL TIME ZONE 'Asia/Kolkata'"))
+        row = db.get(Approval, approval_id)
+        assert row is not None and row.expires_at is not None
+        assert row.expires_at.utcoffset() != timedelta(0)  # control: not UTC here
+        assert approvals.canonical_proposal(row) == utc
+
+
+def test_a_stuck_execution_is_swept_to_failed(owner: Owner, fake: FakeGoogle) -> None:
+    from jarvis_core import execute_job
+
+    stuck = _approved_draft(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval)
+            .where(Approval.id == stuck)
+            .values(
+                exec_status="executing",
+                exec_started_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+        )
+    assert execute_job.sweep(owner.factory) == 1
+    assert execute_job.sweep(owner.factory) == 0
+    with owner.factory() as db:
+        row = db.get(Approval, stuck)
+        assert row is not None
+        assert (row.exec_status, row.exec_error) == ("failed", "interrupted")
+    assert _run(owner, fake, stuck) == "already:failed"  # never re-run
+
+
+def test_a_recent_execution_is_not_swept(owner: Owner, fake: FakeGoogle) -> None:
+    from jarvis_core import execute_job
+
+    approval_id = _approved_draft(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval).values(
+                exec_status="executing", exec_started_at=datetime.now(UTC)
+            )
+        )
+    assert execute_job.sweep(owner.factory) == 0
+    assert approval_id
+
+
+def test_a_late_success_never_overwrites_a_failure(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """The sweep marks the row failed while Google is still answering: the
+    result is audited with Google's id, the status stays failed."""
+    approval_id = _approved_draft(owner, fake)
+
+    def swept_meanwhile(request: Any) -> None:
+        if request.method == "POST" and request.url.path.endswith("/drafts"):
+            fake.on_request = None
+            with owner.factory() as db, db.begin():
+                row = db.get(Approval, approval_id)
+                assert row is not None
+                row.exec_status, row.exec_error = "failed", "interrupted"
+
+    fake.on_request = swept_meanwhile
+    assert _run(owner, fake, approval_id) == "late:failed"
+    with owner.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None and row.exec_status == "failed"
+    assert "execute.done_late" in _actions(owner)
+
+
+def test_a_cancelled_event_is_not_adopted(owner: Owner, fake: FakeGoogle) -> None:
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    r = owner.client.post(
+        f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+    )
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    assert _approve(owner, approval_id).status_code == 200
+    fake.events[approval_id.hex] = {"id": approval_id.hex, "status": "cancelled"}
+    assert _run(owner, fake, approval_id) == "failed:event_cancelled"
+
+
+def test_events_go_only_to_the_stored_calendar(owner: Owner, fake: FakeGoogle) -> None:
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    with owner.factory() as db, db.begin():
+        conn = db.scalars(select(GoogleConnection)).one()
+        conn.calendar_id = "mine@group.calendar.google.com"
+    r = owner.client.post(
+        f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+    )
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    assert _approve(owner, approval_id).status_code == 200
+    assert _run(owner, fake, approval_id) == "executed"
+    inserts = [p for m, p in fake.requests if m == "POST" and p.endswith("/events")]
+    assert inserts == [
+        "www.googleapis.com/calendar/v3/calendars/mine@group.calendar.google.com/events"
+    ]
+    assert fake.calendars == []  # no new calendar made
+
+
+def test_a_malformed_nonce_is_a_refusal(owner: Owner, fake: FakeGoogle) -> None:
+    approval_id = _approved_draft(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(update(Approval).values(nonce="not-hex"))
+    assert _run(owner, fake, approval_id) == "refused:bad_nonce"
+
+
+def test_a_bad_stored_meeting_time_is_422(owner: Owner, fake: FakeGoogle) -> None:
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(update(EmailItem).values(at_time="99:99"))
+    r = owner.client.post(
+        f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+    )
+    assert r.status_code == 422 and r.json()["detail"] == "bad_time"
