@@ -118,8 +118,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "approvals.exec_error": "an error code or exception type name, never text",
     "outbound_events.kind": CODE,
     "outbound_events.recipient_digest": "keyed SHA-256 of a recipient; no address",
-    "google_connections.calendar_id": "the id Google gave the assistant's own "
-    "calendar",
+    "google_connections.calendar_id": "the id Google gave the assistant's own calendar",
     "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "
     "records the disconnect",

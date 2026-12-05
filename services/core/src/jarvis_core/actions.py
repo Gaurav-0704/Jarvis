@@ -1,0 +1,143 @@
+"""Action kinds the executor can run, and their typed payloads (ADR 0022).
+
+A payload is the exact request the executor will send: typed, bounded,
+checked here when the proposal is made and again by the executor. Adding a
+kind is a reviewed change (approval code is a protected path).
+
+``owner_alarm`` marks a kind the kill switch does not stop (Phase 8 D8: the
+owner's own emergency call); stop-all outbound stops every kind.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from jarvis_core.google.connection import CALENDAR_APP, GMAIL_COMPOSE
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}")
+_THREAD = re.compile(r"[0-9a-f]{1,32}")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _one_line(value: str, field: str) -> str:
+    if "\n" in value or "\r" in value or _CONTROL.search(value):
+        msg = f"{field} must be one line with no control characters"
+        raise ValueError(msg)
+    return value
+
+
+class EmailDraft(BaseModel):
+    """A Gmail draft. Never sent by the system (rule 3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    to: str = Field(max_length=320)
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=10_000)
+    thread_id: str | None = None
+
+    @field_validator("to")
+    @classmethod
+    def _to(cls, value: str) -> str:
+        if not _EMAIL.fullmatch(value):
+            msg = "to must be one plain email address"
+            raise ValueError(msg)
+        return value.lower()
+
+    @field_validator("subject")
+    @classmethod
+    def _subject(cls, value: str) -> str:
+        return _one_line(value, "subject")  # no header injection
+
+    @field_validator("body")
+    @classmethod
+    def _body(cls, value: str) -> str:
+        if _CONTROL.search(value):
+            msg = "body has control characters"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("thread_id")
+    @classmethod
+    def _thread(cls, value: str | None) -> str | None:
+        if value is not None and not _THREAD.fullmatch(value):
+            msg = "thread_id must be a Gmail thread id"
+            raise ValueError(msg)
+        return value
+
+
+class CalendarEventDraft(BaseModel):
+    """An event on the assistant's own calendar. No attendees, ever, in
+    slice 4 (owner decision 2026-12-05): attendees make Google email people."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1, max_length=200)
+    start: datetime
+    end: datetime
+    time_zone: str = Field(max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        return _one_line(value, "title")
+
+    @field_validator("time_zone")
+    @classmethod
+    def _zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            msg = "time_zone must be an IANA zone"
+            raise ValueError(msg) from None
+        return value
+
+    @model_validator(mode="after")
+    def _times(self) -> CalendarEventDraft:
+        if self.start.tzinfo is None or self.end.tzinfo is None:
+            msg = "start and end need a time zone offset"
+            raise ValueError(msg)
+        if not timedelta(minutes=5) <= self.end - self.start <= timedelta(hours=12):
+            msg = "an event lasts 5 minutes to 12 hours"
+            raise ValueError(msg)
+        return self
+
+
+@dataclass(frozen=True)
+class ActionKind:
+    """What the executor needs to know about one kind of action."""
+
+    name: str
+    payload: type[BaseModel]
+    scope: str  # the Google scope it needs (checked before running)
+    owner_alarm: bool = False
+    risk: str = "medium"
+
+    def recipients(self, payload: BaseModel) -> list[str]:
+        """Who the action reaches, for per-recipient rate limits."""
+        if isinstance(payload, EmailDraft):
+            return [payload.to]
+        return []
+
+
+KINDS: dict[str, ActionKind] = {
+    "email.draft.create": ActionKind("email.draft.create", EmailDraft, GMAIL_COMPOSE),
+    "calendar.event.create": ActionKind(
+        "calendar.event.create", CalendarEventDraft, CALENDAR_APP, risk="low"
+    ),
+}
+
+
+def parse_payload(action: str, data: dict[str, Any]) -> BaseModel:
+    """The typed payload for ``action``; ``ValueError`` if unknown or invalid."""
+    kind = KINDS.get(action)
+    if kind is None:
+        msg = "unknown action kind"
+        raise ValueError(msg)
+    return kind.payload.model_validate(data)

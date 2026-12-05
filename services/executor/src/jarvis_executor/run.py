@@ -1,0 +1,269 @@
+"""Run one approved action (ADR 0022 D3, D4). **Protected path.**
+
+1. One locked transaction, no network: the approval is the owner's,
+   ``approved``, unexpired and not already done; its stored passkey
+   signature verifies against the payload as stored now (a revoked device
+   fails); stop-all outbound is off (every kind); the kill switch is off
+   (except ``owner_alarm`` kinds, Phase 8 D8); the payload is still valid
+   and the DLP filter finds nothing; the Google connection grants the
+   kind's scope; the rate limits allow it (#70, recorded on success). Then
+   ``exec_status = executing`` and ``execute.started`` are committed.
+2. The Google call, with no transaction open.
+3. ``executed`` (with Google's id) or ``failed`` and its audit entry.
+
+A refusal is recorded (``exec_status = refused``, a reason code, an
+``execute.refused`` entry) and never retried by itself. A crash after step 1
+resumes safely: both writes are idempotent (draft Message-ID, event id).
+The executor writes its own audit entries (rule 5): ids and codes only.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_core import audit
+from jarvis_core.actions import KINDS, CalendarEventDraft, EmailDraft, parse_payload
+from jarvis_core.approvals import canonical_payload, payload_hash
+from jarvis_core.db.models import Approval, Device, GoogleConnection, UserSettings
+from jarvis_core.google.client import GoogleClient
+from jarvis_core.google.connection import access_token, lock_connection
+from jarvis_core.orchestrator import assistant_name
+from jarvis_core.settings import Settings
+from jarvis_executor import limits
+from jarvis_executor.google_write import GoogleWriter, WriteError
+from jarvis_executor.verify import SignatureError, verify_approval
+from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref, redact
+
+logger = logging.getLogger(__name__)
+ACTOR = "executor"
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What step 1 cleared to run."""
+
+    approval_id: uuid.UUID
+    owner_id: uuid.UUID
+    action: str
+    payload: dict[str, Any]
+
+
+def _refuse(db: Session, row: Approval, code: str, at: datetime) -> str:
+    row.exec_status = "refused"
+    row.exec_error = code
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="execute.refused",
+        target=Ref.of("approval", row.id),
+        details={"reason": code, "kind": row.action},
+        now=at,
+    )
+    return f"refused:{code}"
+
+
+def _dlp_findings(payload: dict[str, Any]) -> list[str]:
+    found: list[str] = []
+    for key, value in payload.items():
+        if isinstance(value, str) and key not in ("to", "thread_id", "time_zone"):
+            found += [f.kind for f in redact(value).findings]
+    return found
+
+
+def _owner_flags(db: Session, owner_id: uuid.UUID) -> tuple[bool, bool]:
+    """(outbound stopped, kill switch on). A missing row is both on (fail
+    closed)."""
+    row = db.scalar(select(UserSettings).where(UserSettings.owner_id == owner_id))
+    if row is None:
+        return True, True
+    return bool(row.outbound_stopped), bool(row.kill_switch)
+
+
+def prepare(
+    db: Session, settings: Settings, approval_id: uuid.UUID, at: datetime
+) -> Plan | str:
+    """Step 1. Returns the plan, or an outcome code when nothing should run.
+    Commits the refusal or the ``executing`` mark with the caller's
+    transaction."""
+    row = db.scalar(
+        select(Approval).where(Approval.id == approval_id).with_for_update()
+    )
+    if row is None:
+        return "missing"
+    if row.exec_status in ("executed", "refused", "failed"):
+        return f"already:{row.exec_status}"
+    if row.status != "approved":
+        return _refuse(db, row, "not_approved", at)
+    kind = KINDS.get(row.action)
+    if kind is None:
+        return _refuse(db, row, "unknown_kind", at)
+    if row.expires_at is not None and row.expires_at <= at:
+        return _refuse(db, row, "expired", at)
+    stopped, killed = _owner_flags(db, row.owner_id)
+    if stopped:
+        return _refuse(db, row, "outbound_stopped", at)
+    if killed and not kind.owner_alarm:
+        return _refuse(db, row, "kill_switch", at)
+    device = db.get(Device, row.device_id) if row.device_id else None
+    try:
+        verify_approval(
+            row, device, rp_id=settings.rp_id, origins=settings.allowed_origins
+        )
+    except SignatureError as exc:
+        return _refuse(db, row, exc.code, at)
+    if row.payload is None or payload_hash(row.payload) != row.payload_hash:
+        return _refuse(db, row, "payload_changed", at)
+    try:
+        payload = json.loads(row.payload)
+        typed = parse_payload(row.action, payload)
+    except ValueError:
+        return _refuse(db, row, "invalid_payload", at)
+    if canonical_payload(typed.model_dump(mode="json")) != row.payload:
+        return _refuse(db, row, "invalid_payload", at)
+    if _dlp_findings(payload):
+        return _refuse(db, row, "dlp_finding", at)
+    conn = db.scalar(
+        select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)
+    )
+    if conn is None or conn.status != "active":
+        return _refuse(db, row, "not_connected", at)
+    if kind.scope not in conn.scope.split():
+        return _refuse(db, row, "scope_missing", at)
+    if row.exec_status == "none":
+        limits.lock_owner(db, row.owner_id)
+        code = limits.check_and_record(
+            db,
+            owner_id=row.owner_id,
+            kind=row.action,
+            recipients=kind.recipients(typed),
+            approval_id=row.id,
+            now=at,
+        )
+        if code is not None:
+            return _refuse(db, row, code, at)
+        row.exec_status = "executing"
+        row.exec_started_at = at
+        audit.append(
+            db,
+            owner_id=row.owner_id,
+            actor=ACTOR,
+            action="execute.started",
+            target=Ref.of("approval", row.id),
+            details={"kind": row.action},
+            now=at,
+        )
+    return Plan(row.id, row.owner_id, row.action, payload)
+
+
+def _calendar_id(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    writer: GoogleWriter,
+    token: str,
+) -> str:
+    with factory() as db, db.begin():
+        conn = db.scalar(
+            select(GoogleConnection).where(GoogleConnection.owner_id == owner_id)
+        )
+        if conn is None:
+            raise WriteError("not_connected")
+        if conn.calendar_id:
+            return conn.calendar_id
+        name = assistant_name(db, owner_id)
+        zone = db.scalar(
+            select(UserSettings.time_zone).where(UserSettings.owner_id == owner_id)
+        )
+    created = writer.create_calendar(token, name=name, time_zone=zone or "UTC")
+    with factory() as db, db.begin():
+        conn = lock_connection(db, owner_id)
+        if conn is None:
+            raise WriteError("not_connected")
+        if not conn.calendar_id:  # first writer wins
+            conn.calendar_id = created
+        return conn.calendar_id
+
+
+def _perform(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    plan: Plan,
+    writer: GoogleWriter,
+    reader: GoogleClient,
+) -> str:
+    """Step 2: the Google call. No transaction is open."""
+    access = access_token(factory, settings, plan.owner_id, reader)
+    typed = parse_payload(plan.action, plan.payload)
+    if isinstance(typed, EmailDraft):
+        return writer.create_draft(access.token, plan.approval_id, typed)
+    if isinstance(typed, CalendarEventDraft):
+        calendar = _calendar_id(factory, plan.owner_id, writer, access.token)
+        return writer.create_event(access.token, calendar, plan.approval_id, typed)
+    raise WriteError("unknown_kind")
+
+
+def execute(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    approval_id: uuid.UUID,
+    *,
+    writer: GoogleWriter | None = None,
+    reader: GoogleClient | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> str:
+    """Run one approved action. Returns an outcome code for the job."""
+    with factory() as db, db.begin():
+        plan = prepare(db, settings, approval_id, now())
+    if not isinstance(plan, Plan):
+        return plan
+    try:
+        with egress.acting_for(plan.owner_id):
+            object_id = _perform(
+                factory,
+                settings,
+                plan,
+                writer or GoogleWriter(),
+                reader or GoogleClient(),
+            )
+    except Exception as exc:
+        code = exc.code if isinstance(exc, WriteError) else type(exc).__name__
+        with factory() as db, db.begin():
+            row = db.get(Approval, plan.approval_id, with_for_update=True)
+            if row is not None and row.exec_status == "executing":
+                row.exec_status = "failed"
+                row.exec_error = code[:64]
+                audit.append(
+                    db,
+                    owner_id=plan.owner_id,
+                    actor=ACTOR,
+                    action="execute.failed",
+                    target=Ref.of("approval", plan.approval_id),
+                    details={"error": code[:64], "kind": plan.action},
+                )
+        return f"failed:{code[:40]}"
+    with factory() as db, db.begin():
+        row = db.get(Approval, plan.approval_id, with_for_update=True)
+        if row is None:
+            return "missing"
+        row.exec_status = "executed"
+        row.executed_at = now()
+        row.exec_ref = object_id[:128]
+        audit.append(
+            db,
+            owner_id=plan.owner_id,
+            actor=ACTOR,
+            action="execute.done",
+            target=Ref.of("approval", plan.approval_id),
+            details={"kind": plan.action},
+        )
+    return "executed"

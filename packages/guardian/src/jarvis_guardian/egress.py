@@ -211,9 +211,7 @@ def request_allowed(purpose: Purpose, method: str, host: str, path: str) -> bool
     )
 
 
-def url_problem(
-    purpose: Purpose, url: httpx2.URL, method: str = "GET"
-) -> str | None:
+def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str | None:
     """Why a request is refused (a reason code), or ``None`` if it is https to
     an allowed host name on port 443 (and, for purposes with path rules, an
     allowed method and path)."""

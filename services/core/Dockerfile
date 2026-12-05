@@ -36,13 +36,14 @@ RUN pip install --no-deps --require-hashes -r /app/requirements.txt -r /app/buil
 # nothing unpinned is fetched during the build.
 COPY packages/ /app/packages/
 COPY services/core/ /app/services/core/
+COPY services/executor/ /app/services/executor/
 RUN set -eu; \
     for pkg in /app/packages/*/; do \
       if [ -f "$pkg/pyproject.toml" ]; then \
         pip install --no-deps --no-build-isolation "$pkg"; \
       fi; \
     done; \
-    pip install --no-deps --no-build-isolation /app/services/core
+    pip install --no-deps --no-build-isolation /app/services/core;     pip install --no-deps --no-build-isolation /app/services/executor
 
 # The static web app, served at /app/ (public files, no data).
 COPY --from=web /web/dist /app/web

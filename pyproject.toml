@@ -21,7 +21,9 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["jarvis_core", "jarvis_guardian", "jarvis_agents", "jarvis_evals"]
+known-first-party = [
+  "jarvis_core", "jarvis_guardian", "jarvis_agents", "jarvis_evals", "jarvis_executor"
+]
 
 [tool.ruff.lint.per-file-ignores]
 # assert is how pytest works
@@ -36,6 +38,7 @@ files = [
   "tests",
   "services/core/src",
   "services/core/tests",
+  "services/executor/src",
   "packages/guardian/src",
   "packages/guardian/tests",
   "packages/agents/src",
