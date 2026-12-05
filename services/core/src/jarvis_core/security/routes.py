@@ -14,7 +14,13 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 from pydantic import BaseModel
 
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
+from jarvis_core.llm.spend import Limits, current_spend
 from jarvis_core.security import report
 
 router = APIRouter(prefix="/security", dependencies=[Depends(require_principal)])
@@ -55,12 +61,23 @@ class ReportOut(BaseModel):
     audit_entries: int
     kill_switch: bool
     self_audit: SelfAuditOut | None
+    # Model spend against the caps, as decimal strings in USD (owner's days).
+    spent_today_usd: str
+    daily_limit_usd: str
+    spent_this_month_usd: str
+    monthly_limit_usd: str
 
 
 @router.get("/report")
-def get_report(principal: CurrentPrincipal, db: DbSession) -> ReportOut:
+def get_report(
+    principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> ReportOut:
     """The signed-in owner's security report."""
-    r = report.build(db, principal.user_id, datetime.now(UTC))
+    now = datetime.now(UTC)
+    r = report.build(db, principal.user_id, now)
+    day, month = current_spend(
+        db, principal.user_id, Limits.from_settings(settings), now
+    )
     return ReportOut(
         findings=[FindingOut(**vars(f)) for f in r.findings],
         open_findings=r.open_findings,
@@ -71,6 +88,10 @@ def get_report(principal: CurrentPrincipal, db: DbSession) -> ReportOut:
         audit_entries=r.audit_entries,
         kill_switch=r.kill_switch,
         self_audit=SelfAuditOut(**vars(r.self_audit)) if r.self_audit else None,
+        spent_today_usd=str(day.spent_usd),
+        daily_limit_usd=str(day.limit_usd),
+        spent_this_month_usd=str(month.spent_usd),
+        monthly_limit_usd=str(month.limit_usd),
     )
 
 

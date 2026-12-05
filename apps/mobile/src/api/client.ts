@@ -632,6 +632,10 @@ export interface SecurityReport {
   kill_switch: boolean;
   /** This server's latest daily self-audit; only the account that set it up sees it. */
   self_audit: SelfAuditSummary | null;
+  spent_today_usd: string;
+  daily_limit_usd: string;
+  spent_this_month_usd: string;
+  monthly_limit_usd: string;
 }
 
 /** Counts and fixed check names from the daily self-audit (#140). */

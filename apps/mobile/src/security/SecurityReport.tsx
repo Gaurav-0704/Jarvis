@@ -6,6 +6,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { formatDateTime } from '@/format';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
+import { money } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -87,6 +88,9 @@ export function SecurityReport() {
       </Text>
       <Text style={{ color: t.text }}>
         {`Devices: ${report.active_devices} · Sessions: ${report.active_sessions} · Recovery codes left: ${report.recovery_codes_left}`}
+      </Text>
+      <Text style={{ color: t.text }}>
+        {`Model spend: today ${money(report.spent_today_usd, report.daily_limit_usd)}, this month ${money(report.spent_this_month_usd, report.monthly_limit_usd)}`}
       </Text>
       <Text style={{ color: report.kill_switch ? t.danger : t.text }}>
         {report.kill_switch ? 'Kill switch: on (agents are stopped).' : 'Kill switch: off.'}

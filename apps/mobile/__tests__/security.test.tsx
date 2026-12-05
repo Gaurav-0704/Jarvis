@@ -18,6 +18,10 @@ function report(overrides: Partial<Report> = {}): Report {
     audit_entries: 42,
     kill_switch: false,
     self_audit: null,
+    spent_today_usd: '0.5',
+    daily_limit_usd: '5',
+    spent_this_month_usd: '3',
+    monthly_limit_usd: '20',
     ...overrides,
   };
 }
@@ -58,6 +62,7 @@ describe('security report (#146)', () => {
     await waitFor(() => expect(screen.getByText('Activity log: verified (42 entries).')).toBeTruthy());
     expect(screen.getByText('Devices: 2 · Sessions: 1 · Recovery codes left: 9')).toBeTruthy();
     expect(screen.getByText('No open findings.')).toBeTruthy();
+    expect(screen.getByText('Model spend: today $0.50 of $5.00, this month $3.00 of $20.00')).toBeTruthy();
   });
 
   it('shows an open finding and marks it as seen', async () => {
