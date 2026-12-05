@@ -232,6 +232,16 @@ class DbSpendGuard:
 
     # --- Synchronous implementation ---------------------------------------------
 
+    async def remaining_usd(self, owner_id: uuid.UUID) -> Decimal:
+        """The tightest of today's and this month's remaining budget."""
+        return await anyio.to_thread.run_sync(self.remaining_sync, owner_id)
+
+    def remaining_sync(self, owner_id: uuid.UUID) -> Decimal:
+        """See :meth:`remaining_usd`."""
+        with self._factory() as db:
+            periods = current_spend(db, owner_id, self._limits, self._clock())
+        return min(p.remaining_usd for p in periods)
+
     def reserve_sync(
         self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
     ) -> DbReservation:

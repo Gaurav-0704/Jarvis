@@ -171,6 +171,11 @@ class SpendGuard[R: Reservation](Protocol):
         """Hold ``amount_usd``, or raise :class:`BudgetExceededError`."""
         ...
 
+    async def remaining_usd(self, owner_id: uuid.UUID) -> Decimal:
+        """What ``owner_id`` can still spend now: the tightest budget, less
+        settled costs and open holds, never negative."""
+        ...
+
     async def settle(
         self,
         reservation: R,
@@ -214,6 +219,23 @@ class Gateway[R: Reservation]:
         self._models = models
         self._provider = provider
         self._guard = guard
+
+    def worst_case_usd(self, role: Role, input_text: str) -> Decimal:
+        """The hold one call for ``role`` with ``input_text`` would take, at
+        the role's output cap (before redaction, which only shortens)."""
+        model = self._models.model_for(role)
+        return worst_case_cost(
+            model, estimate_input_tokens(input_text), self._models.max_tokens_for(role)
+        )
+
+    async def can_afford(
+        self, owner_id: uuid.UUID, role: Role, calls: int, input_text: str
+    ) -> bool:
+        """Whether ``calls`` worst-case calls fit in what the owner has left
+        now. A pre-check for multi-call steps (the Board, #141); each call is
+        still held and refused on its own by :meth:`complete`."""
+        need = self.worst_case_usd(role, input_text) * calls
+        return need <= await self._guard.remaining_usd(owner_id)
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
         """Redact, reserve budget, call the model, settle, log metadata."""
