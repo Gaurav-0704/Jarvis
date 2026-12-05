@@ -124,7 +124,7 @@ export function SecurityReport() {
             <Text key={c} style={{ color: t.muted }}>{`Warning: ${c}`}</Text>
           ))}
           <Text style={{ color: t.muted }}>
-            {`Checked ${formatDateTime(report.self_audit.ts)}. Details: python -m jarvis_core.selfaudit on the server.`}
+            {`Checked ${formatDateTime(report.self_audit.ts)}. For details, run the security self-audit command on the server.`}
           </Text>
         </View>
       )}
