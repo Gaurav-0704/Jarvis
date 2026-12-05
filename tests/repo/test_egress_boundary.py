@@ -16,6 +16,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EGRESS = ROOT / "packages/guardian/src/jarvis_guardian/egress.py"
 ADAPTER = ROOT / "packages/agents/src/jarvis_agents/anthropic_provider.py"
+# Reviewed exceptions. The self-audit probes the operator's *own* server,
+# which may be localhost or a private address that the egress address rules
+# refuse by design; it sends no token and follows no redirect (ADR 0035).
+# Bringing it under an egress purpose is #185.
+EXCEPTIONS = {ROOT / "services/core/src/jarvis_core/selfaudit/probe.py"}
 CONSTRUCTS_CLIENT = re.compile(
     r"\b(?:httpx2?|httpcore2?)\.(?:Client|AsyncClient|HTTPTransport|AsyncHTTPTransport"
     r"|ConnectionPool|AsyncConnectionPool|HTTPProxy|SyncBackend|AnyIOBackend)\s*\("
@@ -37,7 +42,7 @@ def _sources() -> list[Path]:
 def test_only_the_egress_module_builds_http_clients() -> None:
     offenders = []
     for path in _sources():
-        if path == EGRESS:
+        if path == EGRESS or path in EXCEPTIONS:
             continue
         text = path.read_text(encoding="utf-8")
         for m in CONSTRUCTS_CLIENT.finditer(text):

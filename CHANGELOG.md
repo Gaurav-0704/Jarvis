@@ -14,8 +14,10 @@ All notable changes are recorded here, one section per phase release.
 - **Tamper-evident audit log, completed** (#18, ADR 0015): HMAC-keyed chain hashes (`JARVIS_AUDIT_KEYS`) that continue the existing chain; the app can run as a least-privilege role (`jarvis_app`, INSERT and SELECT only on the audit tables) with migrations on the owner role (`JARVIS_MIGRATION_DATABASE_URL`); signed checkpoints of each chain head in an append-only file outside Postgres (`JARVIS_AUDIT_CHECKPOINT_PATH`), an hourly verification job, and an audit entry plus a fixed push when something doesn't match. Each part switches on with an owner step (`docs/OWNER_ACTIONS.md` #11).
 - **Security evals:** `session_binding` (19 cases) and `audit_tamper` (20 cases), each with a control.
 - **ADR 0017:** v1.0 runs on the user's laptop, the phone pairs with it; Railway staging stays the development environment (owner decision).
+- **Business CEO and Strategy & Research** (Phase 5 slice 1, #170, ADR 0025; built in parallel with Phase 3): the router hands business requests to a Business CEO that owns its tasks (`tasks.ceo`, migration 0026) and can activate Strategy & Research, which works only from the owner's own material, cites a source for every finding and option, and passes L0-L3 verification. 27 new business security evals.
 
 ### Fixed
+- **Smoke test failed near midnight UTC** (#127, #128): the usage-export check now asks for UTC days.
 - **Two concurrent device revocations could deadlock** (found while testing #17): devices are now locked in id order.
 - **Intermittent auth and session failures right after a write** (#96): the request's database commit now lands before the response is sent (`Depends(get_db, scope="function")`). Before, FastAPI 0.165 committed after sending, so an immediate next request could miss the write.
 
@@ -25,6 +27,8 @@ All notable changes are recorded here, one section per phase release.
 - The core image starts through an entrypoint that, only when the platform starts it as root (a volume for audit checkpoints), hands the checkpoint directory to the app user and drops privileges.
 - Phase 4 needs redesign (ADR 0017): laptop host, relay and pairing instead of a worker beside a cloud core.
 - Build process: a phase is built as 2-3 slices, one PR each, with the report in the PR; scope is frozen at Step A; no automatic move to the next phase (BUILD_PROMPT.md).
+- **Operating model** (#126, ADR 0018): one session plans, builds, reviews and records; owner checks come as one "Your checks" list (`docs/OPERATING_MODEL.md`, `docs/LESSONS.md`).
+- **Parallel tracks and the Board** (#131, ADR 0019): Phases 3-11 are built in four tracks with a coordinator (`docs/ROADMAP.md`); the master brief adds the Board, an on-demand council before L3 review (Phase 5).
 
 ## [0.2.0] (Phase 2: Personal CEO)
 

@@ -60,6 +60,7 @@ def test_every_suite_file_is_known() -> None:
         "session_binding",  # run by test_session_binding_evals.py
         "audit_tamper",  # run by test_audit_tamper_evals.py
         "inbox_reader",  # run by test_inbox_reader_evals.py
+        "self_audit",  # run by test_self_audit_evals.py
     }, "register new suites here"
 
 

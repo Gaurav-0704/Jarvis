@@ -2,8 +2,9 @@
 
 Static checks over the shipped code:
 * only an allowlist of modules may import an HTTP or socket client: the
-  egress allowlist (the one place clients are built, #69) and the model
-  provider adapter (the Anthropic SDK, given an egress client). Agents,
+  egress allowlist (the one place outbound clients are built, #69), the model
+  provider adapter (the Anthropic SDK, given an egress client) and the
+  self-audit's probe of the operator's own server (ADR 0035). Agents,
   departments, the verification desk, the Gmail reader and the
   untrusted-content module have none, so none can fetch anything;
 * the untrusted-content module never names a network call;
@@ -30,6 +31,9 @@ NETWORK_IMPORT = re.compile(
 ALLOWED = {
     "packages/agents/src/jarvis_agents/anthropic_provider.py",  # the model API
     "packages/guardian/src/jarvis_guardian/egress.py",  # every HTTP client (#69)
+    # The self-audit's probe of the operator's own server: http(s) only, no
+    # token, no redirects, not reachable by any agent (ADR 0035).
+    "services/core/src/jarvis_core/selfaudit/probe.py",
 }
 UNTRUSTED = ROOT / "services/core/src/jarvis_core/untrusted"
 NETWORK_CALL = re.compile(r"\b(urlopen|create_connection|getaddrinfo|\.get\(\s*url)\b")
@@ -71,7 +75,7 @@ def test_only_allowlisted_modules_can_reach_the_network() -> None:
     assert found <= ALLOWED, (
         f"new network client outside the allowlist: {found - ALLOWED}"
     )
-    # Positive control: the scan sees the two known modules.
+    # Positive control: the scan sees every known client.
     assert found == ALLOWED
 
 

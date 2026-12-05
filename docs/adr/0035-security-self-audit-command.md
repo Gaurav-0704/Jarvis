@@ -1,0 +1,35 @@
+# ADR 0035: Security self-audit command
+
+Status: proposed in the Phase 6 slice 1 PR `phase-06/slice-1-self-audit` (2026-12-04), for the owner's review. Issue #140. Master brief section 10 item 6 ("security self-audit command") and section 3 (OpenClaw row: "security self-audit command").
+
+## Context
+The security controls built in Phases 0-3 depend on configuration the owner sets by hand: keyrings, the split database URLs, the checkpoint volume, origins, push. Each is checked at startup only where a wrong value would break the app; many weaker states (unkeyed audit hashes, the app connecting as the database owner, no checkpoints, a leftover bootstrap token) start fine and stay silent. There was no single way to ask "is this instance configured safely?" ADR 0017 also moves v1.0 onto the user's laptop, where nobody but the user will look.
+
+## Decisions
+| # | Decision | Alternatives considered | Why |
+|---|---|---|---|
+| 1 | **A command, `python -m jarvis_core.selfaudit [--json] [--url URL] [--no-probe]`**, run inside the deployed container (`railway ssh` on staging; `docker compose exec` on a laptop host) | An HTTP endpoint; a CI job | A command needs no new route (rule 13) and can be run on a broken instance. The security report (slice 2, #146) will show the same checks in the app |
+| 2 | **Four groups:** configuration (settings and environment), database (schema, app role, append-only triggers, audit chains, bootstrap token, lockout risk), the policy gate (canaries), exposure (an HTTP probe of the running server) | Configuration only | Configuration alone can't see a dropped trigger, a broken chain or a route mounted without auth |
+| 3 | **Four statuses: pass, warn, fail, skip.** Fail = a control is off or broken; warn = recommended hardening missing (or required only after an owner step, as in ADR 0015's table); skip = could not check, with the reason. **Exit 1 on any fail.** An unreachable server or database is `skip`, never `pass` | Pass/fail only | A skipped check must not read as a pass. Warn keeps the owner's open steps visible without failing every run before they're done |
+| 4 | **Read-only.** The database checks run in one `SET TRANSACTION READ ONLY` transaction that is rolled back; the audit-chain check is the hourly job's `check_owner` without its marker, checkpoint and alert writes. The probe sends no token | Reusing `audit_checkpoint.run` | The self-audit must be safe to run on an instance under investigation, and must not write an activity record (rule 5: the record of what happened stays the job's) |
+| 5 | **No secrets, text or owner ids in the output.** Reasons and fixes are fixed strings in code, built only from counts, fixed problem codes and route templates. Secrets are reported as set, unset or malformed. The rendered output is also masked with every secret value of the settings | Printing values "for debugging" | The output gets pasted into chats and issues |
+| 6 | **Policy gate canaries include allowed actions** (an agent proposal, also with untrusted input) as well as denials (unknown action, payment, purchase, bank transfer, agent execute, agent settings change, kill switch) and an outbound action that must need approval | Denials only | A deny-everything policy is safe but broken; it is reported rather than passed |
+| 7 | **The probe's route list comes from the same routers as the app** (`jarvis_core.app.include_api_routers` / `api_routes`), so a new route is probed without editing the self-audit; a test checks the list equals the real app's | A hand-kept list | A hand-kept list goes stale |
+| 8 | **The probe accepts http(s) URLs only**, uses only scheme and host of what it's given, ignores `HTTP(S)_PROXY` (it never goes through a proxy, so it can't send the proxy's credentials anywhere), never follows redirects, times out after 5 s per request | Any URL | It's an operator command, but it shouldn't become a way to make the container fetch other things |
+
+## What it does not check
+- The listening address and host firewall (a laptop host's public ports): seen from inside the container, the server's own socket says nothing about the host. Phase 4 (laptop host, relay) is where that check belongs.
+- Railway project settings, 2FA, who has access to the environment.
+- Dependency vulnerabilities (CI's `pip-audit` and `npm audit` do that) and signed config (not built).
+- Google OAuth scopes (rule 3): the integration is Track A's and not merged.
+- Anything about other owners' data beyond counts.
+- Routes the running server has that the command's own code doesn't: the route list is built from the command's copy of the routers (a test keeps it equal to `create_app`'s), so run the command from the same image as the server.
+- **What the trigger function does:** the append-only check confirms the triggers exist and are enabled, not what their function does; a function body replaced with `RETURN NEW` would pass (#171). In detail: the append-only check reads the trigger's name and state (it must fire in normal sessions: `O` or `A`, not disabled or replica-only), not the function body. Replacing the function needs owner rights, which `database.app_role` checks.
+
+## Side effects of the probe
+The probe sends each non-public route its own method with a placeholder id and no session. `GET` goes with no headers. `POST`, `PUT`, `PATCH` and `DELETE` go with **no body** and a content type no route accepts (`application/x-jarvis-probe`). A protected route answers 401 before running anything. If a route is open by mistake (the failure the probe exists to find), a route that takes a body fails validation (422) instead of running. Any answer other than 401 is still reported as `fail`. A test shows this, with a control where the same route runs when sent the JSON it expects. An open route that takes no body (a `DELETE` by id, say) would still run, against a placeholder id that matches nothing. So the command is fully read-only only on a correctly protected server; `--no-probe` turns the probe off.
+
+## Consequences
+- `jarvis_core.app` gains `include_api_routers` and `api_routes`; `create_app` mounts the same routers through it (no behaviour change).
+- Evals: `evals/security/cases/self_audit.json` (44 cases plus the well-formedness check, every check attacked at least once, each case with a control), and switch-it-off runs per group (config, database, gate, probe, mask) in the slice 1 PR. The smoke test runs the command against the live core and fails on any `fail`, on a skipped database or probe check, or on a secret in its output.
+- OWASP mapping (rows written in slice 2, which owns `docs/security/`): Agentic ASI03 Identity and Privilege Abuse (the app's database role, session lifetimes), ASI10 Rogue Agents (the activity log's integrity), LLM02 Sensitive Information Disclosure (no secrets in output); evals as above.
