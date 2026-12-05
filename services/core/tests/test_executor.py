@@ -255,10 +255,10 @@ def test_a_calendar_event_has_no_attendees_and_survives_a_retry(
     assert "attendees" not in event
     assert fake.event_params[-1]["sendUpdates"] == "none"
     assert len(fake.calendars) == 1
-    # A crash after the call: the job runs again; the id makes it idempotent.
+    # A run that stopped mid-call is never run again by itself (ADR D4).
     with owner.factory() as db, db.begin():
         db.execute(update(Approval).values(exec_status="executing"))
-    assert _run(owner, fake, approval_id) == "executed"
+    assert _run(owner, fake, approval_id) == "failed:interrupted"
     assert len(fake.events) == 1 and len(fake.calendars) == 1
 
 
@@ -618,3 +618,81 @@ def test_no_transaction_is_open_while_the_executor_calls_google(
     fake.on_request = probe
     assert _run(owner, fake, approval_id) == "executed"
     assert len(seen) >= 2 and set(seen) == {0}
+
+
+# --- review round 1 ----------------------------------------------------------------
+
+
+def test_a_failed_assertion_is_audited_and_its_challenge_is_spent(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    r = owner.client.post(
+        f"/approvals/{approval_id}/approve/options", headers=owner.auth
+    )
+    body = r.json()
+    bad = owner.passkey.assert_(body["options"], tamper_signature=True)
+    verify = f"/approvals/{approval_id}/approve/verify"
+    r = owner.client.post(
+        verify,
+        json={"challenge_id": body["challenge_id"], "credential": bad},
+        headers=owner.auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "assertion_rejected"
+    assert "approval.assertion_failed" in _actions(owner)  # kept, not rolled back
+    good = owner.passkey.assert_(body["options"])
+    r = owner.client.post(
+        verify,
+        json={"challenge_id": body["challenge_id"], "credential": good},
+        headers=owner.auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "invalid_challenge"
+    assert _approve(owner, approval_id).status_code == 200  # a fresh one works
+
+
+def test_an_assertion_from_another_approval_cannot_be_replayed(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """Copying approval A's stored signature onto approval B fails: the
+    challenge covers B's id, payload and nonce."""
+    first = _approved_draft(owner, fake)
+    email_id = _email_id(owner)
+    r = owner.client.post(
+        f"/email/{email_id}/reply-draft", json={"body": "Another"}, headers=owner.auth
+    )
+    second = uuid.UUID(r.json()["approval_id"])
+    with owner.factory() as db, db.begin():
+        a = db.get(Approval, first)
+        b = db.get(Approval, second)
+        assert a is not None and b is not None
+        b.assertion, b.device_id, b.status = a.assertion, a.device_id, "approved"
+    assert _run(owner, fake, second) == "refused:payload_changed"
+    assert fake.drafts == {}
+
+
+def _email_id(o: Owner) -> uuid.UUID:
+    with o.factory() as db:
+        return db.scalars(select(EmailMessage.id)).one()
+
+
+def test_narrowing_stops_if_google_cannot_revoke(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    _connect(owner, fake, drafts=True, calendar=False)
+    fake.revoke_ok = False
+    r = owner.client.post("/google/connect", json={"drafts": False}, headers=owner.auth)
+    assert r.status_code == 502 and r.json()["detail"] == "revoke_failed"
+    with owner.factory() as db:
+        assert db.scalars(select(GoogleConnection)).one().status == "active"
+
+
+def test_the_options_return_what_the_signature_covers(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    r = owner.client.post(
+        f"/approvals/{approval_id}/approve/options", headers=owner.auth
+    )
+    assert r.json()["payload"]["to"] == "bills@power.example"

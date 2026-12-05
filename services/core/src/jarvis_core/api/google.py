@@ -196,7 +196,10 @@ def google_connect(
         refresh, connection_id = current.refresh_token, current.id
         db.commit()  # no transaction open during the revocation
         with egress.acting_for(principal.user_id):
-            _client(request).revoke(refresh)
+            revoked = _client(request).revoke(refresh)
+        if not revoked:
+            # Never pretend a wider grant is gone (S4-3): nothing changes.
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "revoke_failed")
         mark_needs_reconnect(
             _factory(request),
             principal.user_id,

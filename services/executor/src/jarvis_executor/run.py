@@ -12,8 +12,10 @@
 3. ``executed`` (with Google's id) or ``failed`` and its audit entry.
 
 A refusal is recorded (``exec_status = refused``, a reason code, an
-``execute.refused`` entry) and never retried by itself. A crash after step 1
-resumes safely: both writes are idempotent (draft Message-ID, event id).
+``execute.refused`` entry) and never retried by itself. A run that stopped
+after step 1 (crash, lost lease) is marked ``failed`` with ``interrupted``
+and never re-run by itself (ADR 0022 D4); the owner proposes again. The
+writes are idempotent anyway (event id, draft Message-ID) as a second line.
 The executor writes its own audit entries (rule 5): ids and codes only.
 """
 
@@ -103,6 +105,22 @@ def prepare(
         return "missing"
     if row.exec_status in ("executed", "refused", "failed"):
         return f"already:{row.exec_status}"
+    if row.exec_status == "executing":
+        # A run that stopped mid-call (crash, lost lease) is never run again
+        # by itself (ADR 0022 D4): whether Google acted is unknown, and a
+        # second call could create a second draft. The owner decides.
+        row.exec_status = "failed"
+        row.exec_error = "interrupted"
+        audit.append(
+            db,
+            owner_id=row.owner_id,
+            actor=ACTOR,
+            action="execute.failed",
+            target=Ref.of("approval", row.id),
+            details={"error": "interrupted", "kind": row.action},
+            now=at,
+        )
+        return "failed:interrupted"
     if row.status != "approved":
         return _refuse(db, row, "not_approved", at)
     kind = KINDS.get(row.action)
@@ -140,29 +158,28 @@ def prepare(
         return _refuse(db, row, "not_connected", at)
     if kind.scope not in conn.scope.split():
         return _refuse(db, row, "scope_missing", at)
-    if row.exec_status == "none":
-        limits.lock_owner(db, row.owner_id)
-        code = limits.check_and_record(
-            db,
-            owner_id=row.owner_id,
-            kind=row.action,
-            recipients=kind.recipients(typed),
-            approval_id=row.id,
-            now=at,
-        )
-        if code is not None:
-            return _refuse(db, row, code, at)
-        row.exec_status = "executing"
-        row.exec_started_at = at
-        audit.append(
-            db,
-            owner_id=row.owner_id,
-            actor=ACTOR,
-            action="execute.started",
-            target=Ref.of("approval", row.id),
-            details={"kind": row.action},
-            now=at,
-        )
+    limits.lock_owner(db, row.owner_id)
+    code = limits.check_and_record(
+        db,
+        owner_id=row.owner_id,
+        kind=row.action,
+        recipients=kind.recipients(typed),
+        approval_id=row.id,
+        now=at,
+    )
+    if code is not None:
+        return _refuse(db, row, code, at)
+    row.exec_status = "executing"
+    row.exec_started_at = at
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="execute.started",
+        target=Ref.of("approval", row.id),
+        details={"kind": row.action},
+        now=at,
+    )
     return Plan(row.id, row.owner_id, row.action, payload)
 
 

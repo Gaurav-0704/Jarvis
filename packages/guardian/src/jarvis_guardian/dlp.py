@@ -299,6 +299,8 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
                 pos += len(segment) + 1
         for p in _PARAM.finditer(url, cut):
             name, value = p.group(2), p.group(3)
+            if value.startswith("[REDACTED"):
+                continue  # already redacted: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
     return spans

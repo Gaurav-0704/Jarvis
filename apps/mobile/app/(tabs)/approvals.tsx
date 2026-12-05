@@ -12,6 +12,7 @@ import { usePaged } from '@/usePaged';
 
 function messageFor(err: unknown): string {
   if (err instanceof Error && err.name === 'NotAllowedError') return 'The passkey prompt was cancelled.';
+  if (err instanceof Error && err.message.startsWith('This request changed')) return err.message;
   if (err instanceof ApiError) {
     if (err.detail === 'expired') return 'This approval expired.';
     if (err.detail === 'not_pending') return 'This was already decided.';
@@ -45,7 +46,7 @@ export function LiveApproval({ approval }: { approval: Approval }) {
       <ApprovalCard
         approval={current}
         busy={busy}
-        onApprove={() => void act(() => approve(current.id))}
+        onApprove={() => void act(() => approve(current.id, current.payload))}
         onReject={() => void act(() => call((api) => api.rejectApproval(current.id)))}
       />
       {error && (

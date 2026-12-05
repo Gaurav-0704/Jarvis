@@ -143,6 +143,9 @@ class ApproveOptionsOut(BaseModel):
 
     challenge_id: uuid.UUID
     options: dict[str, Any]
+    # What the challenge covers: the app checks it is what it showed the
+    # owner before asking for the passkey.
+    payload: dict[str, Any]
 
 
 @router.post("/{approval_id}/approve/options")
@@ -156,8 +159,13 @@ def approve_options(
     try:
         cid, options = approvals.approve_options(db, settings, principal, approval_id)
     except approvals.ApprovalError as exc:
+        db.commit()  # an expiry found here is kept
         raise _fail(exc) from None
-    return ApproveOptionsOut(challenge_id=cid, options=json.loads(options))
+    row = db.get(Approval, approval_id)
+    payload = json.loads(row.payload) if row is not None and row.payload else {}
+    return ApproveOptionsOut(
+        challenge_id=cid, options=json.loads(options), payload=payload
+    )
 
 
 class ApproveIn(BaseModel):
@@ -187,7 +195,9 @@ def approve_verify(
             credential=body.credential,
         )
     except approvals.ApprovalError as exc:
-        db.rollback()
+        # Keep what happened before the refusal: the spent challenge (no
+        # second try with it), the failed-assertion audit entry, an expiry.
+        db.commit()
         raise _fail(exc) from None
     return ApprovalOut.model_validate(row)
 
@@ -200,5 +210,6 @@ def reject_approval(
     try:
         row = approvals.reject(db, principal, approval_id)
     except approvals.ApprovalError as exc:
+        db.commit()  # an expiry found here is kept
         raise _fail(exc) from None
     return ApprovalOut.model_validate(row)

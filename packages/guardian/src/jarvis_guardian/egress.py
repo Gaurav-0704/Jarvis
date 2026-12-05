@@ -176,11 +176,26 @@ def _block(purpose: Purpose, host: str, reason: str) -> EgressBlockedError:
     return EgressBlockedError(f"egress blocked: {purpose.value} {block.host} {reason}")
 
 
-_CALENDAR_ID = r"[A-Za-z0-9._%+-]{1,255}"
+# The assistant's own calendar: an app-created calendar id (percent-encoded @).
+_CALENDAR_ID = r"[A-Za-z0-9._-]{1,200}%40group\.calendar\.google\.com"
+_GMAIL_ID = r"[0-9a-f]{1,32}"
 _EVENT_ID = r"[a-v0-9]{5,1024}"
 # (host, method, path pattern) per purpose that has path rules. A purpose
 # without an entry is checked by host only.
 ALLOWED_REQUESTS: dict[Purpose, tuple[tuple[str, str, re.Pattern[str]], ...]] = {
+    # Reads only: the token and revoke endpoints, and GETs on the Gmail read
+    # paths. A grant that also holds compose can't mail anyone through it.
+    Purpose.GOOGLE: (
+        ("oauth2.googleapis.com", "POST", re.compile(r"/token")),
+        ("oauth2.googleapis.com", "POST", re.compile(r"/revoke")),
+        (
+            "gmail.googleapis.com",
+            "GET",
+            re.compile(
+                rf"/gmail/v1/users/me/(?:profile|messages|history|messages/{_GMAIL_ID})"
+            ),
+        ),
+    ),
     Purpose.GOOGLE_WRITE: (
         ("gmail.googleapis.com", "POST", re.compile(r"/gmail/v1/users/me/drafts")),
         ("gmail.googleapis.com", "GET", re.compile(r"/gmail/v1/users/me/drafts")),
@@ -227,9 +242,17 @@ def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str |
     # pose as a separator; an encoded slash or dot-segment is refused outright.
     raw_path = url.raw_path.decode("ascii", "replace").split("?", 1)[0]
     lowered = raw_path.lower()
-    if "%2f" in lowered or "%5c" in lowered or "/." in raw_path:
+    if "%2f" in lowered or "%5c" in lowered or "%2e" in lowered or "/." in raw_path:
         return "path_not_allowed"
     if not request_allowed(purpose, method, url.host, raw_path):
+        return "path_not_allowed"
+    if (
+        purpose is Purpose.GOOGLE_WRITE
+        and raw_path.endswith("/events")
+        and method.upper() == "POST"
+        and url.params.get_list("sendUpdates") != ["none"]
+    ):
+        # An event insert must never make Google email anyone.
         return "path_not_allowed"
     return None
 

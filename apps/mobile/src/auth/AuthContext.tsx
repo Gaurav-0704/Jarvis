@@ -47,11 +47,24 @@ export interface AuthContextValue {
   addPasskey(deviceName: string): Promise<void>;
   /** Run a protected request with 401 and step-up handling. */
   call<T>(fn: (api: ApiClient) => Promise<T>): Promise<T>;
-  /** Approve one proposal with a passkey over its exact contents (ADR 0022). */
-  approve(approvalId: string): Promise<Approval>;
+  /** Approve one proposal with a passkey over its exact contents (ADR 0022).
+   * With ``shown``, refuses to sign if the server's payload differs from it. */
+  approve(approvalId: string, shown?: Record<string, unknown> | null): Promise<Approval>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+/** Sorted-key JSON, to compare a payload with what was shown. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
 
 /** Remove this browser's push subscription, if the platform has one. */
 async function unsubscribePush(): Promise<void> {
@@ -188,9 +201,12 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
   );
 
   const approve = useCallback(
-    (approvalId: string) =>
+    (approvalId: string, shown?: Record<string, unknown> | null) =>
       call(async (client) => {
         const ceremony = await client.approveOptions(approvalId);
+        if (shown && canonical(ceremony.payload) !== canonical(shown)) {
+          throw new Error('This request changed since it was shown. Reload Approvals and check it again.');
+        }
         const credential = await keys.get(ceremony.options);
         return client.approveVerify(approvalId, ceremony.challenge_id, credential);
       }),

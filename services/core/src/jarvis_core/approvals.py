@@ -226,7 +226,10 @@ def approve_verify(
 ) -> Approval:
     """Check the passkey assertion, store it, mark approved, queue execution."""
     at = datetime.now(UTC)
-    challenge = auth._consume_challenge(db, challenge_id, PURPOSE_APPROVAL)
+    try:
+        challenge = auth._consume_challenge(db, challenge_id, PURPOSE_APPROVAL)
+    except auth.AuthError:
+        raise ApprovalError("invalid_challenge") from None
     if (
         challenge.owner_id != principal.user_id
         or challenge.data.get("session_id") != str(principal.session_id)

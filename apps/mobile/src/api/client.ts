@@ -338,7 +338,10 @@ export class ApiClient {
   // Signed approvals (ADR 0022). Approving is a passkey ceremony over the
   // exact proposal; rejecting needs the session only.
   approveOptions(id: string) {
-    return this.request<Ceremony>('POST', `/approvals/${encodeURIComponent(id)}/approve/options`);
+    return this.request<Ceremony & { payload: Record<string, unknown> }>(
+      'POST',
+      `/approvals/${encodeURIComponent(id)}/approve/options`,
+    );
   }
 
   approveVerify(id: string, challengeId: string, credential: Json) {

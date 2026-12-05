@@ -314,3 +314,14 @@ def test_url_token_is_one_finding_even_if_it_looks_like_a_card() -> None:
     result = redact(text)
     assert [f.kind for f in result.findings] == ["URL_TOKEN"]
     assert result.text == "https://example.com/reset?token=" + marker("URL_TOKEN")
+
+
+def test_redaction_is_stable_on_a_second_pass() -> None:
+    """The executor re-runs DLP over text the owner approved (already
+    redacted): it must find nothing new (ADR 0022 D5)."""
+    once = redact(
+        "Reset https://a.example/reset?token=tok1tok1tok1tok1tok1 and card "
+        "4111 1111 1111 1111, code is 482913"
+    )
+    assert once.redacted  # control
+    assert redact(once.text).findings == ()

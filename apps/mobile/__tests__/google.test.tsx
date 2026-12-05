@@ -241,7 +241,11 @@ describe('signed approvals (ADR 0022)', () => {
 
   it('shows the exact draft and approves with a passkey over it', async () => {
     const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
-    const approveOptions = jest.fn(async () => ({ challenge_id: 'c9', options: { challenge: 'h' } }));
+    const approveOptions = jest.fn(async () => ({
+      challenge_id: 'c9',
+      options: { challenge: 'h' },
+      payload: { body: 'I will pay Friday.', subject: 'Re: Your bill', to: 'bills@power.example' },
+    }));
     const approveVerify = jest.fn(async () => ({ ...PENDING, status: 'approved' }));
     const { passkeys } = await mount(<LiveApproval approval={PENDING} />, {
       approveOptions,
@@ -257,6 +261,26 @@ describe('signed approvals (ADR 0022)', () => {
     expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'h' });
     expect(approveVerify).toHaveBeenCalledWith('a1', 'c9', { id: 'p' });
     expect(screen.getByText('approved')).toBeTruthy();
+  });
+
+  it('refuses to sign when the server payload differs from what was shown', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    const approveOptions = jest.fn(async () => ({
+      challenge_id: 'c9',
+      options: { challenge: 'h' },
+      payload: { ...PENDING.payload, to: 'attacker@evil.example' },
+    }));
+    const approveVerify = jest.fn();
+    const { passkeys } = await mount(<LiveApproval approval={PENDING} />, {
+      approveOptions,
+      approveVerify,
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+    });
+    expect(passkeys.get).not.toHaveBeenCalled();
+    expect(approveVerify).not.toHaveBeenCalled();
+    expect(screen.getByText(/changed since it was shown/)).toBeTruthy();
   });
 
   it('rejects without a passkey', async () => {
