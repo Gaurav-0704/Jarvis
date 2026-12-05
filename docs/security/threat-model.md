@@ -66,6 +66,24 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 | Recovery as a takeover path | A guessed, replayed or stolen code | About 69 secret bits per code; 5 tries per 15 min per IP (IPv6 per /64), 250 overall; a code works once and is spent before registration; a new set cancels the old; recovery revokes every session and is audited; uniform 401s | **Done.** 17 `auth_recovery` eval cases, each with a control |
 | Stale read after a write | A sign-in or setting read straight after its write misses it (and an auth check fails at random) | The commit lands before the response (`scope="function"`) | **Done** (#96). Real-socket regression test with an injected delay; smoke in CI |
 
+## Phase 4 additions (slice 1: the laptop host, ADR 0031)
+
+| Threat | Example | Control | Phase 4 status |
+|---|---|---|---|
+| A secret file readable by others | `chmod 644` on the encryption keys | `JARVIS_<NAME>_FILE` refuses group- or other-readable files, files owned by another user, symlinks, and a variable set twice | **Done.** Unit tests with controls; the stack test checks every file is 0400 and owned by the service |
+| The app connects with too much power | The core uses the owner's database URL and can rewrite the audit log | `JARVIS_REQUIRE_APP_ROLE`: the core refuses to start as a superuser, a table owner or a role that may change audit rows; only `migrate` holds the owner URL | **Done.** Test with a positive control; stack test control 7c |
+| A password in Postgres logs | `ALTER ROLE ... PASSWORD 'plain'` lands in a log or `pg_stat_activity` | The migrate step sends a SCRAM-SHA-256 verifier computed in Python | **Done.** Test: login works, a wrong password fails, the catalog holds only the verifier |
+| A client picks its rate-limit bucket | A forged `X-Real-IP` with no proxy overwriting it | `JARVIS_CLIENT_IP_SOURCE` must be explicit off Railway; the laptop keys on the socket peer | **Done** (tests). Revisited for the tailnet in slice 2 |
+| Exposed database or core | A published Postgres port; the core on `0.0.0.0` | The database has no port and sits on an internal network; the core publishes on 127.0.0.1 | **Done.** Repo test on the Compose file; the stack test reads `docker port` |
+| Backup leak | A dump copied off the laptop | `pg_dump` is streamed into `age` to the owner's public key; the private key stays offline; the keyrings aren't in the backup | **Done.** Stack test: no marker text in the dump, a wrong key restores nothing |
+| Rolled-back or tampered restore | An old or edited dump restored | The checkpoint file travels in the backup; restore ends with a read-only audit check of every owner | **Done.** Unit test (a rolled-back file is reported); stack test |
+| Data on the phone | The offline screen caches API data or a token | The service worker caches only the HTML shell and hashed static files, never API paths; the app stores only the time of the last answer | **Done.** Service worker tests in a sandbox |
+
+## Accepted risks (Phase 4 slice 1)
+- Malware running as the owner's Windows account can read WSL files and use Docker: keys, database and backups as they are made. Device Encryption protects only a powered-off laptop.
+- The audit checkpoint file shares a disk with the database. The copy in each backup is what catches a joint rollback, once Phase 6 takes the copies off the laptop.
+- While the laptop sleeps there are no jobs and no push. On wake each missed job runs once, late.
+
 ## Accepted risks (Phase 0)
 - ~~No rate limiting on the public auth endpoints yet.~~ Done in Phase 3 (#15).
 - The encryption keyring lives in Railway's environment variables, with no KMS.
