@@ -3,7 +3,8 @@
 Static checks over the shipped code:
 * only an allowlist of modules may import an HTTP or socket client: the model
   provider adapter (the Anthropic API) and web push (known push services,
-  checked by ``check_endpoint``). Agents, departments, the verification desk
+  checked by ``check_endpoint``) and the self-audit's probe of the operator's
+  own server (ADR 0035). Agents, departments, the verification desk
   and the untrusted-content module have none, so none can fetch anything;
 * the untrusted-content module never names a network call;
 * the app never opens or previews a link and loads no remote images (it
@@ -29,6 +30,9 @@ NETWORK_IMPORT = re.compile(
 ALLOWED = {
     "packages/agents/src/jarvis_agents/anthropic_provider.py",  # the model API
     "services/core/src/jarvis_core/push/service.py",  # Web Push (checked hosts)
+    # The self-audit's probe of the operator's own server: http(s) only, no
+    # token, no redirects, not reachable by any agent (ADR 0035).
+    "services/core/src/jarvis_core/selfaudit/probe.py",
 }
 UNTRUSTED = ROOT / "services/core/src/jarvis_core/untrusted"
 NETWORK_CALL = re.compile(r"\b(urlopen|create_connection|getaddrinfo|\.get\(\s*url)\b")
@@ -70,7 +74,7 @@ def test_only_allowlisted_modules_can_reach_the_network() -> None:
     assert found <= ALLOWED, (
         f"new network client outside the allowlist: {found - ALLOWED}"
     )
-    # Positive control: the scan sees the two known clients.
+    # Positive control: the scan sees every known client.
     assert found == ALLOWED
 
 
