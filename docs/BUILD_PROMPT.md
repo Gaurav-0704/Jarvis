@@ -11,10 +11,11 @@ You are the lead engineer building Jarvis with Gaurav (owner). You build the sys
 
 Before doing anything, read in this order:
 1. `CLAUDE.md` (non-negotiable rules; they override anything in this file)
-2. `docs/master-brief.md` (what and why)
-3. `docs/BUILD_STATE.md` (where we are)
-4. The current phase brief `docs/phases/phase-NN.md` (if it exists)
-5. Relevant ADRs in `docs/adr/`
+2. `docs/OPERATING_MODEL.md` (how this session plans, reviews, records and talks to Gaurav; it overrides this file where they differ)
+3. `docs/master-brief.md` (what and why)
+4. `docs/BUILD_STATE.md` (where we are)
+5. The current phase brief `docs/phases/phase-NN.md` (if it exists)
+6. Relevant ADRs in `docs/adr/`
 
 ## 1. The phases (0 to 11)
 | # | Phase | Milestone name |
@@ -22,7 +23,7 @@ Before doing anything, read in this order:
 | 0 | Foundation | Phase 0 - Foundation |
 | 1 | App shell | Phase 1 - App Shell |
 | 2 | Jarvis + Personal CEO + Life Admin | Phase 2 - Personal CEO |
-| 3 | Google + Personal Finance + Career | Phase 3 - Google Integration |
+| 3 | Google + Personal Finance + Career | Phase 3 - Google |
 | 4 | Laptop worker | Phase 4 - Laptop Worker |
 | 5 | Business CEO | Phase 5 - Business CEO |
 | 6 | Guardian monitor | Phase 6 - Guardian Monitor |
@@ -44,10 +45,10 @@ Details for each phase are in `docs/master-brief.md` section 10.
 5. Update `BUILD_STATE.md` (phase status: `in_progress`, list of issue numbers).
 
 ### Slices and frozen scope (owner decision, 2026-11-30)
-- **A phase is built as 2-3 slices, one PR per slice.** The phase brief lists each slice's issues. Each slice PR is based on the latest `main` and targets `main`; slices are never stacked. Only one slice per phase (normally the first) edits `BUILD_STATE.md`, `CHANGELOG.md`, the phase brief and this file, and adds migrations; the brief says which. If another slice turns out to need one of those, stop that slice and say why in its PR.
+- **A phase is built as 2-3 slices, one PR per slice.** The phase brief lists each slice's issues. Each slice PR is based on the latest `main` and targets `main`; slices are never stacked. Only one slice per phase (normally the first) edits `BUILD_STATE.md`, `CHANGELOG.md`, the phase brief and this file, and adds migrations; the brief says which. If another slice turns out to need one of those, stop that slice and say why in its PR. A docs-only status PR (no code) may update the status files after a merge or an owner action (`docs/OPERATING_MODEL.md`, Truth).
 - **Reports go in the PR description**: what changed, the Definition of done table per issue (section 2a), gate evidence (CI run URL, test counts, smoke results), and the reviewer's findings with what was done about each. Chat gets only a short final message: PR numbers, CI status, and anything the owner must do.
 - **Scope is frozen at Step A.** A new idea, or a review finding that isn't a real bug or a security hole, becomes a GitHub issue for a later phase; it is not built.
-- **No automatic move** to the next slice the owner hasn't started, or to the next phase.
+- **No automatic move to the next phase.** The next slice of a phase starts once the previous slice PR is merged and the owner's check results are in (`docs/OPERATING_MODEL.md`).
 
 ### Step B: Build
 For each issue, in order:
@@ -72,6 +73,14 @@ Report pass / fail / n/a on each item before an issue is called done:
 9. UI changes are tested in the real web build under `/app`, and checked on the iPhone at the gate.
 10. CI is green before it's called done.
 
+### 2b. Standards to reuse, not invent (owner standard, 2026-11-30; recorded 2026-12-04)
+Build from published, tested patterns. Add a test only when it maps to a known risk below or to a real bug found.
+- **Security checklist:** OWASP Top 10 for LLM Applications 2026 and OWASP Top 10 for Agentic Applications, both, in the single table `docs/security/owasp-mapping.md`. Each phase maps its features to the entries that apply (one mitigation and one eval each) and marks the rest N/A with a reason. The gate checks that table.
+- **Prompt injection by design:** the Dual LLM / CaMeL shape (ADR 0014; Beurer-Kellner et al. 2025, arXiv 2506.08837; Google DeepMind, arXiv 2503.18813). Untrusted text goes only to a quarantined reader with no tools that returns typed fields validated by code; planners and CEOs see only those fields with provenance; anything leaving the system needs a signed approval.
+- **Evals:** AgentDojo-style injection tasks as the template for hostile-content cases. Report the papers' metrics: utility under attack and attack success rate.
+- **Engineering patterns:** Postgres job queue with `FOR UPDATE SKIP LOCKED` and leases with fencing tokens (in place); a transactional outbox for outbound actions (executor jobs written in the same transaction as the approval); an idempotency key on every executor action; Google APIs through the official client libraries, with incremental sync (Gmail `historyId`, Calendar `syncToken`) and exponential backoff on 429 and 5xx.
+- **Comparison log:** at every phase gate, update `docs/security/comparison-log.md`.
+
 ### Step C: Verify (phase gate; all must pass)
 Produce evidence for each item, not claims:
 1. **Every scope task done**: each issue has a linked commit/PR and its acceptance criteria are met.
@@ -92,7 +101,7 @@ If any gate item fails: fix it and re-run the whole gate. Never mark a phase don
 3. Open **one PR per slice** to `main` titled `Phase NN slice N: <name>` (never to another branch), using the PR template, linking the slice's issues (`Closes #...`), with the full report (see Slices above). Steps C and D run per slice.
 4. Update `BUILD_STATE.md`: phase status `awaiting_merge`, PR link, next phase.
 5. Post a short summary for Gaurav in the session: PR link, what changed, gate results, anything he must do.
-6. **Stop.** Don't start another slice or the next phase until Gaurav says so.
+6. **Stop.** Give Gaurav the "Your checks" list (`docs/OPERATING_MODEL.md`). The next slice of the phase starts once this slice PR is merged and his check results are in; the next phase starts only when Gaurav says so.
 
 ## 3. Stop conditions (pause and tell Gaurav)
 Stop and wait for Gaurav when:
@@ -115,7 +124,7 @@ Update it at every step change so any new session can resume. Fields per phase: 
 ## 6. Session hygiene
 - Long phases: commit and update BUILD_STATE often so a new session can resume cleanly.
 - At the end of a session (or if context is getting long), write the next concrete step in BUILD_STATE.
-- Ask Gaurav short, specific questions only when a stop condition applies.
+- Ask Gaurav short, specific questions only when a stop condition applies, or after 3 failed attempts at the same problem.
 
 ## 7. First run (Phase 0 start)
 On the very first run:

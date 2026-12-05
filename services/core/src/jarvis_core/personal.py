@@ -50,7 +50,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import departments, life_admin, personal_ceo
-from jarvis_agents.departments import PERSONAL_CEO_ACTOR
+from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
@@ -511,7 +511,11 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
 
 
 def _store_round(
-    run: _Run, desk: Report, round_no: int, claims: Sequence[Claim]
+    run: _Run,
+    desk: Report,
+    round_no: int,
+    claims: Sequence[Claim],
+    subject: str = SUBJECT,
 ) -> None:
     """Record a round that didn't produce a result, and commit it now: a
     run that ends unaccepted rolls back what's uncommitted."""
@@ -519,7 +523,7 @@ def _store_round(
         run.db,
         owner_id=run.owner_id,
         report=desk,
-        subject=SUBJECT,
+        subject=subject,
         task_id=run.task_id,
         round_no=round_no,
         actor=VERIFIER_ACTOR,
@@ -699,7 +703,13 @@ def _one_pass(
     today, zone = _owner_today(db, owner_id, now)
     run = _Run(db, gateway, task, now, run_id)
     try:
-        _work(run, task, today, zone)
+        if task.ceo == Ceo.BUSINESS.value:
+            # Same run, heartbeat and limits; the Business CEO's steps (#133).
+            from jarvis_core import business  # imports this module
+
+            business.work(run, task, today, zone)
+        else:
+            _work(run, task, today, zone)
     except _Abandon:
         return False  # failed by the deadline or a sweep, which left the note
     except _Stop as stop:
