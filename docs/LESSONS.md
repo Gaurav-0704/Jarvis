@@ -18,7 +18,7 @@ What went wrong in building Jarvis, why, and what changed. Imported 2026-12-04 f
 | Disconnect = delete (brief rule 6 and Phase 3 line) was left out of every slice | Slice table vs brief section 10 | Fixed: decision 2026-12-02, PR #119 (open) |
 | The data-loss filter (brief Phase 3 line) was left out of every slice; missed again when the two above were fixed | Slice table vs brief section 10 | Fixed: decision 2026-12-04, PR #119 (open) |
 | A new phase order after Phase 3 was proposed (laptop, native apps, public release) | Phase 3 plan, last section | Not adopted: decision 2026-12-02 |
-| "Calendar read-only" scope and sync sit in slice 3, but `CLAUDE.md` rule 3 and brief section 6 allow the app-created calendar scope only. Nobody checked it against the rules; it was restored again in PR #119 | `phase-03.md` slice 3; `CLAUDE.md` rule 3 | **Owner decision pending** |
+| "Calendar read-only" scope and sync sit in slice 3, but `CLAUDE.md` rule 3 and brief section 6 allow the app-created calendar scope only. Nobody checked it against the rules; it was restored again in PR #119 | `phase-03.md` slice 3; `CLAUDE.md` rule 3 | Fixed: owner decision 2026-12-04, Calendar read-only removed from slice 3 (PR #119, open) |
 | Moving #17 and #18 later was recommended, against the 2026-11-22 decision | Phase 3 decisions, 2026-11-30 | Owner kept them as blockers; built in #112 |
 
 ## Review quality
