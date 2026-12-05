@@ -163,5 +163,17 @@ def test_the_sidecar_refuses_a_prefix_that_disagrees_with_serve_json(
     lookalike = tmp_path / "lookalike.json"
     lookalike.write_text('{"Proxy": "http://172x30x47x3:8000"}')
     assert _check("172.30.47", lookalike).returncode == 1
+    # Funnel (public exposure) and a second Proxy handler are refused.
+    good = '"Proxy": "http://172.30.47.3:8000"'
+    funnel = tmp_path / "funnel.json"
+    funnel.write_text("{" + good + ', "AllowFunnel": {"x:443": true}}')
+    assert "Funnel" in _check("172.30.47", funnel).stderr
+    second = tmp_path / "second.json"
+    second.write_text("{" + good + ', "Proxy": "http://203.0.113.9:80"}')
+    assert "exactly one Proxy" in _check("172.30.47", second).stderr
+    # A prefix that isn't three dotted numbers is refused before any regex.
+    for bad in ("172.30.*", "172.30.47|1", "172.30", "a.b.c"):
+        out = _check(bad, SERVE)
+        assert out.returncode == 1 and "three dotted numbers" in out.stderr, bad
     # The compose file runs the check as the sidecar's entrypoint.
     assert 'entrypoint: ["/bin/sh", "/config/check-serve.sh"]' in _service("tailscale")

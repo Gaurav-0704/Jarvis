@@ -630,3 +630,24 @@ def test_ended_links_are_purged_after_a_day(
     with Session(migrated_engine) as db:
         assert db.get(DeviceLink, uuid.UUID(old["link_id"])) is None
         assert db.get(DeviceLink, uuid.UUID(fresh["link_id"])) is not None  # control
+
+
+# Superscript two, Arabic-Indic and fullwidth digits (escaped: look-alikes).
+@pytest.mark.parametrize(
+    "typed",
+    [
+        chr(0xB2) * 6,
+        "".join(map(chr, (0x664, 0x668, 0x662, 0x669, 0x661, 0x663))),
+        "".join(chr(0xFF11 + i) for i in range(6)),
+    ],
+)
+def test_non_ascii_digits_are_a_wrong_number_not_a_500(
+    client: TestClient, owner: dict[str, Any], typed: str
+) -> None:
+    started = _start(client, owner["token"])
+    phone = NewDevice(client)
+    phone.up_to_waiting(started["code"])
+    r = _confirm(client, owner, started["link_id"], typed)
+    assert r.status_code == 400 and r.json()["detail"] == "match_wrong"
+    # Control: the right number still confirms.
+    assert _confirm(client, owner, started["link_id"], phone.match).status_code == 204

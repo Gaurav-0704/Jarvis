@@ -269,7 +269,9 @@ def confirm(
     link = _owned(db, principal, link_id)
     if _state(link, _now()) != "verified":
         raise AuthError("link is not waiting for confirmation")
-    typed = "".join(ch for ch in typed_match if ch.isdigit())
+    # ASCII digits only: str.isdigit() also accepts "²" and other digits that
+    # compare_digest refuses (a 500 instead of a wrong-number answer).
+    typed = "".join(ch for ch in typed_match if ch in "0123456789")
     if not link.match_code or not hmac.compare_digest(typed, link.match_code):
         link.attempts += 1
         left = MAX_CONFIRM_TRIES - link.attempts
