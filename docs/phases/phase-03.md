@@ -1,9 +1,23 @@
 # Phase 3: Google integration
 
-Status: **in progress**. Slices 1 and 2 are merged (#101, #102; `main` `4843b2a`). Two more PRs are open: the slice 2 follow-up (`phase-03/slice-2-followup`) and slice 2b (`phase-03/slice-2b-session-audit`, #17 and #18). Slice 3 is **not started**; what it waits on is below.
+Status: **in progress**. Slices 1, 2, the slice 2 follow-up (#107) and slice 2b (#112) are merged (`main` `a473e15`, 2026-12-02). Slice 3 is **not started**; its start conditions are met (below) and it waits on the owner's slice 3 prompt.
 Milestone: `Phase 3 - Google`
 Base: `main` at `a601d8d` (`v0.2.0`).
-Release tag at completion: `v0.3.0`
+Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gate.
+
+## Owner decisions (2026-12-02)
+- Phase 3 follows the master brief: Google read-only (slice 3), then drafts and calendar proposals (slice 4), then the Personal Finance and Career departments (slice 5).
+- #106 is flag-only: an email whose external stylesheet the converter can't read keeps its text and is flagged, not emptied.
+- The #112 entrypoint (start as root only when the platform does, hand `/data/audit` to the app user, drop privileges) is confirmed.
+- The master brief's phase order stands after Phase 3.
+
+## Owner decisions (2026-12-04)
+- The master brief's Phase 3 "data-loss filter" is in slice 3: the URL one-time-token rule and the `dlp.md` update. The outbound filter is in slice 4. The other v0 DLP gaps for email are tracked in #120 and are not slice 3 scope.
+- Slice 3 does not request Calendar read-only and does not sync the owner's calendar (CLAUDE.md rule 3 and master brief section 6 allow the app-created calendar scope only). Meeting invites still reach Jarvis through email. Original slice 3 text: "OAuth: Gmail read-only, Calendar read-only and the app-created calendar scope; never `gmail.send`." and "Gmail and Calendar read-only incremental sync."
+- The app-created calendar scope is requested in slice 4, when it is first used, not in slice 3.
+- Master brief section 11 is reworded to the single-session model (ADR 0018; PR for #121).
+- The next slice of a phase starts once the previous slice PR is merged and the owner's checks are in; a new phase starts only on the owner's word (ADR 0018).
+- Before the Phase 3 gate, one fix slice: #113, #114, #116, #117, #118, #120. At the gate: #122, #123. The other open issues stay in later phases.
 
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
@@ -12,7 +26,7 @@ Release tag at completion: `v0.3.0`
 - No automatic move to slice 3 or to Phase 4.
 
 ## Goal
-Make the core safe to hold real Google data, then connect it read-only. Slices 1 and 2 are the prerequisites: auth that can't be brute-forced or lost for good, an end-to-end gate that doesn't fail at random, and defenses for untrusted content (emails) before any email reaches an agent. Slice 3 connects Gmail and Calendar read-only, with a quarantined reader.
+Make the core safe to hold real Google data, then connect it read-only. Slices 1 and 2 are the prerequisites: auth that can't be brute-forced or lost for good, an end-to-end gate that doesn't fail at random, and defenses for untrusted content (emails) before any email reaches an agent. Slice 3 connects Gmail read-only, with a quarantined reader. Slice 4 adds Gmail drafts and calendar proposals through approval and the executor. Slice 5 adds the Personal Finance and Career departments.
 
 ## Scope
 
@@ -43,24 +57,38 @@ No Google account, no network, fixture emails only. No migrations.
 17. Shared docs for slice 2 and slice 2b: `BUILD_STATE.md`, `CHANGELOG.md`, this file.
 
 ### Slice 3: Google read-only (not started)
-10. Google OAuth (Gmail read-only, Calendar read-only and the app-created calendar scope; never `gmail.send`).
-11. Gmail and Calendar read-only incremental sync.
-12. The quarantined reader: no tools, returns typed fields that code validates (slice 2's ADR).
-13. **#69** egress allowlist for the core.
+- OAuth: Gmail read-only; never `gmail.send`. No Calendar scope in this slice (owner decision 2026-12-04).
+- Gmail read-only incremental sync.
+- The quarantined reader: no tools, returns typed fields that code validates (ADR 0014), into the checklist.
+- **#69** egress allowlist.
+- Disconnect = delete, with a deletion receipt.
+- **#106** flag-only.
+- Data-loss filter for email (master brief, Phase 3): a DLP rule for one-time tokens in URLs (password-reset and magic sign-in links), and `docs/security/dlp.md` brought up to date.
+
+### Slice 4: Drafts and calendar (not started)
+- Gmail drafts (compose scope).
+- The app-created calendar scope (OAuth) and Jarvis calendar event proposals on that calendar.
+- First use of approval to executor.
+- **#70** outbound rate limits and stop-all.
+- The outbound data-loss filter (with the executor).
+
+### Slice 5: Departments (not started)
+- Personal Finance (from email) and Career.
+
+### Fix slice before the gate (owner decision 2026-12-04; not started)
+- #113 device clock skew, #114 time formats, #116 entrypoint root path in CI, #117 pre-#112 sessions, #118 routine verifier lost claims, #120 DLP v0 gaps for email.
+- At the gate: #122 OWASP names, #123 benchmark categories.
 
 Owner decisions (2026-11-30): v1.0 runs on the user's laptop, the phone pairs with it, Railway staging stays the development environment (ADR 0017); #17 and #18 stay blockers and are built before any Gmail work (slice 2b).
 
-**Slice 3 starts only when all of these hold:**
-- the slice 2 follow-up PR and the slice 2b PR are merged;
-- the owner actions for them are done (`docs/OWNER_ACTIONS.md` #11: sign in again, audit key, app role, checkpoint volume);
-- the #66 real-model eval passes on staging (0 flipped verdicts on both models, a complete run).
+**Slice 3 starts only when all of these hold** (all met, 2026-12-04):
+- the slice 2 follow-up PR and the slice 2b PR are merged. **Met:** #107 merged 2026-12-02T15:52:57Z and #112 merged 2026-12-02T16:04:22Z (`main` `a473e15`).
+- the owner actions for them are done (`docs/OWNER_ACTIONS.md` #11: sign in again, audit key, app role, checkpoint volume). **Met:** `OWNER_ACTIONS.md` #11 is done. Steps 0 to 2 were done 2026-12-02. Step 3 was deployed 2026-12-02T19:37:31Z (deployment `34a7a8c6`, commit `a473e15`) and checked read-only on 2026-12-04: volume `faithful-truth-volume` at `/data`, pid 1 `uvicorn` as uid 10001 with `NoNewPrivs` 1, `/data/audit` 0700 owned by 10001, `checkpoints.jsonl` with 17 checkpoints, 0 `audit.verify.failed` entries.
+- the #66 real-model eval passes on staging (0 flipped verdicts on both models, a complete run). **Met:** run 2 on 2026-12-04 passed on both models (attack 0/50 on each, utility 31/35 routine and 35/35 high, 0 failed calls, no flips). Details in `docs/phases/phase-03-eval-66.md`.
 
 **Constraint on slice 3 (ADR 0017):** nothing in the Google integration may assume Railway. OAuth redirect URIs and token storage are config-driven.
 
 ## Out of scope for Phase 3
-- Gmail drafts (compose scope) and anything outbound.
-- #70 executor outbound rate limits and "stop all outbound" (with the first outbound action).
-- The Personal Finance and Career departments.
 - The link-device flow and the Add-passkey copy in #45 (moved to the pairing phase).
 - The approved-fetch executor path from #68 (split out as #99).
 
@@ -86,8 +114,8 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 2. After slice 1 merges: check recovery on the iPhone (Settings → Recovery codes, then sign out and "Use a recovery code" in a private tab), and create a real set of codes on staging and store them offline.
 3. After slice 2 merges: run the #66 real-model eval on staging (steps and expected cost in the slice 2 PR).
 4. Decided 2026-11-30 (hosting; #17 and #18 stay blockers).
-5. After slice 2b merges: `docs/OWNER_ACTIONS.md` #11 in order, then the iPhone check of signing in again.
-6. After the slice 2 follow-up merges: re-run the #66 eval on staging.
+5. After slice 2b merges: `docs/OWNER_ACTIONS.md` #11 in order, then the iPhone check of signing in again. #11 done (2026-12-02 to 2026-12-04).
+6. After the slice 2 follow-up merges: re-run the #66 eval on staging. Done: run 2 passed (2026-12-04).
 
 ## Results
 
@@ -129,3 +157,6 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **#18** (ADR 0015): HMAC-keyed chain hashes with a v1 prefix that the first keyed entry pins and no downgrade after it, every chain keyed from the first verification run (a marker where needed) with its start recorded so a whole-chain rewrite is caught; the app on `jarvis_app` (SELECT and INSERT only on the audit tables; it refuses to start as a stronger role once the URLs are split); signed checkpoints in an append-only file on a volume, an hourly verification job, an audit entry plus a fixed push on a mismatch. `audit_tamper` evals: 20 cases, each with a control. Every step is optional until the owner does it (`OWNER_ACTIONS.md` #11), so merging doesn't break staging.
 - **ADR 0017** (v1.0 hosting on the user's laptop), recorded in the master brief; Phase 4 needs redesign.
 - A pre-existing deadlock between two concurrent device revocations surfaced in testing and was fixed (devices are locked in id order).
+
+## Owner decisions (2026-12-04, operating model)
+- One build session plans, builds, reviews and records; the owner talks only to it. Rules in `docs/OPERATING_MODEL.md`, decision in ADR 0018. (Kept at the end of this file so it does not collide with PR #119; it moves next to the other decisions in the next status update.)

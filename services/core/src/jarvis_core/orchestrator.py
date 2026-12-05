@@ -7,7 +7,8 @@ Order for every message:
    (``agent:router`` / ``chat.read``). The kill switch makes this a deny,
    so no model call happens while it's on.
 3. The router model (through the gateway: DLP, spend guard, cost ledger)
-   decides: reply in the thread, or hand off to the Personal CEO.
+   decides: reply in the thread, or hand off to the Personal CEO or the
+   Business CEO (#132).
 4. Service code stores the result. Agents never write to the database or
    the audit log. A hand-off from the main thread starts a task whose scope
    is fixed from the router's restatement of the request, and the task
@@ -33,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jarvis_agents.abilities import NONE_CONNECTED
+from jarvis_agents.departments import Ceo
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.gateway import Message as ModelMessage
 from jarvis_agents.output import AgentOutputError
@@ -171,7 +173,7 @@ def respond(
     db.commit()  # hold no transaction open during the model call
     try:
         decision: RouterDecision = anyio.from_thread.run(
-            _route, gateway, owner_id, name, history
+            _route, gateway, owner_id, name, history, task_id is not None
         )
     except BudgetExceededError:
         return Turn([add("system", BUDGET_REACHED)])
@@ -208,6 +210,8 @@ def respond(
             scope_kinds=list(decision.kinds),
             scope_people="\n".join(decision.people) or None,
             origin_message_id=user_message.id,
+            # The router's hand-off picks the CEO (#132); fixed with the task.
+            ceo=(decision.route.ceo or Ceo.PERSONAL).value,
         )
         db.add(task)
         db.flush()
@@ -232,6 +236,7 @@ async def _route(
     owner_id: uuid.UUID,
     assistant_name: str,
     history: list[ModelMessage],
+    in_task: bool = False,
 ) -> RouterDecision:
     return await route_message(
         gateway,
@@ -239,6 +244,7 @@ async def _route(
         assistant_name=assistant_name,
         history=history,
         connected=connected_abilities(owner_id),
+        in_task=in_task,
     )
 
 

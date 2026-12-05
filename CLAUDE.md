@@ -1,6 +1,6 @@
 # CLAUDE.md: Jarvis
 
-Read this file at the start of every session. Then read `docs/master-brief.md` and the current phase brief in `docs/phases/`.
+Read this file at the start of every session. Then read `docs/OPERATING_MODEL.md` (how the build session plans, reviews, records and talks to Gaurav), `docs/master-brief.md` and the current phase brief in `docs/phases/`.
 
 ## Project
 Jarvis is an open-source, self-hosted personal assistant: a chief-of-staff agent (Jarvis) with a Personal CEO, a Business CEO, and a Guardian (security), a verification desk, and an approval-first execution model. The assistant name is a user setting (default "Jarvis"); never hard-code it in user-facing strings.

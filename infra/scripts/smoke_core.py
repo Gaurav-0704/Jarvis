@@ -15,7 +15,9 @@ is not part of the image.
 The fake model answers each agent step by its response schema, like a
 cooperative model would: the router hands requests mentioning a promise to
 the Personal CEO, Life Admin suggests the commitment, the verifier supports
-it, the CEO accepts it, and the brief picks the first checklist line.
+it, the CEO accepts it, and the brief picks the first checklist line. A
+request about pricing goes to the Business CEO, whose Strategy & Research
+department returns one finding and one option (Phase 5).
 """
 
 from __future__ import annotations
@@ -45,6 +47,17 @@ def answer(call: ProviderCall) -> str:
     step = StepScript.step_of(call)
     text = call.messages[-1].content if call.messages else ""
     if step == "router":
+        if "pricing" in text:  # a business request (Phase 5, #132)
+            return json.dumps(
+                {
+                    "route": "business_ceo",
+                    "reply": "",
+                    "task_title": "Pricing options",
+                    "scope": "Lay out the owner's pricing options from their notes.",
+                    "kinds": ["finding", "option"],
+                    "people": [],
+                }
+            )
         if "promised" in text:
             return json.dumps(
                 {
@@ -110,6 +123,37 @@ def answer(call: ProviderCall) -> str:
                 "confidence": "high",
             }
         )
+    if step == "business_plan":
+        return json.dumps(
+            {
+                "department": "strategy_research",
+                "brief": "Pull the facts and lay out the pricing options.",
+                "reply": "Asking Strategy & Research.",
+            }
+        )
+    if step == "research":
+        cited = OWNER_REF.findall(call.messages[0].content)[:1]
+        return json.dumps(
+            {
+                "summary": "Your pricing notes.",
+                "findings": [{"text": "Churn was 4% last quarter.", "sources": cited}],
+                "options": [
+                    {
+                        "name": "Raise prices",
+                        "points": [
+                            {
+                                "stance": "pro",
+                                "text": "Margins are thin.",
+                                "sources": cited,
+                            }
+                        ],
+                    }
+                ],
+                "questions": [],
+            }
+        )
+    if step == "business_review":
+        return json.dumps({"verdict": "accept", "notes": "", "reply": "Laid out."})
     if step == "review":
         return json.dumps({"verdict": "accept", "notes": "", "reply": "Noted."})
     if step == "brief":

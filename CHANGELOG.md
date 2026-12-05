@@ -20,6 +20,7 @@ All notable changes are recorded here, one section per phase release.
 - **Intermittent auth and session failures right after a write** (#96): the request's database commit now lands before the response is sent (`Depends(get_db, scope="function")`). Before, FastAPI 0.165 committed after sending, so an immediate next request could miss the write.
 
 ### Changed
+- Phase 3 scope follows the master brief: slice 3 Google read-only, slice 4 drafts and calendar proposals, slice 5 the Personal Finance and Career departments.
 - **Everyone signs in again once** after the #17 deploy: sessions from before it have no key bound and are refused.
 - The core image starts through an entrypoint that, only when the platform starts it as root (a volume for audit checkpoints), hands the checkpoint directory to the app user and drops privileges.
 - Phase 4 needs redesign (ADR 0017): laptop host, relay and pairing instead of a worker beside a cloud core.

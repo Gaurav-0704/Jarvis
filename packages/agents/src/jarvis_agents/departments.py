@@ -1,9 +1,10 @@
-"""Departments and the CEO each one reports to (#51).
+"""Departments and the CEO each one reports to (#51, #134).
 
 A department is activated on demand: nothing runs in the background, and a
 department is called only when its CEO's plan names it for a task. Each has
 its own actor name for the policy gate and the audit log, and its own
-pinned prompt. Personal Finance and Career join in Phase 3.
+pinned prompt. A CEO can only activate its own departments: the plan
+schema each CEO answers with lists only those (:func:`of`).
 """
 
 from __future__ import annotations
@@ -12,10 +13,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 
+class Ceo(StrEnum):
+    """Which CEO owns a task (stored on the task, fixed when it starts)."""
+
+    PERSONAL = "personal"
+    BUSINESS = "business"
+
+
 class Department(StrEnum):
     """Departments that exist in this phase."""
 
     LIFE_ADMIN = "life_admin"
+    STRATEGY_RESEARCH = "strategy_research"
 
 
 @dataclass(frozen=True)
@@ -26,9 +35,11 @@ class DepartmentSpec:
     actor: str
     prompt: str
     ceo_actor: str
+    ceo: Ceo = Ceo.PERSONAL
 
 
 PERSONAL_CEO_ACTOR = "agent:personal_ceo"
+BUSINESS_CEO_ACTOR = "agent:business_ceo"
 
 DEPARTMENTS: dict[Department, DepartmentSpec] = {
     Department.LIFE_ADMIN: DepartmentSpec(
@@ -37,9 +48,21 @@ DEPARTMENTS: dict[Department, DepartmentSpec] = {
         prompt="life_admin",
         ceo_actor=PERSONAL_CEO_ACTOR,
     ),
+    Department.STRATEGY_RESEARCH: DepartmentSpec(
+        department=Department.STRATEGY_RESEARCH,
+        actor="agent:strategy_research",
+        prompt="strategy_research",
+        ceo_actor=BUSINESS_CEO_ACTOR,
+        ceo=Ceo.BUSINESS,
+    ),
 }
 
 
 def spec(department: Department) -> DepartmentSpec:
     """The wiring for ``department``."""
     return DEPARTMENTS[department]
+
+
+def of(ceo: Ceo) -> tuple[Department, ...]:
+    """The departments ``ceo`` may activate, in a stable order."""
+    return tuple(d for d, s in DEPARTMENTS.items() if s.ceo is ceo)

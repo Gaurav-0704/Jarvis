@@ -307,6 +307,8 @@ class AuditCheckpoint(Base):
 # exists, Phase 3).
 
 TASK_STATUSES = ("open", "done", "cancelled")
+# Which CEO owns a task (#132); fixed when the task starts.
+TASK_CEOS = ("personal", "business")
 MESSAGE_ROLES = ("user", "assistant", "system")
 RISK_LEVELS = ("low", "medium", "high")
 APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
@@ -323,6 +325,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         CheckConstraint(_in("status", TASK_STATUSES), name="status_valid"),
+        CheckConstraint(_in("ceo", TASK_CEOS), name="ceo_valid"),
         Index("ix_tasks_owner_created", "owner_id", "created_at"),
     )
 
@@ -341,6 +344,11 @@ class Task(Base):
         JSONB, nullable=False, default=list, server_default="[]"
     )
     scope_people: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Which CEO works the task: set from the router's hand-off and never
+    # changed by a later message in its thread (#132).
+    ceo: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="personal", server_default="personal"
+    )
     # The chat message the task was started from (provenance).
     origin_message_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

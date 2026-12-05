@@ -45,3 +45,6 @@ data/
 
 # Local preview launcher for the desktop app (machine-specific)
 .claude/launch.json
+
+# Owner's local copies of old review-chat docs (never committed)
+_import/

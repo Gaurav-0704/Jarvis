@@ -422,6 +422,48 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
         "Return the drill" in (final or {}).get("body", ""),
     )
 
+    # 1b. A business turn (Phase 5, #132-#135): router -> Business CEO ->
+    # Strategy & Research -> verifier -> Business CEO review, from the
+    # owner's own notes. The core log must never hold its text (smoke-ci.sh).
+    r = c.post(
+        "/chat/messages",
+        json={
+            "body": "Quokka pricing notes: churn was 4% last quarter and margins "
+            "are thin. Lay out my pricing options."
+        },
+        headers=bearer,
+    )
+    check("phase 5 business chat 201", r.status_code == 201, str(r.status_code))
+
+    def business_final() -> dict[str, Any] | None:
+        tasks = c.get("/tasks", headers=bearer).json()["items"]
+        task = next((t for t in tasks if t["title"] == "Pricing options"), None)
+        if task is None:
+            return None
+        msgs = c.get(f"/tasks/{task['id']}/messages", headers=bearer).json()["items"]
+        return next((m for m in msgs if m.get("verification")), None)
+
+    biz = _wait(business_final, lambda m: m is not None, 30)
+    bver = (biz or {}).get("verification") or {}
+    blevels = [lv["level"] for lv in bver.get("levels", []) if lv["passed"]]
+    check(
+        "business turn verified L0-L3",
+        bver.get("passed") is True and blevels == ["L0", "L1", "L2", "L3"],
+        str(blevels),
+    )
+    blinks = [s["link"] for cl in bver.get("claims", []) for s in cl["sources"]]
+    check(
+        "business findings cite their source with a link",
+        len(bver.get("claims", [])) == 2 and bool(blinks) and all(blinks),
+        str(blinks),
+    )
+    body = (biz or {}).get("body", "")
+    check(
+        "business result is findings and options, rendered by code",
+        "- Churn was 4% last quarter. [I1]" in body
+        and "  - For: Margins are thin. [I2]" in body,
+    )
+
     # 2. The suggested commitment, accepted by the owner.
     r = c.get("/commitments", params={"status": "suggested"}, headers=bearer)
     items = r.json().get("items", []) if r.is_success else []
