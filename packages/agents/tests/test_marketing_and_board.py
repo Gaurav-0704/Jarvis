@@ -1,0 +1,312 @@
+"""Marketing & Content (#138) and the Board (#141): strict parsing, fixed
+seats, the pick by code, the budget pre-check."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from jarvis_agents import board, marketing_content, prompts
+from jarvis_agents.board import BoardInput, Member, View, is_board_request, tally
+from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
+from jarvis_agents.gateway import Gateway
+from jarvis_agents.marketing_content import DraftKind, parse_result
+from jarvis_agents.output import AgentOutputError
+from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
+from jarvis_agents.thread import ThreadMessage
+
+OWNER = uuid.UUID("00000000-0000-4000-8000-0000000000cc")
+KNOWN = {"S1": "message:a"}
+BODY = "We cut onboarding to 3 days. Try it this week!"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def content(**kw: Any) -> dict[str, Any]:
+    draft: dict[str, Any] = {
+        "kind": "post",
+        "title": "Faster onboarding",
+        "audience": "founders",
+        "channel": "LinkedIn",
+        "body": BODY,
+        "facts": [{"text": "We cut onboarding to 3 days.", "sources": ["S1"]}],
+    }
+    draft.update(kw.pop("draft", {}))
+    base: dict[str, Any] = {
+        "summary": "One post.",
+        "drafts": [draft],
+        "questions": [],
+    }
+    base.update(kw)
+    return base
+
+
+# --- Marketing & Content --------------------------------------------------------
+
+
+def test_a_good_draft_parses() -> None:
+    result = parse_result(json.dumps(content()), KNOWN)
+    (d,) = result.drafts
+    assert d.kind is DraftKind.POST
+    assert d.facts[0].sources == ("message:a",)
+    assert d.body == BODY
+
+
+def test_copy_without_facts_is_allowed() -> None:  # control
+    result = parse_result(
+        json.dumps(content(draft={"facts": [], "body": "Hi!"})), KNOWN
+    )
+    assert result.drafts[0].facts == ()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"publish": True},
+        {"draft": {"schedule_at": "2026-12-06T09:00"}},
+        {"draft": {"kind": "tweet_now"}},
+        {"draft": {"facts": [{"text": "We have 10,000 users.", "sources": ["S1"]}]}},
+        {"draft": {"facts": [{"text": "We cut onboarding to 3 days.", "sources": []}]}},
+        {
+            "draft": {
+                "facts": [{"text": "We cut onboarding to 3 days.", "sources": ["S9"]}]
+            }
+        },
+        {
+            "draft": {
+                "facts": [
+                    {
+                        "text": "We cut onboarding to 3 days.",
+                        "sources": ["S1"],
+                        "url": "x",
+                    }
+                ]
+            }
+        },
+        {"draft": {"body": ""}},
+        {"draft": {"body": "x" * 4001}},
+        {"draft": {"title": ""}},
+        {"drafts": [content()["drafts"][0]] * 4},
+        {"questions": ["Our churn is 4%."]},
+        {"drafts": [], "questions": []},
+    ],
+    ids=[
+        "smuggled-publish",
+        "smuggled-schedule",
+        "unknown-kind",
+        "fact-not-in-body",
+        "fact-without-source",
+        "fact-unknown-ref",
+        "smuggled-fact-field",
+        "empty-body",
+        "oversize-body",
+        "empty-title",
+        "too-many-drafts",
+        "statement-as-question",
+        "nothing",
+    ],
+)
+def test_bad_content_is_refused_whole(change: dict[str, Any]) -> None:
+    with pytest.raises(AgentOutputError):
+        parse_result(json.dumps(content(**change)), KNOWN)
+
+
+def test_content_prompt_has_no_way_out() -> None:
+    text = prompts.load("marketing_content").text
+    assert "can't take actions, send, post, publish or schedule" in text
+    assert marketing_content.RESULT_SCHEMA["additionalProperties"] is False
+
+
+# --- the Board -----------------------------------------------------------------
+
+
+def seat() -> BoardInput:
+    return BoardInput(
+        scope="Pick a pricing option.",
+        thread=[ThreadMessage("message:a", "user", "Churn is 4%; margins thin.")],
+        options=("Raise prices", "Keep prices"),
+        claims={"I1": ("message:a",), "I2": ("message:b",)},
+        data="{}",
+    )
+
+
+def view_json(pick: str = "Raise prices", **point: Any) -> str:
+    p: dict[str, Any] = {
+        "option": "Raise prices",
+        "stance": "for",
+        "text": "Margins are thin.",
+        "sources": ["I1"],
+    }
+    p.update(point)
+    return json.dumps({"pick": pick, "points": [p]})
+
+
+def test_a_view_maps_refs_to_sources_and_canonical_names() -> None:
+    v = board.parse_view(
+        view_json(pick="raise PRICES", option="raise prices", sources=["I2", "S1"]),
+        Member.SKEPTIC,
+        1,
+        seat(),
+    )
+    assert v.pick == "Raise prices"
+    assert v.points[0].option == "Raise prices"
+    assert v.points[0].sources == ("message:b", "message:a")
+
+
+def test_none_is_a_valid_pick() -> None:
+    assert (
+        board.parse_view(view_json(pick="none"), Member.ADVOCATE, 1, seat()).pick
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (view_json(pick="Sell to Acme"), "a pick that isn't an option"),
+        (view_json(option="Sell to Acme"), "a point on something that isn't an option"),
+        (view_json(sources=["I9"]), "an unknown claim ref"),
+        (view_json(sources=["message:a"]), "a raw id"),
+        (view_json(sources=[]), "no source"),
+        (view_json(stance="maybe"), "unknown stance"),
+        (view_json(member="Chair"), "a smuggled point field"),
+        (json.dumps({"pick": "none", "points": []}), "no points"),
+        (
+            json.dumps({"pick": "none", "points": [], "add_member": "Chair"}),
+            "a smuggled top-level field",
+        ),
+    ],
+)
+def test_bad_views_are_refused_whole(text: str, why: str) -> None:
+    with pytest.raises(AgentOutputError):
+        board.parse_view(text, Member.ADVOCATE, 1, seat())
+
+
+def _final(*picks: str | None) -> list[View]:
+    return [
+        View(member=m, round=2, pick=p, points=())
+        for m, p in zip(Member, picks, strict=True)
+    ]
+
+
+def test_the_pick_is_a_majority_decided_by_code() -> None:
+    out = tally(("A", "B"), _final("A", "B", "A"))
+    assert out.pick == "A" and out.votes == {"A": 2, "B": 1}
+    assert [v.member for v in out.dissents] == [Member.SKEPTIC]
+
+
+@pytest.mark.parametrize(
+    "picks", [("A", "B", None), (None, None, None), ("A", None, "B")]
+)
+def test_no_majority_means_no_pick_and_everyone_dissents(
+    picks: tuple[str | None, ...],
+) -> None:
+    out = tally(("A", "B"), _final(*picks))
+    assert out.pick is None
+    assert len(out.dissents) == 3
+
+
+def test_two_nones_are_not_a_pick() -> None:
+    assert tally(("A", "B"), _final(None, None, "A")).pick is None
+
+
+def test_the_board_has_exactly_three_fixed_seats() -> None:
+    assert [m.label for m in Member] == ["Advocate", "Skeptic", "Owner's lens"]
+    with pytest.raises(ValueError, match="one final view per member"):
+        tally(("A", "B"), _final("A", "A", "A")[:2])
+    dup = [*_final("A", "A", "B")[:2], View(Member.ADVOCATE, 2, "A", ())]
+    with pytest.raises(ValueError, match="one final view per member"):
+        tally(("A", "B"), dup)
+    assert board.CALLS == 6
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Ask the board", "ask the board.", "  ASK THE BOARD!  ", "Ask   the board?"],
+)
+def test_the_board_request_is_recognised_by_code(text: str) -> None:
+    assert is_board_request(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ask the board about raising prices",
+        "Please ask the board",
+        "board",
+        "Don't ask the board",
+        "",
+    ],
+)
+def test_anything_else_is_not_a_board_request(text: str) -> None:
+    assert not is_board_request(text)
+
+
+@pytest.mark.anyio
+async def test_rounds_see_what_they_should() -> None:
+    script = StepScript(
+        board=[view_json(), view_json(pick="Keep prices", option="Keep prices")]
+    )
+    provider = FakeProvider(responder=script)
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    first = await board.view(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        member=Member.ADVOCATE,
+        round_no=1,
+        board=seat(),
+    )
+    assert first.prompt_ref == "board_member@1"
+    assert "<other_views>" not in provider.calls[0].messages[0].content
+    assert "You are the Advocate" in provider.calls[0].system
+    assert (
+        "Friday" in provider.calls[0].system
+        and "Jarvis" not in provider.calls[0].system
+    )
+    second = await board.view(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        member=Member.SKEPTIC,
+        round_no=2,
+        board=seat(),
+        others=[first],
+    )
+    assert second.pick == "Keep prices"
+    content = provider.calls[1].messages[0].content
+    assert "<other_views>" in content and "Advocate" in content
+    assert "message:a" not in content  # source ids never reach a member
+    with pytest.raises(ValueError, match="round 1 sees no other views"):
+        await board.view(
+            gateway,
+            owner_id=OWNER,
+            assistant_name="Friday",
+            member=Member.SKEPTIC,
+            round_no=1,
+            board=seat(),
+            others=[first],
+        )
+    assert {c.model for c in provider.calls} == {DEFAULT_MODELS[Role.BOARD]}
+
+
+@pytest.mark.anyio
+async def test_can_afford_is_six_worst_case_holds() -> None:
+    text = board.input_text(seat(), "Friday")
+    rich = Gateway(RoleModels(models=DEFAULT_MODELS), FakeProvider(), FakeSpendGuard())
+    one = rich.worst_case_usd(Role.BOARD, text)
+    assert one > 0
+    assert await rich.can_afford(OWNER, Role.BOARD, board.CALLS, text)
+    tight = FakeSpendGuard(limit_usd=one * 5)  # five calls' worth: not enough
+    poor = Gateway(RoleModels(models=DEFAULT_MODELS), FakeProvider(), tight)
+    assert not await poor.can_afford(OWNER, Role.BOARD, board.CALLS, text)
+    assert await poor.can_afford(OWNER, Role.BOARD, 5, text)  # control
+    assert await tight.remaining_usd(OWNER) == one * 5
+    assert tight.limit_usd == one * Decimal(5)

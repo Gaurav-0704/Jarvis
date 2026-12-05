@@ -175,7 +175,7 @@ async def test_the_department_sees_the_thread_and_cites_refs() -> None:
         today=date(2026, 12, 4),
     )
     assert result.findings[0].sources == ("message:a",)
-    assert result.prompt_ref == "strategy_research@1"
+    assert result.prompt_ref == "strategy_research@2"
     (call,) = provider.calls
     assert call.response_schema is RESULT_SCHEMA
     assert "[S1] owner: Churn was 4% last quarter." in call.messages[0].content
@@ -208,7 +208,10 @@ async def test_an_assistant_message_is_not_a_source() -> None:
 
 def test_each_ceo_has_only_its_own_departments() -> None:
     assert of(Ceo.PERSONAL) == (Department.LIFE_ADMIN,)
-    assert of(Ceo.BUSINESS) == (Department.STRATEGY_RESEARCH,)
+    assert of(Ceo.BUSINESS) == (
+        Department.STRATEGY_RESEARCH,
+        Department.MARKETING_CONTENT,
+    )
     personal_enum = personal_ceo.PLAN_SCHEMA["properties"]["department"]["enum"]
     business_enum = business_ceo.PLAN_SCHEMA["properties"]["department"]["enum"]
     assert "strategy_research" not in personal_enum
@@ -249,7 +252,7 @@ async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
         gateway, owner_id=OWNER, assistant_name="Friday", scope="s", thread=thread
     )
     assert plan.department is Department.STRATEGY_RESEARCH
-    assert plan.prompt_ref == "business_ceo_plan@1"
+    assert plan.prompt_ref == "business_ceo_plan@2"
     result = parse_result(
         json.dumps(research()), {"S1": "message:a", "S2": "message:a"}
     )
@@ -262,7 +265,7 @@ async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
         thread=thread,
         result=result,
     )
-    assert review.prompt_ref == "business_ceo_review@1"
+    assert review.prompt_ref == "business_ceo_review@2"
     assert script.seen == ["business_plan", "business_review"]
     assert {c.model for c in provider.calls} == {DEFAULT_MODELS[Role.CEO]}
     assert "Friday" in provider.calls[0].system
@@ -272,7 +275,7 @@ async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
 def test_business_prompts_are_pinned_and_forbid_outbound() -> None:
     for name in ("business_ceo_plan", "business_ceo_review", "strategy_research"):
         prompt = prompts.load(name)
-        assert prompt.version == 1
+        assert prompt.version >= 1
         assert prompt.placeholders == {"assistant_name"}
         assert "post" in prompt.text and "tools" in prompt.text
     assert "no web access" in prompts.load("strategy_research").text
