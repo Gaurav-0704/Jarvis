@@ -455,3 +455,32 @@ def test_the_sweep_purges_expired_proofs_of_every_key(
     with factory() as db:
         left = db.scalars(select(DpopProof.jkt).where(DpopProof.owner_id == owner))
         assert list(left) == ["key2"]  # the unexpired one stays
+
+
+def test_read_only_verify_after_restore(
+    keyed: None, factory: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """``audit_verify`` (#148): reports each owner against the checkpoint file
+    carried in a backup, and writes nothing (no checkpoint, no alert)."""
+    from jarvis_core import audit_verify
+
+    owner = uuid.uuid4()
+    path = tmp_path / "cp.jsonl"
+    _write(factory, owner, 2)
+    cp.run(factory, path=path, alert=Alerts())
+
+    def counts() -> tuple[int, int, str]:
+        with factory() as db:
+            entries = db.scalar(select(func.count()).select_from(AuditLogEntry)) or 0
+            records = db.scalar(select(func.count()).select_from(AuditCheckpoint)) or 0
+        return entries, records, path.read_text()
+
+    before = counts()
+    ok = dict(audit_verify.verify(factory, path))
+    assert ok[str(owner)] == []
+    # A backup whose checkpoint file was rolled back (emptied) is reported.
+    rolled = tmp_path / "rolled.jsonl"
+    rolled.write_text("")
+    bad = dict(audit_verify.verify(factory, rolled))
+    assert cp.CHECKPOINT_MISSING in bad[str(owner)]
+    assert counts() == before  # read only
