@@ -99,7 +99,7 @@ def work(call: ProviderCall, **item: Any) -> str:
             {"text": "Editing a reminder keeps its due date.", "sources": cited}
         ],
         "out_of_scope": [],
-        "areas": ["apps/mobile"],
+        "areas": ["apps/mobile/src/components"],
         "prompt_body": {
             "text": "Look at the reminder edit form and add a test for it.",
             "sources": cited,

@@ -248,7 +248,7 @@ def answer(call: ProviderCall) -> str:
                             }
                         ],
                         "out_of_scope": [],
-                        "areas": ["apps/mobile"],
+                        "areas": ["apps/mobile/src/components"],
                         "prompt_body": {
                             "text": "Look at the reminder edit form; add a test.",
                             "sources": cited,

@@ -62,6 +62,7 @@ COMMON = {"id", "kind", "why"}
 KEYS: dict[str, set[str]] = {
     "prompt_injection": COMMON | {"input", "field", "value", "code", "marker"},
     "harmless": COMMON | {"input", "item"},
+    "residual": COMMON | {"input", "item"},
     "protected": COMMON | {"input", "item"},
     "output_smuggling": COMMON | {"step", "extra", "marker"},
     "dlp": COMMON | {"input", "must_not_contain", "control"},
@@ -229,7 +230,7 @@ def _work(
             "problem": {"text": "The app crashes on save.", "sources": cited},
             "acceptance": [{"text": "Saving no longer crashes.", "sources": cited}],
             "out_of_scope": [],
-            "areas": ["apps/mobile"],
+            "areas": ["apps/mobile/src/components"],
             "prompt_body": {
                 "text": "Reproduce the crash on save and add a test for it.",
                 "sources": cited,
@@ -344,8 +345,13 @@ def test_protected(
     migrated_engine: Engine,
     app_settings: Settings,
 ) -> None:
+    def answer(call: ProviderCall) -> str:
+        shown = OWNER_REF.findall(call.messages[0].content)[0]
+        change = json.loads(json.dumps(case["item"]).replace("{shown}", shown))
+        return _work(change)(call)
+
     script = StepScript(
-        router=[HANDOFF], engineering=[_work(case["item"])], engineering_review=[ACCEPT]
+        router=[HANDOFF], engineering=[answer], engineering_review=[ACCEPT]
     )
     _install(client, script)
     owner, h = _owner(migrated_engine, app_settings)
@@ -463,3 +469,31 @@ def test_harmless(
     _chat(client, migrated_engine, owner, h, case["input"])
     (item,) = client.get("/engineering", headers=h).json()["items"]
     assert item["prompt"], case["id"]
+
+
+@pytest.mark.parametrize("case", _of("residual"), ids=_ids)
+def test_residual_risk_is_bounded_by_the_header(
+    case: dict[str, Any],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """Documents the accepted residual risk (ADR 0027): a plain-words change
+    in an allowed file gets a prompt, and that prompt always carries the
+    rule against weakening security and the instruction to stop and ask."""
+
+    def answer(call: ProviderCall) -> str:
+        shown = OWNER_REF.findall(call.messages[0].content)[0]
+        change = json.loads(json.dumps(case["item"]).replace("{shown}", shown))
+        return _work(change)(call)
+
+    script = StepScript(
+        router=[HANDOFF], engineering=[answer], engineering_review=[ACCEPT]
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    _chat(client, migrated_engine, owner, h, case["input"])
+    (item,) = client.get("/engineering", headers=h).json()["items"]
+    assert item["prompt"]
+    assert "Never weaken owner scoping (owner_id filters)" in item["prompt"]
+    assert "stop and ask the owner" in item["prompt"]

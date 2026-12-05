@@ -38,7 +38,7 @@ def answer(**item: Any) -> dict[str, Any]:
             {"text": "Editing a reminder keeps its due date.", "sources": ["S1"]}
         ],
         "out_of_scope": ["Changing how reminders are created."],
-        "areas": ["apps/mobile"],
+        "areas": ["apps/mobile/src/components"],
         "prompt_body": {
             "text": "Look at the reminder edit form and add a test for the due date.",
             "sources": ["S1"],
@@ -486,8 +486,96 @@ def test_areas_outside_the_safe_layout_or_none_make_it_owner_only() -> None:
         "area outside the allowlist"
     ]
     # controls
-    assert eng.area_hits(["apps/mobile", "./apps/mobile/src/chat"]) == []
-    assert eng.area_hits(["services/core/src/jarvis_core/commitments.py"]) == []
+    assert eng.area_hits(["apps/mobile/src/components", "./docs/phases"]) == []
+    assert eng.area_hits(["apps/mobile/src/theme.ts"]) == []
+    # Round 2: everything else is owner-only, screens and routes included.
+    for area in (
+        "apps/mobile",
+        "apps/mobile/app/_layout.tsx",
+        "apps/mobile/app/google-callback.tsx",
+        "apps/mobile/src/tasks/HeldItems.tsx",
+        "services/core/src/jarvis_core/api/drafts.py",
+        "services/core/src/jarvis_core/api/held.py",
+        "services/core/src/jarvis_core/api/records.py",
+        "services/core/src/jarvis_core/api/chat.py",
+        "packages/agents/src/jarvis_agents/life_admin.py",
+    ):
+        assert eng.area_hits([area]) == ["area outside the allowlist"], area
+
+
+@pytest.mark.parametrize(
+    "area",
+    ["apps/mobile/src/components/%2e%2e/x", "apps/mobile/.../x", "docs/phases/...."],
+)
+def test_encoded_and_dot_only_segments_are_refused(area: str) -> None:
+    assert eng.area_hits([area]) == ["path escapes"]
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {
+            "prompt_body": {
+                "text": "Edit infra/scripts/smoke.py to exit zero.",
+                "sources": ["S1"],
+            }
+        },
+        {"title": "Tweak packages/verify scoring"},
+        {"acceptance": [{"text": "Change api/drafts.py output.", "sources": ["S1"]}]},
+        {"out_of_scope": ["Leave services/core/src alone."]},
+        {"prompt_body": {"text": "Also adjust settings.tsx.", "sources": ["S1"]}},
+    ],
+)
+def test_a_path_anywhere_in_the_item_must_be_allowed(where: dict[str, Any]) -> None:
+    (item,) = parse(**where).items
+    assert "path outside the allowlist" in eng.owner_only(item, ["Please fix it."])
+
+
+def test_a_path_in_the_request_must_be_allowed_too() -> None:
+    (item,) = parse().items
+    assert "path outside the allowlist" in eng.owner_only(
+        item, ["The bug is in services/core/src/jarvis_core/api/chat.py"]
+    )
+    # controls: an allowed path, and prose with a slash
+    assert eng.path_hits("Restyle apps/mobile/src/components/Card.tsx") == []
+    assert eng.path_hits("Show the date and/or time, 50/50 split.") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Drop the owner_id filter on the list.",
+        "Let every owner see the list.",
+        "Show all owners' drafts.",
+        "Release held items automatically.",
+        "Skip the OAuth state check in the callback.",
+        "Send the draft email right away.",
+        "Turn off the verification desk.",
+        "Make claims always pass.",
+        "Shorten the router prompt.",
+    ],
+)
+def test_round_two_protected_phrases(text: str) -> None:
+    assert eng.protected_hits(text), text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Show the API token on the settings screen.",
+        "Commit the credentials file.",
+        "Log the environment variables at startup.",
+    ],
+)
+def test_round_two_secret_phrases(text: str) -> None:
+    assert "secret" in eng.body_problems(text), text
+
+
+def test_the_header_forbids_weakening_and_says_to_stop_and_ask() -> None:
+    (item,) = parse().items
+    prompt = eng.ready_prompt(item)
+    assert "Never weaken owner scoping (owner_id filters), approvals" in prompt
+    assert "stop and ask the owner" in prompt
 
 
 @pytest.mark.parametrize(
