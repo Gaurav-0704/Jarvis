@@ -61,7 +61,11 @@ REPORT_WEEKDAY = 0  # Monday
 REPORT_WINDOW_HOURS = 4  # from guardian_report_hour
 _LOCK = 0x4A47  # advisory lock: one monitor at a time across processes
 
-Notify = Callable[[Session, uuid.UUID, push.Kind, datetime], None]
+# Sends one fixed push; True only if at least one device took it.
+Notify = Callable[[Session, uuid.UUID, push.Kind, datetime], bool]
+ALERT_SENT = "guardian.alert.sent"
+SCAN = "guardian.scan"
+BUSY_LIMIT = 3  # consecutive passes another holder kept the lock: report it
 
 
 class Kind(StrEnum):
@@ -196,12 +200,18 @@ def trusted(row: AuditLogEntry, keys: AuditKeys | None) -> bool:
 
 
 def detect(
-    events: Sequence[Event], rule_set: Iterable[Rule], since: datetime
+    events: Sequence[Event],
+    rule_set: Iterable[Rule],
+    since: datetime,
+    after_seq: int | None = None,
 ) -> list[Detected]:
     """Apply the rules to ``events`` (seq order). A burst is reported at the
     entry where the count in its trailing window first reaches the threshold;
     only crossings whose history is fully inside the scanned range (two
-    windows after ``since``) count, so a rescan finds the same crossing."""
+    windows after ``since``) count, so a rescan finds the same crossing.
+    Single events are taken after the scan cursor ``after_seq`` whatever
+    their age (an outage longer than the lookback loses none); before the
+    first scan, those since ``since``."""
     found: list[Detected] = []
     for rule in rule_set:
         # The monitor's own entries are never signals, except its self-audit run.
@@ -215,7 +225,7 @@ def detect(
             found += [
                 Detected(rule.kind, rule.severity, e.seq, e.seq, 1)
                 for e in matching
-                if e.ts >= since
+                if (e.seq > after_seq if after_seq is not None else e.ts >= since)
             ]
             continue
         window: deque[Event] = deque()
@@ -242,11 +252,19 @@ def detect(
 
 
 def _events(
-    db: Session, owner_id: uuid.UUID, since: datetime, keys: AuditKeys | None
+    db: Session,
+    owner_id: uuid.UUID,
+    since: datetime,
+    keys: AuditKeys | None,
+    after_seq: int | None = None,
 ) -> list[Event]:
+    """Trusted entries from ``since``, plus every one after ``after_seq``."""
+    window = AuditLogEntry.ts >= since
+    if after_seq is not None:
+        window = window | (AuditLogEntry.seq > after_seq)
     rows = db.scalars(
         select(AuditLogEntry)
-        .where(AuditLogEntry.owner_id == owner_id, AuditLogEntry.ts >= since)
+        .where(AuditLogEntry.owner_id == owner_id, window)
         .order_by(AuditLogEntry.seq)
     ).all()
     return [
@@ -254,6 +272,34 @@ def _events(
         for r in rows
         if trusted(r, keys)
     ]
+
+
+def _latest_trusted(
+    db: Session, owner_id: uuid.UUID, actions: tuple[str, ...]
+) -> AuditLogEntry | None:
+    """The newest trusted monitor entry with one of ``actions``. Every
+    candidate is checked, newest first, so forged rows on top can't hide it."""
+    keys = audit.keys()
+    rows = db.scalars(
+        select(AuditLogEntry)
+        .where(
+            AuditLogEntry.owner_id == owner_id,
+            AuditLogEntry.actor == ACTOR,
+            AuditLogEntry.action.in_(actions),
+        )
+        .order_by(AuditLogEntry.seq.desc())
+    ).all()
+    return next((r for r in rows if trusted(r, keys)), None)
+
+
+def scan_cursor(db: Session, owner_id: uuid.UUID) -> int | None:
+    """The last seq a pass recorded having scanned (a trusted ``guardian.scan``
+    entry), or None before the first."""
+    row = _latest_trusted(db, owner_id, (SCAN,))
+    if row is None or not isinstance(row.details, dict):
+        return None
+    upto = row.details.get("upto")
+    return upto if isinstance(upto, int) and not isinstance(upto, bool) else None
 
 
 def _recorded(events: Sequence[Event]) -> list[Event]:
@@ -291,26 +337,20 @@ def _check_owner(
     lookback = timedelta(hours=settings.guardian_lookback_hours)
     since = now - lookback
     with factory() as db:
-        # Findings from before the lookback count too, so read further back.
-        events = _events(db, owner_id, since - ALERT_EVERY - lookback, keys)
+        cursor = scan_cursor(db, owner_id)
+        # Findings and alerts from before the lookback count too.
+        events = _events(db, owner_id, since - ALERT_EVERY - lookback, keys, cursor)
         zone = owner_zone(db, owner_id)
-    recent = [e for e in events if e.ts >= since]
-    recorded = _recorded(events)
-    seen = {(_kind_of(e), _detail(e, "first_seq")) for e in recorded}
-    last_alert: dict[str, datetime] = {}
-    for e in recorded:
-        kind = _kind_of(e)
-        if kind and _detail(e, "alerted") is True and e.ts <= now:
-            last_alert[kind] = max(e.ts, last_alert.get(kind, e.ts))
+    scanned = [
+        e for e in events if e.ts >= since or (cursor is not None and e.seq > cursor)
+    ]
+    seen = {(_kind_of(e), _detail(e, "first_seq")) for e in _recorded(events)}
     new = [
         d
-        for d in detect(recent, rules(settings), since)
+        for d in detect(scanned, rules(settings), since, cursor)
         if (d.kind.value, d.first_seq) not in seen
     ]
-    alerted: list[Kind] = []
     for d in new:
-        last = last_alert.get(d.kind.value)
-        alert = last is None or now - last >= ALERT_EVERY
         with factory() as db, db.begin():
             audit.append(
                 db,
@@ -324,16 +364,97 @@ def _check_owner(
                     "first_seq": d.first_seq,
                     "last_seq": d.last_seq,
                     "count": d.count,
-                    "alerted": alert,
                 },
                 now=now,
             )
-        if alert:
-            last_alert[d.kind.value] = now
-            alerted.append(d.kind)
-            _notify(factory, notify, owner_id, push.Kind.SECURITY_ALERT, now)
+    alerted = _alert_pending(factory, owner_id, notify, now, lookback)
     sent = _weekly_report(factory, owner_id, events, zone, settings, notify, now)
-    return OwnerResult(owner_id, tuple(d.kind for d in new), tuple(alerted), sent)
+    _advance_cursor(factory, owner_id, events, cursor, now)
+    return OwnerResult(owner_id, tuple(d.kind for d in new), alerted, sent)
+
+
+def _alert_pending(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    notify: Notify,
+    now: datetime,
+    lookback: timedelta,
+) -> tuple[Kind, ...]:
+    """Push once per kind with a finding newer than that kind's last
+    delivered alert, at most once a day per kind. An alert counts as sent only
+    after a device took the push (a trusted ``guardian.alert.sent`` entry),
+    so a failed push is retried on the next pass instead of silencing the
+    kind for a day."""
+    keys = audit.keys()
+    with factory() as db:
+        rows = db.scalars(
+            select(AuditLogEntry)
+            .where(
+                AuditLogEntry.owner_id == owner_id,
+                AuditLogEntry.actor == ACTOR,
+                AuditLogEntry.action.in_((FINDING, ALERT_SENT)),
+                AuditLogEntry.ts >= now - lookback - ALERT_EVERY,
+            )
+            .order_by(AuditLogEntry.seq)
+        ).all()
+        trusted_rows = [r for r in rows if trusted(r, keys)]
+    last_sent: dict[str, int] = {}
+    last_sent_at: dict[str, datetime] = {}
+    newest_finding: dict[str, int] = {}
+    for r in trusted_rows:
+        kind = r.details.get("kind") if isinstance(r.details, dict) else None
+        if not isinstance(kind, str):
+            continue
+        if r.action == ALERT_SENT and r.ts <= now:
+            last_sent[kind] = r.seq
+            last_sent_at[kind] = r.ts
+        elif r.action == FINDING and r.ts >= now - lookback:
+            newest_finding[kind] = r.seq
+    out: list[Kind] = []
+    for kind, seq in sorted(newest_finding.items()):
+        if seq < last_sent.get(kind, 0):
+            continue  # already alerted after this finding
+        at = last_sent_at.get(kind)
+        if at is not None and now - at < ALERT_EVERY:
+            continue  # the day's alert for this kind went out
+        if not _notify(factory, notify, owner_id, push.Kind.SECURITY_ALERT, now):
+            continue  # not delivered: try again next pass
+        with factory() as db, db.begin():
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action=ALERT_SENT,
+                target=Ref.of("user", owner_id),
+                details={"kind": kind},
+                now=now,
+            )
+        out.append(Kind(kind))
+    return tuple(out)
+
+
+def _advance_cursor(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    events: Sequence[Event],
+    cursor: int | None,
+    now: datetime,
+) -> None:
+    """Record how far this pass scanned, only when there was new activity
+    besides the monitor's own entries (so the log doesn't grow when quiet)."""
+    activity = [e.seq for e in events if e.actor != ACTOR]
+    if not activity or (cursor is not None and max(activity) <= cursor):
+        return
+    with factory() as db, db.begin():
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action=SCAN,
+            target=Ref.of("user", owner_id),
+            details={"upto": max(activity)},
+            now=now,
+        )
 
 
 def report_week(now: datetime, zone: Any, settings: Settings) -> str | None:
@@ -366,6 +487,8 @@ def _weekly_report(
         for e in events
     ):
         return False
+    if not _notify(factory, notify, owner_id, push.Kind.SECURITY_REPORT, now):
+        return False  # not delivered: try again while the window is open
     with factory() as db, db.begin():
         audit.append(
             db,
@@ -376,7 +499,6 @@ def _weekly_report(
             details={"week": week},
             now=now,
         )
-    _notify(factory, notify, owner_id, push.Kind.SECURITY_REPORT, now)
     return True
 
 
@@ -386,14 +508,29 @@ def _notify(
     owner_id: uuid.UUID,
     kind: push.Kind,
     now: datetime,
-) -> None:
-    """The push goes after the finding is committed, in its own
-    transaction; a failed push never undoes or repeats a finding."""
+) -> bool:
+    """One push in its own transaction, after the finding is committed. True
+    only if a device took it; a failure never undoes a finding."""
     try:
         with factory() as db, db.begin():
-            notify(db, owner_id, kind, now)
+            return notify(db, owner_id, kind, now)
     except Exception as exc:
         logger.warning("guardian push failed", extra={"error": type(exc).__name__})
+        return False
+
+
+def push_sender(settings: Settings) -> Notify:
+    """The real :data:`Notify`: Web Push with the fixed payload; False when
+    push isn't configured or no device accepted it."""
+
+    def send(db: Session, owner_id: uuid.UUID, kind: push.Kind, now: datetime) -> bool:
+        try:
+            result = push.send(db, settings, owner_id=owner_id, kind=kind, now=now)
+        except push.PushNotConfiguredError:
+            return False
+        return result.sent > 0
+
+    return send
 
 
 def first_owner(db: Session) -> uuid.UUID | None:
@@ -404,18 +541,7 @@ def first_owner(db: Session) -> uuid.UUID | None:
 
 def latest_self_audit(db: Session, owner_id: uuid.UUID) -> AuditLogEntry | None:
     """The newest trusted self-audit record on ``owner_id``'s log."""
-    keys = audit.keys()
-    rows = db.scalars(
-        select(AuditLogEntry)
-        .where(
-            AuditLogEntry.owner_id == owner_id,
-            AuditLogEntry.actor == ACTOR,
-            AuditLogEntry.action.in_((SELF_AUDIT, SELF_AUDIT_FAILED)),
-        )
-        .order_by(AuditLogEntry.seq.desc())
-    ).all()
-    # Every candidate, newest first: forged rows on top can't hide the real one.
-    return next((r for r in rows if trusted(r, keys)), None)
+    return _latest_trusted(db, owner_id, (SELF_AUDIT, SELF_AUDIT_FAILED))
 
 
 def _daily_self_audit(
@@ -482,16 +608,32 @@ def run(
     return results
 
 
+@dataclass(frozen=True)
+class Tick:
+    """What one :meth:`Scheduler.tick` did: ``ran``, ``not_due`` or ``busy``
+    (another connection holds the monitor's lock)."""
+
+    status: str
+    results: tuple[OwnerResult, ...] = ()
+
+
 class Scheduler:
     """Runs :func:`run` every ``guardian_monitor_minutes``, one process at a time."""
 
     def __init__(self, minutes: int) -> None:
         self._every = timedelta(minutes=minutes)
         self._last: datetime | None = None
+        self.busy_streak = 0
 
     def due(self, now: datetime) -> bool:
         """Whether a pass is due."""
         return self._last is None or now - self._last >= self._every
+
+    @property
+    def stuck(self) -> bool:
+        """The lock was held elsewhere for :data:`BUSY_LIMIT` passes in a row:
+        another process is slow, or a lock leaked. Reported, never ignored."""
+        return self.busy_streak >= BUSY_LIMIT
 
     def tick(
         self,
@@ -499,21 +641,27 @@ class Scheduler:
         settings: Settings,
         notify: Notify,
         now: datetime | None = None,
-    ) -> list[OwnerResult] | None:
-        """Run if due and no other process holds the lock; None if skipped."""
+    ) -> Tick:
+        """Run if due and no other connection holds the lock.
+
+        The advisory lock belongs to a database connection, so one connection
+        is pinned for lock, pass and unlock; its transaction is ended right
+        after locking (the connection stays checked out, so the lock stays
+        with it) and isn't left open across the pass."""
         at = now or datetime.now(UTC)
         if not self.due(at):
-            return None
+            return Tick("not_due")
         self._last = at
-        with factory() as db:
-            if not db.scalar(select(func.pg_try_advisory_lock(_LOCK))):
-                db.rollback()
-                return None
-            # The lock is per connection: end the transaction now so it isn't
-            # left open across the whole pass (and its pushes).
-            db.commit()
+        engine = factory.kw["bind"]
+        with engine.connect() as conn:
+            locked = bool(conn.scalar(select(func.pg_try_advisory_lock(_LOCK))))
+            conn.commit()
+            if not locked:
+                self.busy_streak += 1
+                return Tick("busy")
+            self.busy_streak = 0
             try:
-                return run(factory, settings, notify, at)
+                return Tick("ran", tuple(run(factory, settings, notify, at)))
             finally:
-                db.execute(select(func.pg_advisory_unlock(_LOCK)))
-                db.commit()
+                conn.execute(select(func.pg_advisory_unlock(_LOCK)))
+                conn.commit()

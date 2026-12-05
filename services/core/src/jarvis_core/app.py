@@ -176,11 +176,19 @@ def _monitor_tick(app: FastAPI) -> bool:
     """The Guardian monitor (#143): code rules over the activity log."""
     try:
         settings: Settings = app.state.settings
-        app.state.guardian_monitor.tick(
-            app.state.session_factory, settings, push_notifier(settings)
+        scheduler = app.state.guardian_monitor
+        tick = scheduler.tick(
+            app.state.session_factory,
+            settings,
+            guardian_monitor.push_sender(settings),
         )
     except Exception as exc:
         logger.error("guardian monitor failed", extra={"error": type(exc).__name__})
+        return False
+    if getattr(tick, "status", None) == "busy" and getattr(scheduler, "stuck", False):
+        # Another holder kept the lock for several passes (a slow process or
+        # a leaked lock): alerts may have stopped, so the heartbeat stops too.
+        logger.error("guardian monitor lock held elsewhere for several passes")
         return False
     return True
 

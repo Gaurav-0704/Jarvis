@@ -7,7 +7,10 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import sessionmaker
 
+from jarvis_core.security import monitor
 from jarvis_core.security.monitor import (
     ACTOR,
     Detected,
@@ -125,3 +128,90 @@ def test_report_week_is_monday_morning_in_the_owners_zone() -> None:
     assert report_week(monday_9am_ny, ZoneInfo("Asia/Tokyo"), settings) is None
     assert report_week(datetime(2026, 12, 7, 9, 0, tzinfo=UTC), ny, settings) is None
     assert report_week(datetime(2026, 12, 8, 14, 0, tzinfo=UTC), ny, settings) is None
+
+
+# --- the scheduler's lock (one pass at a time) ------------------------------
+
+
+def _lock_free(engine: Engine) -> bool:
+    """Whether another connection can take the monitor's lock (and give it back)."""
+    with engine.connect() as conn:
+        got = bool(conn.scalar(select(func.pg_try_advisory_lock(monitor._LOCK))))
+        if got:
+            conn.scalar(select(func.pg_advisory_unlock(monitor._LOCK)))
+        conn.commit()
+    return got
+
+
+def test_a_pass_releases_the_lock(
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passes: list[datetime] = []
+
+    def fake_run(*args: object) -> list[monitor.OwnerResult]:
+        passes.append(datetime.now(UTC))
+        return []
+
+    monkeypatch.setattr(monitor, "run", fake_run)
+    scheduler = monitor.Scheduler(minutes=5)
+    factory = sessionmaker(migrated_engine)
+    for i in range(3):
+        tick = scheduler.tick(
+            factory, Settings(), lambda *a: True, T0 + timedelta(minutes=5 * i)
+        )
+        assert tick.status == "ran"
+        assert _lock_free(migrated_engine), "the lock leaked"
+    assert len(passes) == 3
+    # Not due yet: nothing runs, and it says so.
+    assert (
+        scheduler.tick(
+            factory, Settings(), lambda *a: True, T0 + timedelta(minutes=11)
+        ).status
+        == "not_due"
+    )
+
+
+def test_a_held_lock_is_reported_not_counted_as_a_pass(
+    migrated_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(monitor, "run", lambda *a: [])
+    scheduler = monitor.Scheduler(minutes=5)
+    factory = sessionmaker(migrated_engine)
+    with migrated_engine.connect() as holder:
+        assert holder.scalar(select(func.pg_try_advisory_lock(monitor._LOCK)))
+        holder.commit()
+        for i in range(monitor.BUSY_LIMIT):
+            tick = scheduler.tick(
+                factory, Settings(), lambda *a: True, T0 + timedelta(minutes=5 * i)
+            )
+            assert tick.status == "busy"
+        assert scheduler.stuck
+        holder.scalar(select(func.pg_advisory_unlock(monitor._LOCK)))
+        holder.commit()
+    # Control: once the holder lets go, the next pass runs and the streak resets.
+    tick = scheduler.tick(factory, Settings(), lambda *a: True, T0 + timedelta(hours=1))
+    assert tick.status == "ran"
+    assert not scheduler.stuck
+
+
+def test_the_app_tick_fails_while_the_lock_is_stuck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from jarvis_core import app as app_module
+
+    class Stuck:
+        stuck = True
+
+        def tick(self, *_: object) -> monitor.Tick:
+            return monitor.Tick("busy")
+
+    fake = SimpleNamespace(
+        state=SimpleNamespace(
+            session_factory=None, settings=Settings(), guardian_monitor=Stuck()
+        )
+    )
+    assert app_module._monitor_tick(fake) is False  # type: ignore[arg-type]
+    Stuck.stuck = False  # control: one busy pass (another replica) is fine
+    assert app_module._monitor_tick(fake) is True  # type: ignore[arg-type]

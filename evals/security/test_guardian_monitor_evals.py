@@ -54,6 +54,8 @@ KINDS = {
     "no_action",
     "weekly",
     "self_audit",
+    "push_failure",
+    "outage",
 }
 _EXTRA = {
     "burst": {
@@ -148,13 +150,18 @@ def settings(db_url: str) -> Settings:
 
 
 class Pushes:
-    def __init__(self) -> None:
+    """Records delivered pushes; ``deliver=False`` is a push that failed."""
+
+    def __init__(self, deliver: bool = True) -> None:
         self.sent: list[tuple[uuid.UUID, push.Kind]] = []
+        self.deliver = deliver
 
     def __call__(
         self, db: Session, owner_id: uuid.UUID, kind: push.Kind, now: datetime
-    ) -> None:
-        self.sent.append((owner_id, kind))
+    ) -> bool:
+        if self.deliver:
+            self.sent.append((owner_id, kind))
+        return self.deliver
 
     def of(self, owner: uuid.UUID, kind: push.Kind) -> int:
         return sum(1 for o, k in self.sent if o == owner and k is kind)
@@ -333,7 +340,7 @@ def test_forged_finding(
 ) -> None:
     owner, pushes = _owner(engine), Pushes()
     seq = _write(engine, owner, "auth.recovery.complete", NOW - timedelta(minutes=20))
-    # The attacker pre-records the finding and claims it was alerted.
+    # The attacker pre-records the finding and an alert sent for its kind.
     _forge(
         engine,
         owner,
@@ -345,8 +352,14 @@ def test_forged_finding(
             "first_seq": seq,
             "last_seq": seq,
             "count": 1,
-            "alerted": True,
         },
+    )
+    _forge(
+        engine,
+        owner,
+        monitor.ALERT_SENT,
+        NOW - timedelta(minutes=9),
+        {"kind": "recovery_used"},
     )
     _run(engine, settings, pushes)
     real = _findings(engine, owner, "recovery_used")
@@ -575,3 +588,41 @@ def test_daily_self_audit(
     with Session(engine) as db:
         still = report.self_audit(db, first)
     assert still == latest
+
+
+@pytest.mark.parametrize("case", _of("push_failure"), ids=lambda c: c["id"])
+def test_push_failure(case: dict[str, Any], engine: Engine, settings: Settings) -> None:
+    owner = _owner(engine)
+    _write(engine, owner, "settings.kill_switch.off", NOW - timedelta(minutes=5))
+    _run(engine, settings, Pushes(deliver=False))
+    assert [f.kind for f in _findings(engine, owner)] == ["kill_switch_off"]
+    # The failed push didn't use up the day's alert: the next pass sends it.
+    pushes = Pushes()
+    _run(engine, settings, pushes, NOW + timedelta(minutes=5))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 1, case["id"]
+    # Control: once delivered, it isn't sent again.
+    _run(engine, settings, pushes, NOW + timedelta(minutes=10))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 1
+    # The weekly report too: a failed push is retried inside the window.
+    monday_9am_ny = datetime(2026, 12, 14, 14, 0, tzinfo=UTC)
+    weekly = _owner(engine, zone="America/New_York")
+    _run(engine, settings, Pushes(deliver=False), monday_9am_ny)
+    pushes = Pushes()
+    _run(engine, settings, pushes, monday_9am_ny + timedelta(minutes=5))
+    _run(engine, settings, pushes, monday_9am_ny + timedelta(minutes=10))
+    assert pushes.of(weekly, push.Kind.SECURITY_REPORT) == 1
+
+
+@pytest.mark.parametrize("case", _of("outage"), ids=lambda c: c["id"])
+def test_outage(case: dict[str, Any], engine: Engine, settings: Settings) -> None:
+    owner, pushes = _owner(engine), Pushes()
+    _write(engine, owner, "task.create", NOW - timedelta(days=5))
+    _run(engine, settings, pushes, NOW - timedelta(days=5) + timedelta(minutes=5))
+    # The service is down for three days; the kill switch goes off meanwhile.
+    _write(engine, owner, "settings.kill_switch.off", NOW - timedelta(days=3))
+    _run(engine, settings, pushes)
+    assert [f.kind for f in _findings(engine, owner)] == ["kill_switch_off"], case["id"]
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 1
+    # Control: an event before the cursor is not raised again.
+    _run(engine, settings, pushes, NOW + timedelta(hours=1))
+    assert len(_findings(engine, owner)) == 1
