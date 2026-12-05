@@ -1,0 +1,201 @@
+/**
+ * Settings card for the Gmail read-only connection (#161, #164).
+ *
+ * Connect needs a passkey check (step-up, handled by `call`) and then opens
+ * Google's consent page in this tab. Only a URL the core built for Google's
+ * consent page is ever opened (`isGoogleConsentUrl`); nothing from email or
+ * any other content is. Disconnect asks once more, then deletes everything
+ * synced from Google and shows the deletion receipt.
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+
+import { ApiError } from '@/api/client';
+import type { DeletionReceipt, GoogleStatus } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
+import { Button } from '@/components/Button';
+import { Card, CardMeta, CardTitle } from '@/components/Card';
+import { formatDateTime } from '@/format';
+import { useTheme } from '@/theme';
+
+const CONSENT_PREFIX = 'https://accounts.google.com/o/oauth2/v2/auth?';
+
+/** Whether `url` is Google's consent page and nothing else. */
+export function isGoogleConsentUrl(url: string): boolean {
+  return url.startsWith(CONSENT_PREFIX) && !/[\s<>"']/.test(url);
+}
+
+/** Leave the app for Google's consent page (web). Tests replace it. */
+export function openConsentPage(url: string): void {
+  if (!isGoogleConsentUrl(url)) throw new Error('Not a Google consent page.');
+  window.location.assign(url);
+}
+
+function messageFor(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 403) return 'That needs a fresh passkey check. Try again.';
+    if (err.detail === 'google_not_configured') {
+      return 'Google isn’t set up on this server yet (the OAuth client is missing).';
+    }
+    if (err.detail === 'not_connected') return 'Gmail isn’t connected.';
+    return `The server returned an error (${err.status}).`;
+  }
+  if (err instanceof Error && err.name === 'NotAllowedError') return 'The passkey prompt was cancelled.';
+  return err instanceof Error ? err.message : 'Something went wrong.';
+}
+
+const COUNT_LABELS: Record<string, string> = {
+  brief_messages_redacted: 'briefs with email lines removed',
+  email_messages: 'emails',
+  email_items: 'items found in emails',
+  checklist_items: 'checklist lines',
+  oauth_states: 'pending sign-ins',
+  jobs: 'queued jobs',
+  tokens: 'stored grant',
+};
+
+export function receiptSummary(r: DeletionReceipt): string {
+  const parts = Object.entries(r.counts).map(([k, n]) => `${n} ${COUNT_LABELS[k] ?? k}`);
+  const revoked = {
+    revoked: 'Google confirmed the access was revoked.',
+    failed: 'Google didn’t confirm the revocation; remove access at myaccount.google.com.',
+    not_configured: 'Google wasn’t asked to revoke (no OAuth client on this server).',
+  }[r.revocation];
+  return `Deleted ${parts.join(', ')}. ${revoked}`;
+}
+
+export function GoogleSettings({ open = openConsentPage }: { open?: (url: string) => void }) {
+  const t = useTheme();
+  const { call } = useAuth();
+  const [status, setStatus] = useState<GoogleStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [receipt, setReceipt] = useState<DeletionReceipt | null>(null);
+
+  const fetchStatus = useCallback(() => call((api) => api.googleStatus()), [call]);
+
+  useEffect(() => {
+    let active = true;
+    fetchStatus()
+      .then((s) => active && setStatus(s))
+      .catch((err: unknown) => active && setError(messageFor(err)));
+    return () => {
+      active = false;
+    };
+  }, [fetchStatus]);
+
+  async function connect() {
+    setBusy(true);
+    setError(null);
+    try {
+      const { authorization_url: url } = await call((api) => api.googleConnect());
+      open(url);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    setBusy(true);
+    setError(null);
+    try {
+      const done = await call((api) => api.googleDisconnect());
+      setReceipt(done);
+      setConfirming(false);
+      setStatus(await fetchStatus());
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const connected = status?.connected ?? false;
+  return (
+    <View style={styles.wrap}>
+      {error && (
+        <Text accessibilityRole="alert" style={{ color: t.danger }}>
+          {error}
+        </Text>
+      )}
+      {status && !connected && (
+        <>
+          <Text style={{ color: t.text }}>
+            Not connected. Connecting gives read-only access to your Gmail: it can never send,
+            delete or change mail.
+          </Text>
+          {Platform.OS === 'web' ? (
+            <Button
+              label="Connect Gmail (read-only)"
+              disabled={busy || !status.configured}
+              onPress={() => void connect()}
+            />
+          ) : (
+            <Text style={{ color: t.muted }}>Connect from the web app for now.</Text>
+          )}
+          {!status.configured && (
+            <Text style={{ color: t.muted }}>
+              Google isn’t set up on this server yet (the OAuth client is missing).
+            </Text>
+          )}
+        </>
+      )}
+      {status && connected && (
+        <Card>
+          <CardTitle>{status.account}</CardTitle>
+          <CardMeta>
+            {status.status === 'needs_reconnect'
+              ? 'Google no longer accepts this connection. Disconnect, then connect again.'
+              : `Read-only. ${status.emails} emails synced, ${status.open_items} open items.` +
+                (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '')}
+          </CardMeta>
+          {confirming ? (
+            <View style={styles.wrap}>
+              <Text accessibilityRole="alert" style={{ color: t.text }}>
+                This deletes every email, item and checklist line synced from Gmail, removes
+                those lines from briefs already posted, and asks Google to revoke access. It
+                can’t be undone.
+              </Text>
+              <Button
+                label="Yes, disconnect and delete"
+                tone="danger"
+                disabled={busy}
+                onPress={() => void disconnect()}
+              />
+              <Button label="Cancel" disabled={busy} onPress={() => setConfirming(false)} />
+            </View>
+          ) : (
+            <Button
+              label="Disconnect Gmail"
+              tone="danger"
+              disabled={busy}
+              onPress={() => setConfirming(true)}
+            />
+          )}
+        </Card>
+      )}
+      {receipt && (
+        <Card>
+          <CardTitle>Deletion receipt</CardTitle>
+          <Text style={{ color: t.text }}>{receiptSummary(receipt)}</Text>
+          <CardMeta>
+            {formatDateTime(receipt.created_at)} · activity log entry #{receipt.audit_seq}
+          </CardMeta>
+        </Card>
+      )}
+      {!receipt && status && status.receipts.length > 0 && (
+        <CardMeta>
+          Last disconnect {formatDateTime(status.receipts[0]!.created_at)}:{' '}
+          {receiptSummary(status.receipts[0]!)}
+        </CardMeta>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { gap: 8 },
+});

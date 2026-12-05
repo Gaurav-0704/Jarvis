@@ -9,6 +9,8 @@ message:<id>    a chat or task message                      /chat or /task/<id>
 capture:<id>    a quick capture                             /task/<capture task>
 commitment:<id> a stored commitment (checklist, briefs)     /commitments/<id>
 fact:<id>       a fact on a person's card                   /people/<person id>
+email:<id>      a synced email (untrusted, ADR 0014)        /email/<id>
+email_item:<id> an item the inbox reader found in an email  /email/<email id>
 ==============  =========================================  ======================
 
 Resolution is owner-scoped: a ref to another owner's data, or to nothing,
@@ -26,9 +28,16 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from jarvis_core.db.models import Capture, Commitment, Message, PersonFact
+from jarvis_core.db.models import (
+    Capture,
+    Commitment,
+    EmailItem,
+    EmailMessage,
+    Message,
+    PersonFact,
+)
 
-KINDS = ("message", "capture", "commitment", "fact")
+KINDS = ("message", "capture", "commitment", "fact", "email", "email_item")
 
 
 @dataclass(frozen=True)
@@ -101,6 +110,24 @@ def resolve_many(
             ref = f"fact:{f.id}"
             out[ref] = SourceLink(
                 ref, "fact", f"/people/{f.person_id}#fact-{f.id}", f.created_at
+            )
+    if wanted["email"]:
+        for e in db.execute(
+            select(EmailMessage.id, EmailMessage.received_at).where(
+                EmailMessage.owner_id == owner_id, EmailMessage.id.in_(wanted["email"])
+            )
+        ):
+            ref = f"email:{e.id}"
+            out[ref] = SourceLink(ref, "email", f"/email/{e.id}", e.received_at)
+    if wanted["email_item"]:
+        for i in db.execute(
+            select(EmailItem.id, EmailItem.email_id, EmailItem.created_at).where(
+                EmailItem.owner_id == owner_id, EmailItem.id.in_(wanted["email_item"])
+            )
+        ):
+            ref = f"email_item:{i.id}"
+            out[ref] = SourceLink(
+                ref, "email_item", f"/email/{i.email_id}", i.created_at
             )
     return out
 

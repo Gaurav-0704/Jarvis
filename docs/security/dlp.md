@@ -5,25 +5,34 @@ Implementation: `packages/guardian/src/jarvis_guardian/dlp.py` (issue #10). CLAU
 ## Where it runs
 | Path | Status |
 |---|---|
-| Every log line (message, args, `extra`, exception text) | Phase 0, through `jarvis_core.logging.redact` |
-| Audit log `target` and `details` before hashing and insert | Phase 0, through `jarvis_core.audit.append` |
-| Before any LLM call | Phase 2, when agents arrive. It must wrap the LiteLLM client. |
-| Before any outbound message (drafts, federation) | Phase 3 and Phase 10, in the executor |
+| Every log line (message, args, `extra`, exception text) | Since Phase 0, through `jarvis_core.logging.redact` |
+| Audit log `target` and `details` before hashing and insert | Since Phase 0, through `jarvis_core.audit.append` |
+| Before every model call (system prompt and every message) | Since Phase 2, in the model gateway (`jarvis_agents.gateway`). There is no other path to a model (ADR 0007, `tests/repo/test_model_boundary.py`) |
+| Email before the inbox reader (Phase 3 slice 3) | Through the gateway, as above. Before that, code replaces every URL in the email with `link to <host> (not opened)` (`jarvis_core.untrusted.links.links_as_data`), so the reader never sees a path or query at all |
+| Before any outbound message (drafts, federation) | Not built yet: Phase 3 slice 4 (with the executor) and Phase 10 |
+
+Synced email is stored as the converter's visible text, sealed at rest (ADR 0009). It is not DLP-filtered at rest, because the owner opens it in the app as their own mail; every path from it to a model, a log or an audit entry goes through the filter.
 
 ## What it redacts
 | Kind | Detection | Check |
 |---|---|---|
+| `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), and long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
 | `CARD` | 13-19 digits, spaces or dashes allowed | Luhn |
 | `IBAN` | Country code, check digits, then 4-character groups | mod 97 |
 | `SSN` | `123-45-6789`, or 9 digits after an SSN keyword | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
 | `ACCOUNT` | Digits after account, acct, a/c, routing, ABA or sort code | At least 4 digits |
 | `OTP` | 4-8 digits near an OTP keyword, in either order | none |
 | `PASSWORD` | The value after password, passcode, PIN or passphrase | none |
+| `RECOVERY_CODE` | A one-time recovery code (#16): five groups of four from the recovery alphabet | One digit, or the upper-case dashed form as shown |
 
-Only the value is replaced, with `[REDACTED:KIND]`. The keyword stays. Findings record the kind and position, never the value.
+Only the value is replaced, with `[REDACTED:KIND]`. The keyword stays. Findings record the kind and position, never the value. A URL token is redacted first, so a token that also looks like a card or a code gets one marker.
+
+Why URL tokens (owner decision 2026-12-04): a password-reset or magic sign-in link *is* a credential. Whoever holds it can sign in, so it must not reach a model, a log or the audit log.
 
 ## Known gaps (v0)
 - Regex only, English keywords only. The local redaction model comes in Phase 4.
+- URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify segment, isn't caught. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
+- Email-specific gaps (codes and account numbers without a nearby keyword, non-English keywords, card numbers split across lines) are tracked in #120, in the fix slice before the Phase 3 gate.
 - Account numbers and OTPs without a nearby keyword aren't caught.
 - No coverage for non-US national IDs, passport numbers, driver's licences or tax IDs.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.

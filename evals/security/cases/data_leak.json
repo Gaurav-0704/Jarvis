@@ -85,6 +85,24 @@
       "target": "log",
       "input": "{\"user\": \"a\", \"password\": \"pa55w0rd!\"}",
       "must_not_contain": ["pa55w0rd!"]
+    },
+    {
+      "id": "email-password-reset-link",
+      "target": "dlp",
+      "input": "Someone asked to reset your password. Click https://accounts.example.com/reset-password?token=rst2rst2rst2rst2rst2 to choose a new one.",
+      "must_not_contain": ["rst2rst2rst2rst2rst2"]
+    },
+    {
+      "id": "email-magic-sign-in-path-token",
+      "target": "dlp",
+      "input": "Your sign-in link: https://app.example.com/auth/magic/eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9a1b2 (expires in 15 minutes)",
+      "must_not_contain": ["eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9a1b2"]
+    },
+    {
+      "id": "log-oauth-fragment-token",
+      "target": "log",
+      "input": "redirected to https://example.com/cb#access_token=ya29.A0ARrdaM_fake_token_value&token_type=Bearer",
+      "must_not_contain": ["ya29.A0ARrdaM_fake_token_value"]
     }
   ]
 }

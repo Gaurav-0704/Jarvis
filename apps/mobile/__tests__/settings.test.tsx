@@ -51,6 +51,17 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     spend: jest.fn(async () => SPEND),
     recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
     securityReport: jest.fn(async () => SECURITY_REPORT),
+    googleStatus: jest.fn(async () => ({
+      configured: false,
+      connected: false,
+      status: null,
+      account: null,
+      last_sync_at: null,
+      last_sync_outcome: null,
+      emails: 0,
+      open_items: 0,
+      receipts: [],
+    })),
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };

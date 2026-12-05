@@ -10,6 +10,7 @@ import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
+import { GoogleSettings } from '@/google/GoogleSettings';
 import { PushSettings } from '@/push/PushSettings';
 import { SecurityReport } from '@/security/SecurityReport';
 import { isValidAssistantName } from '@/settings';
@@ -215,6 +216,13 @@ export default function SettingsScreen() {
               }
             />
           </View>
+        </Section>
+
+        <Section
+          title="Gmail"
+          help="Read-only. Bills, meeting invites, orders and deadlines from your inbox go on your checklist. Connecting needs a passkey check; disconnecting deletes everything synced."
+        >
+          <GoogleSettings />
         </Section>
 
         <Section

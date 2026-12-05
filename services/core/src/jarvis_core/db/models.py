@@ -617,7 +617,15 @@ class HeldItem(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-JOB_KINDS = ("checklist", "morning_brief", "nudge", "evening_wrap_up", "verifier_eval")
+JOB_KINDS = (
+    "checklist",
+    "morning_brief",
+    "nudge",
+    "evening_wrap_up",
+    "verifier_eval",
+    "gmail_sync",
+    "email_read",
+)
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
 
@@ -978,6 +986,185 @@ class VerifierEvalRun(Base):
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
+# --- Google (Phase 3 slice 3, ADR 0021) -----------------------------------------------
+
+GOOGLE_STATUSES = ("active", "needs_reconnect")
+
+
+class GoogleConnection(Base):
+    """An owner's Gmail read-only connection (#161). One per owner.
+
+    Tokens and the account address are sealed (ADR 0009). ``history_id`` is
+    Gmail's change counter for incremental sync (#162). Deleted, with
+    everything synced, on disconnect (#164).
+    """
+
+    __tablename__ = "google_connections"
+    __table_args__ = (
+        CheckConstraint(_in("status", GOOGLE_STATUSES), name="status_valid"),
+        UniqueConstraint("owner_id", name="uq_google_connections_owner"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active", server_default="active"
+    )
+    account_email: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    refresh_token: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    access_token: Mapped[str | None] = mapped_column(Text)  # sealed
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scope: Mapped[str] = mapped_column(String(80), nullable=False)
+    history_id: Mapped[str | None] = mapped_column(String(32))
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_sync_outcome: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OAuthState(Base):
+    """A pending OAuth authorization (#161): single use, bound to the owner and
+    the session that started it, short-lived. Only the state's hash is kept;
+    the PKCE verifier is sealed."""
+
+    __tablename__ = "oauth_states"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    state_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    verifier: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
+EMAIL_READ_STATUSES = ("pending", "read", "skipped", "failed")
+
+
+class EmailMessage(Base):
+    """One synced INBOX email (#162): what the owner would see, sealed.
+
+    ``body`` is the visible text from the #67 converter (hidden text never
+    stored), capped. ``flags`` are converter flag codes. The quarantined
+    reader (#163) reads it once; ``read_status`` records that.
+    """
+
+    __tablename__ = "email_messages"
+    __table_args__ = (
+        CheckConstraint(_in("read_status", EMAIL_READ_STATUSES), name="read_valid"),
+        UniqueConstraint("owner_id", "gmail_id", name="uq_email_messages_owner_gmail"),
+        Index("ix_email_messages_owner_read", "owner_id", "read_status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    gmail_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    thread_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    sender: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    sender_domain: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    subject: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    read_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+
+
+EMAIL_ITEM_KINDS = ("bill", "meeting", "order", "deadline")
+EMAIL_ITEM_STATUSES = ("open", "done", "dismissed")
+CURRENCIES = ("USD", "EUR", "GBP", "CAD", "AUD", "INR", "JPY", "CHF")
+
+
+class EmailItem(Base):
+    """A typed item the quarantined reader found in an email (#163): a bill or
+    due date, a meeting invite, an order, a deadline. Enums, dates and an
+    amount only; no text from the email. Cites ``email:<email_id>``."""
+
+    __tablename__ = "email_items"
+    __table_args__ = (
+        CheckConstraint(_in("kind", EMAIL_ITEM_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", EMAIL_ITEM_STATUSES), name="status_valid"),
+        CheckConstraint(
+            f"currency IS NULL OR {_in('currency', CURRENCIES)}", name="currency_valid"
+        ),
+        Index("ix_email_items_owner_status", "owner_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    email_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("email_messages.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    on_date: Mapped[date | None] = mapped_column(Date)
+    at_time: Mapped[str | None] = mapped_column(String(5))
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    currency: Mapped[str | None] = mapped_column(String(3))
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    created_at: Mapped[datetime] = _created_at()
+
+
+class EgressBlock(Base):
+    """One row per owner, day and refused host (#69), so the owner is told
+    once per host per day. The host is kept only as a SHA-256 digest; the
+    audit entry names it."""
+
+    __tablename__ = "egress_blocks"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id", "day", "host_digest", name="uq_egress_blocks_owner_day_host"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    host_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+RECEIPT_SERVICES = ("google",)
+REVOCATION_OUTCOMES = ("revoked", "failed", "not_configured")
+
+
+class DeletionReceipt(Base):
+    """Proof of a disconnect (#164): what was deleted (counts only), whether
+    Google revoked the grant, and the hash-chained audit entry that records
+    it. Outlives the data it describes."""
+
+    __tablename__ = "deletion_receipts"
+    __table_args__ = (
+        CheckConstraint(_in("service", RECEIPT_SERVICES), name="service_valid"),
+        CheckConstraint(
+            _in("revocation", REVOCATION_OUTCOMES), name="revocation_valid"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    service: Mapped[str] = mapped_column(String(16), nullable=False)
+    counts: Mapped[dict[str, int]] = mapped_column(JSONB, nullable=False)
+    revocation: Mapped[str] = mapped_column(String(16), nullable=False)
+    audit_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    audit_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
 sealed.register(Task, "title", "scope", "scope_people")
@@ -993,3 +1180,6 @@ sealed.register(Capture, "body")
 sealed.register(Commitment, "who", "what")
 sealed.register(Person, "name")
 sealed.register(PersonFact, "text")
+sealed.register(GoogleConnection, "account_email", "refresh_token", "access_token")
+sealed.register(OAuthState, "verifier")
+sealed.register(EmailMessage, "sender", "sender_domain", "subject", "body")

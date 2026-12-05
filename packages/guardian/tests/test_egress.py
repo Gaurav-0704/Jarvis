@@ -1,0 +1,243 @@
+"""Egress allowlist (#69, ADR 0020): the checks every outbound client gets."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import anyio
+import httpcore2
+import httpx2
+import pytest
+
+from jarvis_guardian import egress
+from jarvis_guardian.egress import Block, EgressBlockedError, Purpose
+
+OWNER = uuid.UUID("11111111-2222-4333-8444-555555555555")
+
+
+@pytest.fixture
+def blocks() -> Iterator[list[Block]]:
+    seen: list[Block] = []
+    egress.set_block_handler(seen.append)
+    yield seen
+    egress.set_block_handler(None)
+
+
+def _ok(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, json={"ok": True})
+
+
+def _mock_client(purpose: Purpose, handler: Any = _ok) -> httpx2.Client:
+    return egress.client(purpose, transport=httpx2.MockTransport(handler))
+
+
+@pytest.mark.parametrize(
+    ("purpose", "host", "allowed"),
+    [
+        (Purpose.MODEL, "api.anthropic.com", True),
+        (Purpose.MODEL, "API.Anthropic.com.", True),
+        (Purpose.MODEL, "api.anthropic.com.evil.example", False),
+        (Purpose.MODEL, "gmail.googleapis.com", False),  # another purpose's host
+        (Purpose.GOOGLE, "gmail.googleapis.com", True),
+        (Purpose.GOOGLE, "oauth2.googleapis.com", True),
+        (Purpose.GOOGLE, "www.googleapis.com", False),
+        (Purpose.GOOGLE, "accounts.google.com", False),  # browser only
+        (Purpose.PUSH, "web.push.apple.com", True),
+        (Purpose.PUSH, "push.apple.com", False),  # suffix needs a label
+        (Purpose.PUSH, "xpush.apple.com", False),
+        (Purpose.PUSH, "fcm.googleapis.com", True),
+    ],
+)
+def test_host_allowlist(purpose: Purpose, host: str, allowed: bool) -> None:
+    assert egress.host_allowed(purpose, host) is allowed
+
+
+@pytest.mark.parametrize(
+    ("address", "allowed"),
+    [
+        ("142.250.72.10", True),  # positive control
+        ("2607:f8b0:4005:80a::200a", True),
+        ("10.0.0.5", False),
+        ("172.16.3.4", False),
+        ("192.168.1.1", False),
+        ("127.0.0.1", False),
+        ("0.0.0.0", False),  # noqa: S104 - an address under test, not a bind
+        ("169.254.169.254", False),  # metadata
+        ("100.64.0.1", False),  # carrier-grade NAT
+        ("224.0.0.1", False),
+        ("::1", False),
+        ("fe80::1%eth0", False),
+        ("fd00:ec2::254", False),
+        ("::ffff:10.0.0.1", False),  # IPv4-mapped private
+        ("::ffff:169.254.169.254", False),
+        ("not-an-ip", False),
+    ],
+)
+def test_address_checks(address: str, allowed: bool) -> None:
+    assert egress.address_allowed(address) is allowed
+
+
+def test_allowed_request_goes_through() -> None:
+    """Positive control for every refusal below."""
+    with _mock_client(Purpose.GOOGLE) as c:
+        assert c.get("https://gmail.googleapis.com/gmail/v1/users/me/profile").json()
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("https://evil.example/collect?d=secret", "host_not_allowed"),
+        ("http://gmail.googleapis.com/x", "scheme"),
+        ("https://gmail.googleapis.com:8443/x", "port"),
+        ("https://142.250.72.10/x", "ip_literal"),
+        ("https://169.254.169.254/latest/meta-data/", "ip_literal"),
+        ("https://[::1]/x", "ip_literal"),
+    ],
+)
+def test_refused_urls_are_reported_without_path_or_query(
+    blocks: list[Block], url: str, reason: str
+) -> None:
+    with (
+        egress.acting_for(OWNER),
+        _mock_client(Purpose.GOOGLE) as c,
+        pytest.raises(EgressBlockedError) as err,
+    ):
+        c.get(url)
+    assert blocks[-1].reason == reason
+    assert blocks[-1].owner_id == OWNER
+    assert blocks[-1].purpose is Purpose.GOOGLE
+    assert "secret" not in str(err.value) and "/x" not in str(err.value)
+
+
+def test_no_owner_outside_acting_for(blocks: list[Block]) -> None:
+    with _mock_client(Purpose.MODEL) as c, pytest.raises(EgressBlockedError):
+        c.get("https://evil.example/")
+    assert blocks[-1].owner_id is None
+
+
+@pytest.mark.parametrize(
+    "target", ["https://evil.example/x", "https://gmail.googleapis.com/y"]
+)
+def test_redirects_are_refused_even_when_asked_to_follow(
+    blocks: list[Block], target: str
+) -> None:
+    def redirect(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(302, headers={"location": target})
+
+    with (
+        _mock_client(Purpose.GOOGLE, redirect) as c,
+        pytest.raises(EgressBlockedError),
+    ):
+        c.get("https://gmail.googleapis.com/x", follow_redirects=True)
+    assert blocks[-1].reason == "redirect"
+
+
+def test_a_failing_handler_never_hides_the_block() -> None:
+    def broken(block: Block) -> None:
+        raise RuntimeError("db down")
+
+    egress.set_block_handler(broken)
+    try:
+        with _mock_client(Purpose.MODEL) as c, pytest.raises(EgressBlockedError):
+            c.get("https://evil.example/")
+    finally:
+        egress.set_block_handler(None)
+
+
+# --- connect time: resolution, rebinding, proxies -----------------------------------
+
+
+@pytest.fixture
+def connects(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record where the real network layer would connect (nothing is opened)."""
+    seen: list[str] = []
+
+    def fake_connect(self: Any, host: str, port: int, *a: Any, **k: Any) -> Any:
+        seen.append(host)
+        raise httpcore2.ConnectError("test: not connecting")
+
+    monkeypatch.setattr(httpcore2.SyncBackend, "connect_tcp", fake_connect)
+    return seen
+
+
+def test_connects_to_the_checked_address(
+    monkeypatch: pytest.MonkeyPatch, connects: list[str]
+) -> None:
+    monkeypatch.setattr(egress, "resolve", lambda host, port: ["142.250.72.10"])
+    with egress.client(Purpose.GOOGLE) as c, pytest.raises(httpx2.ConnectError):
+        c.get("https://gmail.googleapis.com/x")
+    assert connects == ["142.250.72.10"]  # the address, not a fresh lookup
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [["10.0.0.5"], ["142.250.72.10", "127.0.0.1"], ["169.254.169.254"], []],
+)
+def test_dns_answers_with_private_addresses_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    connects: list[str],
+    blocks: list[Block],
+    answers: list[str],
+) -> None:
+    monkeypatch.setattr(egress, "resolve", lambda host, port: answers)
+    with egress.client(Purpose.GOOGLE) as c, pytest.raises(EgressBlockedError):
+        c.get("https://gmail.googleapis.com/x")
+    assert connects == []
+    assert blocks[-1].reason in {"private_address", "no_address"}
+
+
+def test_environment_proxies_are_ignored(
+    monkeypatch: pytest.MonkeyPatch, connects: list[str]
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.9.9.9:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://10.9.9.9:3128")
+    monkeypatch.setattr(egress, "resolve", lambda host, port: ["142.250.72.10"])
+    with egress.client(Purpose.GOOGLE) as c, pytest.raises(httpx2.ConnectError):
+        c.get("https://gmail.googleapis.com/x")
+    assert connects == ["142.250.72.10"]
+
+
+def test_async_client_has_the_same_checks(
+    monkeypatch: pytest.MonkeyPatch, blocks: list[Block]
+) -> None:
+    seen: list[str] = []
+
+    async def fake_connect(self: Any, host: str, port: int, *a: Any, **k: Any) -> Any:
+        seen.append(host)
+        raise httpcore2.ConnectError("test: not connecting")
+
+    monkeypatch.setattr(httpcore2.AnyIOBackend, "connect_tcp", fake_connect)
+
+    async def run() -> None:
+        async with egress.async_client(Purpose.MODEL) as c:
+            with egress.acting_for(OWNER):
+                with pytest.raises(EgressBlockedError):
+                    await c.get("https://evil.example/")
+                assert blocks[-1].owner_id == OWNER
+                monkeypatch.setattr(egress, "resolve", lambda h, p: ["10.1.1.1"])
+                with pytest.raises(EgressBlockedError):
+                    await c.get("https://api.anthropic.com/v1/messages")
+                assert blocks[-1].reason == "private_address"
+                monkeypatch.setattr(egress, "resolve", lambda h, p: ["160.79.104.10"])
+                with pytest.raises(httpx2.ConnectError):  # positive control
+                    await c.get("https://api.anthropic.com/v1/messages")
+
+    anyio.run(run)
+    assert seen == ["160.79.104.10"]
+
+
+def test_async_redirect_refused(blocks: list[Block]) -> None:
+    def redirect(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(307, headers={"location": "https://evil.example/"})
+
+    async def run() -> None:
+        async with egress.async_client(
+            Purpose.MODEL, transport=httpx2.MockTransport(redirect)
+        ) as c:
+            with pytest.raises(EgressBlockedError):
+                await c.post("https://api.anthropic.com/v1/messages")
+
+    anyio.run(run)
+    assert blocks[-1].reason == "redirect"

@@ -46,6 +46,10 @@ const LIBRARY_HOSTS = new Set([
   'e', // minified placeholder
   'hostname', // placeholder in a URL-parsing helper
 ]);
+// Hosts the app may *navigate* to (never call): Google's consent page, opened
+// by the Gmail card with a URL the core built (#161, ADR 0021). The CSP keeps
+// connect-src 'self', so the app can't fetch from it either.
+const NAVIGATION_HOSTS = new Set(['accounts.google.com']);
 
 const TEXT = new Set(['.js', '.html', '.json', '.css', '.webmanifest', '.txt', '.map', '']);
 const problems = [];
@@ -69,7 +73,8 @@ function walk(path) {
     }
     if (sameOrigin) {
       for (const [, host] of text.matchAll(/https?:\/\/([A-Za-z0-9.-]+)/g)) {
-        if (!LIBRARY_HOSTS.has(host.toLowerCase())) {
+        const lower = host.toLowerCase();
+        if (!LIBRARY_HOSTS.has(lower) && !NAVIGATION_HOSTS.has(lower)) {
           problems.push(`${rel}: unexpected host in a same-origin build (${host})`);
         }
       }
