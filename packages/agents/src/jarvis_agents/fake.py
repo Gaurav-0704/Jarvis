@@ -106,6 +106,11 @@ class FakeSpendGuard:
         self.held.append(hold)
         return hold
 
+    async def remaining_usd(self, owner_id: uuid.UUID) -> Decimal:
+        """The limit less settled cost and open holds, never negative."""
+        open_holds = sum((h.amount_usd for h in self.held), Decimal(0))
+        return max(self.limit_usd - self.spent - open_holds, Decimal(0))
+
     async def settle(
         self,
         reservation: FakeHold,
@@ -130,7 +135,8 @@ class StepScript:
     The step is told apart by the call's response schema: ``router``,
     ``plan`` and ``review`` (Personal CEO), ``work`` (Life Admin),
     ``business_plan`` and ``business_review`` (Business CEO) and
-    ``research`` (Strategy & Research). An
+    ``research`` (Strategy & Research), ``content`` (Marketing & Content)
+    and ``board`` (a Board member, either round). An
     answer may be a callable taking the call, for answers that depend on
     what the model was sent (such as message ids to cite). A step that runs
     out raises, so tests fail loudly.
@@ -143,7 +149,12 @@ class StepScript:
     @staticmethod
     def step_of(call: ProviderCall) -> str:
         """Which agent step ``call`` is."""
-        from jarvis_agents import business_ceo, strategy_research
+        from jarvis_agents import (
+            board,
+            business_ceo,
+            marketing_content,
+            strategy_research,
+        )
         from jarvis_agents.daily_brief import BRIEF_SCHEMA
         from jarvis_agents.life_admin import RESULT_SCHEMA
         from jarvis_agents.personal_ceo import (
@@ -161,6 +172,8 @@ class StepScript:
             "business_plan": business_ceo.PLAN_SCHEMA,
             "business_review": business_ceo.BUSINESS_REVIEW_SCHEMA,
             "research": strategy_research.RESULT_SCHEMA,
+            "content": marketing_content.RESULT_SCHEMA,
+            "board": board.VIEW_SCHEMA,
         }
         try:  # the verifier lives in packages/verify, which depends on this one
             from jarvis_verify.verifier import VERIFIER_SCHEMA

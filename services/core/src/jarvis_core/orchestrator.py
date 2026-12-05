@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jarvis_agents.abilities import NONE_CONNECTED
+from jarvis_agents.board import is_board_request
 from jarvis_agents.departments import Ceo
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.gateway import Message as ModelMessage
@@ -73,6 +74,7 @@ NOT_UNDERSTOOD = (
 )
 
 ROUTER_ACTOR = "agent:router"
+BOARD_REPLY = "Asking the board. Its view will show here, with sources."
 
 
 def assistant_name(db: Session, owner_id: uuid.UUID) -> str:
@@ -167,6 +169,22 @@ def respond(
     )
     if verdict.decision is not Decision.ALLOW:
         return Turn([add("system", PAUSED)])
+
+    if task_id is not None and is_board_request(user_message.body):
+        # "Ask the board" in a business task (#141): code recognises the
+        # exact request; no router call. The task's run does the rest.
+        task = db.get(Task, task_id)
+        if task is not None and task.owner_id == owner_id and task.ceo == "business":
+            reply = add("assistant", BOARD_REPLY)
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ROUTER_ACTOR,
+                action="agent.route",
+                target=Ref.of("message", user_message.id),
+                details={"route": "board", "thread": thread},
+            )
+            return Turn([reply], run_task=task_id)
 
     name = assistant_name(db, owner_id)
     history = _history(db, owner_id, task_id)

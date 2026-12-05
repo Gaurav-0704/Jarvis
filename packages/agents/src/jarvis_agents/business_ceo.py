@@ -7,7 +7,8 @@ each one model call with the CEO role and its own pinned prompt:
   one of its own departments on demand (Strategy & Research in this slice)
   with a brief, inside the task's fixed scope. It can't name a Personal CEO
   department: its schema lists only its own, and code checks again.
-* :func:`review_result` is L3: accept, ask for one revision, or reject.
+* :func:`review_result` is L3: accept, ask for one revision, or reject. It
+  reviews research, drafts (#138) and Board outcomes (#141) alike.
 
 Neither step has tools or writes anything; service code stores the outcome.
 The schemas are separate objects from the Personal CEO's (same shape for
@@ -17,8 +18,8 @@ the review) so test scripts and audit can tell the CEOs apart.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol
 
 from jarvis_agents import prompts
 from jarvis_agents import thread as threads
@@ -34,7 +35,15 @@ from jarvis_agents.personal_ceo import (
     parse_plan,
     parse_review,
 )
-from jarvis_agents.strategy_research import ResearchResult
+
+
+class Reviewable(Protocol):
+    """A result the CEO can review: research, drafts or a Board outcome."""
+
+    def as_data(self, refs: Mapping[str, str] | None = None) -> str:
+        """The result as JSON, with source ids shown as thread refs."""
+        ...
+
 
 PLAN_PROMPT = "business_ceo_plan"
 REVIEW_PROMPT = "business_ceo_review"
@@ -95,7 +104,7 @@ async def review_result[R: Reservation](
     scope: str,
     brief: str,
     thread: Sequence[threads.ThreadMessage],
-    result: ResearchResult,
+    result: Reviewable,
 ) -> CeoReview:
     """L3: check the department's result before the owner sees it."""
     prompt = prompts.load(REVIEW_PROMPT)

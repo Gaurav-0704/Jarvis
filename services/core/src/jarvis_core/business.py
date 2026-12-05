@@ -1,48 +1,78 @@
-"""The Business CEO's turn on a task (#133, #134): plan, research, L3 review.
+"""The Business CEO's turn on a task (#133, #134, #138, #141).
 
 A task the router handed to the Business CEO (``tasks.ceo = 'business'``)
 is worked here instead of by the Personal CEO. Everything around the work
 is shared with :mod:`jarvis_core.personal`: the run row, heartbeat, pass
 limit, deadline, kill-switch gate check before every model call, and no
-transaction open during a model call. Only the steps differ:
+transaction open during a model call. Only the steps differ.
 
-1. The Business CEO plans (gate check ``agent:business_ceo``). It answers
-   itself or activates Strategy & Research on demand.
-2. Strategy & Research works the brief from the thread only (no tools, no
-   web; ``agent:strategy_research``).
-3. Scope guard: findings or options of a kind the task didn't ask for are
-   held back (not shown), audited as ``scope.blocked`` with codes only, and
-   counted in the owner's reply. They aren't records, so there is nothing
-   to store or release; if nothing is left, the department is told why once.
-4. Verification desk: L0 and L1 in code, then L2 (routine stakes), on every
-   finding and every option point as its own claim. A failure goes back as
-   revision notes (one revision at most, as for personal tasks).
-5. The Business CEO reviews (L3). On accept, code renders the result; only
-   that message carries the verification.
+**A department turn:**
 
-Nothing is stored but messages, audit entries and the verification record:
-findings are research for the owner to read, not suggestions to accept.
-Every audit entry holds ids, counts, verdicts and prompt versions only.
+1. The Business CEO plans (``agent:business_ceo``): it asks the owner a
+   question, or activates Strategy & Research or Marketing & Content.
+2. The department works the brief from the thread only (no tools, no web).
+3. Scope guard: entries of a kind the task didn't ask for (finding, option,
+   draft) are held back (not shown, not verified, not stored), audited as
+   ``scope.blocked`` with codes only, and counted in the reply. If nothing
+   is left, the department is told why once.
+4. A result with no claims at all (only questions) is shown as unverified
+   questions, with no verifier or CEO call (#174).
+5. Verification desk: L0 and L1 in code, then L2 (routine stakes), on every
+   finding, option point and draft fact as its own claim. A failure goes
+   back as revision notes (one revision at most).
+6. The Business CEO reviews (L3). On accept, code renders the result (only
+   that message carries the verification) and stores what is kept: a
+   research result for the Board to be asked about later, or the drafts.
+
+**A Board turn** (the owner's message is exactly "Ask the board"; code
+decides, owner decision 2026-12-05): the Board reads the task's latest
+accepted research, if it has two or more options and the budget covers six
+worst-case calls. Three members write independent views, then one rebuttal
+round (:mod:`jarvis_agents.board`); code works out the pick and dissents;
+every point is verified (L0-L2) and the Business CEO reviews it (L3). The
+Board never replaces L2 and never re-runs.
+
+Every audit entry holds ids, counts, codes, verdicts and prompt versions
+only; never message, result or draft text.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import replace
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import partial
+from typing import Any
 from zoneinfo import ZoneInfo
 
+import anyio.from_thread
 from jarvis_verify import Check, Claim, Level, l0, l1, report, verify
+from sqlalchemy import select
 
-from jarvis_agents import business_ceo, departments, strategy_research
+from jarvis_agents import (
+    board,
+    business_ceo,
+    departments,
+    marketing_content,
+    strategy_research,
+)
 from jarvis_agents.departments import BUSINESS_CEO_ACTOR, Department
+from jarvis_agents.marketing_content import ContentResult
 from jarvis_agents.personal_ceo import Verdict
-from jarvis_agents.strategy_research import ResearchKind, ResearchResult, Stance
+from jarvis_agents.roles import Role
+from jarvis_agents.strategy_research import (
+    Finding,
+    Option,
+    Point,
+    ResearchKind,
+    ResearchResult,
+    Stance,
+)
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import verification
+from jarvis_core import audit, verification
 from jarvis_core.audit import ref
-from jarvis_core.db.models import Task
+from jarvis_core.db.models import BusinessResult, ContentDraft, Message, Task
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.personal import (
     MAX_REVISIONS,
@@ -58,13 +88,28 @@ from jarvis_core.personal import (
     _store_round,
     _thread,
 )
+from jarvis_guardian.dlp import Ref
 
 SUBJECT = "business_result"
+BOARD_SUBJECT = "board_result"
+BOARD_ACTOR = "agent:board"
 ALL_KINDS = frozenset(k.value for k in ResearchKind)
 FINDINGS_HEADER = "Findings (from what you gave me; nothing was looked up):"
 OPTIONS_HEADER = "Options:"
+DRAFTS_HEADER = "Drafts (kept under Drafts; nothing is posted or sent):"
+BOARD_HEADER = "The Board's view (three fixed members; you decide):"
 STANCE_LABEL = {Stance.PRO: "For", Stance.CON: "Against"}
+BOARD_STANCE = {board.Stance.FOR: "For", board.Stance.AGAINST: "Against"}
+DRAFT_LABEL = {
+    "post": "Post",
+    "email": "Email",
+    "article": "Article",
+    "page_copy": "Page copy",
+    "outline": "Outline",
+}
 HELD_BACK = "{n} {what} outside what you asked for {were} held back and not shown."
+QUESTIONS_ONLY = "Before going further, the department needs answers from you."
+BOARD_BRIEF = "The owner asked the Board for a judgment call on these options."
 BUSINESS_NO_USABLE_RESULT = (
     "The Business CEO couldn't get a usable answer for this task. "
     "Try adding detail and posting again."
@@ -72,6 +117,26 @@ BUSINESS_NO_USABLE_RESULT = (
 BUSINESS_NOT_ACCEPTED = (
     "The Business CEO didn't accept the result, so nothing is shown. "
     "Try adding detail and posting again."
+)
+BOARD_NO_RESEARCH = (
+    "The Board has nothing to look at yet. Ask for your options to be laid "
+    "out first, then ask the board."
+)
+BOARD_TOO_FEW_OPTIONS = (
+    "The Board needs at least two options to weigh. Ask for the options to "
+    "be laid out first, then ask the board."
+)
+BOARD_NO_BUDGET = (
+    "The Board didn't start: the model budget left today doesn't cover its "
+    "six calls. You can see spend in Settings."
+)
+BOARD_NOT_VERIFIED = (
+    "The Board's points didn't pass verification, so nothing is shown. "
+    "You can ask the board again."
+)
+BOARD_NOT_ACCEPTED = (
+    "The Business CEO didn't accept the Board's view, so nothing is shown. "
+    "You can ask the board again."
 )
 _NOTES = {
     NO_USABLE_RESULT: BUSINESS_NO_USABLE_RESULT,
@@ -81,10 +146,44 @@ _NOTES = {
 
 def scope_kinds(task: Task) -> frozenset[str]:
     """The task's fixed business kinds. Only a task with no kinds at all
-    (made by hand) allows both; kinds of another CEO allow nothing."""
+    (made by hand) allows every kind; kinds of another CEO allow nothing."""
     if not task.scope_kinds:
         return ALL_KINDS
     return frozenset(task.scope_kinds) & ALL_KINDS
+
+
+def claim_kinds(kinds: frozenset[str]) -> frozenset[str]:
+    """The claim kinds a task's scope kinds allow (checked again at L0)."""
+    allowed: set[str] = set()
+    if ResearchKind.FINDING.value in kinds:
+        allowed.add("finding")
+    if ResearchKind.OPTION.value in kinds:
+        allowed |= {f"option_{s.value}" for s in Stance}
+    if ResearchKind.DRAFT.value in kinds:
+        allowed.add("draft_fact")
+    return frozenset(allowed)
+
+
+def _numbered(claims: list[Claim]) -> list[Claim]:
+    return [replace(c, ref=f"I{i + 1}") for i, c in enumerate(claims)]
+
+
+def _held_line(n: int) -> str:
+    return HELD_BACK.format(
+        n=n, what="entry" if n == 1 else "entries", were="was" if n == 1 else "were"
+    )
+
+
+def revision_note(kinds: frozenset[str]) -> str:
+    """Why everything was held back, for the department's one revision."""
+    allowed = " and ".join(sorted(kinds)) or "nothing this department makes"
+    return (
+        "Everything you produced was outside the task's scope. This task asks "
+        f"only for {allowed}. Produce only that, or ask the owner a question."
+    )
+
+
+# --- Strategy & Research ------------------------------------------------------
 
 
 def claims_of(result: ResearchResult) -> list[Claim]:
@@ -104,17 +203,7 @@ def claims_of(result: ResearchResult) -> list[Claim]:
         for o in result.options
         for p in o.points
     ]
-    return [replace(c, ref=f"I{i + 1}") for i, c in enumerate(claims)]
-
-
-def claim_kinds(kinds: frozenset[str]) -> frozenset[str]:
-    """The claim kinds (:func:`claims_of`) a task's scope kinds allow."""
-    allowed: set[str] = set()
-    if ResearchKind.FINDING.value in kinds:
-        allowed.add("finding")
-    if ResearchKind.OPTION.value in kinds:
-        allowed |= {f"option_{s.value}" for s in Stance}
-    return frozenset(allowed)
+    return _numbered(claims)
 
 
 def check_scope(
@@ -141,26 +230,6 @@ def check_scope(
     return replace(result, findings=findings, options=options), blocked
 
 
-def revision_note(kinds: frozenset[str]) -> str:
-    """Why everything was held back, for the department's one revision."""
-    allowed = " and ".join(sorted(kinds))
-    return (
-        "Everything you produced was outside the task's scope. This task asks "
-        f"only for {allowed}. Produce only that, or ask the owner a question."
-    )
-
-
-def render_reply(reply: str, result: ResearchResult) -> str:
-    """The CEO's reply and the department's questions, marked as not
-    verified; posted apart from the verified findings."""
-    lines = [reply]
-    if result.questions:
-        lines += ["", QUESTIONS_HEADER]
-        lines += [f"- {q}" for q in result.questions]
-    lines += ["", REPLY_NOT_VERIFIED]
-    return "\n".join(lines)
-
-
 def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
     """The verified findings and options as the owner sees them, built by
     code after L3, or None when there are none and nothing was held back.
@@ -185,32 +254,243 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
     if held_back:
         if lines:
             lines.append("")
-        lines.append(
-            HELD_BACK.format(
-                n=held_back,
-                what="entry" if held_back == 1 else "entries",
-                were="was" if held_back == 1 else "were",
-            )
-        )
+        lines.append(_held_line(held_back))
     return "\n".join(lines) if lines else None
+
+
+def research_json(result: ResearchResult) -> str:
+    """A checked research result as stored JSON (with source ids)."""
+    return json.dumps(
+        {
+            "findings": [
+                {"text": f.text, "sources": list(f.sources)} for f in result.findings
+            ],
+            "options": [
+                {
+                    "name": o.name,
+                    "points": [
+                        {
+                            "stance": p.stance.value,
+                            "text": p.text,
+                            "sources": list(p.sources),
+                        }
+                        for p in o.points
+                    ],
+                }
+                for o in result.options
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def research_from_json(text: str) -> ResearchResult:
+    """The stored research result (written by :func:`research_json`)."""
+    data = json.loads(text)
+    return ResearchResult(
+        summary="",
+        findings=tuple(
+            Finding(text=f["text"], sources=tuple(f["sources"]))
+            for f in data["findings"]
+        ),
+        options=tuple(
+            Option(
+                name=o["name"],
+                points=tuple(
+                    Point(
+                        stance=Stance(p["stance"]),
+                        text=p["text"],
+                        sources=tuple(p["sources"]),
+                    )
+                    for p in o["points"]
+                ),
+            )
+            for o in data["options"]
+        ),
+        questions=(),
+    )
+
+
+def _keep_research(run: _Run, result: ResearchResult, shown: Message | None) -> None:
+    if not result.options:
+        return  # nothing the Board could weigh
+    row = BusinessResult(
+        owner_id=run.owner_id,
+        task_id=run.task_id,
+        message_id=shown.id if shown is not None else None,
+        kind="research",
+        body=research_json(result),
+    )
+    run.db.add(row)
+    run.db.flush()
+
+
+def _research_details(result: ResearchResult) -> dict[str, Any]:
+    return {
+        "findings": len(result.findings),
+        "options": len(result.options),
+        "points": sum(len(o.points) for o in result.options),
+    }
+
+
+# --- Marketing & Content ------------------------------------------------------
+
+
+def content_claims(result: ContentResult) -> list[Claim]:
+    """Every fact of every draft as a claim, in order."""
+    return _numbered(
+        [
+            Claim(ref="", kind="draft_fact", text=f.text, sources=f.sources)
+            for d in result.drafts
+            for f in d.facts
+        ]
+    )
+
+
+def check_content_scope(
+    kinds: frozenset[str], result: ContentResult
+) -> tuple[ContentResult, list[dict[str, object]]]:
+    """Drop every draft if the task didn't ask for drafts."""
+    if ResearchKind.DRAFT.value in kinds:
+        return result, []
+    blocked: list[dict[str, object]] = [
+        {"item": i + 1, "kind": "draft", "reason": "kind_not_in_scope"}
+        for i in range(len(result.drafts))
+    ]
+    return replace(result, drafts=()), blocked
+
+
+def render_drafts(result: ContentResult, held_back: int = 0) -> str | None:
+    """The verified drafts as the owner sees them, built by code after L3.
+    Each fact line carries its claim ref."""
+    lines: list[str] = []
+    n = 0
+    if result.drafts:
+        lines.append(DRAFTS_HEADER)
+    for d in result.drafts:
+        where = " · ".join(x for x in (d.audience, d.channel) if x)
+        lines.append("")
+        lines.append(
+            f"{DRAFT_LABEL[d.kind.value]}: {d.title}" + (f" ({where})" if where else "")
+        )
+        lines += [f"  {line}" if line else "" for line in d.body.splitlines()]
+        if d.facts:
+            lines.append("  Facts in it:")
+            for f in d.facts:
+                n += 1
+                lines.append(f"  - {f.text} [I{n}]")
+    if held_back:
+        if lines:
+            lines.append("")
+        lines.append(_held_line(held_back))
+    return "\n".join(lines) if lines else None
+
+
+def _keep_drafts(run: _Run, result: ContentResult, shown: Message | None) -> None:
+    rows = [
+        ContentDraft(
+            owner_id=run.owner_id,
+            task_id=run.task_id,
+            message_id=shown.id if shown is not None else None,
+            kind=d.kind.value,
+            title=d.title,
+            audience=d.audience,
+            channel=d.channel,
+            body=d.body,
+        )
+        for d in result.drafts
+    ]
+    if not rows:
+        return
+    run.db.add_all(rows)
+    run.db.flush()
+    audit.append(
+        run.db,
+        owner_id=run.owner_id,
+        actor=SYSTEM_ACTOR,
+        action="draft.created",
+        target=run.target,
+        details={"drafts": [Ref.of("draft", r.id) for r in rows]},
+    )
+
+
+def _content_details(result: ContentResult) -> dict[str, Any]:
+    return {
+        "drafts": len(result.drafts),
+        "facts": sum(len(d.facts) for d in result.drafts),
+    }
+
+
+# --- department turns ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Dept:
+    """How one department's result is checked, rendered and kept."""
+
+    run: Callable[..., Any]
+    details: Callable[[Any], dict[str, Any]]
+    scope: Callable[[frozenset[str], Any], tuple[Any, list[dict[str, object]]]]
+    claims: Callable[[Any], list[Claim]]
+    render: Callable[[Any, int], str | None]
+    keep: Callable[[_Run, Any, Message | None], None]
+    has_entries: Callable[[Any], bool]
+
+
+DEPTS: dict[Department, _Dept] = {
+    Department.STRATEGY_RESEARCH: _Dept(
+        run=strategy_research.run,
+        details=_research_details,
+        scope=check_scope,
+        claims=claims_of,
+        render=render_result,
+        keep=_keep_research,
+        has_entries=lambda r: bool(r.findings or r.options),
+    ),
+    Department.MARKETING_CONTENT: _Dept(
+        run=marketing_content.run,
+        details=_content_details,
+        scope=check_content_scope,
+        claims=content_claims,
+        render=render_drafts,
+        keep=_keep_drafts,
+        has_entries=lambda r: bool(r.drafts),
+    ),
+}
+
+
+def render_reply(reply: str, questions: Sequence[str]) -> str:
+    """The CEO's reply and the department's questions, marked as not
+    verified; posted apart from the verified result."""
+    lines = [reply]
+    if questions:
+        lines += ["", QUESTIONS_HEADER]
+        lines += [f"- {q}" for q in questions]
+    lines += ["", REPLY_NOT_VERIFIED]
+    return "\n".join(lines)
 
 
 def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     """One Business CEO turn on ``task``. Stop notes name the Business CEO."""
     try:
-        _work(run, task, today, time_zone)
+        thread = _thread(run.db, task)
+        owner = [m for m in thread if m.role == "user"]
+        if not owner:
+            return
+        if board.is_board_request(owner[-1].text):
+            _board(run, task, today, time_zone, thread)
+        else:
+            _work(run, task, today, time_zone, thread)
     except _Stop as stop:
         raise _Stop(_NOTES.get(stop.note, stop.note)) from None
 
 
-def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
+def _work(
+    run: _Run, task: Task, today: date, time_zone: str, thread: list[ThreadMessage]
+) -> None:
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
     kinds = scope_kinds(task)  # fixed when the task started (#58, #132)
-    thread = _thread(run.db, task)
-    if not any(m.role == "user" for m in thread):
-        return
-
     plan = run.call(
         BUSINESS_CEO_ACTOR,
         partial(
@@ -222,8 +502,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             thread=thread,
         ),
     )
-    # The plan's reply is the CEO's own text, unchecked: marked as such,
-    # since a business answer can carry claims (review finding 6).
+    # The plan's reply is the CEO's own text, unchecked: marked as such.
     run.add("assistant", f"{plan.reply}\n\n{REPLY_NOT_VERIFIED}")
     run.record(
         BUSINESS_CEO_ACTOR,
@@ -236,8 +515,9 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     )
     if plan.department is None:
         return
-    if plan.department is not Department.STRATEGY_RESEARCH:  # pragma: no cover
-        raise _Stop(NO_USABLE_RESULT)  # parse_plan already refuses this
+    dept = DEPTS.get(plan.department)
+    if dept is None:  # parse_plan already refuses another CEO's department
+        raise _Stop(NO_USABLE_RESULT)
 
     spec = departments.spec(plan.department)
     notes = ""
@@ -245,7 +525,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         result = run.call(
             spec.actor,
             partial(
-                strategy_research.run,
+                dept.run,
                 run.gateway,
                 owner_id=run.owner_id,
                 assistant_name=name,
@@ -264,22 +544,29 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 "round": round_no,
                 "prompt": result.prompt_ref,
                 "model_request_id": ref(result.request_id),
-                "findings": len(result.findings),
-                "options": len(result.options),
-                "points": sum(len(o.points) for o in result.options),
+                **dept.details(result),
                 "questions": len(result.questions),
             },
         )
-        result, blocked = check_scope(kinds, result)
+        result, blocked = dept.scope(kinds, result)
         held = len(blocked)
         if blocked:
             run.record(
                 SYSTEM_ACTOR, "scope.blocked", {"round": round_no, "blocked": blocked}
             )
-            if not (result.findings or result.options or result.questions):
+            if not (dept.has_entries(result) or result.questions):
                 notes = revision_note(kinds)
                 continue
-        claims = claims_of(result)
+        claims = dept.claims(result)
+        if not claims:
+            # Only questions (and maybe held-back entries): nothing to verify
+            # or review, so no verifier or CEO call (#174). Shown unverified.
+            lines = [QUESTIONS_ONLY]
+            if held:
+                lines += ["", _held_line(held)]
+            run.add("assistant", render_reply("\n".join(lines), result.questions))
+            run.db.commit()
+            return
         checks = _verify(
             run, name, today, ZoneInfo(time_zone), thread, claims, claim_kinds(kinds)
         )
@@ -295,9 +582,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         )
         if not desk.passed:
             _store_round(run, desk, round_no, claims, SUBJECT)
-            notes = (
-                "\n".join(n for c in checks for n in c.notes) or "Check the findings."
-            )
+            notes = "\n".join(n for c in checks for n in c.notes) or "Check the result."
             continue
         review = run.call(
             spec.ceo_actor,
@@ -324,21 +609,21 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             },
         )
         if review.verdict is Verdict.ACCEPT:
-            run.add("assistant", render_reply(review.reply, result))
-            body = render_result(result, held)
+            run.add("assistant", render_reply(review.reply, result.questions))
+            body = dept.render(result, held)
             shown = run.add("assistant", body) if body is not None else None
             verification.store(
                 run.db,
                 owner_id=run.owner_id,
                 report=report(STAKES, *checks, Check(Level.L3, passed=True)),
                 subject=SUBJECT,
-                # On the findings only (none: recorded, shown on nothing).
-                message_id=shown.id if shown is not None and claims else None,
+                message_id=shown.id if shown is not None else None,
                 task_id=run.task_id,
                 round_no=round_no,
                 actor=VERIFIER_ACTOR,
                 claims=claims,
             )
+            dept.keep(run, result, shown)
             run.db.commit()
             return
         l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
@@ -347,6 +632,244 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             break
         notes = review.notes
     raise _Stop(NOT_ACCEPTED)
+
+
+# --- the Board ------------------------------------------------------------------
+
+
+def board_input(
+    scope: str, thread: Sequence[ThreadMessage], research: ResearchResult
+) -> board.BoardInput:
+    """What every member sees: the scope, the owner's thread and the
+    research, its findings and points tagged with their ``I`` refs."""
+    claims = claims_of(research)
+    by_ref = iter(claims)
+    data = {
+        "findings": [
+            {"ref": next(by_ref).ref, "text": f.text} for f in research.findings
+        ],
+        "options": [
+            {
+                "name": o.name,
+                "points": [
+                    {
+                        "ref": next(by_ref).ref,
+                        "stance": p.stance.value,
+                        "text": p.text,
+                    }
+                    for p in o.points
+                ],
+            }
+            for o in research.options
+        ],
+    }
+    return board.BoardInput(
+        scope=scope,
+        thread=thread,
+        options=tuple(o.name for o in research.options),
+        claims={c.ref: c.sources for c in claims},
+        data=json.dumps(data, ensure_ascii=False, indent=1),
+    )
+
+
+def board_claims(outcome: board.Outcome) -> list[Claim]:
+    """Every final point of every member, as claims, in the shown order."""
+    return _numbered(
+        [
+            Claim(
+                ref="",
+                kind=f"board_{p.stance.value}",
+                text=f"{p.option}: {p.text}",
+                sources=p.sources,
+            )
+            for v in outcome.views
+            for p in v.points
+        ]
+    )
+
+
+BOARD_CLAIM_KINDS = frozenset(f"board_{s.value}" for s in board.Stance)
+
+
+def render_board(outcome: board.Outcome) -> str:
+    """The Board's outcome as the owner sees it, built by code."""
+    lines = [BOARD_HEADER, "", "Options: " + "; ".join(outcome.options)]
+    if outcome.pick is not None:
+        lines.append(
+            f"Board's pick: {outcome.pick} ({outcome.votes[outcome.pick]} of 3)"
+        )
+    else:
+        lines.append("No pick: the board is split.")
+    dissents = {v.member for v in outcome.dissents} if outcome.pick else set()
+    n = 0
+    for v in outcome.views:
+        mark = " (dissent)" if v.member in dissents else ""
+        lines.append("")
+        lines.append(f"{v.member.label} picked {v.pick or 'none of them'}{mark}")
+        for p in v.points:
+            n += 1
+            lines.append(f"  - {BOARD_STANCE[p.stance]} {p.option}: {p.text} [I{n}]")
+    return "\n".join(lines)
+
+
+def _code(options: Sequence[str], pick: str | None) -> str:
+    """An option as an audit code (1-based position), never its name."""
+    return str(options.index(pick) + 1) if pick is not None else "none"
+
+
+def latest_research(run: _Run) -> BusinessResult | None:
+    """The task's latest accepted research result."""
+    return run.db.scalar(
+        select(BusinessResult)
+        .where(
+            BusinessResult.owner_id == run.owner_id,
+            BusinessResult.task_id == run.task_id,
+            BusinessResult.kind == "research",
+        )
+        .order_by(BusinessResult.created_at.desc(), BusinessResult.id.desc())
+        .limit(1)
+    )
+
+
+def _board(
+    run: _Run,
+    task: Task,
+    today: date,
+    time_zone: str,
+    thread: list[ThreadMessage],
+) -> None:
+    name = assistant_name(run.db, run.owner_id)
+    stored = latest_research(run)
+    if stored is None:
+        run.record(SYSTEM_ACTOR, "board.refused", {"reason": "no_research"})
+        raise _Stop(BOARD_NO_RESEARCH)
+    research = research_from_json(stored.body)
+    if len(research.options) < 2:
+        run.record(SYSTEM_ACTOR, "board.refused", {"reason": "too_few_options"})
+        raise _Stop(BOARD_TOO_FEW_OPTIONS)
+    seat = board_input(task.scope or task.title, thread, research)
+    run.db.commit()  # no transaction open during the budget check
+    affordable = anyio.from_thread.run(
+        partial(
+            run.gateway.can_afford,
+            run.owner_id,
+            Role.BOARD,
+            board.CALLS,
+            board.input_text(seat, name),
+        )
+    )
+    if not affordable:
+        run.record(SYSTEM_ACTOR, "board.refused", {"reason": "budget"})
+        raise _Stop(BOARD_NO_BUDGET)
+    run.record(
+        SYSTEM_ACTOR,
+        "board.start",
+        {
+            "research": Ref.of("business_result", stored.id),
+            "options": len(seat.options),
+        },
+    )
+
+    def ask(
+        member: board.Member, round_no: int, others: Sequence[board.View]
+    ) -> board.View:
+        v = run.call(
+            BOARD_ACTOR,
+            partial(
+                board.view,
+                run.gateway,
+                owner_id=run.owner_id,
+                assistant_name=name,
+                member=member,
+                round_no=round_no,
+                board=seat,
+                others=others,
+            ),
+        )
+        run.record(
+            BOARD_ACTOR,
+            "board.view",
+            {
+                "member": member.value,
+                "round": round_no,
+                "pick": _code(seat.options, v.pick),
+                "points": len(v.points),
+                "prompt": v.prompt_ref,
+                "model_request_id": ref(v.request_id),
+            },
+        )
+        return v
+
+    first = [ask(m, 1, ()) for m in board.Member]
+    final = [
+        ask(v.member, 2, [o for o in first if o.member is not v.member]) for v in first
+    ]
+    outcome = board.tally(seat.options, final)
+    run.record(
+        SYSTEM_ACTOR,
+        "board.outcome",
+        {
+            "pick": _code(seat.options, outcome.pick) if outcome.pick else "split",
+            "votes": {_code(seat.options, o): n for o, n in outcome.votes.items()},
+            "dissents": [v.member.value for v in outcome.dissents],
+        },
+    )
+    claims = board_claims(outcome)
+    checks = _verify(
+        run, name, today, ZoneInfo(time_zone), thread, claims, BOARD_CLAIM_KINDS
+    )
+    desk = report(STAKES, *checks)
+    run.record(
+        VERIFIER_ACTOR,
+        "agent.verify",
+        {"round": 0, "levels": desk.as_record(), "confidence": desk.confidence.value},
+    )
+    if not desk.passed:
+        _store_round(run, desk, 0, claims, BOARD_SUBJECT)
+        raise _Stop(BOARD_NOT_VERIFIED)
+    review = run.call(
+        BUSINESS_CEO_ACTOR,
+        partial(
+            business_ceo.review_result,
+            run.gateway,
+            owner_id=run.owner_id,
+            assistant_name=name,
+            scope=seat.scope,
+            brief=BOARD_BRIEF,
+            thread=thread,
+            result=outcome,
+        ),
+    )
+    run.record(
+        BUSINESS_CEO_ACTOR,
+        "agent.review",
+        {
+            "round": 0,
+            "level": "L3",
+            "subject": "board",
+            "verdict": review.verdict.value,
+            "prompt": review.prompt_ref,
+            "model_request_id": ref(review.request_id),
+        },
+    )
+    if review.verdict is not Verdict.ACCEPT:
+        l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
+        _store_round(run, report(STAKES, *checks, l3), 0, claims, BOARD_SUBJECT)
+        raise _Stop(BOARD_NOT_ACCEPTED)
+    run.add("assistant", render_reply(review.reply, ()))
+    shown = run.add("assistant", render_board(outcome))
+    verification.store(
+        run.db,
+        owner_id=run.owner_id,
+        report=report(STAKES, *checks, Check(Level.L3, passed=True)),
+        subject=BOARD_SUBJECT,
+        message_id=shown.id,
+        task_id=run.task_id,
+        round_no=0,
+        actor=VERIFIER_ACTOR,
+        claims=claims,
+    )
+    run.db.commit()
 
 
 def _verify(
