@@ -94,4 +94,9 @@ if grep -q "jvs_" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains a session token"
   rc=1
 fi
+# Nor any owner text: the Phase 5 business turn's notes (marker "Quokka").
+if grep -q "Quokka" "$LOGS/smoke_core_$RUN.log"; then
+  echo "FAIL  core log contains business message text"
+  rc=1
+fi
 exit "$rc"
