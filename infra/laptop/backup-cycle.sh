@@ -24,17 +24,29 @@ DIR=${JARVIS_BACKUP_DIR:-$(setting JARVIS_BACKUP_DIR)}
 OFFSITE=${JARVIS_BACKUP_OFFSITE_DIR:-$(setting JARVIS_BACKUP_OFFSITE_DIR)}
 KEEP_DAYS=${JARVIS_BACKUP_KEEP_DAYS:-$(setting JARVIS_BACKUP_KEEP_DAYS)}
 KEEP_DAYS=${KEEP_DAYS:-7}
-# Tests replace the backup step; it must write jarvis-<stamp>.{dump.age,
-# checkpoints.age,sha256} into $JARVIS_BACKUP_DIR.
-BACKUP_CMD=${JARVIS_BACKUP_CMD:-"bash $HERE/backup.sh"}
+# TEST ONLY (tests/repo/test_backup_cycle.py): replaces the backup step with
+# a script path (no arguments). Never set it on a real laptop.
+TEST_BACKUP=${JARVIS_BACKUP_TEST_SCRIPT:-}
 NOW=${JARVIS_BACKUP_NOW:-$(date -u +%s)}
+# The cycle's own log stays inside WSL, never in the backup folder (which
+# may be synced, for example when Documents is redirected to OneDrive).
+LOG=${JARVIS_BACKUP_LOG:-$HOME/.jarvis/backup-cycle.log}
 
 [ -n "$DIR" ] || { echo "set JARVIS_BACKUP_DIR" >&2; exit 2; }
 [[ "$KEEP_DAYS" =~ ^[0-9]+$ ]] && [ "$KEEP_DAYS" -ge 1 ] || {
   echo "JARVIS_BACKUP_KEEP_DAYS must be a whole number of days, 1 or more" >&2; exit 2; }
+KEEP_DAYS=$((10#$KEEP_DAYS))  # "08" is eight, not an invalid octal number
 DIR=$(realpath -m "$DIR")
-mkdir -p "$DIR"
+mkdir -p "$DIR" "$(dirname "$LOG")"
 export JARVIS_BACKUP_DIR=$DIR
+
+# One cycle at a time (a manual run during the scheduled one would share the
+# status file and could pick up the other run's backup).
+exec 9>"$(dirname "$LOG")/backup-cycle.lock"
+if ! flock -n 9; then
+  echo "another backup cycle is running" >&2
+  exit 3
+fi
 
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 json_or_null() { if [ -n "$1" ]; then printf '"%s"' "$1"; else printf 'null'; fi; }
@@ -73,7 +85,10 @@ ok=false
 error=""
 offsite="off"
 before=$(newest "$DIR" || true)
-if $BACKUP_CMD >"$DIR/.last-run.log" 2>&1; then
+run_backup() {
+  if [ -n "$TEST_BACKUP" ]; then bash "$TEST_BACKUP"; else bash "$HERE/backup.sh"; fi
+}
+if run_backup >"$LOG" 2>&1; then
   stamp=$(newest "$DIR" || true)
   if [ -n "$stamp" ] && [ "$stamp" != "$before" ] \
     && (cd "$DIR" && sha256sum --check --quiet "jarvis-$stamp.sha256"); then
@@ -85,8 +100,8 @@ if $BACKUP_CMD >"$DIR/.last-run.log" 2>&1; then
 else
   error="backup_failed"
 fi
-# The log stays local (it may name paths); it is never read by the core.
-chmod 600 "$DIR/.last-run.log" 2>/dev/null || true
+# The log may name paths: owner-only, inside WSL, never read by the core.
+chmod 600 "$LOG" 2>/dev/null || true
 
 if $ok; then
   prune "$DIR"
@@ -124,5 +139,5 @@ if $ok && [ "$offsite" != "failed" ]; then
   echo "backup cycle done: jarvis-$stamp (off-site: $offsite, kept: $kept)"
   exit 0
 fi
-echo "backup cycle FAILED (${error:-offsite_failed}); details in $DIR/.last-run.log" >&2
+echo "backup cycle FAILED (${error:-offsite_failed}); details in $LOG" >&2
 exit 1
