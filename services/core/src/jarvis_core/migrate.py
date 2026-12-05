@@ -19,6 +19,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine
 
 from jarvis_core.db import roles, sealed
@@ -70,13 +71,18 @@ def alembic_config(url: str) -> Config:
     return cfg
 
 
-def upgrade(url: str, revision: str = "head") -> None:
+def upgrade(
+    url: str, revision: str = "head", app_role_password: SecretStr | None = None
+) -> None:
     """Upgrade the database at ``url`` to ``revision``, then re-apply the app
-    role's privileges (new tables included)."""
+    role's privileges (new tables included). With ``app_role_password``
+    (the laptop host, #136) the app role may then log in with it."""
     command.upgrade(alembic_config(url), revision)
     engine = create_engine(url)
     try:
         roles.apply_grants(engine)
+        if app_role_password is not None:
+            roles.set_app_role_login(engine, app_role_password.get_secret_value())
     finally:
         engine.dispose()
 
@@ -99,9 +105,9 @@ def main(argv: list[str]) -> None:
         sealed.configure(settings.keyring(), settings.name_hash_keyring())
     match argv:
         case [] | ["upgrade"]:
-            upgrade(url)
+            upgrade(url, app_role_password=settings.app_role_password)
         case ["upgrade", rev]:
-            upgrade(url, rev)
+            upgrade(url, rev, app_role_password=settings.app_role_password)
         case ["downgrade", rev]:
             downgrade(url, rev)
         case ["revision", "-m", message]:

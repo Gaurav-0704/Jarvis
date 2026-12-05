@@ -250,9 +250,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.is_deployed():
             # Fail the deploy rather than serve 500s on a missing schema (#22).
             require_schema_at_head(engine)
-        if settings.migration_database_url is not None:
-            # The owner split the URLs (#18): the app's role must not be able
-            # to rewrite the audit log. Refuse to start otherwise.
+        if settings.migration_database_url is not None or settings.require_app_role:
+            # The owner split the URLs (#18), or the host asks for it (the
+            # laptop, #136): the app's role must not be able to rewrite the
+            # audit log. Refuse to start otherwise.
             with engine.connect() as conn:
                 check_app_role(conn)
         app.state.engine = engine
