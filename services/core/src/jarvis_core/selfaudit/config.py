@@ -12,6 +12,7 @@ import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from jarvis_agents.anthropic_provider import anthropic_env_names
 from jarvis_core.selfaudit.results import Result, fail, passed, warn
 from jarvis_core.settings import (
     DEPLOYED_ENVIRONMENTS,
@@ -208,7 +209,7 @@ def check_database_roles(settings: Settings, env: Mapping[str, str]) -> Result:
 def check_model_key(settings: Settings, env: Mapping[str, str]) -> Result:
     """No unprefixed ``ANTHROPIC_*`` variables (ADR 0007); no admin key."""
     name = "config.model_key"
-    stray = sum(1 for key in env if key.upper().startswith("ANTHROPIC_"))
+    stray = len(anthropic_env_names(dict(env)))
     if stray:
         return fail(
             name,
