@@ -19,6 +19,22 @@ const SPEND = {
   month: { start: '2026-11-01', spent_usd: '3.1', limit_usd: '20', remaining_usd: '16.9' },
 };
 
+const SECURITY_REPORT = {
+  findings: [],
+  open_findings: 0,
+  active_devices: 2,
+  active_sessions: 1,
+  recovery_codes_left: 10,
+  audit_log_ok: true,
+  audit_entries: 12,
+  kill_switch: false,
+  self_audit: null,
+  spent_today_usd: '0.5',
+  daily_limit_usd: '5',
+  spent_this_month_usd: '3',
+  monthly_limit_usd: '20',
+};
+
 async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
   const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false };
@@ -34,6 +50,7 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
     spend: jest.fn(async () => SPEND),
     recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
+    securityReport: jest.fn(async () => SECURITY_REPORT),
     googleStatus: jest.fn(async () => ({
       configured: false,
       connected: false,

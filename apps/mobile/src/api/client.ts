@@ -516,6 +516,15 @@ export class ApiClient {
     return this.request<unknown>('POST', `/held/${encodeURIComponent(id)}/${action}`);
   }
 
+  // Security report (#146): read-only, plus marking a finding as seen.
+  securityReport() {
+    return this.request<SecurityReport>('GET', '/security/report');
+  }
+
+  acknowledgeFinding(seq: number) {
+    return this.request<void>('POST', `/security/findings/${encodeURIComponent(String(seq))}/ack`);
+  }
+
   // Model spend (#49)
   spend() {
     return this.request<Spend>('GET', '/llm/spend');
@@ -670,6 +679,45 @@ export interface SpendPeriod {
   spent_usd: string;
   limit_usd: string;
   remaining_usd: string;
+}
+
+/** One Guardian finding (#143): a fixed kind and severity, counts only. */
+export interface SecurityFinding {
+  seq: number;
+  ts: string;
+  kind: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  count: number;
+  acknowledged: boolean;
+}
+
+/** The owner's security report (#146). */
+export interface SecurityReport {
+  findings: SecurityFinding[];
+  open_findings: number;
+  active_devices: number;
+  active_sessions: number;
+  recovery_codes_left: number;
+  audit_log_ok: boolean;
+  audit_entries: number;
+  kill_switch: boolean;
+  /** This server's latest daily self-audit; only the account that set it up sees it. */
+  self_audit: SelfAuditSummary | null;
+  spent_today_usd: string;
+  daily_limit_usd: string;
+  spent_this_month_usd: string;
+  monthly_limit_usd: string;
+}
+
+/** Counts and fixed check names from the daily self-audit (#140). */
+export interface SelfAuditSummary {
+  ts: string;
+  passed: number;
+  warned: number;
+  failed: number;
+  skipped: number;
+  failed_checks: string[];
+  warned_checks: string[];
 }
 
 export interface Spend {

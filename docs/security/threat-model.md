@@ -1,4 +1,4 @@
-# Threat model (v0.5, updated for Phase 3 slice 2b)
+# Threat model (v0.6, updated for Phase 6 slices 1 and 2)
 
 ## Assets
 Email contents and tokens, calendar, memory (people, commitments, decisions), API keys, the approval system, the audit log, passkey credentials and session tokens, and the encryption keyring.
@@ -65,6 +65,17 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 | Lockout | Every passkey is lost; the Google tokens and data would be stranded | One-time recovery codes, shown once, hashed (scrypt), issued only after a step-up | **Done** (#16) |
 | Recovery as a takeover path | A guessed, replayed or stolen code | About 69 secret bits per code; 5 tries per 15 min per IP (IPv6 per /64), 250 overall; a code works once and is spent before registration; a new set cancels the old; recovery revokes every session and is audited; uniform 401s | **Done.** 17 `auth_recovery` eval cases, each with a control |
 | Stale read after a write | A sign-in or setting read straight after its write misses it (and an auth check fails at random) | The commit lands before the response (`scope="function"`) | **Done** (#96). Real-socket regression test with an injected delay; smoke in CI |
+
+## Phase 6 additions (Guardian monitor, security report, self-audit)
+
+| Threat | Example | Control | Phase 6 status |
+|---|---|---|---|
+| Misconfiguration goes unnoticed | The app connects as the database owner; audit keys or checkpoints never set; a trigger disabled; a route mounted without auth | Security self-audit command: config, database, policy-gate canaries and an HTTP probe; read-only; no secrets in its output (ADR 0035). Run daily by the monitor, a failure is a finding | **Done** (#140, #143). `self_audit.json` (44 cases), `guardian_monitor.json` (daily self-audit case) |
+| An attack nobody sees | A burst of failed sign-ins or step-ups; a recovery code used; a new passkey; the kill switch turned off | Guardian monitor: fixed code rules over the activity log, a fixed-text push at most once a day per kind, findings in Settings, Security (ADR 0036) | **Done** (#143, #146). `guardian_monitor.json` |
+| Hiding an alert by writing to the database | A row claiming the finding was already made and alerted, or acknowledged; fake signals | Only entries whose own hash verifies with the audit key count; findings live in the append-only log, not a table; no cursor to move | **Done.** Forged finding, signal and acknowledgement cases; each fails with the trust check off |
+| Spending the alert with a decoy | An attacker triggers a few failed sign-ins first, so the day's alert for that kind is used; a real burst later the same day only shows in Settings | One delivered push per kind per day (owner decision D3); every burst is still a finding in Settings, Security | **Accepted risk**, tracked in #199 (a second push for a larger or later burst) |
+| The monitor itself acts | An automatic revoke or kill switch on a false alarm, or an injected entry steering it | No action path and no model call: it reads code-written entries and tells the owner | **Done.** `no-action-path` case (state unchanged, code scanned) |
+| Self-audit output leaks | Pasting the output into a chat or an issue exposes a key or a database password | Fixed text, counts and check ids only; secret values masked as a last step | **Done.** Leak case with a planted-value control; the smoke test greps its output |
 
 ## Accepted risks (Phase 0)
 - ~~No rate limiting on the public auth endpoints yet.~~ Done in Phase 3 (#15).

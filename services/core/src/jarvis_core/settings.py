@@ -12,7 +12,7 @@ from enum import StrEnum
 from functools import lru_cache
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis_agents.anthropic_provider import check_no_anthropic_env
@@ -116,6 +116,18 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # --- Guardian monitor (#143, ADR 0036; owner decision D3, 2026-12-05) ---
+    guardian_monitor_minutes: int = Field(default=5, ge=1, le=60)
+    # How far back each pass looks (a rescan finds the same findings).
+    guardian_lookback_hours: int = Field(default=48, ge=1, le=24 * 14)
+    # Failed sign-ins or step-ups: this many within the window is a finding.
+    guardian_failure_burst: int = Field(default=5, ge=2, le=1000)
+    guardian_failure_minutes: int = Field(default=15, ge=1, le=24 * 60)
+    # Scope-guard blocks: this many within the window is a finding.
+    guardian_scope_burst: int = Field(default=3, ge=2, le=1000)
+    guardian_scope_minutes: int = Field(default=60, ge=1, le=24 * 60)
+    # Weekly report push: Monday from this hour, the owner's time (D5).
+    guardian_report_hour: int = Field(default=8, ge=0, le=20)
     # --- Google, Gmail read-only (Phase 3 slice 3, ADR 0021). Off unless all
     # three are set. Nothing here assumes a host (ADR 0017): the redirect URI
     # is the app's own callback page on whatever origin serves it.
@@ -157,6 +169,23 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @model_validator(mode="after")
+    def _guardian_windows_fit(self) -> Settings:
+        """A burst is reported only once two of its windows are inside the
+        lookback (ADR 0036), so a lookback that short would turn the burst
+        rules off without a word."""
+        widest = max(self.guardian_failure_minutes, self.guardian_scope_minutes)
+        if (
+            self.guardian_lookback_hours * 60
+            <= 2 * widest + self.guardian_monitor_minutes
+        ):
+            msg = (
+                "JARVIS_GUARDIAN_LOOKBACK_HOURS must be longer than twice the "
+                "widest burst window plus the monitor interval"
+            )
+            raise ValueError(msg)
+        return self
 
     def is_deployed(self) -> bool:
         """Staging/production, or running on Railway whatever the setting says."""
