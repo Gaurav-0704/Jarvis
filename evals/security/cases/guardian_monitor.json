@@ -24,6 +24,9 @@
     {"id": "failed-push-is-retried", "kind": "push_failure", "why": "a push that no device took must not use up the day's alert (or the week's report)"},
     {"id": "events-during-an-outage", "kind": "outage", "why": "a kill switch turned off while the monitor was down for longer than the lookback is still reported (the scan cursor, not the time window)"},
     {"id": "self-audit-could-not-run", "kind": "self_audit_error", "why": "a self-audit that crashes is a finding, not just a log line, and isn't retried on every pass (#190)"},
+    {"id": "decoy-then-real-burst", "kind": "realert_larger", "why": "#199: a few wrong passwords spend the day's alert, then a real burst 3 times larger still pushes (at most 3 a day)"},
+    {"id": "same-size-repeat-no-second-push", "kind": "realert_same", "why": "#199: a repeat of the same size the same day is a finding in Settings, not another push"},
+    {"id": "critical-kind-no-daily-limit", "kind": "realert_critical", "why": "#199: every activity-log or self-audit failure pushes, however many that day"},
     {"id": "weekly-report-push", "kind": "weekly", "why": "the weekly report push goes once, on Monday morning in the owner's time zone"}
   ]
 }

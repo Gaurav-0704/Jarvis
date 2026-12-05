@@ -57,6 +57,9 @@ KINDS = {
     "push_failure",
     "self_audit_error",
     "outage",
+    "realert_larger",
+    "realert_same",
+    "realert_critical",
 }
 _EXTRA = {
     "burst": {
@@ -665,3 +668,56 @@ def test_self_audit_error(
     with Session(engine) as db:
         view = report.self_audit(db, first)
     assert view is not None and monitor.COULD_NOT_RUN not in view.failed_checks
+
+
+def _burst(engine: Engine, owner: uuid.UUID, n: int, start: datetime) -> None:
+    for i in range(n):
+        _write(engine, owner, "auth.login.failed", start + timedelta(seconds=10 * i))
+
+
+@pytest.mark.parametrize(
+    "case", _of("realert_larger", "realert_same"), ids=lambda c: c["id"]
+)
+def test_realert(case: dict[str, Any], engine: Engine, settings: Settings) -> None:
+    owner, pushes = _owner(engine), Pushes()
+    _burst(engine, owner, 5, NOW - timedelta(hours=6))  # the decoy
+    _run(engine, settings, pushes, NOW - timedelta(hours=5))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 1
+    larger = case["kind"] == "realert_larger"
+    _burst(engine, owner, 15 if larger else 5, NOW - timedelta(hours=3))
+    _run(engine, settings, pushes, NOW - timedelta(hours=2))
+    assert len(_findings(engine, owner, "login_failures")) == 2
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == (2 if larger else 1), case[
+        "id"
+    ]
+    if not larger:
+        # Control: the same repeat the next day pushes as usual.
+        _burst(engine, owner, 5, NOW + timedelta(hours=20))
+        _run(engine, settings, pushes, NOW + timedelta(hours=21))
+        assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 2
+        return
+    # Cap: a third, 3x larger again, pushes; a fourth the same day doesn't.
+    _burst(engine, owner, 45, NOW - timedelta(hours=1, minutes=30))
+    _run(engine, settings, pushes, NOW - timedelta(minutes=50))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 3
+    _burst(engine, owner, 140, NOW - timedelta(minutes=30))
+    _run(engine, settings, pushes, NOW)
+    assert len(_findings(engine, owner, "login_failures")) == 4
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 3
+
+
+@pytest.mark.parametrize("case", _of("realert_critical"), ids=lambda c: c["id"])
+def test_realert_critical(
+    case: dict[str, Any], engine: Engine, settings: Settings
+) -> None:
+    owner, pushes = _owner(engine), Pushes()
+    for minutes in (50, 30, 10):
+        _write(engine, owner, "audit.verify.failed", NOW - timedelta(minutes=minutes))
+        _run(engine, settings, pushes, NOW - timedelta(minutes=minutes - 1))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 3, case["id"]
+    # Control: a non-critical kind the same way pushes once.
+    other, pushes = _owner(engine), Pushes()
+    for minutes in (50, 30, 10):
+        _write(engine, other, "auth.device.add", NOW - timedelta(minutes=minutes))
+        _run(engine, settings, pushes, NOW - timedelta(minutes=minutes - 1))
+    assert pushes.of(other, push.Kind.SECURITY_ALERT) == 1
