@@ -6,6 +6,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from jarvis_core.security.monitor import (
     ACTOR,
     Detected,
@@ -106,6 +108,13 @@ def test_default_rules_match_the_owner_decision() -> None:
         Kind.SELF_AUDIT_FAILED,
     }
     assert by_kind[Kind.AUDIT_CHECK_FAILED].severity is Severity.CRITICAL
+
+
+def test_a_lookback_too_short_for_the_bursts_is_refused() -> None:
+    """Two windows must fit in the lookback, or the burst rules would never fire."""
+    with pytest.raises(ValueError, match="LOOKBACK"):
+        Settings(guardian_lookback_hours=1, guardian_scope_minutes=60)
+    Settings(guardian_lookback_hours=3, guardian_scope_minutes=60)  # control
 
 
 def test_report_week_is_monday_morning_in_the_owners_zone() -> None:

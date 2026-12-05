@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis_agents.anthropic_provider import check_no_anthropic_env
@@ -151,6 +151,23 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @model_validator(mode="after")
+    def _guardian_windows_fit(self) -> Settings:
+        """A burst is reported only once two of its windows are inside the
+        lookback (ADR 0036), so a lookback that short would turn the burst
+        rules off without a word."""
+        widest = max(self.guardian_failure_minutes, self.guardian_scope_minutes)
+        if (
+            self.guardian_lookback_hours * 60
+            <= 2 * widest + self.guardian_monitor_minutes
+        ):
+            msg = (
+                "JARVIS_GUARDIAN_LOOKBACK_HOURS must be longer than twice the "
+                "widest burst window plus the monitor interval"
+            )
+            raise ValueError(msg)
+        return self
 
     def is_deployed(self) -> bool:
         """Staging/production, or running on Railway whatever the setting says."""

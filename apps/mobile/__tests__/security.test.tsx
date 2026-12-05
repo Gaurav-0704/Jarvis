@@ -77,7 +77,7 @@ describe('security report (#146)', () => {
     const acknowledgeFinding = jest.fn(async () => undefined);
     await mount({ securityReport, acknowledgeFinding });
     await waitFor(() =>
-      expect(screen.getByText('Several failed sign-ins in a short time. (5 times)')).toBeTruthy(),
+      expect(screen.getByText('Several failed sign-ins in a short time. (at least 5 times)')).toBeTruthy(),
     );
     expect(screen.getByText('Open findings: 1')).toBeTruthy();
     fireEvent.press(screen.getByLabelText('Mark as seen'));

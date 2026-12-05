@@ -569,3 +569,9 @@ def test_daily_self_audit(
         latest = report.self_audit(db, first)
     assert latest is not None and latest.failed == 0, latest
     assert len(_findings(engine, first)) == 1
+    # Rows forged on top of the real record can't hide or replace it.
+    for _ in range(25):
+        _forge(engine, first, monitor.SELF_AUDIT, NOW, {"pass": 99, "fail": 0})
+    with Session(engine) as db:
+        still = report.self_audit(db, first)
+    assert still == latest

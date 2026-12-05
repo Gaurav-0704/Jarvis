@@ -413,8 +413,8 @@ def latest_self_audit(db: Session, owner_id: uuid.UUID) -> AuditLogEntry | None:
             AuditLogEntry.action.in_((SELF_AUDIT, SELF_AUDIT_FAILED)),
         )
         .order_by(AuditLogEntry.seq.desc())
-        .limit(20)
     ).all()
+    # Every candidate, newest first: forged rows on top can't hide the real one.
     return next((r for r in rows if trusted(r, keys)), None)
 
 
@@ -460,9 +460,11 @@ def run(
     at = now or datetime.now(UTC)
     with factory() as db:
         owners = list(db.scalars(select(User.id).order_by(User.created_at)))
-    if owners:
+    with factory() as db:
+        first = first_owner(db)
+    if first is not None:
         try:
-            _daily_self_audit(factory, owners[0], settings, at)
+            _daily_self_audit(factory, first, settings, at)
         except Exception as exc:
             logger.error(
                 "guardian self-audit error", extra={"error": type(exc).__name__}
@@ -505,7 +507,11 @@ class Scheduler:
         self._last = at
         with factory() as db:
             if not db.scalar(select(func.pg_try_advisory_lock(_LOCK))):
+                db.rollback()
                 return None
+            # The lock is per connection: end the transaction now so it isn't
+            # left open across the whole pass (and its pushes).
+            db.commit()
             try:
                 return run(factory, settings, notify, at)
             finally:

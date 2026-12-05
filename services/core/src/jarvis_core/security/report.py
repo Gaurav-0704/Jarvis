@@ -146,7 +146,16 @@ def acknowledge(db: Session, owner_id: uuid.UUID, seq: int, now: datetime) -> bo
     is a no-op."""
     if not is_finding(db, owner_id, seq):
         return False
-    if any(f.seq == seq and f.acknowledged for f in findings(db, owner_id, now)):
+    keys = audit.keys()
+    acks = db.scalars(
+        select(AuditLogEntry).where(
+            AuditLogEntry.owner_id == owner_id,
+            AuditLogEntry.action == ACK,
+            AuditLogEntry.actor == f"user:{owner_id}",
+            AuditLogEntry.details["finding_seq"].as_integer() == seq,
+        )
+    ).all()
+    if any(trusted(r, keys) for r in acks):
         return True
     audit.append(
         db,

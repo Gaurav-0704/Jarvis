@@ -106,7 +106,7 @@ export function SecurityReport() {
       {open.map((f) => (
         <View key={f.seq} style={styles.finding} accessibilityLabel={`Finding: ${findingText(f.kind)}`}>
           <Text style={{ color: f.severity === 'info' ? t.text : t.danger }}>
-            {`${findingText(f.kind)}${f.count > 1 ? ` (${f.count} times)` : ''}`}
+            {`${findingText(f.kind)}${f.count > 1 ? ` (at least ${f.count} times)` : ''}`}
           </Text>
           <Text style={{ color: t.muted }}>{`Noticed ${formatDateTime(f.ts)}`}</Text>
           <Button label="Mark as seen" disabled={busy} onPress={() => void acknowledge(f)} />
