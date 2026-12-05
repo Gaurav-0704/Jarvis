@@ -1,6 +1,6 @@
 # ADR 0022: The executor and signed approvals
 
-Status: **proposed for the owner's review** at Phase 3 slice 4 Step A (2026-12-05). No code yet. Protected paths: `services/executor/`, approval code, `packages/guardian/` (egress paths). Issues: see the slice 4 list in `docs/phases/phase-03.md`.
+Status: **accepted by the owner, 2026-12-05** ("accept all recommendations"; refinements below, recorded in `docs/phases/phase-03.md`). Protected paths: `services/executor/`, approval code, `packages/guardian/` (egress paths). Issues: see the slice 4 list in `docs/phases/phase-03.md`.
 
 ## Context
 Slice 4 is the first time anything leaves the system on the owner's behalf: Gmail drafts (compose scope) and events on the assistant's own Google calendar (app-created calendar scope). CLAUDE.md rule 1: nothing leaves without an explicit, *signed* user approval; agents only create proposals; only `services/executor` runs approved actions and verifies the approval first. Rule 5: the executor writes the audit entry. Tracks B (Phase 7) and D (Phase 8) wait on this executor, so its interface must serve later action kinds too.
@@ -19,13 +19,14 @@ Today `approvals` rows exist (Phase 1, read-only), there is no approve endpoint,
 - **Approving is a passkey assertion over that hash.** `POST /approvals/{id}/approve/options` returns a WebAuthn challenge equal to `SHA-256("jarvis/approval/v1" || canonical proposal)`, with user verification required. `POST /approvals/{id}/approve/verify` checks the assertion like a sign-in (signature, origin, RP id, counter), then stores the assertion (authenticator data, client data, signature, credential id). The approval is then marked approved and an `execute` job is queued.
 - **Rejecting needs a session only, no passkey.** Saying no must be easy.
 - Every approve and reject also writes a `Decision` row (master brief section 4 item 10, permanent decision log) and an audit entry.
+- **Standing approvals (room left for Phase 8 decision D3):** the canonical proposal carries a `mode` field, `once` (slice 4) or `standing`. A standing approval signs a *template*: the action kind, fixed parameters and limits (for example, "call this number, at most N times a day"), not one payload. Each use is checked against the template, and the stored assertion is re-verified on every use exactly as in D3. Only `once` is built in slice 4. The hash input is versioned (`jarvis/approval/v1`), so `standing` can be added without changing existing approvals.
 - **Batching:** none in slice 4. One passkey per approval. The research note in the brief (owners approve 93% of prompts) argues for diff-style cards and an extra confirm for high risk; slice 4 ships the card with risk, verifier result and a diff, and leaves batching to a later issue.
 
 ### D3. What the executor checks, every time, before acting
 In one locked transaction, with no network call inside it:
 1. The approval belongs to the owner, is `approved`, not expired, and not already executed.
 2. **It re-verifies the stored assertion itself:** the ECDSA or EdDSA signature over `authData || SHA-256(clientDataJSON)` with the passkey's stored public key, and that `clientData.challenge` equals the hash recomputed from the payload stored *now*. A payload edited after approval fails here. It does not re-check the counter: that was checked once at approval.
-3. Stop-all outbound is off (#70; read fresh, failing closed). **The kill switch also stops the executor** (recommendation: when the owner says stop, nothing runs, even what was already approved).
+3. Stop-all outbound is off (#70; read fresh, failing closed), for every action kind without exception. **The kill switch also stops the executor** (owner decision): nothing runs, even what was already approved. **The one exception is action kinds marked `owner_alarm`** (Phase 8 decision D8: the owner's own emergency call). The kill-switch check skips them; stop-all does not.
 4. The rate limits allow it (#70, per owner, serialised like the spend guard).
 5. The outbound DLP filter finds nothing in the payload (D5).
 

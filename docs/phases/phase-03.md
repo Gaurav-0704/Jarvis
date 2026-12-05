@@ -31,6 +31,15 @@ Slice 3 defaults accepted (relayed by the coordinator):
 - #69's network-level control is an accepted risk on Railway staging (ADR 0020); a Docker egress proxy is proposed for the Phase 4 laptop host.
 - While the Google OAuth app is in Testing, refresh tokens last 7 days and the owner reconnects weekly; app verification is a Phase 11 decision.
 
+Slice 4 (ADR 0022), "accept all recommendations" (relayed by the coordinator):
+1. The executor runs in-process (`services/executor`, run by the core's job worker); its boundaries are enforced by repo tests.
+2. The kill switch also stops already-approved actions. Refined the same day by Phase 8 decision D8: the one exception is the owner's own emergency call. The kill switch doesn't stop it, but stop-all outbound does. So an action kind can be marked **owner-alarm**, and the executor's kill-switch check skips such kinds; the stop-all check never does.
+3. `gmail.compose` is accepted, with sending blocked in code by a host, method and path egress allowlist and a repo test.
+4. No attendees on calendar events; `sendUpdates=none` always.
+5. Draft replies are written only from the owner's own instruction, never by a model reading the email.
+6. #70 defaults: per recipient 3/hour and 10/day; per action kind 10/hour and 30/day; total 20/hour.
+7. Phase 8 decision D3 needs a **standing approval** (passkey-signed once, re-verified on every use) built on this approval format; slice 4 leaves room for it (ADR 0022 D2).
+
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
