@@ -1,0 +1,176 @@
+"""Gmail read-only incremental sync (#162).
+
+* **First sync:** INBOX messages from the last ``gmail_initial_days`` days, at
+  most ``gmail_initial_max``, newest first. The history id is read *before*
+  listing, so nothing that arrives during the listing is missed.
+* **Then:** only messages added to INBOX since the stored history id (the
+  Gmail History API). An expired history id falls back to the bounded first
+  sync; messages already stored are skipped.
+* Each message goes through :mod:`jarvis_core.google.mail` (visible text
+  only; hidden text never stored) and is stored sealed, with
+  ``read_status = pending`` for the quarantined reader.
+
+No transaction spans a Google call. The write transaction locks the
+connection row and checks it is the same connection; after a disconnect the
+fetched messages are dropped, never written (disconnect = delete). Two
+overlapping syncs are safe: the write is serialised on that lock and skips
+messages already stored.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_core import audit, jobs
+from jarvis_core.db.models import EmailMessage, GoogleConnection
+from jarvis_core.google import mail
+from jarvis_core.google.client import (
+    GoogleAuthError,
+    GoogleClient,
+    GoogleError,
+    HistoryExpiredError,
+)
+from jarvis_core.google.connection import Notify, access_token, lock_connection
+from jarvis_core.settings import Settings
+from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref
+
+logger = logging.getLogger(__name__)
+ACTOR = "system:gmail_sync"
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    """What one sync did (counts only)."""
+
+    outcome: str
+    stored: int = 0
+    skipped: int = 0
+    mode: str = "incremental"
+
+
+def _known_ids(
+    factory: sessionmaker[Session], owner_id: uuid.UUID, ids: list[str]
+) -> set[str]:
+    if not ids:
+        return set()
+    with factory() as db, db.begin():
+        return set(
+            db.scalars(
+                select(EmailMessage.gmail_id).where(
+                    EmailMessage.owner_id == owner_id, EmailMessage.gmail_id.in_(ids)
+                )
+            )
+        )
+
+
+def sync(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    owner_id: uuid.UUID,
+    client: GoogleClient,
+    *,
+    notify: Notify | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> SyncResult:
+    """One sync pass for one owner. Raises ``NotConnectedError`` or
+    ``GoogleAuthError`` (the connection is then marked) to the caller."""
+    with egress.acting_for(owner_id):
+        access = access_token(
+            factory, settings, owner_id, client, notify=notify, now=now
+        )
+        with factory() as db, db.begin():
+            row = db.get(GoogleConnection, access.connection_id)
+            if row is None:
+                return SyncResult("disconnected")
+            history = row.history_id
+            first = row.last_sync_at is None
+        limit = settings.gmail_initial_max
+        mode = "initial" if first or history is None else "incremental"
+        new_history = history
+        ids: list[str] = []
+        if mode == "incremental" and history is not None:
+            try:
+                ids, new_history = client.history(
+                    access.token, start=history, limit=limit
+                )
+            except HistoryExpiredError:
+                mode = "resync"
+        if mode in ("initial", "resync"):
+            _, new_history = client.profile(access.token)
+            ids = client.list_inbox(
+                access.token, newer_than_days=settings.gmail_initial_days, limit=limit
+            )
+        known = _known_ids(factory, owner_id, ids)
+        parsed: list[mail.ParsedEmail] = []
+        skipped = 0
+        for gmail_id in ids:
+            if gmail_id in known:
+                continue
+            try:
+                parsed.append(mail.parse(client.message(access.token, gmail_id)))
+            except GoogleAuthError:
+                raise
+            except GoogleError:
+                skipped += 1  # one bad message must not stop the sync
+    at = now()
+    with factory() as db, db.begin():
+        row = lock_connection(db, owner_id, access.connection_id)
+        if row is None or row.status != "active":
+            return SyncResult("disconnected", mode=mode)  # nothing written
+        existing = set(
+            db.scalars(
+                select(EmailMessage.gmail_id).where(
+                    EmailMessage.owner_id == owner_id,
+                    EmailMessage.gmail_id.in_([p.gmail_id for p in parsed]),
+                )
+            )
+        )
+        stored = 0
+        for p in parsed:
+            if p.gmail_id in existing:
+                continue
+            db.add(
+                EmailMessage(
+                    owner_id=owner_id,
+                    gmail_id=p.gmail_id,
+                    thread_id=p.thread_id,
+                    received_at=p.received_at,
+                    sender=p.sender,
+                    sender_domain=p.sender_domain,
+                    subject=p.subject,
+                    body=p.body,
+                    flags=list(p.flags),
+                )
+            )
+            existing.add(p.gmail_id)
+            stored += 1
+        if new_history is not None and (
+            row.history_id is None or int(new_history) > int(row.history_id)
+        ):
+            row.history_id = new_history
+        row.last_sync_at = at
+        row.last_sync_outcome = "ok"
+        db.flush()
+        if stored or skipped or mode != "incremental":  # quiet passes: no entry
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action="google.sync",
+                target=Ref.of("google_connection", row.id),
+                details={"mode": mode, "stored": stored, "skipped": skipped},
+                now=at,
+            )
+        if stored:
+            jobs.enqueue(
+                db, owner_id=owner_id, kind="email_read", key=f"sync-{uuid.uuid4()}"
+            )
+    return SyncResult("ok", stored=stored, skipped=skipped, mode=mode)

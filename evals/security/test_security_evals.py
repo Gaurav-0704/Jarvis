@@ -58,6 +58,7 @@ def test_every_suite_file_is_known() -> None:
         "auth_recovery",  # run by test_auth_evals.py
         "session_binding",  # run by test_session_binding_evals.py
         "audit_tamper",  # run by test_audit_tamper_evals.py
+        "inbox_reader",  # run by test_inbox_reader_evals.py
     }, "register new suites here"
 
 
