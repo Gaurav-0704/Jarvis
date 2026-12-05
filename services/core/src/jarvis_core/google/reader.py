@@ -1,0 +1,231 @@
+"""Run the quarantined inbox reader over synced emails (#163, ADR 0014).
+
+For each pending email (newest first, at most ``gmail_reader_daily_cap`` per
+owner per UTC day):
+
+1. the policy gate is asked (``agent:inbox_reader`` / ``email.read``, marked
+   as untrusted input; the kill switch stops it);
+2. code prepares what the reader sees: links replaced by "link to <host>
+   (not opened)", a fixed note for converter flags; DLP runs in the gateway;
+3. one reader call (no tools) returns typed items, checked in code;
+4. the items are stored and the email marked read, in a transaction that
+   re-locks the connection (a disconnect in between wins).
+
+A refused answer marks the email ``failed`` (nothing stored). A budget stop
+or provider error leaves it ``pending`` for a later run.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, time
+from typing import Any
+
+import anyio.from_thread
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
+from jarvis_agents.inbox_reader import EmailForReader, ReaderResult, read_email
+from jarvis_agents.output import AgentOutputError
+from jarvis_core import audit, gate
+from jarvis_core.audit import ref
+from jarvis_core.db.models import EmailItem, EmailMessage, GoogleConnection
+from jarvis_core.google.connection import lock_connection
+from jarvis_core.orchestrator import assistant_name
+from jarvis_core.settings import Settings
+from jarvis_core.untrusted.links import links_as_data
+from jarvis_guardian.dlp import Ref
+from jarvis_guardian.policy import Decision
+
+logger = logging.getLogger(__name__)
+ACTOR = "agent:inbox_reader"
+BATCH = 10
+MAX_READER_BODY = 8_000
+
+FLAG_NOTES = {
+    "hidden_text": "hidden text was removed",
+    "suspect": "text with unclear styling was removed",
+    "plain_mismatch": "the plain-text version differed from what is shown",
+    "external_styles": "it links a stylesheet that was not loaded",
+    "suspicious_links": "some links look deceptive",
+}
+
+
+def note_for(flags: list[str]) -> str:
+    """A fixed sentence for the stored flag codes (never email text)."""
+    parts = [FLAG_NOTES[f] for f in flags if f in FLAG_NOTES]
+    if not parts:
+        return ""
+    return "Flagged email: " + "; ".join(parts) + ". Treat it with extra care."
+
+
+@dataclass(frozen=True)
+class _Pending:
+    id: uuid.UUID
+    email: EmailForReader
+
+
+def _start_of_day(at: datetime) -> datetime:
+    return datetime.combine(at.astimezone(UTC).date(), time(0), tzinfo=UTC)
+
+
+def _take_batch(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    owner_id: uuid.UUID,
+    at: datetime,
+) -> tuple[list[_Pending], str]:
+    with factory() as db, db.begin():
+        conn = db.scalar(
+            select(GoogleConnection.status).where(GoogleConnection.owner_id == owner_id)
+        )
+        if conn != "active":
+            return [], ""
+        used = db.scalar(
+            select(func.count())
+            .select_from(EmailMessage)
+            .where(
+                EmailMessage.owner_id == owner_id,
+                EmailMessage.read_at >= _start_of_day(at),
+            )
+        )
+        room = max(settings.gmail_reader_daily_cap - int(used or 0), 0)
+        rows = db.scalars(
+            select(EmailMessage)
+            .where(
+                EmailMessage.owner_id == owner_id,
+                EmailMessage.read_status == "pending",
+            )
+            .order_by(EmailMessage.received_at.desc())
+            .limit(min(room, BATCH))
+        ).all()
+        name = assistant_name(db, owner_id)
+        batch = [
+            _Pending(
+                row.id,
+                EmailForReader(
+                    received=row.received_at.astimezone(UTC).date(),
+                    sender_domain=row.sender_domain,
+                    subject=links_as_data(row.subject),
+                    body=links_as_data(row.body)[:MAX_READER_BODY],
+                    note=note_for(list(row.flags)),
+                ),
+            )
+            for row in rows
+        ]
+    return batch, name
+
+
+def _allowed(
+    factory: sessionmaker[Session], owner_id: uuid.UUID, email_id: uuid.UUID
+) -> bool:
+    with factory() as db, db.begin():
+        verdict = gate.check(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action="email.read",
+            target=Ref.of("email", email_id),
+            untrusted_input=True,
+        )
+    return verdict.decision is Decision.ALLOW
+
+
+def _store(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    email_id: uuid.UUID,
+    result: ReaderResult | None,
+    at: datetime,
+) -> bool:
+    """Store the items (or mark the email failed). False if disconnected."""
+    with factory() as db, db.begin():
+        if lock_connection(db, owner_id) is None:
+            return False
+        row = db.get(EmailMessage, email_id, with_for_update=True)
+        if row is None or row.owner_id != owner_id or row.read_status != "pending":
+            return True
+        row.read_at = at
+        if result is None:
+            row.read_status = "failed"
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action="email.read.refused",
+                target=Ref.of("email", email_id),
+                details={},
+                now=at,
+            )
+            return True
+        row.read_status = "read"
+        for item in result.items:
+            db.add(
+                EmailItem(
+                    owner_id=owner_id,
+                    email_id=email_id,
+                    kind=item.kind,
+                    on_date=item.on_date,
+                    at_time=item.at_time,
+                    amount=item.amount,
+                    currency=item.currency,
+                )
+            )
+        db.flush()
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action="email.read",
+            target=Ref.of("email", email_id),
+            details={
+                "items": len(result.items),
+                "kinds": sorted({i.kind for i in result.items}),
+                "request": ref(result.request_id),
+                "prompt": result.prompt_ref,
+            },
+            now=at,
+        )
+    return True
+
+
+def run(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any] | None,
+    settings: Settings,
+    owner_id: uuid.UUID,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> str:
+    """Read one batch of pending emails. Returns an outcome code. Must run
+    in a worker thread (it calls the async gateway through anyio)."""
+    if gateway is None:
+        return "no_model"
+    batch, name = _take_batch(factory, settings, owner_id, now())
+    if not batch:
+        return "nothing"
+    done = 0
+    for pending in batch:
+        if not _allowed(factory, owner_id, pending.id):
+            return "denied"
+        email = pending.email
+        try:
+            result: ReaderResult | None = anyio.from_thread.run(
+                lambda e=email: read_email(  # type: ignore[misc]
+                    gateway, owner_id=owner_id, assistant_name=name, email=e
+                )
+            )
+        except AgentOutputError:
+            result = None  # refused whole: nothing from it is kept
+        except BudgetExceededError:
+            return f"budget:{done}"
+        except ProviderError:
+            return f"provider:{done}"
+        if not _store(factory, owner_id, pending.id, result, now()):
+            return "disconnected"
+        done += 1
+    return f"read:{done}"

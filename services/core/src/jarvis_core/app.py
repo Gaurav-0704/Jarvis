@@ -29,6 +29,7 @@ from jarvis_core import (
     audit,
     audit_checkpoint,
     daily,
+    egress_events,
     personal,
     settings_routes,
 )
@@ -36,6 +37,7 @@ from jarvis_core.api import approvals as approvals_api
 from jarvis_core.api import captures as captures_api
 from jarvis_core.api import chat as chat_api
 from jarvis_core.api import commitments as commitments_api
+from jarvis_core.api import google as google_api
 from jarvis_core.api import held as held_api
 from jarvis_core.api import people as people_api
 from jarvis_core.api import records as records_api
@@ -50,6 +52,7 @@ from jarvis_core.auth.ratelimit import RateLimiter
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.db.roles import check_app_role
+from jarvis_core.google.client import GoogleClient
 from jarvis_core.llm import routes as llm_routes
 from jarvis_core.llm.spend import build_gateway, push_notifier, settle_orphaned_holds
 from jarvis_core.logging import configure_logging
@@ -59,6 +62,7 @@ from jarvis_core.push import service as push_service
 from jarvis_core.settings import Settings, get_settings
 from jarvis_core.web import add_security_headers, mount_web_app
 from jarvis_core.worker_health import WorkerHeartbeat
+from jarvis_guardian import egress
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +241,8 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(records_api.router)
     app.include_router(push_routes.router)
     app.include_router(llm_routes.router)
+    app.include_router(google_api.router)
+    app.include_router(google_api.email_router)
 
 
 def api_routes() -> list[tuple[str, str]]:
@@ -269,6 +275,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.rate_limiter = RateLimiter()  # public auth routes (#15)
+    app.state.google_client = GoogleClient()  # egress-checked (#69, ADR 0021)
     # Audit keys (#18, ADR 0015): keyed chain hashes once set.
     audit.configure(settings.audit_keyring())
     if settings.audit_keys is None and settings.is_deployed():
@@ -295,6 +302,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 check_app_role(conn)
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
+        # Refused outbound requests are audited and the owner told (#69).
+        egress.set_block_handler(
+            egress_events.make_handler(
+                app.state.session_factory, push_notifier(settings)
+            )
+        )
     app.state.gateway = build_gateway(
         settings, getattr(app.state, "session_factory", None)
     )

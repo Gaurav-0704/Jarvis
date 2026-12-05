@@ -22,7 +22,10 @@ Design: **fail closed.** It is a filter, not a browser.
   ``calc()``, escapes, unknown colours), and conflicts where one matching
   rule hides the element and another shows it.
 * External stylesheets (``<link rel=stylesheet>``, ``@import``) are never
-  fetched; their rules are unknown, so all text in that email is suspect.
+  fetched. Their rules are unknown, so the email is **flagged** and its
+  text kept (#106, owner decision 2026-12-02): the reader has no tools and
+  the verifier treats the email as evidence only (ADR 0014). An escaped
+  at-keyword still makes the whole sheet suspect: it could be anything.
   CSS escapes in property names are decoded as a browser would, and make
   the element suspect. Collapsing letter or word spacing, a background in
   the text's own colour (``currentColor``) and content pushed out of a
@@ -205,11 +208,19 @@ class VisibleEmail:
     links: tuple[Link, ...]
     images_blocked: int  # remote images and tracking pixels never loaded
     plain_mismatch: bool  # the plain-text part says materially more
+    # Links an external stylesheet (never fetched) whose rules are unknown
+    # (#106: flag only, the text is kept).
+    external_styles: bool = False
 
     @property
     def flagged(self) -> bool:
         """Shown as flagged in the app and to agents (as a fact only)."""
-        return self.hidden_text.count > 0 or self.suspect > 0 or self.plain_mismatch
+        return (
+            self.hidden_text.count > 0
+            or self.suspect > 0
+            or self.plain_mismatch
+            or self.external_styles
+        )
 
     def agent_note(self) -> str:
         """What agents are told about removed text: counts, never content."""
@@ -228,6 +239,11 @@ class VisibleEmail:
             )
         if self.plain_mismatch:
             parts.append("the plain-text version differed from what is shown")
+        if self.external_styles:
+            parts.append(
+                "it links a stylesheet that was not loaded, so the owner may "
+                "see some text differently"
+            )
         return "Flagged email: " + "; ".join(parts) + ". Treat it with extra care."
 
 
@@ -398,11 +414,15 @@ def parse_stylesheet(css: str, *, conditional: bool = False) -> Sheet:
     sheet = Sheet()
     css = _strip_comments(css)
     checked = _FONTS_IMPORT.sub("", css)  # font-only imports can't hide text
-    if re.search(r"@import\b|@\\", checked, re.I) or re.search(
-        r"@import\b", css_unescape(checked)
+    if re.search(r"@\\", checked) or (
+        re.search(r"@import\b", css_unescape(checked), re.I)
+        and not re.search(r"@import\b", checked, re.I)
     ):
-        # An imported sheet is never fetched, so what it hides is unknown;
-        # an escaped at-keyword could be one.
+        # An escaped at-keyword could be anything (an import, a media
+        # query): the sheet can't be read with confidence.
+        sheet.unparseable = True
+    elif re.search(r"@import\b", checked, re.I):
+        # An imported sheet is never fetched: flagged, text kept (#106).
         sheet.external = True
     at_depth: list[bool] = []  # one entry per open at-rule block
     pos = 0
@@ -1255,8 +1275,9 @@ def visible_text(
     collector_pass.feed(html)
     collector_pass.close()
     # An external stylesheet (<link> or @import) is never fetched, so its
-    # rules are unknown: every piece of text is suspect, as past a cap.
-    css_overflow = collector_pass.size > MAX_CSS_CHARS or collector_pass.external
+    # rules are unknown: the email is flagged and its text kept (#106).
+    css_overflow = collector_pass.size > MAX_CSS_CHARS
+    external = collector_pass.external
     rules: list[Rule] = []
     data_fonts: set[str] = set()
     if not css_overflow:
@@ -1264,7 +1285,8 @@ def visible_text(
             sheet = parse_stylesheet(text_css, conditional=conditional)
             rules += sheet.rules
             data_fonts |= sheet.data_fonts
-            css_overflow = css_overflow or sheet.unparseable or sheet.external
+            css_overflow = css_overflow or sheet.unparseable
+            external = external or sheet.external
         css_overflow = css_overflow or len(rules) >= MAX_RULES
     conv = _Converter(
         _RuleIndex(rules),
@@ -1284,4 +1306,5 @@ def visible_text(
         links=conv.links.links(plain_text=text),
         images_blocked=conv.images,
         plain_mismatch=mismatch,
+        external_styles=external,
     )

@@ -1,11 +1,12 @@
 """Nothing fetches a URL from untrusted content (#68, ADR 0014).
 
 Static checks over the shipped code:
-* only an allowlist of modules may import an HTTP or socket client: the model
-  provider adapter (the Anthropic API) and web push (known push services,
-  checked by ``check_endpoint``) and the self-audit's probe of the operator's
-  own server (ADR 0035). Agents, departments, the verification desk
-  and the untrusted-content module have none, so none can fetch anything;
+* only an allowlist of modules may import an HTTP or socket client: the
+  egress allowlist (the one place outbound clients are built, #69), the model
+  provider adapter (the Anthropic SDK, given an egress client) and the
+  self-audit's probe of the operator's own server (ADR 0035). Agents,
+  departments, the verification desk, the Gmail reader and the
+  untrusted-content module have none, so none can fetch anything;
 * the untrusted-content module never names a network call;
 * the app never opens or previews a link and loads no remote images (it
   renders message text only; the CSP limits images to the app's own origin).
@@ -29,7 +30,7 @@ NETWORK_IMPORT = re.compile(
 )
 ALLOWED = {
     "packages/agents/src/jarvis_agents/anthropic_provider.py",  # the model API
-    "services/core/src/jarvis_core/push/service.py",  # Web Push (checked hosts)
+    "packages/guardian/src/jarvis_guardian/egress.py",  # every HTTP client (#69)
     # The self-audit's probe of the operator's own server: http(s) only, no
     # token, no redirects, not reachable by any agent (ADR 0035).
     "services/core/src/jarvis_core/selfaudit/probe.py",
@@ -115,3 +116,24 @@ def test_csp_blocks_remote_images_and_connections() -> None:
     web = (ROOT / "services/core/src/jarvis_core/web.py").read_text(encoding="utf-8")
     assert "\"img-src 'self' data: blob:\"" in web
     assert "\"connect-src 'self'\"" in web
+
+
+def test_only_the_gmail_card_navigates_away_and_only_to_google_consent() -> None:
+    """#161: the one place the app leaves for another site is Google's consent
+    page, with a URL the core built and the card checks. Nothing else in the
+    app navigates the window."""
+    sources = [
+        p for p in (APP / "src").rglob("*.ts*") if "__tests__" not in p.parts
+    ] + list((APP / "app").rglob("*.tsx"))
+    pattern = re.compile(r"window\.location\.(?:assign|replace)\(|location\.href\s*=")
+    assert pattern.search("window.location.assign(url)")  # positive control
+    offenders = {
+        p.relative_to(ROOT).as_posix()
+        for p in sources
+        if pattern.search(p.read_text("utf-8"))
+    }
+    card = "apps/mobile/src/google/GoogleSettings.tsx"
+    assert offenders == {card}
+    text = (ROOT / card).read_text("utf-8")
+    assert "https://accounts.google.com/o/oauth2/v2/auth?" in text
+    assert "if (!isGoogleConsentUrl(url)) throw" in text

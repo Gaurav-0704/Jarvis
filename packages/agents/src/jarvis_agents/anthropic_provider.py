@@ -11,8 +11,9 @@ variable with that prefix exists in the process environment.
 
 Not enabled on purpose: server-side refusal fallbacks (they would run and
 bill a model other than the one configured for the role), tools, and any
-server tools. A refusal comes back as ``stop_reason == "refusal"`` for the
-caller to handle.
+server tools. Its HTTP client comes from the egress allowlist
+(:mod:`jarvis_guardian.egress`). A refusal comes back as
+``stop_reason == "refusal"`` for the caller to handle.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from jarvis_agents.gateway import (
     ProviderResult,
 )
 from jarvis_agents.pricing import Usage
+from jarvis_guardian import egress
 
 _EFFORT: dict[Effort, Literal["low", "medium", "high"]] = {
     Effort.LOW: "low",
@@ -112,7 +114,12 @@ class AnthropicProvider:
             base_url=API_BASE_URL,
             timeout=REQUEST_TIMEOUT_SECONDS,
             max_retries=max_retries,
-            http_client=http_client,
+            # The egress allowlist (#69, ADR 0020): api.anthropic.com only,
+            # checked addresses, no redirects. Tests pass a mock client.
+            http_client=http_client
+            or egress.async_client(
+                egress.Purpose.MODEL, timeout=REQUEST_TIMEOUT_SECONDS
+            ),
         )
 
     async def complete(self, call: ProviderCall) -> ProviderResult:

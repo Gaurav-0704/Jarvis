@@ -1,0 +1,205 @@
+"""Disconnect Google = delete, with a deletion receipt (#164).
+
+Master brief: "My data ... is deleted when I disconnect a service" and
+"Disconnect = delete, with a deletion receipt".
+
+1. Revoke the grant at Google (best effort; the outcome is on the receipt).
+   No transaction is open during that call.
+2. In one transaction, with the connection row locked (so a sync or reader
+   run that finishes afterwards finds nothing to write to): delete the
+   tokens, every synced email, every item the reader found, the checklist
+   lines that pointed at them, pending OAuth states and queued Google jobs,
+   and replace the email-item lines quoted in posted briefs and nudges with
+   a fixed marker. Stored verifications keep only ids (``email_item:<id>``),
+   which then point at nothing.
+3. Append ``google.disconnect`` to the owner's hash-chained audit log with
+   the counts, and store a receipt that names that entry (sequence and
+   hash). The receipt holds counts and codes only, so it can outlive the
+   data it describes.
+
+Not covered here: database backups (Phase 6 sets their retention), anything
+Google itself keeps, and text the owner wrote themselves.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_core import audit
+from jarvis_core.daily import email_item_line
+from jarvis_core.db.models import (
+    ChecklistItem,
+    DeletionReceipt,
+    EmailItem,
+    EmailMessage,
+    GoogleConnection,
+    Job,
+    Message,
+    OAuthState,
+    UserSettings,
+)
+from jarvis_core.google.client import GoogleClient
+from jarvis_core.google.connection import NotConnectedError, lock_connection
+from jarvis_core.settings import Settings
+from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref
+
+GOOGLE_JOB_KINDS = ("gmail_sync", "email_read")
+MAX_REVOKE_ROUNDS = 3
+
+
+def _count_delete(db: Session, model: type, *where: ColumnElement[bool]) -> int:
+    count = db.scalar(select(func.count()).select_from(model).where(*where)) or 0
+    db.execute(delete(model).where(*where))
+    return int(count)
+
+
+def disconnect(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    client: GoogleClient,
+    *,
+    owner_id: uuid.UUID,
+    actor: str,
+    now: datetime | None = None,
+) -> DeletionReceipt:
+    """Revoke, delete everything synced from Google, and return the receipt.
+    Raises :class:`NotConnectedError` if there is nothing to disconnect.
+
+    No transaction is open while Google is called. If the grant changed
+    between the revocation and the delete (a reconnect raced in), the new
+    grant is revoked too before anything is deleted."""
+    with factory() as db, db.begin():
+        row = db.scalar(
+            select(GoogleConnection).where(GoogleConnection.owner_id == owner_id)
+        )
+        if row is None:
+            raise NotConnectedError
+        connection_id = row.id
+        refresh = row.refresh_token
+    revoked: set[str] = set()
+    outcomes: list[str] = []
+    for _ in range(MAX_REVOKE_ROUNDS):
+        if settings.google_configured():
+            with egress.acting_for(owner_id):
+                outcomes.append("revoked" if client.revoke(refresh) else "failed")
+        else:
+            outcomes.append("not_configured")
+        revoked.add(refresh)
+        with factory() as db, db.begin():
+            row = lock_connection(db, owner_id, connection_id)
+            if row is None:
+                raise NotConnectedError  # another disconnect won
+            if row.refresh_token not in revoked:
+                refresh = row.refresh_token  # reconnected meanwhile: revoke it too
+                continue
+            receipt = _delete_all(
+                db,
+                row,
+                owner_id=owner_id,
+                actor=actor,
+                revocation=_overall(outcomes),
+                now=now or datetime.now(UTC),
+            )
+        return receipt
+    raise NotConnectedError  # kept changing: refuse rather than half-delete
+
+
+def _overall(outcomes: list[str]) -> str:
+    if "failed" in outcomes:
+        return "failed"
+    return outcomes[-1]
+
+
+REMOVED_LINE = "[Removed when Gmail was disconnected]"
+
+
+def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
+    """Posted briefs and nudges quote email-item lines (rendered by code).
+    Replace each such line in the owner's Daily thread; return how many
+    messages changed. Must run before the items are deleted."""
+    lines = [
+        email_item_line(item, email)
+        for item, email in db.execute(
+            select(EmailItem, EmailMessage)
+            .join(EmailMessage, EmailMessage.id == EmailItem.email_id)
+            .where(EmailItem.owner_id == owner_id)
+        )
+    ]
+    task_id = db.scalar(
+        select(UserSettings.daily_task_id).where(UserSettings.owner_id == owner_id)
+    )
+    if not lines or task_id is None:
+        return 0
+    changed = 0
+    for message in db.scalars(
+        select(Message).where(Message.owner_id == owner_id, Message.task_id == task_id)
+    ):
+        body = message.body
+        for line in sorted(set(lines), key=len, reverse=True):
+            body = body.replace(line, REMOVED_LINE)
+        if body != message.body:
+            message.body = body
+            changed += 1
+    return changed
+
+
+def _delete_all(
+    db: Session,
+    row: GoogleConnection,
+    *,
+    owner_id: uuid.UUID,
+    actor: str,
+    revocation: str,
+    now: datetime,
+) -> DeletionReceipt:
+    connection_id = row.id
+    at = now
+    counts = {
+        "brief_messages_redacted": _redact_briefs(db, owner_id),
+        "checklist_items": _count_delete(
+            db,
+            ChecklistItem,
+            ChecklistItem.owner_id == owner_id,
+            ChecklistItem.ref.like("email_item:%"),
+        ),
+        "email_items": _count_delete(db, EmailItem, EmailItem.owner_id == owner_id),
+        "email_messages": _count_delete(
+            db, EmailMessage, EmailMessage.owner_id == owner_id
+        ),
+        "oauth_states": _count_delete(db, OAuthState, OAuthState.owner_id == owner_id),
+        "jobs": _count_delete(
+            db,
+            Job,
+            Job.owner_id == owner_id,
+            Job.kind.in_(GOOGLE_JOB_KINDS),
+            Job.status.in_(("queued", "running")),
+        ),
+        "tokens": 1,
+    }
+    db.delete(row)
+    db.flush()
+    entry = audit.append(
+        db,
+        owner_id=owner_id,
+        actor=actor,
+        action="google.disconnect",
+        target=Ref.of("google_connection", connection_id),
+        details={"deleted": counts, "revocation": revocation},
+        now=at,
+    )
+    receipt = DeletionReceipt(
+        owner_id=owner_id,
+        service="google",
+        counts=counts,
+        revocation=revocation,
+        audit_seq=entry.seq,
+        audit_hash=entry.hash,
+    )
+    db.add(receipt)
+    db.flush()
+    return receipt
