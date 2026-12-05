@@ -43,6 +43,7 @@ healthy() {
   return 1
 }
 cleanup() {
+  docker run --rm --user 0 -v "$TMP:/t" --entrypoint rm "$IMAGE" -f /t/owner_url >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   docker run --rm --user 0 -v "$TMP:/t" --entrypoint rm "$IMAGE" -rf /t/secrets >/dev/null 2>&1 || true
   rm -rf "$TMP"
@@ -134,11 +135,15 @@ ok "backup written and encrypted (no marker text in it)"
 "${COMPOSE[@]}" down -v >/dev/null
 ok "volumes wiped"
 
-# 7a. a wrong key can't decrypt
+# 7a. a wrong key can't decrypt, and nothing is restored
 docker run --rm -v "$TMP:$TMP" "$AGE_IMAGE" age-keygen -o "$TMP/wrong.key" 2>/dev/null
-if bash restore.sh "$base" "$TMP/wrong.key" >/dev/null 2>&1; then fail "restored with the wrong key"; fi
-"${COMPOSE[@]}" down -v >/dev/null
-ok "control: the wrong age key restores nothing"
+wout=$(bash restore.sh "$base" "$TMP/wrong.key" 2>&1) && fail "restored with the wrong key"
+echo "$wout" | grep -qi "no identity matched" || { echo "$wout" | tail -5 >&2; fail "wrong key: not an age decryption error"; }
+left=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc \
+  "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+[ "$left" = 0 ] || fail "wrong key left $left tables behind"
+"${COMPOSE[@]}" down -v >/dev/null 2>&1
+ok "control: the wrong age key restores nothing (age refused it; database still empty)"
 
 # 6. restore
 rout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1 || true)
@@ -163,13 +168,16 @@ healthy || fail "health after restore"
 ok "core starts again after restore"
 
 # 7b. restore over data is refused
-if bash restore.sh "$base" "$TMP/age.key" >/dev/null 2>&1; then fail "restore over a live database"; fi
+bout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1) && fail "restore over a live database"
+echo "$bout" | grep -q "refusing: the database already has" || fail "7b failed for another reason"
 ok "control: restore refuses a database that has tables"
 
-# 7c. the core refuses the owner role (throwaway password, test only)
-pg_pw=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint cat "$IMAGE" /s/postgres_password)
-out=$("${COMPOSE[@]}" run --rm -T --no-deps -e JARVIS_DATABASE_URL_FILE= \
-  -e "JARVIS_DATABASE_URL=postgresql://jarvis:$pg_pw@db:5432/jarvis" core \
+# 7c. the core refuses the owner role. The owner URL goes in as a 0400 file
+# owned by the service user, never on a command line.
+docker run --rm --user 0 -v "$TMP:/t" --entrypoint sh "$IMAGE" -c \
+  'cp /t/secrets/migration_database_url /t/owner_url && chown 10001:10001 /t/owner_url && chmod 0400 /t/owner_url'
+out=$("${COMPOSE[@]}" run --rm -T --no-deps -v "$TMP/owner_url:/run/secrets/owner_url:ro" \
+  -e JARVIS_DATABASE_URL_FILE=/run/secrets/owner_url core \
   python -c 'from jarvis_core.app import create_app; create_app()' 2>&1 || true)
 echo "$out" | grep -q "the app's database role is a superuser" \
   || fail "core started as the database owner"

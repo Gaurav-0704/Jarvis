@@ -133,6 +133,26 @@ def test_settings_refuse_variable_and_file_together(
 
 
 @posix_only
+@pytest.mark.parametrize(
+    "variable", ["JARVIS_BOOTSTRAP_TOKEN", "jarvis_bootstrap_token"]
+)
+def test_an_empty_or_lower_case_variable_does_not_hide_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """An empty (or lower-case) twin would win over the file and drop it
+    silently (review finding 3): refused instead."""
+    monkeypatch.setenv(variable, "")
+    monkeypatch.setenv("JARVIS_BOOTSTRAP_TOKEN_FILE", str(_secret(tmp_path, SECRET)))
+    with pytest.raises(SecretFileError, match="both set"):
+        Settings()
+    # Control: without the twin the file is read.
+    monkeypatch.delenv(variable)
+    token = Settings().bootstrap_token
+    assert token is not None
+    assert token.get_secret_value() == SECRET
+
+
+@posix_only
 def test_settings_refuse_unsafe_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -6,7 +6,7 @@ Verifies every owner's audit chain (ADR 0015) against the recorded
 checkpoints and, when given, a checkpoint file (the copy carried in the
 backup). Unlike the hourly job it **writes nothing**: no new checkpoint, no
 alert entry, no push. Prints one line per owner, ids and problem codes
-only, and exits 1 if any owner has a problem (or no owner was checked).
+only, and exits 1 if any owner has a problem (0 when there is no owner yet).
 
 Reads the database URL and ``JARVIS_AUDIT_KEYS`` from the settings (or
 their ``_FILE`` twins).
@@ -56,8 +56,10 @@ def main(argv: list[str]) -> int:
     for owner, problems in results:
         print(f"{owner} {'ok' if not problems else ','.join(problems)}")
     if not results:
-        print("no owners checked", file=sys.stderr)
-        return 1
+        # No entries, records, file lines or accounts: a backup taken before
+        # the first registration. Nothing to verify is not a failure.
+        print("no owners: nothing to verify")
+        return 0
     return 1 if any(problems for _, problems in results) else 0
 
 

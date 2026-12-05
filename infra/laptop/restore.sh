@@ -14,12 +14,14 @@
 # then a read-only audit check of every owner's chain against that file.
 # Start the core afterwards with `docker compose ... up -d`.
 set -euo pipefail
-cd "$(dirname "$0")"
 
 AGE=${AGE:-age}
-BASE=${1:?usage: restore.sh <backup path without extension> <age identity file>}
-IDENTITY=${2:?usage: restore.sh <backup path without extension> <age identity file>}
-ENV_FILE=${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}
+USAGE="usage: restore.sh <backup path without extension> <age identity file>"
+# Resolved before the cd below, so relative paths work.
+BASE=$(realpath -m "${1:?$USAGE}")
+IDENTITY=$(realpath -m "${2:?$USAGE}")
+ENV_FILE=$(realpath -m "${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}")
+cd "$(dirname "$0")"
 [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (copy infra/laptop/laptop.env.example)" >&2; exit 1; }
 # shellcheck disable=SC2206  # extra compose flags, split on spaces on purpose
 COMPOSE=(docker compose -f compose.yaml --env-file "$ENV_FILE" ${JARVIS_COMPOSE_ARGS:-})

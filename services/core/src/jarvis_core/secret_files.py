@@ -7,13 +7,16 @@ names a file holding its value.
 
 The file is refused (startup fails, naming the variable only, never the
 value) when:
-- the variable and its ``_FILE`` twin are both set (which one wins would be
-  a guess);
-- the path isn't a regular file, or it is a symbolic link;
+- the variable itself is also present in the environment, in any case and
+  even empty (an empty variable would otherwise win and silently drop the
+  file);
+- the path is a symbolic link or not a regular file;
 - the file is readable or writable by group or others (mode & 0o077);
 - the file isn't owned by the user the process runs as;
 - it is larger than :data:`MAX_BYTES` or isn't UTF-8.
 
+The file is opened once without following links and every check runs on
+that open file, so it can't be swapped between the check and the read.
 One trailing newline (``\\n`` or ``\\r\\n``) is removed, since editors add it.
 Any other whitespace is kept, so a malformed key still fails its own check.
 """
@@ -22,7 +25,6 @@ from __future__ import annotations
 
 import os
 import stat
-from pathlib import Path
 from typing import Any
 
 from pydantic import SecretStr
@@ -50,27 +52,34 @@ def secret_field_names(settings_cls: type[BaseSettings]) -> list[str]:
 
 def read_secret_file(variable: str, path: str) -> str:
     """Read one secret file with the checks in the module docstring."""
-    p = Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        info = p.lstat()
-    except OSError:
-        raise SecretFileError(f"{variable}: file not found or unreadable") from None
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise SecretFileError(f"{variable}: not a regular file")
-    if info.st_mode & 0o077:
-        raise SecretFileError(
-            f"{variable}: file is accessible by group or others (chmod 0400 or 0600)"
-        )
-    getuid = getattr(os, "getuid", None)
-    if getuid is not None and info.st_uid != getuid():
-        raise SecretFileError(f"{variable}: file is not owned by the service user")
-    if info.st_size > MAX_BYTES:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if os.path.islink(path):
+            raise SecretFileError(f"{variable}: not a regular file") from None
+        raise SecretFileError(f"{variable}: file not found or unreadable") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise SecretFileError(f"{variable}: not a regular file")
+        if info.st_mode & 0o077:
+            msg = f"{variable}: file is accessible by group or others (chmod 0400)"
+            raise SecretFileError(msg)
+        getuid = getattr(os, "getuid", None)
+        if getuid is not None and info.st_uid != getuid():
+            raise SecretFileError(f"{variable}: file is not owned by the service user")
+        if info.st_size > MAX_BYTES:
+            raise SecretFileError(f"{variable}: file is too large")
+        raw = os.read(fd, MAX_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_BYTES:
         raise SecretFileError(f"{variable}: file is too large")
     try:
-        raw = p.read_bytes()[: MAX_BYTES + 1]
         text = raw.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        raise SecretFileError(f"{variable}: file not found or unreadable") from None
+    except UnicodeDecodeError:
+        raise SecretFileError(f"{variable}: file is not UTF-8") from None
     if text.endswith("\r\n"):
         return text[:-2]
     if text.endswith("\n"):
@@ -92,13 +101,14 @@ class SecretFileSource(PydanticBaseSettingsSource):
         return None, field_name, False
 
     def __call__(self) -> dict[str, Any]:
+        present = {name.upper() for name in os.environ}
         values: dict[str, Any] = {}
         for name in secret_field_names(self.settings_cls):
             variable = f"{self._prefix}{name.upper()}"
             path = os.environ.get(variable + SUFFIX)
             if path is None or not path.strip():
                 continue
-            if os.environ.get(variable, "").strip():
+            if variable in present:
                 msg = f"{variable} and {variable}{SUFFIX} are both set; use one"
                 raise SecretFileError(msg)
             values[name] = read_secret_file(variable + SUFFIX, path)

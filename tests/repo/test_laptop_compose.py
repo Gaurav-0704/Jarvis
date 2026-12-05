@@ -17,6 +17,7 @@ COMPOSE = ROOT / "infra" / "laptop" / "compose.yaml"
 TEXT = COMPOSE.read_text(encoding="utf-8")
 
 PORT_LINE = re.compile(r'^\s+-\s+"(?P<spec>[^"]+:\d+)"\s*$', re.MULTILINE)
+UNQUOTED_PORT = re.compile(r"^\s+-\s+[\d.]*:?\d+:\d+\s*$", re.MULTILINE)
 ENV_LINE = re.compile(r"^\s+(?P<name>JARVIS_[A-Z0-9_]+):", re.MULTILINE)
 
 
@@ -28,6 +29,10 @@ def _service(name: str) -> str:
 
 
 def test_every_published_port_is_loopback() -> None:
+    # Only the short, quoted form is allowed, so every publish is seen here.
+    assert "published:" not in TEXT
+    assert not UNQUOTED_PORT.findall(TEXT)
+    assert UNQUOTED_PORT.search("    ports:\n      - 8000:8000\n")  # control
     specs = [m.group("spec") for m in PORT_LINE.finditer(TEXT)]
     assert specs, "control: the core publishes one port"
     assert all(spec.startswith("127.0.0.1:") for spec in specs), specs

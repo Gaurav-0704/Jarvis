@@ -9,7 +9,8 @@
  * - the app shell (the HTML every /app/ page is), fetched network-first so a
  *   deploy shows up at once, served from the cache only when the network
  *   fails;
- * - the hashed, immutable static files under /app/_expo/static/.
+ * - the hashed, immutable static files under /app/_expo/static/ of the
+ *   current build (cleared as a set when a new shell arrives).
  * It never handles API requests (they are outside its scope), non-GET
  * requests or other origins, so no data, token or response body from the
  * API is ever cached.
@@ -19,7 +20,6 @@
 const SHELL_CACHE = 'shell-v1';
 const STATIC_CACHE = 'static-v1';
 const KEEP = new Set([SHELL_CACHE, STATIC_CACHE]);
-const MAX_STATIC = 60;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) =>
@@ -44,7 +44,14 @@ async function shell(request) {
     const response = await fetch(request);
     const type = response.headers.get('content-type') || '';
     if (response.ok && response.type === 'basic' && type.startsWith('text/html')) {
-      await cache.put(key, response.clone());
+      const html = await response.clone().text();
+      const old = await cache.match(key);
+      if (!old || (await old.text()) !== html) {
+        // A new build: its hashed files replace the old ones as a set, so
+        // the cached shell never points at files the cache dropped.
+        await caches.delete(STATIC_CACHE);
+        await cache.put(key, response.clone());
+      }
     }
     return response;
   } catch (err) {
@@ -60,11 +67,8 @@ async function staticFile(request) {
   if (cached) return cached;
   const response = await fetch(request);
   if (response.ok && response.type === 'basic') {
+    // One build's files only: the set is cleared when the shell changes.
     await cache.put(request, response.clone());
-    const keys = await cache.keys();
-    for (const old of keys.slice(0, Math.max(0, keys.length - MAX_STATIC))) {
-      await cache.delete(old);
-    }
   }
   return response;
 }

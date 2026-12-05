@@ -38,46 +38,64 @@ mkdir -p "$DIR"
 chmod 0700 "$DIR"
 
 exists() { [ -e "$DIR/$1" ]; }
-put() { # name: write stdin to the file, never replacing one
-  local name=$1
-  if exists "$name"; then echo "kept $name"; cat >/dev/null; return; fi
-  cat >"$DIR/.$name.tmp"
+die() { echo "init-secrets: $*" >&2; exit 1; }
+# put NAME VALUE PATTERN: write VALUE (a shell variable, never a command
+# argument) only if it matches PATTERN (an extended regex), and never over an
+# existing file. A failed generator gives an empty or malformed value, which
+# is refused here instead of being kept forever.
+put() {
+  local name=$1 value=$2 pattern=$3
+  exists "$name" && return 0
+  [[ $value =~ $pattern ]] || die "$name: generated value is empty or malformed; nothing written"
+  printf '%s' "$value" >"$DIR/.$name.tmp"
   mv "$DIR/.$name.tmp" "$DIR/$name"
   echo "made $name"
 }
+read_secret() { # an existing secret (owned by 10001 or 999 after a first run)
+  cat "$DIR/$1" 2>/dev/null || docker run --rm --user 0 -v "$DIR:/s:ro" --entrypoint cat "$IMAGE" "/s/$1"
+}
 password() { (set +o pipefail; head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40); }
 key() { docker run --rm --entrypoint python "$IMAGE" -m jarvis_guardian.crypto generate; }
+PW='^[A-Za-z0-9]{40}$'
+KEY='^k1:[A-Za-z0-9+/=_-]{40,}$'
 
 # Database passwords (printable ASCII, URL-safe: no escaping needed).
-if ! exists postgres_password; then password | put postgres_password; fi
-if ! exists app_role_password; then password | put app_role_password; fi
+put postgres_password "$(password)" "$PW"
+put app_role_password "$(password)" "$PW"
 if ! exists migration_database_url; then
-  printf 'postgresql://jarvis:%s@db:5432/jarvis' "$(cat "$DIR/postgres_password" 2>/dev/null || docker run --rm --user 0 -v "$DIR:/s:ro" --entrypoint cat "$IMAGE" /s/postgres_password)" | put migration_database_url
+  pg=$(read_secret postgres_password) || die "can't read postgres_password"
+  put migration_database_url "postgresql://jarvis:$pg@db:5432/jarvis" '^postgresql://jarvis:[A-Za-z0-9]{40}@db:5432/jarvis$'
+  unset pg
 fi
 if ! exists database_url; then
-  printf 'postgresql://jarvis_app:%s@db:5432/jarvis' "$(cat "$DIR/app_role_password" 2>/dev/null || docker run --rm --user 0 -v "$DIR:/s:ro" --entrypoint cat "$IMAGE" /s/app_role_password)" | put database_url
+  app=$(read_secret app_role_password) || die "can't read app_role_password"
+  put database_url "postgresql://jarvis_app:$app@db:5432/jarvis" '^postgresql://jarvis_app:[A-Za-z0-9]{40}@db:5432/jarvis$'
+  unset app
 fi
 
 # Keyrings: "kid:base64key" (ADR 0009, ADR 0015).
 for ring in encryption_keys name_hash_keys audit_keys; do
-  if ! exists "$ring"; then printf 'k1:%s' "$(key)" | put "$ring"; fi
+  exists "$ring" || put "$ring" "k1:$(key)" "$KEY"
 done
 
-# Web push (VAPID) private key.
+# Web push (VAPID) private key (base64url).
 if ! exists vapid_private_key; then
-  docker run --rm --entrypoint python "$IMAGE" -m jarvis_core.push generate-vapid | tr -d '\n' | put vapid_private_key
+  vapid=$(docker run --rm --entrypoint python "$IMAGE" -m jarvis_core.push generate-vapid | tr -d '\n')
+  put vapid_private_key "$vapid" '^[A-Za-z0-9_=-]{40,}$'
+  unset vapid
 fi
 
 # First-owner bootstrap token. After you register, empty the file (an empty
 # file means unset) or leave it: registration closes once an owner exists.
-if ! exists bootstrap_token; then password | put bootstrap_token; fi
+put bootstrap_token "$(password)" "$PW"
 
-# The Anthropic Console API key, typed hidden.
+# The Anthropic Console API key, typed hidden. Empty is allowed (model calls
+# stay off); anything else must look like a key (the core checks it again).
 if ! exists anthropic_api_key; then
   printf 'Anthropic API key (input hidden, Enter to leave empty): ' >&2
   IFS= read -rs api_key || true
   echo >&2
-  printf '%s' "$api_key" | put anthropic_api_key
+  put anthropic_api_key "$api_key" '^(|sk-ant-[A-Za-z0-9_-]{30,})$'
   unset api_key
 fi
 

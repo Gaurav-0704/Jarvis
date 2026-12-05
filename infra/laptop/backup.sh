@@ -16,15 +16,16 @@
 #
 # Phase 6 (Track D) schedules this, copies it off-site and alerts on failure.
 set -euo pipefail
-cd "$(dirname "$0")"
 
 AGE=${AGE:-age}
-ENV_FILE=${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}
+ENV_FILE=$(realpath -m "${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}")
 setting() { sed -n "s/^$1=//p" "$ENV_FILE" 2>/dev/null | tail -n 1; }
 JARVIS_BACKUP_DIR=${JARVIS_BACKUP_DIR:-$(setting JARVIS_BACKUP_DIR)}
 JARVIS_BACKUP_RECIPIENT=${JARVIS_BACKUP_RECIPIENT:-$(setting JARVIS_BACKUP_RECIPIENT)}
 OUT=${JARVIS_BACKUP_DIR:?set JARVIS_BACKUP_DIR (for example /mnt/c/Users/<you>/Documents/JarvisBackups)}
 RECIPIENT=${JARVIS_BACKUP_RECIPIENT:?set JARVIS_BACKUP_RECIPIENT (your age public key, age1...)}
+OUT=$(realpath -m "$OUT")  # before the cd below, so a relative path works
+cd "$(dirname "$0")"
 [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (copy infra/laptop/laptop.env.example)" >&2; exit 1; }
 # shellcheck disable=SC2206  # extra compose flags, split on spaces on purpose
 COMPOSE=(docker compose -f compose.yaml --env-file "$ENV_FILE" ${JARVIS_COMPOSE_ARGS:-})
@@ -40,13 +41,26 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 base="$OUT/jarvis-$stamp"
 trap 'rm -f "$base".*.partial' EXIT
 
-"${COMPOSE[@]}" exec -T db pg_dump -U jarvis -d jarvis --format=custom \
-  | $AGE -r "$RECIPIENT" -o "$base.dump.age.partial"
-
-# The checkpoint file is ids and hashes only; it may not exist yet.
-"${COMPOSE[@]}" exec -T core sh -c \
-  'f=/var/lib/jarvis/audit/checkpoints.jsonl; if [ -f "$f" ]; then cat "$f"; fi' \
-  | $AGE -r "$RECIPIENT" -o "$base.checkpoints.age.partial"
+# The checkpoint file (ids and hashes only; it may not exist yet) must match
+# the dump: the hourly job appends to it and records it in the database, so a
+# run during the dump would make a good backup fail its restore check. Read
+# it before and after the dump and retry until it didn't change.
+checkpoints() {
+  "${COMPOSE[@]}" exec -T core sh -c \
+    'f=/var/lib/jarvis/audit/checkpoints.jsonl; if [ -f "$f" ]; then cat "$f"; fi'
+}
+for attempt in 1 2 3; do
+  before=$(checkpoints)
+  "${COMPOSE[@]}" exec -T db pg_dump -U jarvis -d jarvis --format=custom \
+    | $AGE -r "$RECIPIENT" -o "$base.dump.age.partial"
+  after=$(checkpoints)
+  [ "$before" = "$after" ] && break
+  if [ "$attempt" = 3 ]; then
+    echo "the checkpoint file kept changing during the dump; run the backup again" >&2
+    exit 1
+  fi
+done
+printf '%s\n' "$after" | $AGE -r "$RECIPIENT" -o "$base.checkpoints.age.partial"
 
 mv "$base.dump.age.partial" "$base.dump.age"
 mv "$base.checkpoints.age.partial" "$base.checkpoints.age"

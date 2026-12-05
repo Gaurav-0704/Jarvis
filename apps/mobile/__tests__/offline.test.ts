@@ -144,8 +144,16 @@ function fire(handlers: Record<string, Handler>, url: string, method = 'GET', mo
   return event;
 }
 
-function html(): unknown {
-  return { ok: true, type: 'basic', headers: { get: () => 'text/html; charset=utf-8' }, clone() { return this; } };
+function html(body = '<html>build-1</html>'): unknown {
+  return {
+    ok: true,
+    type: 'basic',
+    headers: { get: () => 'text/html; charset=utf-8' },
+    text: async () => body,
+    clone() {
+      return this;
+    },
+  };
 }
 
 describe('service worker offline shell', () => {
@@ -180,11 +188,36 @@ describe('service worker offline shell', () => {
   });
 
   it('does not cache a non-HTML or failed shell response', async () => {
-    const json = { ok: true, type: 'basic', headers: { get: () => 'application/json' }, clone() { return this; } };
+    const json = {
+      ok: true,
+      type: 'basic',
+      headers: { get: () => 'application/json' },
+      text: async () => '{}',
+      clone() {
+        return this;
+      },
+    };
     const { handlers, caches } = loadWorker(async () => json);
     const event = fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate');
     await event.respondWith.mock.calls[0][0];
     expect(caches.get('shell-v1')?.size ?? 0).toBe(0);
+  });
+
+  it('a new build clears the old static files as a set', async () => {
+    let page = html('<html>build-1</html>');
+    const file = { ok: true, type: 'basic', clone() { return this; } };
+    const { handlers, caches } = loadWorker(async (r) => (r.mode === 'navigate' ? page : file));
+    const asset = 'https://laptop.test/app/_expo/static/js/web/entry-aaa111.js';
+    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
+    await fire(handlers, asset).respondWith.mock.calls[0][0];
+    // Same build again: its files stay.
+    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
+    expect(caches.get('static-v1')?.size).toBe(1);
+    // A new build: the old set goes, the new shell is cached.
+    page = html('<html>build-2</html>');
+    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
+    expect(caches.has('static-v1')).toBe(false);
+    expect(caches.get('shell-v1')?.get('https://laptop.test/app/')).toBe(page);
   });
 
   it('caches hashed static files, cache first', async () => {
