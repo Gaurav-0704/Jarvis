@@ -7,10 +7,12 @@ setting doesn't hide the others.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jarvis_agents.anthropic_provider import anthropic_env_names
 from jarvis_core.selfaudit.results import Result, fail, passed, warn
@@ -70,7 +72,41 @@ def check_origins(settings: Settings, env: Mapping[str, str]) -> Result:
             "An allowed origin is not https.",
             "Use https:// origins only in JARVIS_ALLOWED_ORIGINS.",
         )
-    return passed(name, "Relying-party id is set and every allowed origin is https.")
+    rp = settings.rp_id.lower().rstrip(".")
+    if _loopback(rp):
+        return fail(
+            name,
+            "JARVIS_RP_ID is a loopback name or address.",
+            "Set JARVIS_RP_ID to the app's domain.",
+        )
+    for origin in settings.allowed_origins:
+        host = (urlsplit(origin).hostname or "").lower().rstrip(".")
+        if _loopback(host):
+            return fail(
+                name,
+                "An allowed origin is a loopback name or address.",
+                "Remove localhost and 127.0.0.1 from JARVIS_ALLOWED_ORIGINS.",
+            )
+        if host != rp and not host.endswith("." + rp):
+            return fail(
+                name,
+                "An allowed origin is not on JARVIS_RP_ID's domain: passkeys "
+                "made there won't work, or work for the wrong site.",
+                "Make every origin JARVIS_RP_ID or a subdomain of it.",
+            )
+    return passed(
+        name, "Relying-party id is set; every allowed origin is https on its domain."
+    )
+
+
+def _loopback(host: str) -> bool:
+    """localhost, *.localhost, or a loopback address (#172)."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def _keyring_check(

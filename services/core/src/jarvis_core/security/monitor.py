@@ -55,6 +55,7 @@ REPORT_SENT = "guardian.report.sent"
 SELF_AUDIT = "guardian.self_audit"
 SELF_AUDIT_FAILED = "guardian.self_audit.failed"
 SELF_AUDIT_EVERY = timedelta(hours=24)
+COULD_NOT_RUN = "self_audit.could_not_run"  # a fixed id in place of check ids
 ACK = "guardian.finding.ack"
 ALERT_EVERY = timedelta(hours=24)
 REPORT_WEEKDAY = 0  # Monday
@@ -559,10 +560,20 @@ def _daily_self_audit(
     if last is not None and last.ts <= now < last.ts + SELF_AUDIT_EVERY:
         return False
     engine = factory.kw.get("bind")
-    results = run_all(settings, engine=engine, url=None)
-    summary = counts(results)
-    failed = sorted(r.check for r in results if r.status is Status.FAIL)
-    warned = sorted(r.check for r in results if r.status is Status.WARN)
+    try:
+        results = run_all(settings, engine=engine, url=None)
+    except Exception as exc:
+        # Recorded like a failed run (#190): the owner sees it as a finding,
+        # and it is retried tomorrow, not on every pass.
+        logger.error("guardian self-audit error", extra={"error": type(exc).__name__})
+        results = None
+    if results is None:
+        summary = {s.value: 0 for s in Status}
+        failed, warned = [COULD_NOT_RUN], []
+    else:
+        summary = counts(results)
+        failed = sorted(r.check for r in results if r.status is Status.FAIL)
+        warned = sorted(r.check for r in results if r.status is Status.WARN)
     with factory() as db, db.begin():
         audit.append(
             db,

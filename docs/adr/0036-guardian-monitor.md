@@ -18,6 +18,11 @@ The activity log records sign-in failures, recoveries, new passkeys, revoked dev
 | 8 | **Report: read-only, owner-scoped.** `GET /security/report`: findings from the last 30 days with their status, active devices and sessions, unused recovery codes, whether the owner's chain verifies (checked on request), the kill switch, and for the first owner the latest self-audit. `POST /security/findings/{seq}/ack` marks one of the owner's findings as seen; anything else is a 404. Settings, Security in the app shows it, with fixed text per kind | Spend in the report | Spend already has its own section in Settings |
 | 9 | **No action path.** The monitor and the report never revoke, sign out, change settings or the kill switch, and make no model call and no network call except the fixed push; an eval checks both the code and the state | Automatic responses (revoke on a burst, kill switch on a log failure) | Rule 1 and the phase's scope. The app shows the controls (devices, kill switch) right below the report |
 
+## Follow-ups done (2026-12-05)
+- **#190:** a self-audit that can't run is recorded like a failed one (`self_audit.could_not_run`), so it is a finding and is retried daily, not on every pass.
+- **#200:** the report reuses a chain check for up to 10 minutes while the owner's chain head is unchanged; any new entry verifies again. The hourly job (ADR 0015) stays the authority.
+- **#191:** the lock and failed-push tests landed with the review fixes; a burst that keeps growing stays one finding (unit test).
+
 ## What this does not protect against
 - **A decoy spends the day's alert.** The limit is per kind per day: an attacker who can trigger a kind (a few wrong passwords) gets that day's push for it, and a real burst of the same kind later that day becomes a finding in Settings without a second push (#199).
 - **Without `JARVIS_AUDIT_KEYS`**, entries are plain SHA-256: anyone who can write to the database can compute a valid hash, so a forged finding or acknowledgement would be trusted. Staging has the key (OWNER_ACTIONS #11).

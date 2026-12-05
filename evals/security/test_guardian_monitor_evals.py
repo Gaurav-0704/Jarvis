@@ -55,6 +55,7 @@ KINDS = {
     "weekly",
     "self_audit",
     "push_failure",
+    "self_audit_error",
     "outage",
 }
 _EXTRA = {
@@ -626,3 +627,41 @@ def test_outage(case: dict[str, Any], engine: Engine, settings: Settings) -> Non
     # Control: an event before the cursor is not raised again.
     _run(engine, settings, pushes, NOW + timedelta(hours=1))
     assert len(_findings(engine, owner)) == 1
+
+
+@pytest.mark.parametrize("case", _of("self_audit_error"), ids=lambda c: c["id"])
+def test_self_audit_error(
+    case: dict[str, Any],
+    engine: Engine,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(text("DELETE FROM audit_log"))
+        conn.execute(text("DELETE FROM audit_checkpoints"))
+        conn.execute(text("DELETE FROM users"))
+    first, pushes = _owner(engine), Pushes()
+    calls: list[int] = []
+
+    def broken(*args: object, **kwargs: object) -> list[object]:
+        calls.append(1)
+        raise RuntimeError("cannot run")
+
+    monkeypatch.setattr(monitor, "run_all", broken)
+    _run(engine, settings, pushes)
+    assert [f.kind for f in _findings(engine, first)] == ["self_audit_failed"], case[
+        "id"
+    ]
+    with Session(engine) as db:
+        view = report.self_audit(db, first)
+    assert view is not None and view.failed_checks == [monitor.COULD_NOT_RUN]
+    # Not retried on every pass: once a day, like a normal run.
+    _run(engine, settings, pushes, NOW + timedelta(minutes=5))
+    assert len(calls) == 1
+    # Control: the next day, a working self-audit replaces it.
+    monkeypatch.undo()
+    _run(engine, settings, pushes, NOW + timedelta(hours=25))
+    with Session(engine) as db:
+        view = report.self_audit(db, first)
+    assert view is not None and monitor.COULD_NOT_RUN not in view.failed_checks

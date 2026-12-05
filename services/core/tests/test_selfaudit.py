@@ -353,3 +353,16 @@ def test_probe_ignores_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
             default.open(f"http://127.0.0.1:{port}/", timeout=5)
     finally:
         server.shutdown()
+
+
+def test_the_expected_trigger_body_is_the_migrations() -> None:
+    """``APPEND_ONLY_BODY`` must match what migration 0001 creates (#171)."""
+    import importlib
+
+    from jarvis_core.selfaudit.database import APPEND_ONLY_BODY, normalise_sql
+
+    migration = importlib.import_module(
+        "jarvis_core.migrations.versions.0001_base_tables"
+    )
+    body = migration.APPEND_ONLY_FN.split("$$")[1]
+    assert normalise_sql(body) == normalise_sql(APPEND_ONLY_BODY)

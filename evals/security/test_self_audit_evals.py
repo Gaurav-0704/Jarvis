@@ -61,6 +61,7 @@ KINDS = {
     "app_role_unsplit",
     "trigger_disabled",
     "trigger_replica",
+    "trigger_function",
     "chain_truncated",
     "checkpoint_deleted",
     "malformed_keys",
@@ -672,3 +673,27 @@ def test_writes_nothing(
     cp.run(sessionmaker(engine), path=path, alert=lambda db, owner: None)
     assert _counts(engine)[1] > before[1]
     assert path.exists()
+
+
+@pytest.mark.parametrize("case", _ids("trigger_function"), ids=lambda c: c["id"])
+def test_trigger_function_replaced(
+    case: dict[str, Any], engine: Engine, db_url: str
+) -> None:
+    settings = _db_settings(db_url)
+    with engine.connect() as conn:
+        original = conn.scalar(
+            text("SELECT pg_get_functiondef('audit_log_append_only'::regproc)")
+        )
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger "
+                "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$"
+            )
+        )
+    try:
+        _expect(_db_result(engine, settings, case["check"]), case, "attack")
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(original))
+    _expect(_db_result(engine, settings, case["check"]), case, "control")
