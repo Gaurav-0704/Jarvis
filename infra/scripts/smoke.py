@@ -464,6 +464,30 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
         and "  - For: Margins are thin. [I2]" in body,
     )
 
+    # 1e. Engineering (Phase 7, #209-#212): an item with a ready prompt,
+    # verified with the high-stakes verifier; nothing is filed or run.
+    r = c.post(
+        "/chat/messages",
+        json={
+            "body": "Please fix the app itself: the Quokka reminders screen "
+            "loses the due date when I edit a reminder."
+        },
+        headers=bearer,
+    )
+    check("engineering request 201", r.status_code == 201, str(r.status_code))
+    items = _wait(
+        lambda: c.get("/engineering", headers=bearer).json()["items"],
+        lambda found: len(found) == 1,
+        30,
+    )
+    item: dict[str, Any] = (items or [{}])[0]
+    check(
+        "engineering item with a code-built prompt",
+        item.get("owner_only") is False
+        and str(item.get("prompt", "")).startswith("Read CLAUDE.md"),
+        str(len(items or [])),
+    )
+
     # 2. The suggested commitment, accepted by the owner.
     r = c.get("/commitments", params={"status": "suggested"}, headers=bearer)
     items = r.json().get("items", []) if r.is_success else []

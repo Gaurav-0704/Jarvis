@@ -47,6 +47,17 @@ def answer(call: ProviderCall) -> str:
     step = StepScript.step_of(call)
     text = call.messages[-1].content if call.messages else ""
     if step == "router":
+        if "the app itself" in text:  # Engineering (Phase 7, #209)
+            return json.dumps(
+                {
+                    "route": "engineering",
+                    "reply": "",
+                    "task_title": "Due date fix",
+                    "scope": "Fix the reminders screen losing the due date.",
+                    "kinds": ["engineering_item"],
+                    "people": [],
+                }
+            )
         if "pricing" in text:  # a business request (Phase 5, #132)
             return json.dumps(
                 {
@@ -152,6 +163,35 @@ def answer(call: ProviderCall) -> str:
                 "questions": [],
             }
         )
+    if step == "engineering":
+        cited = OWNER_REF.findall(call.messages[0].content)[:1]
+        return json.dumps(
+            {
+                "summary": "One fix.",
+                "items": [
+                    {
+                        "kind": "fix",
+                        "title": "Reminders screen loses the due date",
+                        "problem": {
+                            "text": "The reminders screen loses the due date.",
+                            "sources": cited,
+                        },
+                        "acceptance": [
+                            {
+                                "text": "Editing a reminder keeps its due date.",
+                                "sources": cited,
+                            }
+                        ],
+                        "out_of_scope": [],
+                        "areas": ["apps/mobile"],
+                        "prompt_body": "Look at the reminder edit form; add a test.",
+                    }
+                ],
+                "questions": [],
+            }
+        )
+    if step == "engineering_review":
+        return json.dumps({"verdict": "accept", "notes": "", "reply": "Drafted."})
     if step == "business_review":
         return json.dumps({"verdict": "accept", "notes": "", "reply": "Laid out."})
     if step == "review":
