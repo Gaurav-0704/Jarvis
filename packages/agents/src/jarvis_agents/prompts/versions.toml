@@ -37,3 +37,11 @@ sha256 = "db5381b3fb9022d2c3cf30034fa47d3d8891cd41c3252921446849b609bfb5c3"
 [strategy_research]
 version = 1
 sha256 = "8c579bbfce194608284e2f7f1e2f0f4abecec3e429e750b76d7aae713311dae7"
+
+[engineering]
+version = 1
+sha256 = "9bcd168cba189b5992e5f022f87c998bba736dfce44bb83abb535048ac22a4e1"
+
+[engineering_review]
+version = 1
+sha256 = "e7a1419438f183865743717cb2e1b9de37989f9a02a4ced07cdc46e4a37d8c23"

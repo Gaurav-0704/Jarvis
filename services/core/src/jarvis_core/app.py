@@ -37,6 +37,7 @@ from jarvis_core.api import approvals as approvals_api
 from jarvis_core.api import captures as captures_api
 from jarvis_core.api import chat as chat_api
 from jarvis_core.api import commitments as commitments_api
+from jarvis_core.api import engineering as engineering_api
 from jarvis_core.api import google as google_api
 from jarvis_core.api import held as held_api
 from jarvis_core.api import people as people_api
@@ -259,6 +260,7 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(chat_api.router)
     app.include_router(captures_api.router)
     app.include_router(commitments_api.router)
+    app.include_router(engineering_api.router)
     app.include_router(people_api.router)
     app.include_router(verifications_api.router)
     app.include_router(sources_api.router)

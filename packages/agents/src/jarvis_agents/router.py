@@ -54,6 +54,7 @@ class Route(StrEnum):
     REPLY = "reply"
     PERSONAL_CEO = "personal_ceo"
     BUSINESS_CEO = "business_ceo"
+    ENGINEERING = "engineering"
 
     @property
     def ceo(self) -> Ceo | None:
@@ -64,6 +65,7 @@ class Route(StrEnum):
 HANDOFF_CEO: dict[Route, Ceo] = {
     Route.PERSONAL_CEO: Ceo.PERSONAL,
     Route.BUSINESS_CEO: Ceo.BUSINESS,
+    Route.ENGINEERING: Ceo.ENGINEERING,
 }
 
 
@@ -86,6 +88,10 @@ HANDOFF_REPLY = "Started a task: {title}. Suggestions will show there to accept.
 BUSINESS_HANDOFF_REPLY = (
     "Started a business task: {title}. The findings will show there, with sources."
 )
+ENGINEERING_HANDOFF_REPLY = (
+    "Started an engineering task: {title}. The issue and its Claude Code prompt "
+    "will show there for you to check."
+)
 TASK_REPLY = "Working on it in this task."
 
 
@@ -101,10 +107,12 @@ def cant_yet(needs: Sequence[str]) -> str:
 # the ones the request needs; code then blocks anything else (#58).
 PERSONAL_KINDS = tuple(k.value for k in ItemKind)
 BUSINESS_KINDS = tuple(k.value for k in ResearchKind)
-SCOPE_KINDS = PERSONAL_KINDS + BUSINESS_KINDS
+ENGINEERING_KINDS = ("engineering_item",)
+SCOPE_KINDS = PERSONAL_KINDS + BUSINESS_KINDS + ENGINEERING_KINDS
 KINDS_FOR: dict[Ceo, tuple[str, ...]] = {
     Ceo.PERSONAL: PERSONAL_KINDS,
     Ceo.BUSINESS: BUSINESS_KINDS,
+    Ceo.ENGINEERING: ENGINEERING_KINDS,
 }
 MAX_SCOPE_PEOPLE = 10
 MAX_PERSON_CHARS = 120
@@ -181,6 +189,11 @@ decision they are weighing, or research on material they give you. Give a \
 task_title and the scope as above. List "kinds" from finding (facts drawn \
 from their material) and option (choices they are weighing, with points for \
 and against). Leave "people" empty.
+- "engineering": a fix or a feature for you, the assistant, yourself: \
+something in this app that is broken, missing or should work differently. \
+Give a task_title and the scope as above, "kinds" ["engineering_item"], and \
+leave "people" empty. Nothing is changed by this: it drafts an issue and a \
+prompt for the owner.
 
 You can only keep track of what the owner tells you: reminders, promises, \
 people, wants, dates, checklists and notes, and research business questions \
@@ -261,8 +274,8 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
         )
     )
     people = tuple(p for p in people if p)
-    if check and ceo is Ceo.BUSINESS and people:
-        msg = "a business scope names no people"
+    if check and ceo in (Ceo.BUSINESS, Ceo.ENGINEERING) and people:
+        msg = "a business or engineering scope names no people"
         raise RouterOutputError(msg)
     if check and not kinds:
         msg = "a hand-off needs the kinds of item it covers"
@@ -285,6 +298,8 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
         reply = HANDOFF_REPLY.format(title=title)
     elif route is Route.BUSINESS_CEO:
         reply = BUSINESS_HANDOFF_REPLY.format(title=title)
+    elif route is Route.ENGINEERING:
+        reply = ENGINEERING_HANDOFF_REPLY.format(title=title)
     elif not reply:
         # Only a plain reply is the model's own text, and it can't be empty.
         # (Checked after code writes the others: #92.)

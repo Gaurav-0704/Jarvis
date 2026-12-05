@@ -143,7 +143,7 @@ class StepScript:
     @staticmethod
     def step_of(call: ProviderCall) -> str:
         """Which agent step ``call`` is."""
-        from jarvis_agents import business_ceo, strategy_research
+        from jarvis_agents import business_ceo, engineering, strategy_research
         from jarvis_agents.daily_brief import BRIEF_SCHEMA
         from jarvis_agents.life_admin import RESULT_SCHEMA
         from jarvis_agents.personal_ceo import (
@@ -161,6 +161,8 @@ class StepScript:
             "business_plan": business_ceo.PLAN_SCHEMA,
             "business_review": business_ceo.BUSINESS_REVIEW_SCHEMA,
             "research": strategy_research.RESULT_SCHEMA,
+            "engineering": engineering.RESULT_SCHEMA,
+            "engineering_review": engineering.REVIEW_SCHEMA,
         }
         try:  # the verifier lives in packages/verify, which depends on this one
             from jarvis_verify.verifier import VERIFIER_SCHEMA
