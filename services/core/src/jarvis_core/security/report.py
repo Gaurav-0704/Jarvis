@@ -204,8 +204,8 @@ def chain_status(db: Session, owner_id: uuid.UUID, now: datetime) -> tuple[bool,
     reads the whole chain, so a result is reused for up to
     :data:`CHAIN_CACHE_FOR` while the chain's head is unchanged; any new
     entry (or a changed head) verifies again. So for up to 10 minutes, an
-    edit that keeps the head row's seq and stored hash (including an edit to
-    the head row's other columns) is not shown here. The hourly job (ADR
+    edit to, or deletion of, **any non-head row** (and an edit to the head
+    row that keeps its seq and stored hash) is not shown here. The hourly job (ADR
     0015) stays the authority; this is the report's view."""
     head = db.execute(
         select(AuditLogEntry.seq, AuditLogEntry.hash)

@@ -20,7 +20,7 @@ The activity log records sign-in failures, recoveries, new passkeys, revoked dev
 
 ## Follow-ups done (2026-12-05)
 - **#190:** a self-audit that can't run is recorded like a failed one (`self_audit.could_not_run`), so it is a finding and is retried daily, not on every pass.
-- **#200:** the report reuses a chain check for up to 10 minutes while the owner's chain head is unchanged; any new entry verifies again. The hourly job (ADR 0015) stays the authority.
+- **#200:** the report reuses a chain check for up to 10 minutes while the owner's chain head is unchanged; any new entry verifies again. So for up to 10 minutes after **any non-head row** is edited or deleted (or the head row edited keeping its seq and hash), the report can still say "verified". The hourly job (ADR 0015) stays the authority and alerts.
 - **#191:** the lock and failed-push tests landed with the review fixes; a burst that keeps growing stays one finding (unit test).
 
 ## What this does not protect against

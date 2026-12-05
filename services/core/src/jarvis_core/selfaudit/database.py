@@ -115,7 +115,7 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
     rows = conn.execute(
         text(
             "SELECT c.relname, t.tgname, t.tgenabled, p.proname, p.prosrc, "
-            "t.tgtype, t.tgqual IS NULL "
+            "t.tgtype, t.tgqual IS NULL, t.tgattr::text = '' "
             "FROM pg_trigger t "
             "JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -131,6 +131,7 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
         if r[2] in ("O", "A")
         and r[5] == _TRIGGER_TYPES.get(r[1])
         and r[6]  # no WHEN condition: it fires every time
+        and r[7]  # no column list: UPDATE OF <column> would skip other columns
         and r[3] == APPEND_ONLY_FUNCTION
         and normalise_sql(r[4]) == normalise_sql(APPEND_ONLY_BODY)
     }
@@ -144,7 +145,8 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
         return fail(
             name,
             f"{missing} append-only trigger(s) on the audit tables are missing, "
-            "disabled, conditional, for other events, or call a changed function.",
+            "disabled, conditional, limited to some columns, for other events, or "
+            "call a changed function.",
             "Re-create them (migrations 0001 and 0025) and find out who removed them.",
         )
     return passed(name, "Append-only triggers are on for both audit tables.")

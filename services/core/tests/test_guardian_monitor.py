@@ -275,3 +275,41 @@ def test_the_report_reuses_a_recent_chain_check_until_the_head_moves(
         assert len(calls) == 2  # a new entry: verified again
         report.chain_status(db, owner, T0 + timedelta(minutes=20))
         assert len(calls) == 3  # too old: verified again
+
+
+def test_the_cached_check_misses_a_non_head_edit_until_it_expires(
+    migrated_engine: Engine,
+) -> None:
+    """Pins the documented limit of #200: an edit to a non-head row keeps the
+    cached "verified" for up to 10 minutes; after that it shows."""
+    import uuid
+
+    from sqlalchemy import text
+    from sqlalchemy.orm import Session
+
+    from jarvis_core import audit
+    from jarvis_core.security import report
+    from jarvis_guardian.dlp import Ref
+
+    owner = uuid.uuid4()
+    for _ in range(3):
+        with Session(migrated_engine) as db, db.begin():
+            audit.append(
+                db,
+                owner_id=owner,
+                actor="system",
+                action="test.entry",
+                target=Ref.of("user", owner),
+            )
+    with Session(migrated_engine) as db:
+        assert report.chain_status(db, owner, T0) == (True, 3)
+    with migrated_engine.begin() as conn:  # as a database superuser could
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(
+            text("UPDATE audit_log SET action = 'x' WHERE owner_id = :o AND seq = 1"),
+            {"o": owner},
+        )
+    with Session(migrated_engine) as db:
+        assert report.chain_status(db, owner, T0 + timedelta(minutes=5)) == (True, 3)
+        ok, _ = report.chain_status(db, owner, T0 + timedelta(minutes=11))
+    assert ok is False
