@@ -26,7 +26,7 @@ import os
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -496,8 +496,18 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
     r = c.get("/llm/spend", headers=bearer)
     spent = r.json()["day"]["spent_usd"] if r.is_success else "0"
     check("spend recorded today", float(spent) > 0, spent)
-    day = today.isoformat()
-    r = c.get("/llm/usage/daily", params={"from": day, "to": day}, headers=bearer)
+    # The export groups by UTC day (#63), and the smoke database is fresh, so
+    # ask for yesterday and today in UTC: a run that crosses 00:00 UTC, or runs
+    # in the New York evening, still sees every call (#127).
+    utc_today = datetime.now(UTC).date()
+    r = c.get(
+        "/llm/usage/daily",
+        params={
+            "from": (utc_today - timedelta(days=1)).isoformat(),
+            "to": utc_today.isoformat(),
+        },
+        headers=bearer,
+    )
     rows = r.json().get("days", []) if r.is_success else []
     calls = sum(row["calls"] for row in rows)
     check("usage export lists the calls", calls >= 7, f"{calls} calls")
