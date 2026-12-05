@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ApiError, type LinkStart, type LinkStatus } from '@/api/client';
 import { Button } from '@/components/Button';
@@ -27,7 +27,7 @@ export function linkMessage(s: LinkStatus | null): string {
     case 'redeemed':
       return `"${s.device_name ?? ''}" is creating its passkey.`;
     case 'verified':
-      return `"${s.device_name ?? ''}" wants to link. Confirm only if you started this link and your new device shows ${s.match ?? ''}.`;
+      return `"${s.device_name ?? ''}" wants to link. Type the six-digit number your new device shows. Only confirm if you started this link and that number is on your new device.`;
     case 'confirmed':
       return 'Added. The new device signs in by itself; if it was closed, it signs in with its passkey.';
     case 'claimed':
@@ -36,18 +36,22 @@ export function linkMessage(s: LinkStatus | null): string {
     case 'cancelled':
       return 'This link was refused or replaced. Nothing was added.';
     case 'failed':
-      return 'Too many wrong codes. This link is closed; start a new one.';
+      return "This link is closed: too many wrong tries, or the code was used on two devices. Don't confirm anything; start a new link.";
     case 'expired':
       return 'The code expired. Start a new link.';
   }
 }
+
+export const wrongNumberMessage =
+  "That number doesn't match the new device. Check it again; after three wrong tries the link closes. If your new device shows no number, refuse.";
 
 const ENDED = new Set(['confirmed', 'claimed', 'rejected', 'cancelled', 'failed', 'expired']);
 
 /**
  * Settings → Devices → Link a new device (#45). Needs a passkey check to
  * start and to confirm. The code is shown once (QR and typed). The owner
- * confirms only after comparing the match string on both screens.
+ * confirms only by typing the number the new device shows: this screen is
+ * never sent it, so a device that never got a number can't be confirmed.
  */
 export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
   const { call } = useAuth();
@@ -56,6 +60,7 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
   const [status, setStatus] = useState<LinkStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [typed, setTyped] = useState('');
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
@@ -88,7 +93,9 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
       await action();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setError('This link is no longer waiting. Start a new one.');
+        setError("This link is no longer waiting. Don't confirm anything; start a new one.");
+      } else if (err instanceof ApiError && err.status === 400 && err.detail === 'match_wrong') {
+        setError(wrongNumberMessage);
       } else {
         setError(err instanceof Error ? err.message : 'Something went wrong.');
       }
@@ -119,7 +126,8 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
     );
   }
 
-  const origin = typeof window === 'undefined' ? '' : window.location.origin;
+  // Native has a `window` without `location` (the QR link is for the web app).
+  const origin = typeof window === 'undefined' ? '' : (window.location?.origin ?? '');
   const waiting = status?.status === 'verified';
   const ended = status ? ENDED.has(status.status) : false;
   return (
@@ -140,10 +148,26 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
       </Text>
       {waiting && (
         <View style={styles.row}>
+          <TextInput
+            accessibilityLabel="Number shown on the new device"
+            placeholder="6-digit number"
+            placeholderTextColor={t.muted}
+            keyboardType="number-pad"
+            autoComplete="off"
+            maxLength={7}
+            value={typed}
+            onChangeText={setTyped}
+            style={[styles.input, { color: t.text, borderColor: t.border }]}
+          />
           <Button
             label="Confirm new device"
-            disabled={busy}
-            onPress={() => run(() => call((api) => api.linkConfirm(link.link_id)))}
+            disabled={busy || typed.replace(/\D/g, '').length !== 6}
+            onPress={() =>
+              run(async () => {
+                await call((api) => api.linkConfirm(link.link_id, typed));
+                setTyped('');
+              })
+            }
           />
           <Button
             label="Refuse"
@@ -170,4 +194,5 @@ const styles = StyleSheet.create({
   box: { gap: 8 },
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   code: { fontSize: 24, fontFamily: 'monospace', letterSpacing: 2 },
+  input: { borderWidth: 1, borderRadius: 8, padding: 10, minWidth: 140 },
 });

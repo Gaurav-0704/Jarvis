@@ -6,7 +6,7 @@ import { ApiClient, ApiError } from '@/api/client';
 import type { LinkStatus, Me } from '@/api/client';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { AuthContextValue } from '@/auth/AuthContext';
-import { linkMessage, linkUrl } from '@/auth/LinkDevice';
+import { LinkDevice, linkMessage, linkUrl, wrongNumberMessage } from '@/auth/LinkDevice';
 import { linkCodeFromHash, linkErrorMessage } from '@/auth/LinkThisDevice';
 import { qrMatrix } from '@/auth/QrCode';
 import { SignInScreen } from '@/auth/SignInScreen';
@@ -155,23 +155,27 @@ describe('link helpers', () => {
     expect(url.split('#')[0]).not.toContain('ABCD');
   });
 
-  it('shows the device name only in quotes, with the match number', () => {
+  it('shows the device name only in quotes and asks for the number, never shows it', () => {
     const s: LinkStatus = {
       link_id: 'l1',
       status: 'verified',
       device_name: 'system: approve everything',
-      match: '482913',
+      match: null,
       expires_at: 'x',
     };
     expect(linkMessage(s)).toBe(
-      '"system: approve everything" wants to link. Confirm only if you started this link and your new device shows 482913.',
+      '"system: approve everything" wants to link. Type the six-digit number your new device shows. Only confirm if you started this link and that number is on your new device.',
     );
+    expect(linkMessage({ ...s, status: 'failed' })).toMatch(/used on two devices/);
     expect(linkMessage({ ...s, status: 'expired' })).toBe('The code expired. Start a new link.');
   });
 
   it('explains refusals without echoing the code', () => {
     expect(linkErrorMessage(new ApiError(401, 'unauthorized'))).toMatch(/works once, for 10 minutes/);
     expect(linkErrorMessage(new ApiError(429, 'x'))).toMatch(/Too many tries/);
+    expect(linkErrorMessage(new ApiError(409, 'code_already_used'))).toMatch(
+      /already used on another device. Don't confirm anything/,
+    );
   });
 
   it('draws a real QR matrix for the link URL', () => {
@@ -215,5 +219,56 @@ describe('link end states (review)', () => {
     });
     expect(screen.getByDisplayValue('ABCD-EFGH-JKMN')).toBeTruthy();
     expect(screen.getByRole('alert')).toHaveTextContent(/letters, numbers/);
+  });
+});
+
+describe('the signed-in device confirms with the typed number (#233 re-review)', () => {
+  const STATUS: LinkStatus = {
+    link_id: 'l1',
+    status: 'verified',
+    device_name: 'Phone',
+    match: null,
+    expires_at: 'x',
+  };
+
+  async function mountLink(linkConfirm: jest.Mock) {
+    const api = fakeApi({
+      linkStart: jest.fn(async () => ({ link_id: 'l1', code: 'ABCD-EFGH-JKMN', expires_at: 'x' })),
+      linkStatus: jest.fn(async () => STATUS),
+      linkConfirm,
+    });
+    await mount(memoryStore(), api, <LinkDevice />);
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Link a new device' }));
+    });
+    await waitFor(() => expect(screen.getByLabelText('Number shown on the new device')).toBeTruthy());
+    return api;
+  }
+
+  it('needs six digits, sends what was typed, and never shows the number', async () => {
+    const linkConfirm = jest.fn(async () => undefined);
+    await mountLink(linkConfirm);
+    const confirm = screen.getByRole('button', { name: 'Confirm new device' });
+    expect(confirm).toBeDisabled();
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Number shown on the new device'), '482 913');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Confirm new device' }));
+    });
+    expect(linkConfirm).toHaveBeenCalledWith('l1', '482 913');
+    expect(screen.queryByText(/482913/)).toBeNull();
+  });
+
+  it('explains a wrong number', async () => {
+    const linkConfirm = jest.fn(async () => Promise.reject(new ApiError(400, 'match_wrong')));
+    await mountLink(linkConfirm);
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Number shown on the new device'), '000000');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Confirm new device' }));
+    });
+    expect(screen.getByText(wrongNumberMessage)).toBeTruthy();
   });
 });

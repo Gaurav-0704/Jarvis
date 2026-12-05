@@ -19,6 +19,9 @@ export function linkCodeFromHash(hash: string | undefined): string | null {
 export function linkErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 429) return 'Too many tries. Wait a few minutes, then try again.';
+    if (err.status === 409 && err.detail === 'code_already_used') {
+      return "This code was already used on another device. Don't confirm anything on your signed-in device: refuse any waiting device there, then start a new link.";
+    }
     if (err.status === 401) {
       return 'That code was not accepted. A code works once, for 10 minutes. Ask for a new one on your signed-in device.';
     }

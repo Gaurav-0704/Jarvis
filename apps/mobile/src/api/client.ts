@@ -393,8 +393,10 @@ export class ApiClient {
     return this.request<LinkStatus>('GET', `/auth/links/${encodeURIComponent(linkId)}`);
   }
 
-  linkConfirm(linkId: string) {
-    return this.request<void>('POST', `/auth/links/${encodeURIComponent(linkId)}/confirm`);
+  /** Confirm with the number the new device shows, typed by the owner (the
+   * signed-in device is never sent it). A wrong number is a 400. */
+  linkConfirm(linkId: string, match: string) {
+    return this.request<void>('POST', `/auth/links/${encodeURIComponent(linkId)}/confirm`, { match });
   }
 
   linkRefuse(linkId: string) {
