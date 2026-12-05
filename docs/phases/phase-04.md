@@ -1,6 +1,6 @@
 # Phase 4: Laptop host, phone path and pairing
 
-Status: **Step A: waiting on owner decisions D1-D8 below.** No feature code until they are answered.
+Status: **Step A done; owner decisions recorded 2026-12-05 (all recommendations, see the end of this file). Slice 1 next.**
 Milestone: `Phase 4 - Laptop host` (milestone 5). Issues: #136, #139, #142, #145, #148, #151, #153, #154, #155, and #45 (moved here).
 Base: `main` at `f9cb5d3`.
 Release tag at completion: `v0.4.0`
@@ -209,5 +209,14 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 5. Store the keyrings and the backup private key in the password manager when slice 1 asks (variable names only; never sent to a session).
 6. After slice 2: pair the iPhone and use it from a mobile network.
 
-## Owner decisions
-None yet.
+## Owner decisions (2026-12-05)
+The owner answered "All recommendations" for D0-D8 (relayed by the coordinator session):
+- **D0:** the Phase 4 rewrite is accepted (laptop host, phone path, pairing, local redaction model).
+- **D1:** private Tailscale tailnet for v1.0, with device approval and Tailnet Lock on. The TLS-passthrough relay (ADR 0030 Design A) is built in Phase 10, when federation needs a public address.
+- **D2:** #45 link code (QR + short code, ≤10 min, single use, hashed, rate limited), confirmed on an already signed-in device, with a match string on both screens.
+- **D3:** a small PII token-classification model on the CPU, in its own container with no egress, fail closed. It ships only if the DLP eval shows a gain over the regex filter; otherwise the slice 3 PR says so and ships nothing (or Presidio, if that shows the gain).
+- **D4:** Postgres in a Docker named volume inside WSL2; an encrypted dump (`age`, private key offline in the owner's password manager) and a tested restore in slice 1; each dump carries the audit checkpoint file.
+- **D5:** secrets as owner-only files inside WSL, mounted as Docker secrets; Windows Device Encryption on; a copy of every key in the password manager.
+- **D6:** the cached app shell shows an offline screen with the last-seen time and holds no data; the scheduler catches up on wake; the laptop doesn't sleep on power.
+- **D7:** $0/month added.
+- **D8:** Track C builds dump and restore (#148, slice 1); Track D builds the schedule, off-site copy and monitoring in Phase 6.

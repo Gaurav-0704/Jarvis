@@ -1,6 +1,6 @@
 # ADR 0030: How the phone reaches the laptop core (outbound relay design)
 
-Status: **draft, waiting on owner decision D1** (`docs/phases/phase-04.md`). Phase 4 Step A, issue #151. Follows ADR 0017. No code in this ADR.
+Status: **accepted by the owner, 2026-12-05** (decision D1 in `docs/phases/phase-04.md`): Design B for v1.0, Design A built in Phase 10. Phase 4 Step A, issue #151. Follows ADR 0017. No code in this ADR.
 
 ## Context
 ADR 0017 made the owner's laptop the v1.0 server and kept `CLAUDE.md` rule 13: no listening port on the laptop, outbound connections only, every endpoint authenticated. Phones must still reach the core from anywhere. ADR 0017 asked for a relay that "carries end-to-end protected traffic and holds no keys or data", and left open who runs it, its threat model, and how pairing keys are made and revoked.
@@ -38,7 +38,7 @@ phone ──TLS (ends on laptop)──► relay :443 ──[same bytes inside an
 6. Federation (Phase 10) still needs a public address: Design A is built then.
 
 ## Decision
-Pending the owner (D1). **Recommendation: B for v1.0, A designed here and built for Phase 10.** Confidence medium. If the owner picks A for v1.0, Design A is built in Phase 4 slice 2 unchanged.
+**Design B (private tailnet) for v1.0**, built in Phase 4 slice 2, with device approval and Tailnet Lock on. **Design A (TLS-passthrough relay) is the accepted design for a public address**, built in Phase 10 when federation needs one. Owner decision D1, 2026-12-05.
 
 ## Consequences (both designs)
 - `rp_id` and allowed origins become the laptop host name (configuration, ADR 0017). Staging keeps its own name and passkeys.
