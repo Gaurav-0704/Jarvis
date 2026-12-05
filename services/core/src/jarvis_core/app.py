@@ -185,9 +185,11 @@ def _monitor_tick(app: FastAPI) -> bool:
     except Exception as exc:
         logger.error("guardian monitor failed", extra={"error": type(exc).__name__})
         return False
-    if getattr(tick, "status", None) == "busy" and getattr(scheduler, "stuck", False):
+    del tick  # what this tick did doesn't matter: a stuck lock does
+    if getattr(scheduler, "stuck", False):
         # Another holder kept the lock for several passes (a slow process or
-        # a leaked lock): alerts may have stopped, so the heartbeat stops too.
+        # a leaked lock): alerts may have stopped, so the heartbeat stops too,
+        # on every tick until a pass runs (most ticks are "not due").
         logger.error("guardian monitor lock held elsewhere for several passes")
         return False
     return True

@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, create_engine, func, select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from jarvis_core.security import monitor
 from jarvis_core.security.monitor import (
@@ -134,12 +135,15 @@ def test_report_week_is_monday_morning_in_the_owners_zone() -> None:
 
 
 def _lock_free(engine: Engine) -> bool:
-    """Whether another connection can take the monitor's lock (and give it back)."""
-    with engine.connect() as conn:
+    """Whether a separate connection, outside the pool the scheduler used, can
+    take the monitor's lock (and give it back)."""
+    other = create_engine(engine.url, poolclass=NullPool)
+    with other.connect() as conn:
         got = bool(conn.scalar(select(func.pg_try_advisory_lock(monitor._LOCK))))
         if got:
             conn.scalar(select(func.pg_advisory_unlock(monitor._LOCK)))
         conn.commit()
+    other.dispose()
     return got
 
 
@@ -205,7 +209,9 @@ def test_the_app_tick_fails_while_the_lock_is_stuck(
         stuck = True
 
         def tick(self, *_: object) -> monitor.Tick:
-            return monitor.Tick("busy")
+            # The job loop ticks every 30 s; the monitor is due every 5 min,
+            # so most ticks in between are "not due".
+            return monitor.Tick("not_due")
 
     fake = SimpleNamespace(
         state=SimpleNamespace(
@@ -213,5 +219,5 @@ def test_the_app_tick_fails_while_the_lock_is_stuck(
         )
     )
     assert app_module._monitor_tick(fake) is False  # type: ignore[arg-type]
-    Stuck.stuck = False  # control: one busy pass (another replica) is fine
+    Stuck.stuck = False  # control: not stuck (one busy pass, another replica)
     assert app_module._monitor_tick(fake) is True  # type: ignore[arg-type]
