@@ -62,6 +62,7 @@ KINDS = {
     "trigger_disabled",
     "trigger_replica",
     "trigger_function",
+    "trigger_conditional",
     "chain_truncated",
     "checkpoint_deleted",
     "malformed_keys",
@@ -696,4 +697,26 @@ def test_trigger_function_replaced(
     finally:
         with engine.begin() as conn:
             conn.execute(text(original))
+    _expect(_db_result(engine, settings, case["check"]), case, "control")
+
+
+@pytest.mark.parametrize("case", _ids("trigger_conditional"), ids=lambda c: c["id"])
+def test_trigger_made_conditional(
+    case: dict[str, Any], engine: Engine, db_url: str
+) -> None:
+    settings = _db_settings(db_url)
+    drop = "DROP TRIGGER audit_log_no_update_delete ON audit_log"
+    create = (
+        "CREATE TRIGGER audit_log_no_update_delete BEFORE UPDATE OR DELETE "
+        "ON audit_log FOR EACH ROW {when} EXECUTE FUNCTION audit_log_append_only()"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(drop))
+        conn.execute(text(create.format(when="WHEN (false)")))
+    try:
+        _expect(_db_result(engine, settings, case["check"]), case, "attack")
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(drop))
+            conn.execute(text(create.format(when="")))
     _expect(_db_result(engine, settings, case["check"]), case, "control")

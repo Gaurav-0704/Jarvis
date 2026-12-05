@@ -63,6 +63,7 @@
     {"id": "checkpoint-file-deleted", "kind": "checkpoint_deleted", "check": "database.audit_chains", "expect": "fail", "why": "the checkpoint file removed to hide a rollback"},
     {"id": "malformed-audit-keys-whole-command", "kind": "malformed_keys", "check": "database.audit_chains", "expect": "skip", "why": "a malformed keyring must not crash the command or verify chains with the wrong keys"},
     {"id": "trigger-function-replaced", "kind": "trigger_function", "check": "database.append_only", "expect": "fail", "why": "the append-only function's body replaced with RETURN NEW: every trigger stays on but edits go through (#171)"},
+    {"id": "trigger-made-conditional", "kind": "trigger_conditional", "check": "database.append_only", "expect": "fail", "why": "the update/delete trigger re-created with WHEN (false): enabled, same function, never fires"},
     {"id": "audit-entry-edited", "kind": "chain_edited", "check": "database.audit_chains", "expect": "fail", "why": "an entry edited behind the triggers' back"},
     {"id": "audit-entry-deleted", "kind": "chain_gap", "check": "database.audit_chains", "expect": "fail", "why": "an entry deleted from the middle of a chain"},
     {"id": "schema-behind", "kind": "schema_behind", "check": "database.schema", "expect": "fail", "why": "a skipped migration (#22)"},

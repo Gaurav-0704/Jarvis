@@ -73,11 +73,11 @@ def check_origins(settings: Settings, env: Mapping[str, str]) -> Result:
             "Use https:// origins only in JARVIS_ALLOWED_ORIGINS.",
         )
     rp = settings.rp_id.lower().rstrip(".")
-    if _loopback(rp):
+    if _loopback(rp) or _ip_like(rp) or "." not in rp:
         return fail(
             name,
-            "JARVIS_RP_ID is a loopback name or address.",
-            "Set JARVIS_RP_ID to the app's domain.",
+            "JARVIS_RP_ID is a loopback name, an IP address or a bare top-level name.",
+            "Set JARVIS_RP_ID to the app's own domain name.",
         )
     for origin in settings.allowed_origins:
         host = (urlsplit(origin).hostname or "").lower().rstrip(".")
@@ -97,6 +97,15 @@ def check_origins(settings: Settings, env: Mapping[str, str]) -> Result:
     return passed(
         name, "Relying-party id is set; every allowed origin is https on its domain."
     )
+
+
+def _ip_like(host: str) -> bool:
+    """An IP address in any form, including short ones like ``127.1``
+    (WebAuthn doesn't allow IP addresses as relying-party ids)."""
+    host = host.strip("[]")
+    if ":" in host:
+        return True
+    return all(part.isdigit() for part in host.split(".") if part)
 
 
 def _loopback(host: str) -> bool:

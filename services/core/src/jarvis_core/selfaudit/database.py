@@ -39,6 +39,18 @@ BEGIN
     USING ERRCODE = 'insufficient_privilege';
 END;
 """
+# pg_trigger.tgtype bits: ROW 1, BEFORE 2, DELETE 8, UPDATE 16, TRUNCATE 32.
+# A trigger re-created for other events, or AFTER, would let edits through.
+_UPDATE_DELETE = 1 | 2 | 8 | 16  # BEFORE UPDATE OR DELETE, FOR EACH ROW
+_TRUNCATE = 2 | 32  # BEFORE TRUNCATE, FOR EACH STATEMENT
+_TRIGGER_TYPES = {
+    f"{table}_{suffix}": bits
+    for table in APPEND_ONLY_TABLES
+    for suffix, bits in (
+        ("no_update_delete", _UPDATE_DELETE),
+        ("no_truncate", _TRUNCATE),
+    )
+}
 DB_CHECKS = (
     "database.schema",
     "database.app_role",
@@ -102,7 +114,8 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
     name = "database.append_only"
     rows = conn.execute(
         text(
-            "SELECT c.relname, t.tgname, t.tgenabled, p.proname, p.prosrc "
+            "SELECT c.relname, t.tgname, t.tgenabled, p.proname, p.prosrc, "
+            "t.tgtype, t.tgqual IS NULL "
             "FROM pg_trigger t "
             "JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -116,6 +129,8 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
         (r[0], r[1])
         for r in rows
         if r[2] in ("O", "A")
+        and r[5] == _TRIGGER_TYPES.get(r[1])
+        and r[6]  # no WHEN condition: it fires every time
         and r[3] == APPEND_ONLY_FUNCTION
         and normalise_sql(r[4]) == normalise_sql(APPEND_ONLY_BODY)
     }
@@ -129,7 +144,7 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
         return fail(
             name,
             f"{missing} append-only trigger(s) on the audit tables are missing, "
-            "disabled, or call a changed function.",
+            "disabled, conditional, for other events, or call a changed function.",
             "Re-create them (migrations 0001 and 0025) and find out who removed them.",
         )
     return passed(name, "Append-only triggers are on for both audit tables.")
