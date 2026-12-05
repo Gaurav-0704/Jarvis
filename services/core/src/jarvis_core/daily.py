@@ -55,12 +55,15 @@ from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     ChecklistItem,
     Commitment,
+    EmailItem,
+    EmailMessage,
     Message,
     Person,
     PersonFact,
     Task,
     UserSettings,
 )
+from jarvis_core.google import jobs as google_jobs
 from jarvis_core.jobs import Claimed, Handler
 from jarvis_core.orchestrator import Clock, assistant_name
 from jarvis_core.push import service as push
@@ -197,6 +200,7 @@ def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
         nxt = _next_occurrence(fact, day)
         if nxt is not None and nxt <= day + timedelta(days=DATE_DAYS):
             entries.append((f"fact:{fact.id}", "date"))
+    entries += _email_entries(db, owner_id, day)
     order = {"overdue": 0, "today": 1, "date": 2, "soon": 3, "open": 4}
     entries.sort(key=lambda e: order[e[1]])
     for position, (item_ref, section) in enumerate(entries[:MAX_ITEMS]):
@@ -211,6 +215,82 @@ def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
         )
     db.flush()
     return min(len(entries), MAX_ITEMS)
+
+
+# Email items (#163): how long each kind stays on the checklist.
+EMAIL_OVERDUE_DAYS = 7  # a bill or deadline this far past drops off (#160)
+EMAIL_OPEN_DAYS = 30
+ORDER_UNDATED_DAYS = 7
+
+
+def _email_section(item: EmailItem, received: date, day: date) -> str | None:
+    """Where an email item sits on ``day``'s checklist, or ``None``."""
+    when = item.on_date
+    soon = day + timedelta(days=SOON_DAYS)
+    if item.kind in ("bill", "deadline") and when is not None:
+        if when < day:
+            return "overdue" if (day - when).days <= EMAIL_OVERDUE_DAYS else None
+        if when == day:
+            return "today"
+        if when <= soon:
+            return "soon"
+        return "open" if (when - day).days <= EMAIL_OPEN_DAYS else None
+    if item.kind == "meeting" and when is not None:
+        if when == day:
+            return "today"
+        return "date" if day < when <= day + timedelta(days=DATE_DAYS) else None
+    if item.kind == "order":
+        if when is None:
+            fresh = (day - received).days <= ORDER_UNDATED_DAYS
+            return "open" if fresh else None
+        if when < day:
+            return None
+        return "today" if when == day else ("soon" if when <= soon else "open")
+    return None
+
+
+def _email_entries(
+    db: Session, owner_id: uuid.UUID, day: date
+) -> list[tuple[str, str]]:
+    rows = db.execute(
+        select(EmailItem, EmailMessage.received_at)
+        .join(EmailMessage, EmailMessage.id == EmailItem.email_id)
+        .where(EmailItem.owner_id == owner_id, EmailItem.status == "open")
+        .order_by(EmailItem.on_date.nulls_last(), EmailItem.created_at)
+    ).all()
+    out = []
+    for item, received_at in rows:
+        section = _email_section(item, received_at.date(), day)
+        if section is not None:
+            out.append((f"email_item:{item.id}", section))
+    return out
+
+
+def short_domain(domain: str) -> str:
+    """The registrable part of a sender domain (last two labels), at most 40
+    characters: the sender chooses it, and it reaches the brief model, so it
+    is kept too short to carry an instruction (review finding 3)."""
+    labels = domain.split(".")
+    short = ".".join(labels[-2:]) if len(labels) >= 2 else domain
+    return short if len(short) <= 40 else "unknown"
+
+
+def email_item_line(item: EmailItem, email: EmailMessage) -> str:
+    """The checklist line for an email item, rendered by code from typed
+    fields and the code-extracted sender domain. No email text."""
+    source = short_domain(email.sender_domain)
+    money = f": {item.currency} {item.amount}" if item.amount is not None else ""
+    when = item.on_date.isoformat() if item.on_date else ""
+    if item.kind == "bill":
+        line = f"Bill from {source}{money}, due {when}"
+    elif item.kind == "meeting":
+        at = f" at {item.at_time}" if item.at_time else ""
+        line = f"Meeting invite from {source} on {when}{at}"
+    elif item.kind == "order":
+        line = f"Order from {source}{money}" + (f", arriving {when}" if when else "")
+    else:
+        line = f"Deadline from {source}: {when}"
+    return line + (" (flagged email)" if email.flags else "")
 
 
 def ensure_checklist(db: Session, owner_id: uuid.UUID, day: date) -> None:
@@ -264,6 +344,18 @@ def checklist_lines(
             person = db.get(Person, f.person_id)
             who = f" ({person.name})" if person is not None else ""
             out.append((item.ref, f"{f.text}{who} on {f.month:02d}-{f.day:02d}"))
+        elif kind == "email_item":
+            e = db.get(EmailItem, uuid.UUID(raw_id))
+            if (
+                e is None
+                or e.owner_id != owner_id
+                or (open_only and e.status != "open")
+            ):
+                continue
+            email = db.get(EmailMessage, e.email_id)
+            if email is None:
+                continue
+            out.append((item.ref, email_item_line(e, email)))
     return out
 
 
@@ -578,4 +670,8 @@ def tick(
     at = now or datetime.now(UTC)
     with factory() as db, db.begin():
         schedule_due(db, at)
-    return jobs.run_due(factory, handlers(gateway, settings))
+        google_jobs.schedule_due(db, at, settings)
+    return jobs.run_due(
+        factory,
+        {**handlers(gateway, settings), **google_jobs.handlers(gateway, settings)},
+    )

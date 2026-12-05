@@ -86,6 +86,30 @@ NOT_SENSITIVE: dict[str, str] = {
     "verifications.l1_reasons": "reason codes",
     "verifications.l1_flags": "flag codes",
     "verifications.claims": "claim refs and source refs (ids only)",
+    # Google (Phase 3 slice 3, ADR 0021)
+    "google_connections.status": CODE,
+    "google_connections.scope": "the granted OAuth scope URL, checked to be "
+    "exactly gmail.readonly",
+    "google_connections.history_id": "Gmail's numeric change counter",
+    "google_connections.last_sync_outcome": "a short outcome code (ok, "
+    "needs_reconnect, error:<type name>)",
+    "oauth_states.state_hash": "SHA-256 of the one-time OAuth state",
+    "email_messages.gmail_id": "Gmail's opaque message id (hex), to dedupe "
+    "and to delete",
+    "email_messages.thread_id": "Gmail's opaque thread id (hex)",
+    "email_messages.flags": "converter flag codes only (hidden_text, "
+    "external_styles, ...)",
+    "email_messages.read_status": CODE,
+    "email_items.kind": CODE,
+    "email_items.at_time": "a time of day, HH:MM, checked by code",
+    "email_items.currency": CODE,
+    "email_items.status": CODE,
+    "egress_blocks.host_digest": "SHA-256 of a refused host name",
+    "deletion_receipts.service": CODE,
+    "deletion_receipts.counts": "numbers of deleted rows by table name",
+    "deletion_receipts.revocation": CODE,
+    "deletion_receipts.audit_hash": "the chain hash of the audit entry that "
+    "records the disconnect",
 }
 
 

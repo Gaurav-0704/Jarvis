@@ -183,4 +183,4 @@ Every issue: the ten items of `docs/BUILD_PROMPT.md` section 2a, reported pass /
 Business CEO and Strategy & Research, the `business_ceo` route, `tasks.ceo` (migration 0026), business scope kinds, ADR 0025, 27 business evals, a business smoke turn. Gate evidence, the Definition of done tables and the review are in the PR. Follow-ups: #167, #168, #169; coordinator re-review #174 (items 1 and 2 folded into slice 2, item 3 answered in the slice 2 PR).
 
 ### Slice 2 (in its PR)
-Marketing & Content (drafts kept in the app), the Board, the Drafts API and screen, the Business label and an "Ask the board" button, migration 0027, ADR 0026. Gate evidence and the Definition of done tables are in the slice 2 PR.
+Marketing & Content (drafts kept in the app), the Board, the Drafts API and screen, the Business label and an "Ask the board" button, migration 0028, ADR 0026. Gate evidence and the Definition of done tables are in the slice 2 PR.

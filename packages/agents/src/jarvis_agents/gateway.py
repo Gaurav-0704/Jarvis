@@ -37,6 +37,7 @@ from jarvis_agents.pricing import (
     worst_case_cost,
 )
 from jarvis_agents.roles import MAX_OUTPUT_TOKENS, Role, RoleModels
+from jarvis_guardian import egress
 from jarvis_guardian.dlp import Ref, redact
 
 log = logging.getLogger("jarvis.agents.gateway")
@@ -309,7 +310,9 @@ class Gateway[R: Reservation]:
 
         started = time.monotonic()
         try:
-            result = await self._provider.complete(call)
+            # A refused outbound request is audited for this owner (#69).
+            with egress.acting_for(request.owner_id):
+                result = await self._provider.complete(call)
         except BaseException as exc:
             # Release the hold only when the provider certainly didn't bill;
             # anything else (timeouts, dropped connections, cancellation,

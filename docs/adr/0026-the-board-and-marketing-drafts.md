@@ -29,7 +29,7 @@ Slice 2 adds the Business CEO's Marketing & Content department and the Board. Ma
 The gateway gains `worst_case_usd`, `hold_budget` and `release_budget`, and `ModelRequest.budget`; the spend guard's `reserve` takes `within` (an envelope to draw from). That is a shared-module change, named in the PR.
 
 ## Consequences
-- Two tables (migration 0027): `content_drafts` and `business_results`, both with `owner_id` and sealed text.
+- Two tables (migration 0028): `content_drafts` and `business_results`, both with `owner_id` and sealed text.
 - Audit entries for the Board hold seats, rounds, picks and votes as option positions (`1`, `2`), never option names or text.
 - A Board costs six `board` calls plus one verifier and one CEO call. With Phase 2's measured scale, roughly $0.03-$0.08 per board; the worst-case hold is about $0.50.
 

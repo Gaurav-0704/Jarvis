@@ -10,6 +10,7 @@ import os
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -117,6 +118,21 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # --- Google, Gmail read-only (Phase 3 slice 3, ADR 0021). Off unless all
+    # three are set. Nothing here assumes a host (ADR 0017): the redirect URI
+    # is the app's own callback page on whatever origin serves it.
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    # Must be on one of JARVIS_ALLOWED_ORIGINS and end in /google-callback,
+    # e.g. https://app.example.com/app/google-callback.
+    google_redirect_uri: str | None = None
+    # First sync: this many days of INBOX, at most this many messages.
+    gmail_initial_days: int = Field(default=14, ge=1, le=90)
+    gmail_initial_max: int = Field(default=200, ge=1, le=2000)
+    gmail_sync_minutes: int = Field(default=15, ge=5, le=24 * 60)
+    # Reader calls per owner per UTC day (one model call per email).
+    gmail_reader_daily_cap: int = Field(default=40, ge=0, le=1000)
+
     @field_validator(
         "database_url",
         "migration_database_url",
@@ -127,6 +143,9 @@ class Settings(BaseSettings):
         "bootstrap_token",
         "vapid_private_key",
         "anthropic_api_key",
+        "google_client_id",
+        "google_client_secret",
+        "google_redirect_uri",
         "model_router",
         "model_ceo",
         "model_department",
@@ -194,6 +213,47 @@ class Settings(BaseSettings):
             # The SDK reads ANTHROPIC_* variables on its own (ADR 0007).
             check_no_anthropic_env()
         self.role_models()  # raises ValueError for an unpriced or empty model
+        self._check_google()
+
+    def google_configured(self) -> bool:
+        """Whether the Gmail connection can be offered (all three set)."""
+        return (
+            self.google_client_id is not None
+            and self.google_client_secret is not None
+            and self.google_redirect_uri is not None
+        )
+
+    def _check_google(self) -> None:
+        values = (
+            self.google_client_id,
+            self.google_client_secret,
+            self.google_redirect_uri,
+        )
+        if all(v is None for v in values):
+            return
+        if any(v is None for v in values):
+            msg = (
+                "JARVIS_GOOGLE_CLIENT_ID, JARVIS_GOOGLE_CLIENT_SECRET and "
+                "JARVIS_GOOGLE_REDIRECT_URI must be set together"
+            )
+            raise RuntimeError(msg)
+        uri = self.google_redirect_uri or ""
+        parts = urlsplit(uri)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if (
+            parts.query
+            or parts.fragment
+            or not parts.path.endswith("/google-callback")
+            or origin not in self.allowed_origins
+        ):
+            msg = (
+                "JARVIS_GOOGLE_REDIRECT_URI must be <an allowed origin>/.../"
+                "google-callback, with no query"
+            )
+            raise RuntimeError(msg)
+        if self.is_deployed() and parts.scheme != "https":
+            msg = "JARVIS_GOOGLE_REDIRECT_URI must be https:// when deployed"
+            raise RuntimeError(msg)
 
     def role_models(self) -> RoleModels:
         """Model and output cap for every role: defaults plus any overrides."""

@@ -58,6 +58,17 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     pushConfig: async () => ({ public_key: null, subscribed: false }),
     spend: async () => ({ day: PERIOD, month: PERIOD }),
     latestVerifierEval: async () => null,
+    googleStatus: async () => ({
+      configured: false,
+      connected: false,
+      status: null,
+      account: null,
+      last_sync_at: null,
+      last_sync_outcome: null,
+      emails: 0,
+      open_items: 0,
+      receipts: [],
+    }),
   } as unknown as ApiClient;
   return (
     <AuthProvider store={store} makeClient={() => api}>
