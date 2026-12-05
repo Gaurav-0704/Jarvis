@@ -49,6 +49,7 @@ email_router = APIRouter(
 _ERRORS = {
     "google_not_configured": status.HTTP_409_CONFLICT,
     "other_account_connected": status.HTTP_409_CONFLICT,
+    "connect_in_progress": status.HTTP_409_CONFLICT,
     "google_unavailable": status.HTTP_502_BAD_GATEWAY,
 }
 
@@ -194,8 +195,11 @@ def google_callback(
     db: DbSession,
     settings: SettingsDep,
 ) -> ConnectedOut:
-    """Finish connecting: state checked against this owner and session,
-    code exchanged, grant checked to be exactly gmail.readonly."""
+    """Finish connecting: a recent passkey proof again (the state is not
+    spent if it's missing, so the app can step up and retry), state checked
+    against this owner and session, code exchanged, grant checked to be
+    exactly gmail.readonly."""
+    require_recent_auth(settings, principal)
     db.commit()  # end the principal's transaction before calling Google
     try:
         with egress.acting_for(principal.user_id):

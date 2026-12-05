@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit, jobs
@@ -219,49 +220,68 @@ def finish(
     except GoogleError:
         client.revoke(tokens.refresh_token)
         raise ConnectError("google_unavailable") from None
-    with factory() as db, db.begin():
-        row = db.scalar(
-            select(GoogleConnection)
-            .where(GoogleConnection.owner_id == owner_id)
-            .with_for_update()
-        )
-        reconnected = row is not None
-        if row is not None and row.account_email.lower() != email.lower():
-            refused = True
-        else:
-            refused = False
-            if row is None:
-                row = GoogleConnection(
-                    owner_id=owner_id,
-                    account_email=email,
-                    refresh_token=tokens.refresh_token,
-                    scope=GMAIL_READONLY,
-                    history_id=history_id,
-                )
-                db.add(row)
+    try:
+        with factory() as db, db.begin():
+            row = db.scalar(
+                select(GoogleConnection)
+                .where(GoogleConnection.owner_id == owner_id)
+                .with_for_update()
+            )
+            reconnected = row is not None
+            if row is not None and row.account_email.lower() != email.lower():
+                refused = True
             else:
-                row.refresh_token = tokens.refresh_token
-                row.status = "active"
-                # Start over with a bounded first sync: a stale history id
-                # could skip mail that arrived while disconnected.
-                row.history_id = history_id
-                row.last_sync_at = None
-            row.access_token = tokens.access_token
-            row.access_expires_at = at + timedelta(seconds=max(tokens.expires_in, 0))
-            db.flush()
-            audit.append(
-                db,
-                owner_id=owner_id,
-                actor=actor,
-                action="google.connect",
-                target=Ref.of("google_connection", row.id),
-                details={"scope": GMAIL_READONLY, "reconnected": reconnected},
-                now=at,
+                refused = False
+                if row is None:
+                    row = GoogleConnection(
+                        owner_id=owner_id,
+                        account_email=email,
+                        refresh_token=tokens.refresh_token,
+                        scope=GMAIL_READONLY,
+                        history_id=history_id,
+                    )
+                    db.add(row)
+                else:
+                    row.refresh_token = tokens.refresh_token
+                    row.status = "active"
+                    # Start over with a bounded first sync: a stale history id
+                    # could skip mail that arrived while disconnected.
+                    row.history_id = history_id
+                    row.last_sync_at = None
+                row.access_token = tokens.access_token
+                row.access_expires_at = at + timedelta(
+                    seconds=max(tokens.expires_in, 0)
+                )
+                db.flush()
+                audit.append(
+                    db,
+                    owner_id=owner_id,
+                    actor=actor,
+                    action="google.connect",
+                    target=Ref.of("google_connection", row.id),
+                    details={"scope": GMAIL_READONLY, "reconnected": reconnected},
+                    now=at,
+                )
+                jobs.enqueue(
+                    db,
+                    owner_id=owner_id,
+                    kind="gmail_sync",
+                    key=f"connect-{uuid.uuid4()}",
+                )
+                connected = Connected(row.id, email, reconnected)
+    except IntegrityError:
+        # Two first connects raced and the other stored its grant first.
+        # Google's revocation ends the whole grant for that user and client,
+        # so revoking for the *same* account would cut off the winner too:
+        # drop these tokens then; revoke only another account's grant.
+        with factory() as db:
+            winner = db.scalar(
+                select(GoogleConnection).where(GoogleConnection.owner_id == owner_id)
             )
-            jobs.enqueue(
-                db, owner_id=owner_id, kind="gmail_sync", key=f"connect-{uuid.uuid4()}"
-            )
-            connected = Connected(row.id, email, reconnected)
+            same = winner is not None and winner.account_email.lower() == email.lower()
+        if not same:
+            client.revoke(tokens.refresh_token)
+        raise ConnectError("connect_in_progress") from None
     if refused:
         client.revoke(tokens.refresh_token)
         raise ConnectError("other_account_connected")

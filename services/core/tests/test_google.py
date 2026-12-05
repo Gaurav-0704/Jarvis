@@ -967,3 +967,128 @@ def test_a_rate_limited_403_is_not_a_lost_grant() -> None:
 def test_the_brief_sees_only_a_short_sender_domain(domain: str, shown: str) -> None:
     """Review finding 3: a sender-chosen domain is too short to carry text."""
     assert daily.short_domain(domain) == shown
+
+
+# --- coordinator re-review fixes -----------------------------------------------------
+
+
+def test_a_failed_fetch_is_retried_not_skipped(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """A 503 on one message must not move the history id past it."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    fake.add(gmail_message("e5", plain="One"), new=True)
+    fake.add(gmail_message("e6", plain="Two"), new=True)
+    fake.failing = {"e6"}
+    added = list(fake.added_since)
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored) == ("partial", 1)
+    with factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+    assert conn.history_id == "1000"  # not advanced past e6
+    assert conn.last_sync_outcome == "partial"
+    fake.failing = set()
+    fake.added_since = added  # Gmail answers the same history again
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored) == ("ok", 1)
+    with factory() as db:
+        assert set(db.scalars(select(EmailMessage.gmail_id))) == {"e5", "e6"}
+
+
+def test_a_failed_fetch_on_the_first_sync_stays_a_first_sync(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    owner = _owner(factory)
+    _connection(factory, owner)
+    fake.add(gmail_message("e7", plain="One"))
+    fake.failing = {"e7"}
+    assert sync(factory, g_settings, owner, fake.client()).outcome == "partial"
+    fake.failing = set()
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.mode, result.stored) == ("initial", 1)
+
+
+def test_the_callback_needs_a_recent_passkey_and_keeps_the_state(
+    gapp: tuple[TestClient, FastAPI],
+) -> None:
+    client, app = gapp
+    auth, owner = _register(client)
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    with app.state.session_factory() as db, db.begin():
+        db.execute(
+            update(AuthSession)
+            .where(AuthSession.owner_id == owner)
+            .values(authenticated_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+    body = {"code": "4/good-code-123", "state": state}
+    r = client.post("/google/callback", json=body, headers=auth)
+    assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+    with app.state.session_factory() as db:
+        assert db.scalar(select(OAuthState.id)) is not None  # not spent
+
+
+def test_concurrent_first_connects_do_not_500_or_cut_off_the_winner(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+
+    from sqlalchemy import event
+
+    fired: list[bool] = []
+
+    def other_connect_wins(session: Session, *args: Any) -> None:
+        # After our lookup found no row, the other request commits first.
+        if not fired and any(isinstance(o, GoogleConnection) for o in session.new):
+            fired.append(True)
+            _connection(factory, owner)
+
+    event.listen(Session, "before_flush", other_connect_wins)
+    try:
+        r = client.post(
+            "/google/callback",
+            json={"code": "4/good-code-123", "state": state},
+            headers=auth,
+        )
+    finally:
+        event.remove(Session, "before_flush", other_connect_wins)
+    assert fired
+    assert r.status_code == 409 and r.json()["detail"] == "connect_in_progress"
+    assert fake.revoked == []  # same account: revoking would end the winner's grant
+    with factory() as db:
+        assert db.scalars(select(GoogleConnection)).one().status == "active"
+
+
+def test_a_reconnect_during_disconnect_is_revoked_too(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    owner = _owner(factory)
+    _connection(factory, owner)
+
+    def reconnect_meanwhile(request: Any) -> None:
+        if request.url.path == "/revoke" and fake.on_request is not None:
+            fake.on_request = None
+            with factory() as db, db.begin():
+                row = db.scalars(select(GoogleConnection)).one()
+                row.refresh_token = "1//new-grant"  # noqa: S105 - a test value
+
+    fake.on_request = reconnect_meanwhile
+    receipt = disconnect(
+        factory, g_settings, fake.client(), owner_id=owner, actor="u:t"
+    )
+    assert fake.revoked == ["1//refresh-token-abc", "1//new-grant"]
+    assert receipt.revocation == "revoked"
+    with factory() as db:
+        assert db.scalar(select(GoogleConnection.id)) is None

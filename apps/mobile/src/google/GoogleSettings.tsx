@@ -45,6 +45,7 @@ function messageFor(err: unknown): string {
 }
 
 const COUNT_LABELS: Record<string, string> = {
+  brief_messages_redacted: 'briefs with email lines removed',
   email_messages: 'emails',
   email_items: 'items found in emails',
   checklist_items: 'checklist lines',
@@ -154,8 +155,8 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
           {confirming ? (
             <View style={styles.wrap}>
               <Text accessibilityRole="alert" style={{ color: t.text }}>
-                This deletes every email, item and checklist line synced from Gmail, and asks
-                Google to revoke access. Briefs already posted in your Daily thread stay. It
+                This deletes every email, item and checklist line synced from Gmail, removes
+                those lines from briefs already posted, and asks Google to revoke access. It
                 can’t be undone.
               </Text>
               <Button

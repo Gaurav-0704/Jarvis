@@ -96,6 +96,7 @@ class FakeGoogle:
     token_forms: list[dict[str, str]] = field(default_factory=list)
     revoked: list[str] = field(default_factory=list)
     on_request: Callable[[httpx2.Request], None] | None = None
+    failing: set[str] = field(default_factory=set)  # message ids answering 503
     issued: int = 0
 
     def add(self, message: dict[str, Any], *, new: bool = False) -> None:
@@ -182,6 +183,8 @@ class FakeGoogle:
                 200, json={"history": added, "historyId": str(self.history_id)}
             )
         if path.startswith("/messages/"):
+            if path.rsplit("/", 1)[1] in self.failing:
+                return httpx2.Response(503)
             message = self.messages.get(path.rsplit("/", 1)[1])
             if message is None:
                 return httpx2.Response(404)

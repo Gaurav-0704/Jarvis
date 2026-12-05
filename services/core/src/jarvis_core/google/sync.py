@@ -110,16 +110,22 @@ def sync(
             )
         known = _known_ids(factory, owner_id, ids)
         parsed: list[mail.ParsedEmail] = []
-        skipped = 0
+        skipped = 0  # messages Google sent but that can't be parsed: dropped
+        unfetched = 0  # fetches that failed (rate limit, 5xx): retried later
         for gmail_id in ids:
             if gmail_id in known:
                 continue
             try:
-                parsed.append(mail.parse(client.message(access.token, gmail_id)))
+                raw = client.message(access.token, gmail_id)
             except GoogleAuthError:
                 raise
             except GoogleError:
-                skipped += 1  # one bad message must not stop the sync
+                unfetched += 1  # one failed fetch must not stop the sync
+                continue
+            try:
+                parsed.append(mail.parse(raw))
+            except GoogleError:
+                skipped += 1
     at = now()
     with factory() as db, db.begin():
         row = lock_connection(db, owner_id, access.connection_id)
@@ -152,25 +158,41 @@ def sync(
             )
             existing.add(p.gmail_id)
             stored += 1
-        if new_history is not None and (
-            row.history_id is None or int(new_history) > int(row.history_id)
+        # A failed fetch must not be skipped for good: keep the history id
+        # (and, for a first sync, stay "first") so the next pass asks again;
+        # messages already stored are skipped then.
+        if (
+            unfetched == 0
+            and new_history is not None
+            and (row.history_id is None or int(new_history) > int(row.history_id))
         ):
             row.history_id = new_history
-        row.last_sync_at = at
-        row.last_sync_outcome = "ok"
+        if unfetched == 0 or mode == "incremental":
+            row.last_sync_at = at
+        row.last_sync_outcome = "ok" if unfetched == 0 else "partial"
         db.flush()
-        if stored or skipped or mode != "incremental":  # quiet passes: no entry
+        if stored or skipped or unfetched or mode != "incremental":  # else quiet
             audit.append(
                 db,
                 owner_id=owner_id,
                 actor=ACTOR,
                 action="google.sync",
                 target=Ref.of("google_connection", row.id),
-                details={"mode": mode, "stored": stored, "skipped": skipped},
+                details={
+                    "mode": mode,
+                    "stored": stored,
+                    "skipped": skipped,
+                    "unfetched": unfetched,
+                },
                 now=at,
             )
         if stored:
             jobs.enqueue(
                 db, owner_id=owner_id, kind="email_read", key=f"sync-{uuid.uuid4()}"
             )
-    return SyncResult("ok", stored=stored, skipped=skipped, mode=mode)
+    return SyncResult(
+        "ok" if unfetched == 0 else "partial",
+        stored=stored,
+        skipped=skipped,
+        mode=mode,
+    )
