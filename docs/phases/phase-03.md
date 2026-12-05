@@ -19,6 +19,14 @@ Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gat
 - The next slice of a phase starts once the previous slice PR is merged and the owner's checks are in; a new phase starts only on the owner's word (ADR 0018).
 - Before the Phase 3 gate, one fix slice: #113, #114, #116, #117, #118, #120. At the gate: #122, #123. The other open issues stay in later phases.
 
+## Owner decisions (2026-12-05)
+Slice 3 defaults accepted (relayed by the coordinator):
+- The inbox reader is capped at 40 emails per owner per day (`JARVIS_GMAIL_READER_DAILY_CAP`), inside the $5/day spend cap.
+- Connecting Google needs a recent passkey proof (step-up).
+- The visible text of synced email is stored sealed, so the owner can open a source, and all of it is deleted on disconnect.
+- #69's network-level control is an accepted risk on Railway staging (ADR 0020); a Docker egress proxy is proposed for the Phase 4 laptop host.
+- While the Google OAuth app is in Testing, refresh tokens last 7 days and the owner reconnects weekly; app verification is a Phase 11 decision.
+
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.

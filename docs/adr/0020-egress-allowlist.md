@@ -20,7 +20,7 @@ From slice 3 the core holds Google tokens and synced mail. A bug, a compromised 
 Postgres is not HTTP and is not covered by this factory: its host is the configured `JARVIS_DATABASE_URL`.
 
 ## Network-level control (#69 asks for one "where the platform allows it")
-- **Railway staging:** COULD NOT CHECK live from this session; to our knowledge Railway offers no per-service egress firewall or allowlist we can configure. **Accepted risk on staging, pending the owner's confirmation**: the code layer above is the only control there. Staging holds test data only (ADR 0017).
+- **Railway staging:** COULD NOT CHECK live from this session; to our knowledge Railway offers no per-service egress firewall or allowlist we can configure. **Accepted risk on staging (owner decision 2026-12-05)**: the code layer above is the only control there. Staging holds test data only (ADR 0017).
 - **v1.0 laptop host (ADR 0017, Phase 4):** the core runs in Docker, so a network-level control is possible: the core container on a Docker network with no default route, reaching the internet only through a small forward proxy that allows exactly the hosts above (`CONNECT` to `host:443` only). It belongs to Phase 4 (which designs the laptop host) and is proposed for its scope at its Step A; it is not built in slice 3.
 
 ## Consequences
