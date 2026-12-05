@@ -17,7 +17,7 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider, StepScript
-from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderCall
+from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 from jarvis_core import business, orchestrator, personal
 from jarvis_core.db.models import (
@@ -713,31 +713,23 @@ def _open_holds(engine: Engine, owner: uuid.UUID) -> list[LlmUsage]:
 def test_the_board_holds_its_budget_so_another_task_cant_take_it(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
-    """Coordinator review: the Board's worst case is held before round 1. A
-    concurrent call from another task that would leave the Board short is
-    refused, and the Board still finishes; the envelope is released."""
+    """Coordinator review: the Board's worst case is held before round 1.
+    During round 1 another task takes *everything* the owner has left, and
+    keeps it. That hold succeeds (the envelope is already counted as spent),
+    and the Board still finishes, because its calls draw from the envelope.
+    Without the envelope the other task would take the Board's money and a
+    later Board call would be refused (switch-it-off: PR #198)."""
     app: Any = client.app
     other: dict[str, Any] = {}
 
     def first_member(call: ProviderCall) -> str:
-        # Another task asks for everything that isn't held right now.
         guard = app.state.gateway._guard
-        spent = guard.summary(other["owner"])[0]
-        try:
-            guard.reserve_sync(
-                other["owner"],
-                Role.CEO,
-                "claude-opus-5-5",
-                spent.remaining_usd + Decimal("0.0001"),
-            )
-            other["result"] = "held"
-        except BudgetExceededError:
-            other["result"] = "refused"
-        # And something that does fit is still allowed (control).
-        hold = guard.reserve_sync(
-            other["owner"], Role.CEO, "claude-opus-5-5", Decimal("0.0001")
+        left = min(p.remaining_usd for p in guard.summary(other["owner"]))
+        assert left > 0  # control: there is money to take
+        # Held until the end of the test: the Board must live without it.
+        other["hold"] = guard.reserve_sync(
+            other["owner"], Role.CEO, "claude-opus-5-5", left
         )
-        guard.release_sync(hold)
         return member("Raise prices")
 
     owner, h, _, _, task = _research_task(
@@ -751,10 +743,16 @@ def test_the_board_holds_its_budget_so_another_task_cant_take_it(
     )
     other["owner"] = owner
     _ask(client, h, task)
-    assert other["result"] == "refused"
+    assert other["hold"] is not None  # the other task's hold succeeded
     assert _bodies(migrated_engine, task.id)[-1].startswith(business.BOARD_HEADER)
-    assert _open_holds(migrated_engine, owner) == []  # envelope released
     with Session(migrated_engine) as db:
+        settled = db.scalars(
+            select(LlmUsage).where(
+                LlmUsage.owner_id == owner,
+                LlmUsage.role == "board",
+                LlmUsage.status == "settled",
+            )
+        ).all()
         envelope = db.scalars(
             select(LlmUsage).where(
                 LlmUsage.owner_id == owner,
@@ -762,7 +760,10 @@ def test_the_board_holds_its_budget_so_another_task_cant_take_it(
                 LlmUsage.status == "released",
             )
         ).all()
-    assert len(envelope) == 1
+    assert len(settled) == 6 and len(envelope) == 1
+    # Only the other task's hold is still open; the envelope was released.
+    assert [r.id for r in _open_holds(migrated_engine, owner)] == [other["hold"].id]
+    app.state.gateway._guard.release_sync(other["hold"])
 
 
 def test_the_envelope_is_released_when_the_board_stops_early(
