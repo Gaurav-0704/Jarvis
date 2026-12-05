@@ -132,6 +132,11 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 |---|---|---|---|
 | D10 | Off-site destination for backups (D4 left it open) | A. A OneDrive folder (encrypted files only; $0). B. An external drive. C. S3-compatible storage with object lock (B2, R2; about $0-1 a month, an account and a key). D. None | **A**, set as `JARVIS_BACKUP_OFFSITE_DIR`; C later for immutability. Details in ADR 0037 |
 | D11 | Run the full backup-and-restore test (`test-laptop-stack.sh`) in CI | A. A CI job on every push touching `infra/laptop/` (a `.github/` change, protected). B. The owner runs it monthly with `verify-backup.sh` | **A**: it is the only end-to-end proof that a backup restores |
+## Owner decisions (2026-12-05, #199)
+Refining D3 (the owner chose options (b) and (c), relayed by the coordinator):
+- **Critical kinds** (`audit_check_failed`, `self_audit_failed`) push for every finding, with **no daily limit**.
+- **Other kinds** may push again the same day when a later finding is **more severe or at least 3 times larger** than the one alerted, **capped at 3 pushes per kind per day**.
+- Built in #225 (`monitor._should_push`), with evals `decoy-then-real-burst`, `same-size-repeat-no-second-push` and `critical-kind-no-daily-limit`, each with a control. Threat model and ADR 0036 updated.
 
 ## Owner decisions (2026-12-05)
 The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 2026-12-05):

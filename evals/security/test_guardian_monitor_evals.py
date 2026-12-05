@@ -55,7 +55,11 @@ KINDS = {
     "weekly",
     "self_audit",
     "push_failure",
+    "self_audit_error",
     "outage",
+    "realert_larger",
+    "realert_same",
+    "realert_critical",
     "backup",
 }
 _EXTRA = {
@@ -630,6 +634,97 @@ def test_outage(case: dict[str, Any], engine: Engine, settings: Settings) -> Non
     assert len(_findings(engine, owner)) == 1
 
 
+@pytest.mark.parametrize("case", _of("self_audit_error"), ids=lambda c: c["id"])
+def test_self_audit_error(
+    case: dict[str, Any],
+    engine: Engine,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(text("DELETE FROM audit_log"))
+        conn.execute(text("DELETE FROM audit_checkpoints"))
+        conn.execute(text("DELETE FROM users"))
+    first, pushes = _owner(engine), Pushes()
+    calls: list[int] = []
+
+    def broken(*args: object, **kwargs: object) -> list[object]:
+        calls.append(1)
+        raise RuntimeError("cannot run")
+
+    monkeypatch.setattr(monitor, "run_all", broken)
+    _run(engine, settings, pushes)
+    assert [f.kind for f in _findings(engine, first)] == ["self_audit_failed"], case[
+        "id"
+    ]
+    with Session(engine) as db:
+        view = report.self_audit(db, first)
+    assert view is not None and view.failed_checks == [monitor.COULD_NOT_RUN]
+    # Not retried on every pass: once a day, like a normal run.
+    _run(engine, settings, pushes, NOW + timedelta(minutes=5))
+    assert len(calls) == 1
+    # Control: the next day, a working self-audit replaces it.
+    monkeypatch.undo()
+    _run(engine, settings, pushes, NOW + timedelta(hours=25))
+    with Session(engine) as db:
+        view = report.self_audit(db, first)
+    assert view is not None and monitor.COULD_NOT_RUN not in view.failed_checks
+
+
+def _burst(engine: Engine, owner: uuid.UUID, n: int, start: datetime) -> None:
+    for i in range(n):
+        _write(engine, owner, "auth.login.failed", start + timedelta(seconds=10 * i))
+
+
+@pytest.mark.parametrize(
+    "case", _of("realert_larger", "realert_same"), ids=lambda c: c["id"]
+)
+def test_realert(case: dict[str, Any], engine: Engine, settings: Settings) -> None:
+    owner, pushes = _owner(engine), Pushes()
+    _burst(engine, owner, 5, NOW - timedelta(hours=6))  # the decoy
+    _run(engine, settings, pushes, NOW - timedelta(hours=5))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 1
+    larger = case["kind"] == "realert_larger"
+    _burst(engine, owner, 15 if larger else 5, NOW - timedelta(hours=3))
+    _run(engine, settings, pushes, NOW - timedelta(hours=2))
+    assert len(_findings(engine, owner, "login_failures")) == 2
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == (2 if larger else 1), case[
+        "id"
+    ]
+    if not larger:
+        # Control: the same repeat the next day pushes as usual.
+        _burst(engine, owner, 5, NOW + timedelta(hours=20))
+        _run(engine, settings, pushes, NOW + timedelta(hours=21))
+        assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 2
+        return
+    # Cap: a third, 3x larger again, pushes; a fourth the same day doesn't.
+    _burst(engine, owner, 45, NOW - timedelta(hours=1, minutes=30))
+    _run(engine, settings, pushes, NOW - timedelta(minutes=50))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 3
+    _burst(engine, owner, 140, NOW - timedelta(minutes=30))
+    _run(engine, settings, pushes, NOW)
+    assert len(_findings(engine, owner, "login_failures")) == 4
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 3
+
+
+@pytest.mark.parametrize("case", _of("realert_critical"), ids=lambda c: c["id"])
+def test_realert_critical(
+    case: dict[str, Any], engine: Engine, settings: Settings
+) -> None:
+    owner, pushes = _owner(engine), Pushes()
+    for minutes in (50, 30, 10):
+        _write(engine, owner, "audit.verify.failed", NOW - timedelta(minutes=minutes))
+        _run(engine, settings, pushes, NOW - timedelta(minutes=minutes - 1))
+    assert pushes.of(owner, push.Kind.SECURITY_ALERT) == 3, case["id"]
+    # Control: a non-critical kind the same way pushes once.
+    other, pushes = _owner(engine), Pushes()
+    for minutes in (50, 30, 10):
+        _write(engine, other, "auth.device.add", NOW - timedelta(minutes=minutes))
+        _run(engine, settings, pushes, NOW - timedelta(minutes=minutes - 1))
+    assert pushes.of(other, push.Kind.SECURITY_ALERT) == 1
+
+
 def _status(
     path: Path, *, ok: bool, success: datetime | None, attempt: datetime
 ) -> None:
@@ -662,8 +757,15 @@ def _backup_findings(engine: Engine, owner: uuid.UUID) -> list[report.FindingVie
 
 @pytest.mark.parametrize("case", _of("backup"), ids=lambda c: c["id"])
 def test_backup(
-    case: dict[str, Any], engine: Engine, settings: Settings, tmp_path: Path
+    case: dict[str, Any],
+    engine: Engine,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The daily self-audit runs on the real clock and checks backups too; it
+    # has its own cases. Here only the backup path is under test.
+    monkeypatch.setattr(monitor, "_daily_self_audit", lambda *a, **k: False)
     with engine.begin() as conn:
         conn.execute(text("SET LOCAL session_replication_role = replica"))
         conn.execute(text("DELETE FROM audit_log"))

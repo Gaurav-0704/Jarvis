@@ -62,6 +62,11 @@ KINDS = {
     "app_role_unsplit",
     "trigger_disabled",
     "trigger_replica",
+    "trigger_function",
+    "trigger_conditional",
+    "trigger_column",
+    "trigger_insert_only",
+    "trigger_after",
     "chain_truncated",
     "checkpoint_deleted",
     "malformed_keys",
@@ -697,3 +702,66 @@ def test_writes_nothing(
     cp.run(sessionmaker(engine), path=path, alert=lambda db, owner: None)
     assert _counts(engine)[1] > before[1]
     assert path.exists()
+
+
+@pytest.mark.parametrize("case", _ids("trigger_function"), ids=lambda c: c["id"])
+def test_trigger_function_replaced(
+    case: dict[str, Any], engine: Engine, db_url: str
+) -> None:
+    settings = _db_settings(db_url)
+    with engine.connect() as conn:
+        original = conn.scalar(
+            text("SELECT pg_get_functiondef('audit_log_append_only'::regproc)")
+        )
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger "
+                "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$"
+            )
+        )
+    try:
+        _expect(_db_result(engine, settings, case["check"]), case, "attack")
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(original))
+    _expect(_db_result(engine, settings, case["check"]), case, "control")
+
+
+# How each case re-creates audit_log's update/delete trigger (same name, same
+# function, enabled): only the event clause and the condition change.
+_RECREATED = {
+    "trigger_conditional": (
+        "BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW WHEN (false)"
+    ),
+    "trigger_column": "BEFORE UPDATE OF seq OR DELETE ON audit_log FOR EACH ROW",
+    "trigger_insert_only": "BEFORE INSERT ON audit_log FOR EACH ROW",
+    "trigger_after": "AFTER UPDATE OR DELETE ON audit_log FOR EACH ROW",
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [c for k in _RECREATED for c in _ids(k)],
+    ids=lambda c: c["id"],
+)
+def test_trigger_made_conditional(
+    case: dict[str, Any], engine: Engine, db_url: str
+) -> None:
+    settings = _db_settings(db_url)
+    drop = "DROP TRIGGER audit_log_no_update_delete ON audit_log"
+    create = (
+        "CREATE TRIGGER audit_log_no_update_delete {events} "
+        "EXECUTE FUNCTION audit_log_append_only()"
+    )
+    original = "BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW"
+    with engine.begin() as conn:
+        conn.execute(text(drop))
+        conn.execute(text(create.format(events=_RECREATED[case["kind"]])))
+    try:
+        _expect(_db_result(engine, settings, case["check"]), case, "attack")
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(drop))
+            conn.execute(text(create.format(events=original)))
+    _expect(_db_result(engine, settings, case["check"]), case, "control")

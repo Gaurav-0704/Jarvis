@@ -135,3 +135,62 @@ def test_typed_ids_in_log_extras_are_kept_and_free_text_is_filtered() -> None:
     RedactingFilter().filter(record)
     assert record.__dict__["task"] == f"task:{risky}"
     assert risky not in record.__dict__["note"]  # control: plain strings are filtered
+
+
+# --- query strings in request lines (#229) -------------------------------------------
+
+CALLBACK = (
+    "/app/google-callback?state=st4teV4lue0123456789&iss=https://accounts.google.com"
+    "&code=4/0AXcodeVALUE0123456789&scope=x"
+)
+SECRETS = ("st4teV4lue0123456789", "4/0AXcodeVALUE0123456789")
+
+
+def _rendered(name: str, msg: str, args: tuple[object, ...]) -> str:
+    record = logging.LogRecord(name, logging.INFO, __file__, 1, msg, args, None)
+    RedactingFilter().filter(record)
+    return JsonFormatter().format(record)
+
+
+def test_access_log_lines_drop_the_query() -> None:
+    """uvicorn's access-log format and arguments, as it logs them."""
+    args = ("203.0.113.9:5000", "GET", CALLBACK, "1.1", 200)
+    raw = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        args,
+        None,
+    ).getMessage()
+    assert all(s in raw for s in SECRETS)  # control: unfiltered, it leaks
+    out = _rendered("uvicorn.access", '%s - "%s %s HTTP/%s" %d', args)
+    assert not any(s in out for s in SECRETS)
+    assert "code=" not in out
+    assert "/app/google-callback?[query removed]" in out  # the path stays
+
+
+def test_http_client_request_lines_drop_the_query() -> None:
+    """The HTTP client's request line (method, URL, version, status, reason)."""
+    url = "https://example.test/cb?code=4/0AXcodeVALUE0123456789&state=st4teV4lue0123456789"
+    out = _rendered(
+        "httpx2", 'HTTP Request: %s %s "%s %d %s"', ("GET", url, "HTTP/1.1", 200, "OK")
+    )
+    assert not any(s in out for s in SECRETS)
+    assert "https://example.test/cb?[query removed]" in out
+
+
+def test_sensitive_query_keys_are_masked_in_any_log_text() -> None:
+    """Any other logger: the known keys are masked, other parameters kept."""
+    out = _emit(f"redirected to {CALLBACK}")
+    text = json.dumps(out)
+    assert not any(s in text for s in SECRETS)
+    assert "scope=x" in text  # ordinary parameters stay readable
+
+
+def test_plain_paths_are_unchanged() -> None:
+    out = _rendered(
+        "uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("c", "GET", "/health", "1.1", 200)
+    )
+    assert "GET /health HTTP/1.1" in out and "query removed" not in out

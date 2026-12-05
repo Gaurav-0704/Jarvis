@@ -62,6 +62,7 @@ BACKUP_FAILED = "guardian.backup.failed"
 BACKUP_STALE = "guardian.backup.stale"
 # The monitor's own entries that are signals for its rules (all others aren't).
 OWN_SIGNALS = frozenset({"guardian.self_audit.failed", BACKUP_FAILED, BACKUP_STALE})
+COULD_NOT_RUN = "self_audit.could_not_run"  # a fixed id in place of check ids
 ACK = "guardian.finding.ack"
 ALERT_EVERY = timedelta(hours=24)
 REPORT_WEEKDAY = 0  # Monday
@@ -385,6 +386,19 @@ def _check_owner(
     return OwnerResult(owner_id, tuple(d.kind for d in new), alerted, sent)
 
 
+REALERT_FACTOR = 3  # a later finding this many times larger pushes again
+REALERT_CAP = 3  # pushes per kind per day, for non-critical kinds
+_RANK = {Severity.INFO.value: 0, Severity.WARNING.value: 1, Severity.CRITICAL.value: 2}
+
+
+@dataclass(frozen=True)
+class _Seen:
+    seq: int
+    ts: datetime
+    severity: str
+    count: int
+
+
 def _alert_pending(
     factory: sessionmaker[Session],
     owner_id: uuid.UUID,
@@ -392,11 +406,20 @@ def _alert_pending(
     now: datetime,
     lookback: timedelta,
 ) -> tuple[Kind, ...]:
-    """Push once per kind with a finding newer than that kind's last
-    delivered alert, at most once a day per kind. An alert counts as sent only
-    after a device took the push (a trusted ``guardian.alert.sent`` entry),
-    so a failed push is retried on the next pass instead of silencing the
-    kind for a day."""
+    """Push for each kind whose newest finding came after that kind's last
+    delivered alert. When (owner decision #199, 2026-12-05, refining D3):
+
+    * a **critical** finding (activity-log or self-audit failure) always
+      pushes: no daily limit;
+    * otherwise the first in a day pushes; a later one the same day pushes
+      again only if it is more severe, or at least :data:`REALERT_FACTOR`
+      times larger, than the finding last alerted, and at most
+      :data:`REALERT_CAP` pushes per kind per day. So a decoy can't spend
+      the day's alert and hide a real attack.
+
+    An alert counts only after a device took the push (a trusted
+    ``guardian.alert.sent`` entry naming the finding), so a failed push is
+    retried on the next pass instead of silencing the kind."""
     keys = audit.keys()
     with factory() as db:
         rows = db.scalars(
@@ -410,25 +433,37 @@ def _alert_pending(
             .order_by(AuditLogEntry.seq)
         ).all()
         trusted_rows = [r for r in rows if trusted(r, keys)]
-    last_sent: dict[str, int] = {}
-    last_sent_at: dict[str, datetime] = {}
-    newest_finding: dict[str, int] = {}
+    findings: dict[int, _Seen] = {}
+    newest: dict[str, _Seen] = {}
+    alerts: dict[str, list[tuple[int, datetime, int | None]]] = {}
     for r in trusted_rows:
-        kind = r.details.get("kind") if isinstance(r.details, dict) else None
+        d = r.details if isinstance(r.details, dict) else {}
+        kind = d.get("kind")
         if not isinstance(kind, str):
             continue
         if r.action == ALERT_SENT and r.ts <= now:
-            last_sent[kind] = r.seq
-            last_sent_at[kind] = r.ts
-        elif r.action == FINDING and r.ts >= now - lookback:
-            newest_finding[kind] = r.seq
+            ref = d.get("finding_seq")
+            alerts.setdefault(kind, []).append(
+                (r.seq, r.ts, ref if isinstance(ref, int) else None)
+            )
+        elif r.action == FINDING:
+            count = d.get("count")
+            seen = _Seen(
+                r.seq,
+                r.ts,
+                str(d.get("severity")),
+                count if isinstance(count, int) and not isinstance(count, bool) else 1,
+            )
+            findings[r.seq] = seen
+            if r.ts >= now - lookback:
+                newest[kind] = seen
     out: list[Kind] = []
-    for kind, seq in sorted(newest_finding.items()):
-        if seq < last_sent.get(kind, 0):
+    for kind, latest in sorted(newest.items()):
+        sent = alerts.get(kind, [])
+        if sent and latest.seq < sent[-1][0]:
             continue  # already alerted after this finding
-        at = last_sent_at.get(kind)
-        if at is not None and now - at < ALERT_EVERY:
-            continue  # the day's alert for this kind went out
+        if not _should_push(latest, sent, findings, now):
+            continue
         if not _notify(factory, notify, owner_id, push.Kind.SECURITY_ALERT, now):
             continue  # not delivered: try again next pass
         with factory() as db, db.begin():
@@ -438,11 +473,33 @@ def _alert_pending(
                 actor=ACTOR,
                 action=ALERT_SENT,
                 target=Ref.of("user", owner_id),
-                details={"kind": kind},
+                details={"kind": kind, "finding_seq": latest.seq},
                 now=now,
             )
         out.append(Kind(kind))
     return tuple(out)
+
+
+def _should_push(
+    latest: _Seen,
+    sent: list[tuple[int, datetime, int | None]],
+    findings: dict[int, _Seen],
+    now: datetime,
+) -> bool:
+    if latest.severity == Severity.CRITICAL.value:
+        return True  # #199: no daily limit for critical kinds
+    today = [a for a in sent if now - a[1] < ALERT_EVERY]
+    if not today:
+        return True
+    if len(today) >= REALERT_CAP:
+        return False
+    alerted = findings.get(today[-1][2]) if today[-1][2] is not None else None
+    if alerted is None:
+        return False  # can't compare with what was alerted: wait for tomorrow
+    return (
+        _RANK.get(latest.severity, 0) > _RANK.get(alerted.severity, 0)
+        or latest.count >= REALERT_FACTOR * alerted.count
+    )
 
 
 def _advance_cursor(
@@ -576,10 +633,20 @@ def _daily_self_audit(
     if last is not None and last.ts <= now < last.ts + SELF_AUDIT_EVERY:
         return False
     engine = factory.kw.get("bind")
-    results = run_all(settings, engine=engine, url=None)
-    summary = counts(results)
-    failed = sorted(r.check for r in results if r.status is Status.FAIL)
-    warned = sorted(r.check for r in results if r.status is Status.WARN)
+    try:
+        results = run_all(settings, engine=engine, url=None)
+    except Exception as exc:
+        # Recorded like a failed run (#190): the owner sees it as a finding,
+        # and it is retried tomorrow, not on every pass.
+        logger.error("guardian self-audit error", extra={"error": type(exc).__name__})
+        results = None
+    if results is None:
+        summary = {s.value: 0 for s in Status}
+        failed, warned = [COULD_NOT_RUN], []
+    else:
+        summary = counts(results)
+        failed = sorted(r.check for r in results if r.status is Status.FAIL)
+        warned = sorted(r.check for r in results if r.status is Status.WARN)
     with factory() as db, db.begin():
         audit.append(
             db,
