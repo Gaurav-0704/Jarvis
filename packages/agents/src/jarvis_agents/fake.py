@@ -128,7 +128,9 @@ class StepScript:
     """A responder with scripted answers per agent step.
 
     The step is told apart by the call's response schema: ``router``,
-    ``plan`` and ``review`` (Personal CEO) and ``work`` (Life Admin). An
+    ``plan`` and ``review`` (Personal CEO), ``work`` (Life Admin),
+    ``business_plan`` and ``business_review`` (Business CEO) and
+    ``research`` (Strategy & Research). An
     answer may be a callable taking the call, for answers that depend on
     what the model was sent (such as message ids to cite). A step that runs
     out raises, so tests fail loudly.
@@ -141,6 +143,7 @@ class StepScript:
     @staticmethod
     def step_of(call: ProviderCall) -> str:
         """Which agent step ``call`` is."""
+        from jarvis_agents import business_ceo, strategy_research
         from jarvis_agents.daily_brief import BRIEF_SCHEMA
         from jarvis_agents.life_admin import RESULT_SCHEMA
         from jarvis_agents.personal_ceo import (
@@ -155,6 +158,9 @@ class StepScript:
             "work": RESULT_SCHEMA,
             "review": REVIEW_SCHEMA,
             "brief": BRIEF_SCHEMA,
+            "business_plan": business_ceo.PLAN_SCHEMA,
+            "business_review": business_ceo.BUSINESS_REVIEW_SCHEMA,
+            "research": strategy_research.RESULT_SCHEMA,
         }
         try:  # the verifier lives in packages/verify, which depends on this one
             from jarvis_verify.verifier import VERIFIER_SCHEMA

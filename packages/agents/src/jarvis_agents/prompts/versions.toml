@@ -21,3 +21,15 @@ sha256 = "b6e5d45c12765466d8d77f54d676387fb273f4fb0967c4fb1bcbaeeef481b01d"
 [verifier]
 version = 4
 sha256 = "d735a2ccd9880b87493a6b5d543da64a93ac1bc48721ec520054450bcd2383a0"
+
+[business_ceo_plan]
+version = 1
+sha256 = "22c05df22ea5776c7656f7ba54c6f142f7db308f6773caf4f5c4c09e10099703"
+
+[business_ceo_review]
+version = 1
+sha256 = "db5381b3fb9022d2c3cf30034fa47d3d8891cd41c3252921446849b609bfb5c3"
+
+[strategy_research]
+version = 1
+sha256 = "8c579bbfce194608284e2f7f1e2f0f4abecec3e429e750b76d7aae713311dae7"

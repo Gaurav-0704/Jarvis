@@ -22,7 +22,7 @@ from typing import Any
 
 from jarvis_agents import prompts
 from jarvis_agents import thread as threads
-from jarvis_agents.departments import Department
+from jarvis_agents.departments import Ceo, Department, of
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.life_admin import DepartmentResult
 from jarvis_agents.output import (
@@ -47,7 +47,7 @@ PLAN_SCHEMA: dict[str, Any] = {
     "properties": {
         "department": {
             "type": "string",
-            "enum": [*(d.value for d in Department), NO_DEPARTMENT],
+            "enum": [*(d.value for d in of(Ceo.PERSONAL)), NO_DEPARTMENT],
         },
         "brief": {"type": "string"},
         "reply": {"type": "string"},
@@ -99,8 +99,9 @@ class CeoReview:
     prompt_ref: str = ""
 
 
-def parse_plan(text: str) -> CeoPlan:
-    """Check the CEO's plan JSON."""
+def parse_plan(text: str, ceo: Ceo = Ceo.PERSONAL) -> CeoPlan:
+    """Check a CEO's plan JSON. Only ``ceo``'s own departments are
+    accepted: a CEO can't activate another CEO's department (#134)."""
     data = load_object(text, PLAN_SCHEMA["required"], "ceo plan")
     raw = data["department"]
     if raw == NO_DEPARTMENT:
@@ -111,6 +112,9 @@ def parse_plan(text: str) -> CeoPlan:
         except ValueError:
             msg = "unknown department"
             raise AgentOutputError(msg) from None
+        if department not in of(ceo):
+            msg = "a department of another CEO"
+            raise AgentOutputError(msg)
     brief = clean_text(data["brief"], "brief", MAX_BRIEF_CHARS)
     reply = clean_text(data["reply"], "reply", MAX_REPLY_CHARS)
     if not reply:
@@ -145,7 +149,7 @@ def parse_review(text: str) -> CeoReview:
     return CeoReview(verdict=verdict, notes=notes, reply=reply)
 
 
-async def _ask[R: Reservation](
+async def ask_ceo[R: Reservation](
     gateway: Gateway[R],
     owner_id: uuid.UUID,
     prompt: prompts.Prompt,
@@ -153,6 +157,8 @@ async def _ask[R: Reservation](
     parts: Sequence[str],
     schema: dict[str, Any],
 ) -> tuple[str, uuid.UUID]:
+    """One CEO-role call (plan or review), shared by both CEOs. Returns the
+    answer text and the gateway's request id."""
     response = await gateway.complete(
         ModelRequest(
             owner_id=owner_id,
@@ -179,7 +185,7 @@ async def plan_task[R: Reservation](
 ) -> CeoPlan:
     """Decide whether a department is needed, and brief it."""
     prompt = prompts.load(PLAN_PROMPT)
-    text, request_id = await _ask(
+    text, request_id = await ask_ceo(
         gateway,
         owner_id,
         prompt,
@@ -209,7 +215,7 @@ async def review_result[R: Reservation](
 ) -> CeoReview:
     """L3: check the department's result before the owner sees it."""
     prompt = prompts.load(REVIEW_PROMPT)
-    text, request_id = await _ask(
+    text, request_id = await ask_ceo(
         gateway,
         owner_id,
         prompt,
