@@ -227,6 +227,8 @@ def test_deployed_app_refuses_unmigrated_db(
         name_hash_keys=SecretStr(_keyring_env()),
         rp_id="jarvis.test",
         allowed_origins=["https://jarvis.test"],
+        # Deployed off Railway must name its client-IP source (#136).
+        client_ip_source="x-real-ip",
     )
     try:
         downgrade(db_url, "base")

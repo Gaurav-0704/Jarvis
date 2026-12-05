@@ -41,6 +41,8 @@ services:
     environment:
       JARVIS_DATABASE_URL: postgresql://jarvis:${POSTGRES_PASSWORD}@db:5432/jarvis
       JARVIS_ENVIRONMENT: ${JARVIS_ENVIRONMENT:-local}
+      # Deployed off Railway must name its client-IP source (#136, ADR 0031).
+      JARVIS_CLIENT_IP_SOURCE: ${JARVIS_CLIENT_IP_SOURCE:-peer}
       JARVIS_LOG_LEVEL: ${JARVIS_LOG_LEVEL:-INFO}
       JARVIS_ENCRYPTION_KEYS: ${JARVIS_ENCRYPTION_KEYS:-}
       JARVIS_NAME_HASH_KEYS: ${JARVIS_NAME_HASH_KEYS:-}

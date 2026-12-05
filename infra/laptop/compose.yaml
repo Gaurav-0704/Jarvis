@@ -1,0 +1,143 @@
+# The laptop host (Phase 4 slice 1, #136; ADR 0017, ADR 0030).
+#
+# Run from a WSL shell (Ubuntu), never from Windows paths:
+#   bash infra/laptop/init-secrets.sh            # once: makes ~/.jarvis/secrets
+#   cp infra/laptop/laptop.env.example ~/.jarvis/laptop.env   # then edit it
+#   docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d --build
+#
+# - The database has no published port; only the core reaches it, on an
+#   internal network with no route out.
+# - The core publishes on 127.0.0.1 only (rule 13). Phones reach it in slice 2
+#   through the private tailnet (owner decision D1), never a public port.
+# - Secrets are files (owner decision D5), mounted as Docker secrets and read
+#   through JARVIS_<NAME>_FILE; nothing secret is in this file or the env file.
+# - The app connects as the least-privilege role jarvis_app and refuses to
+#   start as anything stronger; only the one-shot migrate step holds the
+#   database owner's URL.
+name: jarvis-laptop
+
+x-core-image: &core-image
+  image: ${JARVIS_IMAGE:-jarvis-core:laptop}
+  build:
+    context: ../..
+    dockerfile: services/core/Dockerfile
+
+services:
+  db:
+    # pgvector/pgvector:pg17, pinned by digest (same as compose.yaml)
+    image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jarvis
+      POSTGRES_DB: jarvis
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      # A named volume inside WSL2's ext4 disk (owner decision D4).
+      - db-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jarvis -d jarvis"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *core-image
+    command: ["python", "-m", "jarvis_core.migrate"]
+    environment:
+      JARVIS_ENVIRONMENT: production
+      JARVIS_MIGRATION_DATABASE_URL_FILE: /run/secrets/migration_database_url
+      JARVIS_DATABASE_URL_FILE: /run/secrets/database_url
+      JARVIS_APP_ROLE_PASSWORD_FILE: /run/secrets/app_role_password
+      JARVIS_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
+      JARVIS_NAME_HASH_KEYS_FILE: /run/secrets/name_hash_keys
+      JARVIS_AUDIT_KEYS_FILE: /run/secrets/audit_keys
+    secrets:
+      - migration_database_url
+      - database_url
+      - app_role_password
+      - encryption_keys
+      - name_hash_keys
+      - audit_keys
+    networks:
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
+
+  core:
+    <<: *core-image
+    restart: unless-stopped
+    environment:
+      JARVIS_ENVIRONMENT: production
+      JARVIS_LOG_LEVEL: ${JARVIS_LOG_LEVEL:-INFO}
+      # Rate limits key on the socket peer: no proxy here sets X-Real-IP.
+      JARVIS_CLIENT_IP_SOURCE: peer
+      JARVIS_REQUIRE_APP_ROLE: "true"
+      JARVIS_AUDIT_CHECKPOINT_PATH: /var/lib/jarvis/audit/checkpoints.jsonl
+      JARVIS_RP_ID: ${JARVIS_RP_ID:?set JARVIS_RP_ID in laptop.env}
+      JARVIS_ALLOWED_ORIGINS: ${JARVIS_ALLOWED_ORIGINS:?set JARVIS_ALLOWED_ORIGINS in laptop.env}
+      JARVIS_VAPID_SUBJECT: ${JARVIS_VAPID_SUBJECT:-}
+      JARVIS_DATABASE_URL_FILE: /run/secrets/database_url
+      JARVIS_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
+      JARVIS_NAME_HASH_KEYS_FILE: /run/secrets/name_hash_keys
+      JARVIS_AUDIT_KEYS_FILE: /run/secrets/audit_keys
+      JARVIS_VAPID_PRIVATE_KEY_FILE: /run/secrets/vapid_private_key
+      JARVIS_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      JARVIS_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+    secrets:
+      - database_url
+      - encryption_keys
+      - name_hash_keys
+      - audit_keys
+      - vapid_private_key
+      - anthropic_api_key
+      - bootstrap_token
+    volumes:
+      # Signed audit checkpoints outside Postgres (ADR 0015). The image makes
+      # /var/lib/jarvis/audit owned by 10001, mode 0700; a new volume keeps it.
+      - audit-checkpoints:/var/lib/jarvis/audit
+    ports:
+      - "127.0.0.1:${JARVIS_CORE_PORT:-8000}:8000"
+    networks:
+      - backend
+      - egress
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  # No route out: the database can't reach the internet, nor anything reach it.
+  backend:
+    internal: true
+  # The core's way out: the model provider and the push services.
+  egress: {}
+
+volumes:
+  db-data:
+  audit-checkpoints:
+
+secrets:
+  postgres_password:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/postgres_password
+  migration_database_url:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/migration_database_url
+  database_url:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/database_url
+  app_role_password:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/app_role_password
+  encryption_keys:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/encryption_keys
+  name_hash_keys:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/name_hash_keys
+  audit_keys:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/audit_keys
+  vapid_private_key:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/vapid_private_key
+  anthropic_api_key:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/anthropic_api_key
+  bootstrap_token:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/bootstrap_token

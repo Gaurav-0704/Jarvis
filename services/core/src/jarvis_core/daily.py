@@ -5,18 +5,26 @@ Each owner's day, in their own time zone (``settings.time_zone``):
 ==============  =========  ======  ================================================
 Job             Local time  Grace   What it does
 ==============  =========  ======  ================================================
-checklist       00:00      6 h     Builds the day's checklist in code (no model)
-morning_brief   07:30      3 h     Brief: one model call, cited; push
+checklist       00:00      24 h    Builds the day's checklist in code (no model)
+morning_brief   07:30      4.5 h   Brief: one model call, cited; push
 nudge           10:00,     45 min  Still-open items, rendered in code (no model);
                 12:30,             push. Nothing open, nothing sent.
                 15:00,
                 17:30
-evening_wrap_up 20:00      2 h     Wrap-up: one model call, cited; push
+evening_wrap_up 20:00      4 h     Wrap-up: one model call, cited; push
 ==============  =========  ======  ================================================
 
 A slot is enqueued only inside its grace window, so a missed slot (the
 service was down) isn't delivered hours late. Keys like
 ``morning_brief:2026-11-25`` make it run once per day.
+
+The laptop host sleeps (Phase 4, #145, owner decision D6), so the windows
+are a catch-up: on wake the day's checklist is built whenever it was
+missed (until midnight), a missed morning brief still runs until 12:00 and
+the evening wrap-up until midnight, each once. A missed nudge is dropped
+after 45 minutes: a late reminder of the same list is noise. Briefs and
+nudges build the checklist themselves if it doesn't exist yet, so the
+order in which caught-up jobs run doesn't matter.
 
 The checklist holds references only (commitments and accepted dates); the
 text is read from those records when it's shown. A brief that can't be
@@ -95,13 +103,13 @@ class Slot:
 
 
 SLOTS: tuple[Slot, ...] = (
-    Slot("checklist", time(0, 0), timedelta(hours=6)),
-    Slot("morning_brief", time(7, 30), timedelta(hours=3)),
+    Slot("checklist", time(0, 0), timedelta(hours=24)),
+    Slot("morning_brief", time(7, 30), timedelta(hours=4, minutes=30)),
     Slot("nudge", time(10, 0), timedelta(minutes=45)),
     Slot("nudge", time(12, 30), timedelta(minutes=45)),
     Slot("nudge", time(15, 0), timedelta(minutes=45)),
     Slot("nudge", time(17, 30), timedelta(minutes=45)),
-    Slot("evening_wrap_up", time(20, 0), timedelta(hours=2)),
+    Slot("evening_wrap_up", time(20, 0), timedelta(hours=4)),
 )
 
 
