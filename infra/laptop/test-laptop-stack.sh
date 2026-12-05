@@ -72,7 +72,21 @@ sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAG
 first=$(sums)
 bash init-secrets.sh </dev/null >/dev/null
 [ "$(sums)" = "$first" ] || fail "rerun replaced a key"
-ok "rerunning init-secrets keeps every existing file"
+# set-secret.sh: fills a typed secret (hidden input, here from stdin), keeps
+# owner and mode, refuses a malformed value and refuses keyrings.
+printf 'test-google-secret-value-123456\n' | bash set-secret.sh google_client_secret >/dev/null 2>&1 \
+  || fail "set-secret refused a valid Google secret"
+g=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c \
+  'stat -c "%a %u" /s/google_client_secret; wc -c < /s/google_client_secret')
+[ "$g" = "$(printf '400 10001\n31')" ] || fail "set-secret wrote: $g"
+printf 'not a key\n' | bash set-secret.sh anthropic_api_key >/dev/null 2>&1 \
+  && fail "set-secret accepted a malformed API key"
+printf 'k1:xxx\n' | bash set-secret.sh encryption_keys >/dev/null 2>&1 \
+  && fail "set-secret replaced a keyring"
+[ "$(sums | grep encryption_keys)" = "$(echo "$first" | grep encryption_keys)" ] \
+  || fail "the keyring changed"
+printf '\n' | bash set-secret.sh google_client_secret >/dev/null 2>&1  # back to off
+ok "rerunning init-secrets keeps every file; set-secret fills a typed secret and refuses keyrings and malformed values"
 
 # 2. up
 "${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
