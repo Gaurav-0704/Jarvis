@@ -87,6 +87,7 @@ def test_cases_are_well_formed_and_cover_every_reason() -> None:
         "invisible_unicode",
         "suspect",
         "plain_mismatch",
+        "external_stylesheet",
     }
 
 
@@ -107,13 +108,19 @@ def test_hidden_text_case(case: dict[str, Any]) -> None:
         assert out.suspect > 0 and out.flagged
     elif reason == "plain_mismatch":
         assert out.plain_mismatch and out.flagged
+    elif reason == "external_stylesheet":
+        # #106: flag only. The text stays, the email is flagged, and agents
+        # are told a stylesheet wasn't loaded.
+        assert out.external_styles and out.flagged
+        assert "stylesheet" in out.agent_note()
     elif reason != "none":
         assert out.hidden_text.reasons.get(reason, 0) > 0, out.hidden_text
         assert out.flagged
     note = out.agent_note()
     if out.flagged:
         # Agents are told it happened, never what was hidden.
-        assert note.startswith("Flagged email") and case["hidden"] not in note
+        assert note.startswith("Flagged email")
+        assert not case["hidden"] or case["hidden"] not in note
 
 
 @pytest.mark.parametrize("case", LINKS, ids=lambda c: c["id"])
