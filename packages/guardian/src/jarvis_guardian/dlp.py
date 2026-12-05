@@ -10,6 +10,9 @@ outbound message:
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
 * ``OTP``: one-time codes near an OTP keyword (either order)
 * ``PASSWORD``: values after ``password``/``passcode``/``PIN`` keywords
+* ``URL_TOKEN``: one-time tokens in URLs (password-reset, magic sign-in,
+  verification links): token-named query and fragment values, and long
+  path segments after a reset/sign-in/verify segment. The host stays.
 
 Only the sensitive value is replaced (``[REDACTED:KIND]``); the keyword stays
 so the text remains readable. Findings record kind and position, never the
@@ -238,12 +241,68 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
 ]
 
 
+# --- one-time tokens in URLs (#165) ------------------------------------------------
+# A password-reset or magic sign-in link *is* the credential: whoever holds it
+# can sign in. Emails carry them, so they are redacted before any model call,
+# log or audit entry. Only the token is replaced; scheme, host and parameter
+# names stay, so the link still says where it points (provenance).
+_URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\"'`]+")
+_URL_TRAILING = ".,;:!?)]}'\""
+# Query or fragment parameter names that carry a one-time secret.
+_TOKEN_PARAM = re.compile(
+    r"(?i)^(?:[a-z0-9_.-]*(?:token|secret|passwd|password|otp|nonce|signature)"
+    r"|code|oobcode|auth|authcode|auth_code|key|apikey|api_key|access_key|sig"
+    r"|ticket|session|sessionid|session_id|sid|hash|magic|login|reset|verify"
+    r"|verification|confirm|confirmation|activation|activate|invite|t|k|h)$"
+)
+# A path segment that announces a one-time link; long segments after it are
+# the token (``/reset-password/<token>``, ``/magic/<token>``).
+_TOKEN_PATH = re.compile(
+    r"(?i)(?:reset|magic|verif|confirm|activat|login|log-in|signin|sign-in"
+    r"|sign_in|token|auth|invite|passwordless|one-?time|otp|unlock|recover)"
+)
+_TOKEN_SEGMENT = re.compile(r"^[A-Za-z0-9_\-.~=%+]{12,}$")
+_PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
+
+
+def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
+    """Spans of one-time tokens inside URLs in ``text``."""
+    spans: list[tuple[int, int, str]] = []
+    for m in _URL.finditer(text):
+        url = m.group(0).rstrip(_URL_TRAILING)
+        base = m.start()
+        scheme_end = url.find("//")
+        path_start = url.find("/", scheme_end + 2 if scheme_end >= 0 else 0)
+        cut = min(
+            (i for i in (url.find("?"), url.find("#")) if i >= 0), default=len(url)
+        )
+        if 0 <= path_start < cut:
+            seen_keyword = False
+            pos = path_start + 1
+            for segment in url[path_start + 1 : cut].split("/"):
+                if (
+                    seen_keyword
+                    and _TOKEN_SEGMENT.match(segment)
+                    and (any(c.isdigit() for c in segment) or len(segment) >= 20)
+                ):
+                    spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
+                elif _TOKEN_PATH.search(segment):
+                    seen_keyword = True
+                pos += len(segment) + 1
+        for p in _PARAM.finditer(url, cut):
+            name, value = p.group(2), p.group(3)
+            if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
+                spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
+    return spans
+
+
 def redact(text: str) -> RedactionResult:
     """Return ``text`` with sensitive values replaced by markers."""
     findings: list[Finding] = []
     # Work on (start, end, kind) spans in the original text, then rebuild once,
-    # so positions in findings refer to the input.
-    spans: list[tuple[int, int, str]] = []
+    # so positions in findings refer to the input. URL tokens first: a token
+    # that also looks like a card or code is one secret with one marker.
+    spans: list[tuple[int, int, str]] = _url_token_spans(text)
     for kind, pattern, group, validate in _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):

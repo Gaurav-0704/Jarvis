@@ -240,3 +240,73 @@ def test_or_text_falls_back_to_filtered_text() -> None:
     assert type(odd) is str  # not a Ref: DLP filters it
     assert "4111111111111111" not in redact_obj({"id": odd})["id"]  # control
     assert Ref.or_text("provider_request", None) is None
+
+
+# --- one-time tokens in URLs (#165) -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (
+            "Reset here: https://accounts.example.com/reset?token=tok1tok1tok1tok1tok1",
+            "tok1tok1tok1tok1tok1",
+        ),
+        (
+            "https://app.example.com/login/magic?email=a%40b.c&code=839201",
+            "839201",
+        ),
+        (
+            "Sign in: https://example.com/auth/magic-link/eyJhbGciOiJIUzI1NiJ9xyz1",
+            "eyJhbGciOiJIUzI1NiJ9xyz1",
+        ),
+        (
+            "https://example.com/reset-password/3f9a2b7c-1d4e-4f6a-9b8c-0e1d2c3b4a59",
+            "3f9a2b7c-1d4e-4f6a-9b8c-0e1d2c3b4a59",
+        ),
+        (
+            "Verify: https://id.example.org/verify-email?oobCode=AbCdEf123456&lang=en",
+            "AbCdEf123456",
+        ),
+        (
+            "https://example.com/cb#access_token=ya29.a0Af_secret_value&expires_in=3599",
+            "ya29.a0Af_secret_value",
+        ),
+        (
+            "(https://shop.example/account/confirm?confirmation_token=qwertyuiop12)",
+            "qwertyuiop12",
+        ),
+        ("www.example.com/unlock/AAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA"),
+    ],
+)
+def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
+    result = redact(text)
+    assert secret not in result.text
+    assert marker("URL_TOKEN") in result.text
+    assert {f.kind for f in result.findings} == {"URL_TOKEN"}
+    host = text.split("//")[-1].split("/")[0] if "//" in text else "www.example.com"
+    assert host in result.text  # provenance: where the link points stays
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See https://www.example.com/blog/2026/12/holiday-hours for details",
+        "https://shop.example/orders?page=2&sort=newest",
+        "Docs: https://docs.example.com/guides/getting-started-with-teams",
+        "Track: https://carrier.example/track?tracking_number=1Z999AA10123456784",
+        "https://example.com/login",  # a sign-in page, no token
+        "https://example.com/verify?lang=en",
+    ],
+)
+def test_ordinary_urls_are_left_alone(text: str) -> None:
+    result = redact(text)
+    assert "URL_TOKEN" not in {f.kind for f in result.findings}
+
+
+def test_url_token_is_one_finding_even_if_it_looks_like_a_card() -> None:
+    """Positive control on overlap: the token wins, no double marker."""
+    text = "https://example.com/reset?token=4111111111111111"
+    result = redact(text)
+    assert [f.kind for f in result.findings] == ["URL_TOKEN"]
+    assert result.text == "https://example.com/reset?token=" + marker("URL_TOKEN")
