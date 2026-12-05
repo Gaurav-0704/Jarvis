@@ -30,6 +30,27 @@ _TRIGGERS = {
     table: (f"{table}_no_update_delete", f"{table}_no_truncate")
     for table in APPEND_ONLY_TABLES
 }
+# The function migration 0001 creates, as Postgres stores its body (prosrc).
+# A test keeps this equal to the migration.
+APPEND_ONLY_FUNCTION = "audit_log_append_only"
+APPEND_ONLY_BODY = """
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only (% blocked)', TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+"""
+# pg_trigger.tgtype bits: ROW 1, BEFORE 2, DELETE 8, UPDATE 16, TRUNCATE 32.
+# A trigger re-created for other events, or AFTER, would let edits through.
+_UPDATE_DELETE = 1 | 2 | 8 | 16  # BEFORE UPDATE OR DELETE, FOR EACH ROW
+_TRUNCATE = 2 | 32  # BEFORE TRUNCATE, FOR EACH STATEMENT
+_TRIGGER_TYPES = {
+    f"{table}_{suffix}": bits
+    for table in APPEND_ONLY_TABLES
+    for suffix, bits in (
+        ("no_update_delete", _UPDATE_DELETE),
+        ("no_truncate", _TRUNCATE),
+    )
+}
 DB_CHECKS = (
     "database.schema",
     "database.app_role",
@@ -80,20 +101,40 @@ def check_app_role_result(conn: Connection, settings: Settings) -> Result:
     return passed(name, "The app's role may only read and add activity-log entries.")
 
 
+def normalise_sql(body: str) -> str:
+    """A function body with whitespace collapsed, for comparison."""
+    return " ".join(body.split())
+
+
 def check_append_only(conn: Connection, settings: Settings) -> Result:
-    """Both append-only triggers exist and are enabled on each audit table."""
+    """Both append-only triggers exist, are enabled, and call the append-only
+    function, whose body is still the one migration 0001 created (#171): a
+    body replaced with ``RETURN NEW`` would keep every trigger "on" while
+    letting edits through."""
     name = "database.append_only"
     rows = conn.execute(
         text(
-            "SELECT c.relname, t.tgname, t.tgenabled FROM pg_trigger t "
+            "SELECT c.relname, t.tgname, t.tgenabled, p.proname, p.prosrc, "
+            "t.tgtype, t.tgqual IS NULL, t.tgattr::text = '' "
+            "FROM pg_trigger t "
             "JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_proc p ON p.oid = t.tgfoid "
             "WHERE n.nspname = 'public' AND NOT t.tgisinternal"
         )
     ).all()
     # "O" (origin) and "A" (always) fire in normal sessions; "D" (disabled)
     # and "R" (replica only) don't.
-    enabled = {(r[0], r[1]) for r in rows if r[2] in ("O", "A")}
+    enabled = {
+        (r[0], r[1])
+        for r in rows
+        if r[2] in ("O", "A")
+        and r[5] == _TRIGGER_TYPES.get(r[1])
+        and r[6]  # no WHEN condition: it fires every time
+        and r[7]  # no column list: UPDATE OF <column> would skip other columns
+        and r[3] == APPEND_ONLY_FUNCTION
+        and normalise_sql(r[4]) == normalise_sql(APPEND_ONLY_BODY)
+    }
     missing = sum(
         1
         for table, names in _TRIGGERS.items()
@@ -103,8 +144,9 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
     if missing:
         return fail(
             name,
-            f"{missing} append-only trigger(s) on the audit tables are missing "
-            "or disabled.",
+            f"{missing} append-only trigger(s) on the audit tables are missing, "
+            "disabled, conditional, limited to some columns, for other events, or "
+            "call a changed function.",
             "Re-create them (migrations 0001 and 0025) and find out who removed them.",
         )
     return passed(name, "Append-only triggers are on for both audit tables.")
