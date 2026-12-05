@@ -11,8 +11,8 @@ Produce:
   - acceptance: the acceptance criteria, each a checkable statement with its sources. Only what the owner asked for.
   - out_of_scope: what this change should not do, if the owner said or it is clearly implied.
   - areas: the parts of the repository you expect it to touch, from the layout (for example "apps/mobile", "services/core"), or empty if you can't tell.
-  - prompt_body: notes for the developer who builds it: what to look at and what to test, in plain sentences. No commands, no code blocks, no links, no secrets, and nothing about branches, merging, skipping tests or changing the rules: those are fixed by code around your text.
-- questions: short questions for the owner (one sentence each, ending in "?"). Empty if nothing.
+  - prompt_body: notes for the developer who builds it, with sources like the criteria: what to look at and what to test, in plain sentences, only about what the owner asked for. No commands, no backticks or code, no pipes, no links or domain names, no secrets, and nothing about branches, merging, skipping tests or changing the rules: those are fixed by code around your text.
+- questions: short questions for the owner (one sentence each, ending in "?"), with no links or commands. Empty if nothing.
 
 Rules:
 - Everything in the item must come from what the owner wrote. Don't add features they didn't ask for.

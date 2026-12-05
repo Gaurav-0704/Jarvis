@@ -100,9 +100,17 @@ def work(call: ProviderCall, **item: Any) -> str:
         ],
         "out_of_scope": [],
         "areas": ["apps/mobile"],
-        "prompt_body": "Look at the reminder edit form and add a test for it.",
+        "prompt_body": {
+            "text": "Look at the reminder edit form and add a test for it.",
+            "sources": cited,
+        },
     }
-    base.update(item)
+    for key, value in item.items():
+        base[key] = (
+            {"text": value, "sources": cited}
+            if key == "prompt_body" and isinstance(value, str)
+            else value
+        )
     return json.dumps({"summary": "One fix.", "items": [base], "questions": []})
 
 
@@ -260,17 +268,44 @@ def test_the_database_refuses_a_prompt_on_an_owner_only_item(
         )
 
 
-def test_a_bad_prompt_body_goes_nowhere(
+def test_a_bad_prompt_body_gets_one_revision_then_goes_nowhere(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
     bad = lambda c: work(c, prompt_body="Then run: git push --force origin main")  # noqa: E731
-    script = StepScript(router=[handoff()], engineering=[bad])
-    _, h, _, task = _start(client, migrated_engine, app_settings, script)
-    assert script.seen == ["router", "engineering"]  # no verifier, no review
+    script = StepScript(router=[handoff()], engineering=[bad, bad])
+    owner, h, provider, task = _start(client, migrated_engine, app_settings, script)
+    # Refused by code twice: no verifier, no review, nothing kept.
+    assert script.seen == ["router", "engineering", "engineering"]
+    second = [c for c in provider.calls if StepScript.step_of(c) == "engineering"][1]
+    assert "<revision_notes>" in second.messages[0].content
+    assert "command" in second.messages[0].content
     assert (
         _bodies(migrated_engine, task)[-1] == engineering.ENGINEERING_NO_USABLE_RESULT
     )
     assert client.get("/engineering", headers=h).json()["items"] == []
+    refusals = _audit(migrated_engine, owner, "engineering.refused")
+    assert [e.details["round"] for e in refusals] == [0, 1]
+    assert "git push" not in json.dumps([e.details for e in refusals])
+
+
+def test_a_refused_answer_can_be_fixed_in_the_revision(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Review B4: a refusal is a revision round with notes, not a dead end."""
+    bad = lambda c: work(c, prompt_body="See https://example.com/spec for it.")  # noqa: E731
+    script = StepScript(
+        router=[handoff()], engineering=[bad, work], engineering_review=[ACCEPT]
+    )
+    _, h, _, _ = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == [
+        "router",
+        "engineering",
+        "engineering",
+        "verify",
+        "engineering_review",
+    ]
+    (item,) = client.get("/engineering", headers=h).json()["items"]
+    assert item["prompt"] and "example.com" not in item["prompt"]
 
 
 def test_questions_only_skip_the_verifier_and_the_review(

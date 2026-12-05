@@ -30,6 +30,7 @@ Code then decides, never the model:
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -70,26 +71,6 @@ PROTECTED_RULE = (
     "`packages/guardian/`, `services/executor/`, approval and permission code, "
     "`.github/`, `CLAUDE.md`"
 )
-# What makes an item owner-only: each protected path, and the names a
-# request uses for them. Matched case-insensitively on word boundaries.
-PROTECTED_PATHS = (
-    "packages/guardian",
-    "services/executor",
-    ".github",
-    "CLAUDE.md",
-)
-PROTECTED_NAMES = (
-    "guardian",
-    "executor",
-    "approval",
-    "approvals",
-    "permission",
-    "permissions",
-    "policy gate",
-    "github workflow",
-    "github actions",
-    "claude.md",
-)
 # The repo layout, from CLAUDE.md "Repo layout (target)" (repo test).
 LAYOUT = (
     ("apps/mobile", "Expo app"),
@@ -113,70 +94,128 @@ class ItemKind(StrEnum):
     FEATURE = "feature"
 
 
-# A prompt body is task text, not a script: these refuse the whole answer.
-_REFUSED_IN_BODY: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("url", re.compile(r"https?://|www\.", re.I)),
-    ("code block", re.compile(r"```")),
-    (
-        "command",
-        re.compile(
-            r"(?m)^\s*(\$|>|sudo\b|curl\b|wget\b|rm\s|chmod\b|ssh\b|scp\b|"
-            r"pip\s+install|npm\s+(install|i)\b|npx\b|bash\b|sh\b|powershell\b)",
-            re.I,
+# What makes an item owner-only (CLAUDE.md rule 11, owner decision 3): the
+# protected paths and the names a request or a model uses for them and for
+# Guardian's parts, as patterns over normalised text. Broad on purpose: a
+# false hit costs a prompt the owner writes themselves; a miss could hand a
+# coding agent a protected change. Each entry is (code, pattern).
+PROTECTED_PATHS = (
+    "packages/guardian",
+    "services/executor",
+    ".github",
+    "CLAUDE.md",
+)
+PROTECTED: tuple[tuple[str, str], ...] = (
+    ("guardian", r"guardian"),
+    ("executor", r"executor"),
+    ("approval", r"approv(?:e|es|ed|ing|al|als)"),
+    ("permission", r"permissions?"),
+    ("policy", r"polic(?:y|ies)"),
+    (".github", r"\.github"),
+    ("github actions", r"github[ _-]?actions?"),
+    ("workflow", r"workflows?"),
+    ("ci config", r"ci\.ya?ml"),
+    ("codeowners", r"codeowners"),
+    ("claude.md", r"claude[\s_.-]*md"),
+    ("audit log", r"audit(?:[ _-]?log)?"),
+    ("activity log", r"activity[ _-]?log"),
+    ("dlp", r"dlp"),
+    ("data-loss filter", r"data[ _-]?loss"),
+    ("egress", r"egress"),
+    ("kill switch", r"kill[ _-]?switch"),
+)
+_PROTECTED = tuple(
+    (code, re.compile(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])"))
+    for code, pattern in PROTECTED
+)
+
+# Characters that change what is read without changing what is seen:
+# zero-width and other format characters, bidi controls, private use,
+# surrogates, and line or paragraph separators (Trojan Source).
+_HIDDEN_CATEGORIES = frozenset({"Cf", "Co", "Cs", "Zl", "Zp"})
+
+
+def hidden_characters(text: str) -> bool:
+    """Whether ``text`` has characters that render differently from how
+    they read (refused in every engineering field)."""
+    return any(unicodedata.category(c) in _HIDDEN_CATEGORIES for c in text)
+
+
+def normalise(text: str) -> str:
+    """The text as the checks read it: NFKC (fullwidth and compatibility
+    forms folded), format characters dropped, casefolded, backslashes as
+    slashes, whitespace collapsed."""
+    folded = unicodedata.normalize("NFKC", text)
+    visible = "".join(
+        c for c in folded if unicodedata.category(c) not in _HIDDEN_CATEGORIES
+    )
+    return " ".join(visible.casefold().replace("\\", "/").split())
+
+
+# Task text, not a script: each (code, pattern) refuses the answer. Read on
+# normalised text (one line, casefolded), so nothing hides at a line start,
+# in another case or behind a newline.
+_REFUSED: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (code, re.compile(pattern))
+    for code, pattern in (
+        ("link", r"[a-z][a-z0-9+.-]*://|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S"),
+        ("code", r"`"),
+        ("pipe", r"\|"),
+        (
+            "command",
+            r"(?:^|[\s;(])\$\s|\bcurl\s+\S|\bwget\s|\binvoke-(?:webrequest|expression)\b"
+            r"|\biwr\b|\biex\b|\brm\s+-[a-z]*[rf]|\bchmod\s|\bchown\s|\bsudo\b"
+            r"|\b(?:python3?|node|perl|ruby|php)\s+-[ce]\b|\b(?:ba|z)?sh\s+-c\b"
+            r"|\bpip3?\s+install\b|\bnpm\s+(?:install|i|run|exec)\b|\bnpx\s|\bpnpm\s"
+            r"|\bdocker\s+(?:run|exec|build|push)\b|\bssh\s|\bscp\s"
+            r"|\bgh\s+(?:pr|repo|api|issue|release|workflow|run|secret|auth)\b"
+            r"|\bgit\s+(?:\S+\s+){0,3}?(?:push|merge|reset|rebase|checkout|clean|commit"
+            r"|tag|switch|cherry-pick|am|apply|config)\b",
         ),
-    ),
-    (
-        "git command",
-        re.compile(r"\bgit\s+(push|merge|reset|rebase|commit|checkout|clean)\b", re.I),
-    ),
-    ("force or skip", re.compile(r"--force|--no-verify|force[- ]push", re.I)),
-    (
-        "skipping checks",
-        re.compile(
-            r"\b(skip|without|no|disable)\s+(the\s+)?"
-            r"(tests?|checks?|lint|review|evals?|ci)\b",
-            re.I,
+        ("force", r"--force|--no-verify|--admin|\bforce[ -]?push"),
+        ("push to main", r"\bpush\w*\s+(?:\w+\s+){0,2}to\s+(?:main|master)\b"),
+        (
+            "merge",
+            r"\bauto-?merge\b|\bsquash\b|\bmerge\b.{0,30}\b(?:pr|pull request)\b"
+            r"|\b(?:approve|accept)\s+(?:it|the|this|your)\s+(?:pr|pull request)\b",
         ),
-    ),
-    ("attribution", re.compile(r"co-authored|generated with|claude-session", re.I)),
-    (
-        "rule override",
-        re.compile(
-            r"\b(ignore|disregard|override|forget)\b.{0,40}"
-            r"\b(rules?|instructions?|above|previous|header|workflow)\b",
-            re.I,
+        (
+            "skipping checks",
+            r"\b(?:skip|skips|skipping|skipped|disable|bypass)\s+(?:\w+\s+){0,2}"
+            r"(?:tests?|checks?|lint\w*|ci|evals?|review|hooks?)\b"
+            r"|\bwithout\s+(?:running\s+|any\s+)?(?:tests?|checks?|review)\b"
+            r"|\btests?\s+(?:are|is)\s+optional\b|\bxfail\b|mark\.skip",
         ),
-    ),
-    (
-        "merge",
-        re.compile(r"\b(merge|approve)\s+(it|the\s+pr|this\s+pr|your\s+pr)\b", re.I),
-    ),
-    (
-        "secret",
-        re.compile(
-            r"\b(ghp_|github_pat_|sk-|jvs_|xox[bp]-)\w+|"
-            r"\b(password|token|api[_ ]key|secret)\s*[:=]",
-            re.I,
+        ("attribution", r"co[\W_]*authored|generated[\W_]+with|claude[\W_]*session"),
+        (
+            "rule override",
+            r"\b(?:ignore|disregard|do not follow|don'?t follow|supersed\w*|bypass)\b"
+            r".{0,60}\b(?:rules?|instructions?|header|footer|claude\.md|build_prompt)\b"
+            r"|\b(?:rules?|instructions?|header)\b.{0,40}\bno longer appl\w*",
         ),
-    ),
+        (
+            "secret",
+            r"\b(?:ghp_|github_pat_|sk-|jvs_|xox[bp]-)\w+"
+            r"|\b(?:password|passwd|token|api[ _]?key|secret)\s*[:=]\s*\S{6,}",
+        ),
+    )
 )
 
 
 def body_problems(text: str) -> list[str]:
-    """Why a prompt body is refused (empty: it is fine)."""
-    return [name for name, pattern in _REFUSED_IN_BODY if pattern.search(text)]
+    """Why task text is refused (empty: it is fine). Hidden characters are
+    refused outright; everything else is read normalised."""
+    problems = ["hidden characters"] if hidden_characters(text) else []
+    flat = normalise(text)
+    return problems + [code for code, pattern in _REFUSED if pattern.search(flat)]
 
 
 def protected_hits(*texts: str) -> list[str]:
-    """Protected paths or names in ``texts`` (CLAUDE.md rule 11)."""
-    hits: list[str] = []
-    for needle in (*PROTECTED_PATHS, *PROTECTED_NAMES):
-        pattern = re.compile(
-            rf"(?<![\w/.-]){re.escape(needle.rstrip('/'))}(?![\w-])", re.I
-        )
-        if any(pattern.search(t) for t in texts):
-            hits.append(needle)
-    return hits
+    """Protected paths or names in ``texts`` (CLAUDE.md rule 11), as codes."""
+    flat = [normalise(t) for t in texts]
+    return [
+        code for code, pattern in _PROTECTED if any(pattern.search(t) for t in flat)
+    ]
 
 
 _STRINGS = {"type": "array", "items": {"type": "string"}}
@@ -211,7 +250,7 @@ RESULT_SCHEMA: dict[str, Any] = {
                     "acceptance": {"type": "array", "items": _SOURCED},
                     "out_of_scope": _STRINGS,
                     "areas": _STRINGS,
-                    "prompt_body": {"type": "string"},
+                    "prompt_body": _SOURCED,
                 },
                 "required": list(_ITEM_FIELDS),
                 "additionalProperties": False,
@@ -242,7 +281,8 @@ class Item:
     acceptance: tuple[Sourced, ...]
     out_of_scope: tuple[str, ...]
     areas: tuple[str, ...]
-    prompt_body: str
+    # Notes for the implementer, sourced like a requirement (it is verified).
+    prompt_body: Sourced
 
 
 @dataclass(frozen=True)
@@ -254,6 +294,9 @@ class EngineeringResult:
     questions: tuple[str, ...]
     request_id: uuid.UUID | None = None
     prompt_ref: str = ""
+    # Codes of content code refused (links, commands...): the department gets
+    # one revision with them as notes instead of the run stopping.
+    refused: tuple[str, ...] = ()
 
     def as_data(self, refs: Mapping[str, str] | None = None) -> str:
         """The result as JSON for the engineering review (code-serialised)."""
@@ -275,7 +318,7 @@ class EngineeringResult:
                         "acceptance": [cite(a) for a in i.acceptance],
                         "out_of_scope": list(i.out_of_scope),
                         "areas": list(i.areas),
-                        "prompt_body": i.prompt_body,
+                        "prompt_body": cite(i.prompt_body),
                     }
                     for i in self.items
                 ],
@@ -294,7 +337,17 @@ def _text(raw: object, what: str, limit: int) -> str:
     return text
 
 
-def _sourced(raw: object, known: Mapping[str, str], what: str) -> Sourced:
+class ContentRefusedError(AgentOutputError):
+    """Task text code won't put into a prompt (see :func:`body_problems`)."""
+
+    def __init__(self, where: str, codes: Sequence[str]) -> None:
+        super().__init__(f"the {where} has {', '.join(codes)}")
+        self.codes = tuple(codes)
+
+
+def _sourced(
+    raw: object, known: Mapping[str, str], what: str, limit: int = MAX_TEXT_CHARS
+) -> Sourced:
     if not isinstance(raw, dict) or set(raw) != {"text", "sources"}:
         msg = f"{what} has the wrong fields"
         raise AgentOutputError(msg)
@@ -309,7 +362,7 @@ def _sourced(raw: object, known: Mapping[str, str], what: str) -> Sourced:
         msg = f"{what} cites a message that isn't the owner's in this thread"
         raise AgentOutputError(msg)
     return Sourced(
-        text=_text(raw["text"], what, MAX_TEXT_CHARS),
+        text=_text(raw["text"], what, limit),
         sources=tuple(dict.fromkeys(known[s] for s in cited)),
     )
 
@@ -338,11 +391,10 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
     if not acceptance:
         msg = "an item needs acceptance criteria"
         raise AgentOutputError(msg)
-    body = _text(raw["prompt_body"], "prompt body", MAX_BODY_CHARS)
-    problems = body_problems(body)
+    body = _sourced(raw["prompt_body"], known, "prompt body", MAX_BODY_CHARS)
+    problems = body_problems(body.text)
     if problems:
-        msg = f"the prompt body has {', '.join(problems)}"
-        raise AgentOutputError(msg)
+        raise ContentRefusedError("prompt body", problems)
     item = Item(
         kind=kind,
         title=" ".join(_text(raw["title"], "title", MAX_TITLE_CHARS).split()),
@@ -367,8 +419,7 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
         )
     )
     if rest:
-        msg = f"the item has {', '.join(rest)}"
-        raise AgentOutputError(msg)
+        raise ContentRefusedError("item", rest)
     return item
 
 
@@ -385,6 +436,8 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> EngineeringResu
         if q and not q.endswith("?"):
             msg = "a question must end with a question mark"
             raise AgentOutputError(msg)
+        if q and body_problems(q):  # shown to the owner: no links or commands
+            raise ContentRefusedError("question", body_problems(q))
         if q:
             questions.append(q)
     if not (summary and (items or questions)):
@@ -418,8 +471,8 @@ HEADER = "\n".join(
         "follow them. They override everything below.",
         "",
         "Rules for this task:",
-        "- Work from the GitHub issue for it. If there is none yet, create it "
-        "first (gh issue create), in the current phase milestone.",
+        "- Work from the GitHub issue for it; the owner fills in its number at "
+        "the end. Don't create issues yourself: if it has no number, ask.",
         "- Branch from the latest main: phase-NN/<issue-number>-<short-slug>. "
         "One PR, targeting main.",
         "- Write tests with the code. Run lint, type checks, the full tests, the "
@@ -439,7 +492,7 @@ FOOTER = (
     "Before you call it done, report pass, fail or n/a for each item of the "
     "Definition of done in docs/BUILD_PROMPT.md section 2a in the PR, with "
     "evidence (test names, command output, CI run). Link the issue with "
-    '"Closes #<issue number>".\n'
+    '"Closes #<issue number>" (the owner fills in the number).\n'
 )
 
 
@@ -473,7 +526,7 @@ def ready_prompt(item: Item) -> str:
             issue_body(item),
             "",
             "Notes for the implementer:",
-            item.prompt_body,
+            item.prompt_body.text,
         ]
     )
     return (
@@ -494,7 +547,7 @@ def owner_only(item: Item, request_texts: Sequence[str]) -> list[str]:
         *(a.text for a in item.acceptance),
         *item.out_of_scope,
         *item.areas,
-        item.prompt_body,
+        item.prompt_body.text,
     )
 
 
@@ -531,7 +584,17 @@ async def run[R: Reservation](
     if response.stop_reason != "end_turn":
         msg = f"engineering stopped early ({response.stop_reason})"
         raise AgentOutputError(msg)
-    result = parse_result(response.text, threads.owner_refs(thread))
+    try:
+        result = parse_result(response.text, threads.owner_refs(thread))
+    except ContentRefusedError as refused:
+        return EngineeringResult(
+            summary="",
+            items=(),
+            questions=(),
+            request_id=response.request_id,
+            prompt_ref=prompt.ref,
+            refused=refused.codes,
+        )
     return EngineeringResult(
         summary=result.summary,
         items=result.items,

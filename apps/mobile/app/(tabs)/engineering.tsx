@@ -51,6 +51,7 @@ function ItemCard({ item, onGone }: { item: EngineeringItem; onGone(): void }) {
   const { call } = useAuth();
   const [note, setNote] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   async function copy() {
     const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
@@ -99,7 +100,14 @@ function ItemCard({ item, onGone }: { item: EngineeringItem; onGone(): void }) {
         {!item.owner_only && Platform.OS === 'web' && (
           <Action label="Copy prompt" onPress={() => void copy()} />
         )}
-        <Action label="Discard" onPress={() => void discard()} danger />
+        {confirming ? (
+          <>
+            <Action label="Yes, discard" onPress={() => void discard()} danger />
+            <Action label="Keep it" onPress={() => setConfirming(false)} />
+          </>
+        ) : (
+          <Action label="Discard" onPress={() => setConfirming(true)} danger />
+        )}
       </View>
       {note && (
         <Text accessibilityRole="alert" style={{ color: t.muted }}>

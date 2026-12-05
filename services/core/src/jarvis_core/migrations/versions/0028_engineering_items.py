@@ -100,6 +100,8 @@ def downgrade() -> None:
     # Engineering tasks have no place in the old schema; downgrades are
     # refused in staging and production (jarvis_core.migrate).
     op.drop_table("engineering_items")
-    op.execute("DELETE FROM tasks WHERE ceo = 'engineering'")
+    # Their tasks keep their threads (messages reference them) and become
+    # personal tasks again; only their owner changes.
+    op.execute("UPDATE tasks SET ceo = 'personal' WHERE ceo = 'engineering'")
     op.drop_constraint("ck_tasks_ceo_valid", "tasks", type_="check")
     op.create_check_constraint("ck_tasks_ceo_valid", "tasks", OLD_CEOS)

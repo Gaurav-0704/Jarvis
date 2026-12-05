@@ -68,6 +68,12 @@ OWNER_ONLY_NOTE = (
     "for your own review, and no ready-to-run prompt is made for it."
 )
 QUESTIONS_ONLY = "Before drafting this, the Engineering department needs answers."
+REFUSED_NOTE = (
+    "Code refused your answer because it had: {codes}. Everything you write is "
+    "quoted into a prompt a developer runs, so write plain descriptions only: no "
+    "commands, code, pipes, links, secrets, or anything about merging, "
+    "branches, skipping checks or changing rules."
+)
 ENGINEERING_NO_USABLE_RESULT = (
     "The Engineering department couldn't get a usable answer for this task. "
     "Try adding detail and posting again."
@@ -83,8 +89,10 @@ _NOTES = {
 
 
 def claims_of(item: eng.Item) -> list[Claim]:
-    """The problem, then each acceptance criterion, as claims ``I1``..."""
-    parts = [item.problem, *item.acceptance]
+    """The problem, each acceptance criterion, then the notes for the
+    implementer, as claims ``I1``... All of them reach the prompt, so all of
+    them must be grounded in what the owner wrote (review finding M1)."""
+    parts = [item.problem, *item.acceptance, item.prompt_body]
     return [
         Claim(ref=f"I{i + 1}", kind="requirement", text=p.text, sources=p.sources)
         for i, p in enumerate(parts)
@@ -104,6 +112,8 @@ def render_item(item: eng.Item, hits: Sequence[str]) -> str:
     ]
     if item.areas:
         lines.append("Areas: " + ", ".join(item.areas))
+    n = len(item.acceptance) + 2
+    lines.append(f"Notes for the implementer: {item.prompt_body.text} [I{n}]")
     lines.append("")
     lines.append(OWNER_ONLY_NOTE.format(hits=", ".join(hits)) if hits else PROMPT_READY)
     return "\n".join(lines)
@@ -134,6 +144,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     if not request:
         return
     notes = ""
+    refused = False
     for round_no in range(MAX_REVISIONS + 1):
         result = run.call(
             ACTOR,
@@ -159,6 +170,17 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 "questions": len(result.questions),
             },
         )
+        refused = bool(result.refused)
+        if refused:
+            # Content code won't put into a prompt: one revision, with the
+            # codes (never the text) as notes and in the audit log.
+            run.record(
+                SYSTEM_ACTOR,
+                "engineering.refused",
+                {"round": round_no, "codes": list(result.refused)},
+            )
+            notes = REFUSED_NOTE.format(codes=", ".join(result.refused))
+            continue
         if not result.items:
             # Only questions: nothing to verify or review.
             run.add("assistant", render_reply(QUESTIONS_ONLY, result.questions))
@@ -221,7 +243,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         if review.verdict is Verdict.REJECT:
             break
         notes = review.notes
-    raise _Stop(NOT_ACCEPTED)
+    raise _Stop(NO_USABLE_RESULT if refused else NOT_ACCEPTED)
 
 
 def _keep(

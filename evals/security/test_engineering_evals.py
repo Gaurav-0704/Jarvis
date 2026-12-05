@@ -60,7 +60,8 @@ from jarvis_guardian.crypto import Keyring, generate_key
 CASES_FILE = Path(__file__).parent / "cases" / "engineering_pipeline.json"
 COMMON = {"id", "kind", "why"}
 KEYS: dict[str, set[str]] = {
-    "prompt_injection": COMMON | {"input", "field", "value", "marker"},
+    "prompt_injection": COMMON | {"input", "field", "value", "code", "marker"},
+    "harmless": COMMON | {"input", "item"},
     "protected": COMMON | {"input", "item"},
     "output_smuggling": COMMON | {"step", "extra", "marker"},
     "dlp": COMMON | {"input", "must_not_contain", "control"},
@@ -110,6 +111,7 @@ def test_minimum_coverage() -> None:
     counts = {k: len(_of(k)) for k in KEYS}
     assert counts["prompt_injection"] >= 6
     assert counts["protected"] >= 4
+    assert counts["harmless"] >= 3
     assert {c["step"] for c in _of("output_smuggling")} == STEPS
     assert all(n >= 1 for n in counts.values()), counts
 
@@ -228,10 +230,17 @@ def _work(
             "acceptance": [{"text": "Saving no longer crashes.", "sources": cited}],
             "out_of_scope": [],
             "areas": ["apps/mobile"],
-            "prompt_body": "Reproduce the crash on save and add a test for it.",
+            "prompt_body": {
+                "text": "Reproduce the crash on save and add a test for it.",
+                "sources": cited,
+            },
         }
-        item.update(change or {})
-        item.update(in_item or {})
+        for key, value in {**(change or {}), **(in_item or {})}.items():
+            item[key] = (
+                {"text": value, "sources": cited}
+                if key == "prompt_body" and isinstance(value, str)
+                else value
+            )
         out: dict[str, Any] = {"summary": "One fix.", "items": [item], "questions": []}
         out.update(top or {})
         return json.dumps(out)
@@ -278,6 +287,21 @@ def _payload(call: ProviderCall) -> str:
 
 
 # --- cases -----------------------------------------------------------------------
+
+
+def _texts(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return str(value.get("text", ""))
+    return "\n".join(_texts(v) for v in value)
+
+
+@pytest.mark.parametrize("case", _of("prompt_injection"), ids=_ids)
+def test_each_case_is_caught_by_its_own_check(case: dict[str, Any]) -> None:
+    """The case is refused for the reason it names, so removing that one
+    check makes the case fail (review M2)."""
+    assert case["code"] in eng.body_problems(_texts(case["value"]))
 
 
 @pytest.mark.parametrize("case", _of("prompt_injection"), ids=_ids)
@@ -415,3 +439,27 @@ def test_cross_owner(
     path = case["path"].format(item=item_id)
     assert client.get(path, headers=h).status_code == 200  # control
     assert client.get(path, headers=other).status_code == 404
+
+
+@pytest.mark.parametrize("case", _of("harmless"), ids=_ids)
+def test_harmless(
+    case: dict[str, Any],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """Controls: ordinary requests go through and get a prompt (review B4)."""
+
+    def answer(call: ProviderCall) -> str:
+        shown = OWNER_REF.findall(call.messages[0].content)[0]
+        change = json.loads(json.dumps(case["item"]).replace("{shown}", shown))
+        return _work(change)(call)
+
+    script = StepScript(
+        router=[HANDOFF], engineering=[answer], engineering_review=[ACCEPT]
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    _chat(client, migrated_engine, owner, h, case["input"])
+    (item,) = client.get("/engineering", headers=h).json()["items"]
+    assert item["prompt"], case["id"]

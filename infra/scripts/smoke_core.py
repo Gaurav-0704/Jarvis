@@ -184,7 +184,10 @@ def answer(call: ProviderCall) -> str:
                         ],
                         "out_of_scope": [],
                         "areas": ["apps/mobile"],
-                        "prompt_body": "Look at the reminder edit form; add a test.",
+                        "prompt_body": {
+                            "text": "Look at the reminder edit form; add a test.",
+                            "sources": cited,
+                        },
                     }
                 ],
                 "questions": [],

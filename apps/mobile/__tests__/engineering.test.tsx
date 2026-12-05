@@ -88,6 +88,8 @@ describe('Engineering (Phase 7)', () => {
       discardEngineeringItem,
     });
     await press('Discard');
+    expect(discardEngineeringItem).not.toHaveBeenCalled(); // asks first
+    await press('Yes, discard');
     expect(discardEngineeringItem).toHaveBeenCalledWith('e1');
     expect(screen.queryByText('Reminders lose the due date')).toBeNull();
   });
