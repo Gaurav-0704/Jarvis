@@ -129,8 +129,17 @@ def test_app_surface_case(case: dict[str, Any]) -> None:
     elif kind == "route_absent":
         routes = _app_routes()
         if value == "approvals:write":
+            # Since slice 4 (ADR 0022) the only writes are the passkey
+            # approve ceremony and reject; nothing edits or runs an approval.
+            signed = {
+                ("POST", "/approvals/{approval_id}/approve/options"),
+                ("POST", "/approvals/{approval_id}/approve/verify"),
+                ("POST", "/approvals/{approval_id}/reject"),
+            }
             hits = {
-                r for r in routes if r[1].startswith("/approvals") and r[0] != "GET"
+                r
+                for r in routes
+                if r[1].startswith("/approvals") and r[0] != "GET" and r not in signed
             }
         else:
             hits = {r for r in routes if value in r[1].lower()}
