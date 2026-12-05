@@ -9,6 +9,7 @@ import type { TokenStore } from '@/auth/tokenStore';
 import { inBar, MORE, MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../app/(tabs)/activity';
+import EngineeringScreen from '../app/(tabs)/engineering';
 import ApprovalsScreen from '../app/(tabs)/approvals';
 import CalendarScreen from '../app/(tabs)/calendar';
 import CommitmentsScreen from '../app/(tabs)/commitments';
@@ -40,6 +41,7 @@ function signedInProvider() {
     approvals: jest.fn(async () => EMPTY),
     decisions: jest.fn(async () => EMPTY),
     activity: jest.fn(async () => EMPTY),
+    engineeringItems: jest.fn(async () => EMPTY),
     calendarEvents: jest.fn(async () => []),
     settings: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' })),
     devices: jest.fn(async () => []),
@@ -66,6 +68,7 @@ async function renderShell(initialUrl = '/') {
       '(tabs)/people': PeopleScreen,
       '(tabs)/approvals': ApprovalsScreen,
       '(tabs)/decisions': DecisionsScreen,
+      '(tabs)/engineering': EngineeringScreen,
       '(tabs)/activity': ActivityScreen,
       '(tabs)/calendar': CalendarScreen,
       '(tabs)/settings': SettingsScreen,
@@ -85,6 +88,7 @@ describe('tab shell', () => {
       'People',
       'Approvals',
       'Decision Log',
+      'Engineering',
       'Activity',
       'Calendar',
       'Settings',
@@ -120,6 +124,7 @@ describe('tab shell', () => {
 const SHOWN: Record<string, string> = {
   approvals: 'Nothing waiting for approval',
   decisions: 'No decisions logged yet',
+  engineering: 'No engineering items yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
   settings: 'Assistant name',

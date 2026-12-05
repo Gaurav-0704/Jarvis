@@ -457,6 +457,19 @@ export class ApiClient {
     return this.request<Commitment>('POST', `/commitments/${encodeURIComponent(id)}/${action}`);
   }
 
+  // Engineering items (Phase 7, #212): read and discard. Nothing files,
+  // sends or runs an item from the app.
+  engineeringItems(cursor?: string | null) {
+    return this.request<Page<EngineeringItem>>('GET', `/engineering${qs({ cursor })}`);
+  }
+
+  discardEngineeringItem(id: string) {
+    return this.request<EngineeringItem>(
+      'POST',
+      `/engineering/${encodeURIComponent(id)}/discard`,
+    );
+  }
+
   // People cards (#53)
   people(cursor?: string | null) {
     return this.request<Page<Person>>('GET', `/people${qs({ cursor })}`);
@@ -558,6 +571,25 @@ export interface Page<T> {
 
 export type TaskStatus = 'open' | 'done' | 'cancelled';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+/** An Engineering department item (Phase 7, #212): a GitHub issue draft and,
+ * unless it touches a protected part of the assistant, a Claude Code prompt
+ * the owner copies and runs themselves. */
+export interface EngineeringItem {
+  id: string;
+  task_id: string | null;
+  message_id: string | null;
+  kind: 'fix' | 'feature';
+  title: string;
+  issue_body: string;
+  /** Null when owner_only: no ready-to-run prompt is made for those. */
+  prompt: string | null;
+  owner_only: boolean;
+  labels: string[];
+  status: 'draft' | 'filed' | 'discarded';
+  created_at: string;
+  updated_at: string;
+}
 
 export interface Task {
   id: string;
