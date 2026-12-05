@@ -40,7 +40,7 @@ No web access, no new outbound path. Research works only from what the owner giv
 1. **Router hand-off to the Business CEO** (#132).
    - A new route `business_ceo` next to `personal_ceo`. The router prompt says which requests go where (business, startup, product, market, competitors, content and marketing go to the Business CEO; the owner's life admin stays with the Personal CEO).
    - The task records which CEO owns it (a new `tasks.ceo` column, `personal` or `business`, not null, default `personal`; existing tasks stay personal). A follow-up message in a task thread goes to that task's CEO; the router can't move a task between CEOs.
-   - Business tasks have their own scope kinds (`finding`, `option`, `question`); the router names the ones the request needs, and the scope guard (#58) holds back anything else exactly as for personal tasks.
+   - Business tasks have their own scope kinds (`finding`, `option`); the router names the ones the request needs. Questions back to the owner are always allowed, as for Life Admin. The scope guard (#58) holds back findings or options of another kind: not shown, not verified, audited `scope.blocked` with codes only, and counted in the reply. Research isn't a stored record, so nothing is kept to release (ADR 0025).
    - `web` stays in the router's "needs" list for business requests: a request that needs live web research is answered "can't yet" by code until slice 3.
 2. **Business CEO: plan and L3 review** (#133).
    - Actor `agent:business_ceo`; model role `ceo` (the Phase 2 table already names the Business CEO for it; no new role, no gateway change).
@@ -151,7 +151,7 @@ Every issue: the ten items of `docs/BUILD_PROMPT.md` section 2a, reported pass /
 | 2 | Existing tasks are `personal` after the migration; the column is not null; the migration runs on a copy of `main`'s head | 1 |
 | 3 | Strategy & Research output is refused whole on an unknown field, a finding or option point with no source, an unknown ref, or oversize text (unit tests, each with a passing control) | 1 |
 | 4 | A business result passes L0, L1, L2 and L3 and is shown code-rendered with the badge and source links; an L0, L1 or L2 failure goes back once as notes | 1 |
-| 5 | Out-of-scope business items are held back and audited `scope.blocked`, as for personal tasks | 1 |
+| 5 | Out-of-scope business findings or options are held back (not shown, not verified), audited `scope.blocked` with codes only, and counted in the reply | 1 |
 | 6 | Slice 1 agent evals pass with the fake model, each with a control, plus a switch-it-off table for the business-specific checks | 1 |
 | 7 | Smoke: one business turn end to end with a verified result and sources; no prompt or result text in logs | 1 |
 | 8 | Drafts: created only after L3, stored encrypted with `owner_id`, editable, copyable and discardable; another owner gets 404; no route, job or tool sends, posts or schedules one (route walk and eval) | 2 |
