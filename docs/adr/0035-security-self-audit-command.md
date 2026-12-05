@@ -23,8 +23,13 @@ The security controls built in Phases 0-3 depend on configuration the owner sets
 - Dependency vulnerabilities (CI's `pip-audit` and `npm audit` do that) and signed config (not built).
 - Google OAuth scopes (rule 3): the integration is Track A's and not merged.
 - Anything about other owners' data beyond counts.
+- Routes the running server has that the command's own code doesn't: the route list is built from the command's copy of the routers (a test keeps it equal to `create_app`'s), so run the command from the same image as the server.
+- Whether a trigger's function still does its job: the append-only check reads the trigger's name and state (it must fire in normal sessions: `O` or `A`, not disabled or replica-only), not the function body. Replacing the function needs owner rights, which `database.app_role` checks.
+
+## Side effects of the probe
+The probe sends each non-public route its own method with an empty JSON body and a placeholder id, with no session. A protected route answers 401 before running anything. If a route is open (the failure the probe exists to find), that request reaches the route's code: with an empty body and an id that matches nothing it should do nothing, but the command is only read-only for a correctly protected server. `--no-probe` turns the probe off.
 
 ## Consequences
 - `jarvis_core.app` gains `include_api_routers` and `api_routes`; `create_app` mounts the same routers through it (no behaviour change).
-- Evals: `evals/security/cases/self_audit.json` (40 cases plus the well-formedness check, every check attacked at least once, each case with a control), and switch-it-off runs per group (config, database, gate, probe, mask) in the slice 1 PR.
+- Evals: `evals/security/cases/self_audit.json` (44 cases plus the well-formedness check, every check attacked at least once, each case with a control), and switch-it-off runs per group (config, database, gate, probe, mask) in the slice 1 PR. The smoke test runs the command against the live core and fails on any `fail`, on a skipped database or probe check, or on a secret in its output.
 - OWASP mapping (rows written in slice 2, which owns `docs/security/`): Agentic ASI03 Identity and Privilege Abuse (the app's database role, session lifetimes), ASI10 Rogue Agents (the activity log's integrity), LLM02 Sensitive Information Disclosure (no secrets in output); evals as above.

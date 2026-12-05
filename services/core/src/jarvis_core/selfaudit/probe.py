@@ -201,4 +201,6 @@ def run(
             results.append(check())
         except OSError:
             results.append(skip(name, "The server stopped answering."))
+        except Exception:  # one check must not hide the rest
+            results.append(skip(name, "The check could not run."))
     return results

@@ -60,6 +60,10 @@ KINDS = {
     "app_role",
     "app_role_unsplit",
     "trigger_disabled",
+    "trigger_replica",
+    "chain_truncated",
+    "checkpoint_deleted",
+    "malformed_keys",
     "chain_edited",
     "chain_gap",
     "schema_behind",
@@ -79,6 +83,7 @@ _BASE_KEYS = {"id", "kind", "check", "expect", "why"}
 _EXTRA_KEYS = {
     "config": {"attack", "control"},
     "trigger_disabled": {"table", "trigger"},
+    "trigger_replica": {"table", "trigger"},
     "policy": {"policy"},
 }
 AUDIT_KEYRING = "a1:" + generate_key()
@@ -288,12 +293,15 @@ def test_app_role(case: dict[str, Any], engine: Engine, db_url: str) -> None:
         app_engine.dispose()
 
 
-@pytest.mark.parametrize("case", _ids("trigger_disabled"), ids=lambda c: c["id"])
+@pytest.mark.parametrize(
+    "case", _ids("trigger_disabled") + _ids("trigger_replica"), ids=lambda c: c["id"]
+)
 def test_trigger_disabled(case: dict[str, Any], engine: Engine, db_url: str) -> None:
     settings = _db_settings(db_url)
     table, trigger = case["table"], case["trigger"]
+    how = "DISABLE" if case["kind"] == "trigger_disabled" else "ENABLE REPLICA"
     with engine.begin() as conn:
-        conn.execute(text(f'ALTER TABLE "{table}" DISABLE TRIGGER "{trigger}"'))
+        conn.execute(text(f'ALTER TABLE "{table}" {how} TRIGGER "{trigger}"'))
     try:
         _expect(_db_result(engine, settings, case["check"]), case, "attack")
     finally:
@@ -345,6 +353,84 @@ def test_chain_tamper(case: dict[str, Any], engine: Engine, db_url: str) -> None
     sql = f"INSERT INTO audit_log ({cols}) VALUES ({vals})"  # noqa: S608
     _as_superuser(engine, sql, params)
     _expect(_db_result(engine, settings, case["check"]), case, "control")
+
+
+@pytest.fixture(scope="module")
+def checkpoint_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One checkpoint file for the module: checkpoint records stay in the
+    (append-only) database, so every case must see the same file."""
+    directory = tmp_path_factory.mktemp("cp")
+    directory.chmod(0o700)
+    return directory / "checkpoints.jsonl"
+
+
+def _row(engine: Engine, owner: uuid.UUID, seq: int) -> dict[str, Any]:
+    with engine.connect() as conn:
+        row = (
+            conn.execute(
+                text("SELECT * FROM audit_log WHERE owner_id = :o AND seq = :s"),
+                {"o": owner, "s": seq},
+            )
+            .mappings()
+            .one()
+        )
+    return dict(row)
+
+
+def _reinsert(engine: Engine, row: dict[str, Any]) -> None:
+    params = {**row, "details": json.dumps(row["details"])}
+    cols = ", ".join(params)
+    vals = ", ".join(
+        "CAST(:details AS jsonb)" if k == "details" else f":{k}" for k in params
+    )
+    # Column names come from the row itself, not from input.
+    sql = f"INSERT INTO audit_log ({cols}) VALUES ({vals})"  # noqa: S608
+    _as_superuser(engine, sql, params)
+
+
+@pytest.mark.parametrize(
+    "case", _ids("chain_truncated") + _ids("checkpoint_deleted"), ids=lambda c: c["id"]
+)
+def test_checkpoint_attacks(
+    case: dict[str, Any], engine: Engine, db_url: str, checkpoint_file: Path
+) -> None:
+    path = checkpoint_file
+    settings = _db_settings(db_url, audit_checkpoint_path=str(path))
+    owner = uuid.uuid4()
+    _write_chain(engine, owner, 3)
+    cp.run(sessionmaker(engine), path=path, alert=lambda db, o: None)
+    _expect(_db_result(engine, settings, case["check"]), case, "control")
+    if case["kind"] == "chain_truncated":
+        last = _row(engine, owner, 3)
+        _as_superuser(
+            engine,
+            "DELETE FROM audit_log WHERE owner_id = :o AND seq = 3",
+            {"o": owner},
+        )
+        _expect(_db_result(engine, settings, case["check"]), case, "attack")
+        _reinsert(engine, last)
+    else:
+        saved = path.read_bytes()
+        path.unlink()
+        _expect(_db_result(engine, settings, case["check"]), case, "attack")
+        path.write_bytes(saved)
+    _expect(_db_result(engine, settings, case["check"]), case, "control")
+
+
+@pytest.mark.parametrize("case", _ids("malformed_keys"), ids=lambda c: c["id"])
+def test_malformed_keys_whole_command(
+    case: dict[str, Any], engine: Engine, db_url: str
+) -> None:
+    bad = Settings(
+        environment=Environment.TEST,
+        database_url=SecretStr(db_url),
+        audit_keys=SecretStr("a1"),
+    )
+    results = run_all(bad, env={}, engine=engine, url=None)  # must not raise
+    _expect(_pick(results, case["check"]), case, "attack")
+    assert _pick(results, "config.audit_keys").status is Status.FAIL
+    good = run_all(_db_settings(db_url), env={}, engine=engine, url=None)
+    _expect(_pick(good, case["check"]), case, "control")
 
 
 @pytest.mark.parametrize("case", _ids("schema_behind"), ids=lambda c: c["id"])

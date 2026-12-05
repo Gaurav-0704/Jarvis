@@ -12,7 +12,7 @@ transaction, and the output holds no secret, token, text or owner id.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from sqlalchemy import Engine
 
@@ -29,6 +29,14 @@ def default_url(env: Mapping[str, str]) -> str:
     return f"http://127.0.0.1:{port if port.isdigit() else '8000'}"
 
 
+def _guarded(name: str, check: Callable[[], Result]) -> Result:
+    """Run one check; an unexpected error is a skip, never a crash or a pass."""
+    try:
+        return check()
+    except Exception:  # one check must not hide the rest
+        return skip(name, "The check could not run.")
+
+
 def run_all(
     settings: Settings,
     *,
@@ -42,9 +50,15 @@ def run_all(
     from jarvis_core.app import PUBLIC_ROUTES, api_routes
 
     environ = dict(os.environ if env is None else env)
-    results = [check(settings, environ) for check in config.CHECKS]
+    results = [
+        _guarded(
+            "config." + check.__name__.removeprefix("check_"),
+            lambda check=check: check(settings, environ),  # type: ignore[misc]
+        )
+        for check in config.CHECKS
+    ]
     results += database.run(engine, settings)
-    results.append(gate.check_policy())
+    results.append(_guarded("gate.policy", gate.check_policy))
     if url is None:
         results += [skip(n, "The probe was turned off.") for n in probe.PROBE_CHECKS]
     else:

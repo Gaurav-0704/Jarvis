@@ -184,3 +184,44 @@ def test_database_checks_cannot_write(
     with migrated_engine.connect() as conn:
         after = conn.scalar(select(func.count()).select_from(AuditLogEntry))
     assert after == before
+
+
+def test_config_check_ids_match_function_names() -> None:
+    """run_all names a crashed config check after its function."""
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(environment=Environment.TEST)
+    for check in config.CHECKS:
+        assert check(settings, {}).check == "config." + check.__name__.removeprefix(
+            "check_"
+        )
+
+
+def test_a_crashing_check_is_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jarvis_core.selfaudit import config, run_all
+
+    def boom(settings: Settings, env: Mapping[str, str]) -> Result:
+        raise KeyError("x")
+
+    boom.__name__ = "check_sessions"
+    monkeypatch.setattr(config, "CHECKS", (boom,))
+    results = run_all(Settings(environment=Environment.TEST), env={}, url=None)
+    assert results[0] == Result(
+        "config.sessions", Status.SKIP, "The check could not run."
+    )
+
+
+def test_identical_database_urls_warn() -> None:
+    from jarvis_core.selfaudit import config
+
+    url = SecretStr("postgresql://owner:pw@db/jarvis")
+    same = Settings(
+        environment=Environment.STAGING,
+        database_url=url,
+        migration_database_url=SecretStr("postgres://owner:pw@db/jarvis"),
+    )
+    assert config.check_database_roles(same, {}).status is Status.WARN
+    split = same.model_copy(
+        update={"database_url": SecretStr("postgresql://jarvis_app:pw@db/jarvis")}
+    )
+    assert config.check_database_roles(split, {}).status is Status.PASS

@@ -23,6 +23,7 @@ from jarvis_core.db.roles import APPEND_ONLY_TABLES, AppRoleError, check_app_rol
 from jarvis_core.migrate import head_revisions
 from jarvis_core.selfaudit.results import Result, fail, passed, skip, warn
 from jarvis_core.settings import Settings
+from jarvis_guardian.crypto import CryptoError
 
 # Each append-only table needs both triggers, enabled (migrations 0001, 0025).
 _TRIGGERS = {
@@ -90,7 +91,9 @@ def check_append_only(conn: Connection, settings: Settings) -> Result:
             "WHERE n.nspname = 'public' AND NOT t.tgisinternal"
         )
     ).all()
-    enabled = {(r[0], r[1]) for r in rows if r[2] != "D"}
+    # "O" (origin) and "A" (always) fire in normal sessions; "D" (disabled)
+    # and "R" (replica only) don't.
+    enabled = {(r[0], r[1]) for r in rows if r[2] in ("O", "A")}
     missing = sum(
         1
         for table, names in _TRIGGERS.items()
@@ -196,7 +199,12 @@ def run(engine: Engine | None, settings: Settings) -> list[Result]:
     """Run every database check in one read-only transaction."""
     if engine is None:
         return [skip(n, "JARVIS_DATABASE_URL is not set.") for n in DB_CHECKS]
-    audit.configure(settings.audit_keyring())
+    try:
+        audit.configure(settings.audit_keyring())
+        keys_ok = True
+    except (CryptoError, RuntimeError, ValueError):
+        audit.configure(None)  # config.audit_keys reports it
+        keys_ok = False
     try:
         conn = engine.connect()
     except SQLAlchemyError:
@@ -207,11 +215,16 @@ def run(engine: Engine | None, settings: Settings) -> list[Result]:
         try:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             for check, name in zip(_CHECKS, DB_CHECKS, strict=True):
+                if name == "database.audit_chains" and not keys_ok:
+                    results.append(skip(name, "JARVIS_AUDIT_KEYS is malformed."))
+                    continue
                 try:
                     with conn.begin_nested():
                         results.append(check(conn, settings))
                 except SQLAlchemyError:
                     results.append(skip(name, "The database refused the query."))
+                except Exception:  # one check must not hide the rest
+                    results.append(skip(name, "The check could not run."))
         finally:
             trans.rollback()
     return results

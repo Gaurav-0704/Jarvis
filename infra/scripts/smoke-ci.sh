@@ -74,7 +74,7 @@ export JARVIS_MIGRATION_DATABASE_URL="$OWNER_URL"
 export JARVIS_DATABASE_URL="$APP_URL"
 python infra/scripts/smoke_core.py "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
 CORE=$!
-trap 'kill $CORE 2>/dev/null || true; wait $CORE 2>/dev/null || true' EXIT
+trap 'kill $CORE 2>/dev/null || true; wait $CORE 2>/dev/null || true; rm -rf "$CHECKPOINT_DIR"' EXIT
 for _ in $(seq 1 60); do
   python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$PORT/health')" \
     2>/dev/null && break
@@ -95,6 +95,12 @@ if python -m jarvis_core.selfaudit --url "http://127.0.0.1:$PORT" >"$AUDIT_OUT" 
 else
   echo "FAIL  self-audit reported a failure"
   grep -E "^(FAIL|SKIP) " "$AUDIT_OUT" || tail -n 20 "$AUDIT_OUT"
+  rc=1
+fi
+# A skipped database or probe check means the self-audit couldn't see the
+# core; that is not a pass (the web app isn't served here, so its headers skip).
+if grep -E "^SKIP  (database|exposure)\." "$AUDIT_OUT" | grep -v "exposure.headers"; then
+  echo "FAIL  self-audit skipped checks it should have run"
   rc=1
 fi
 for secret in "$JARVIS_ENCRYPTION_KEYS" "$JARVIS_NAME_HASH_KEYS" "$JARVIS_AUDIT_KEYS"   "$JARVIS_BOOTSTRAP_TOKEN" "$JARVIS_DATABASE_URL" "$JARVIS_MIGRATION_DATABASE_URL"; do

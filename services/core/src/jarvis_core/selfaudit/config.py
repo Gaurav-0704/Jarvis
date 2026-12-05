@@ -18,6 +18,7 @@ from jarvis_core.settings import (
     DEPLOYED_ENVIRONMENTS,
     Settings,
     check_anthropic_key_shape,
+    normalise_database_url,
 )
 from jarvis_guardian.crypto import CryptoError
 
@@ -203,6 +204,16 @@ def check_database_roles(settings: Settings, env: Mapping[str, str]) -> Result:
                 "Split the URLs (docs/OWNER_ACTIONS.md #11).",
             )
         return passed(name, "One database role is fine locally.")
+    app_url = settings.database_url
+    if app_url is not None and (
+        normalise_database_url(app_url.get_secret_value())
+        == normalise_database_url(settings.migration_database_url.get_secret_value())
+    ):
+        return warn(
+            name,
+            "JARVIS_MIGRATION_DATABASE_URL is the same as JARVIS_DATABASE_URL.",
+            "Point JARVIS_DATABASE_URL at the jarvis_app role.",
+        )
     return passed(name, "Migrations and the app use separate database URLs.")
 
 
