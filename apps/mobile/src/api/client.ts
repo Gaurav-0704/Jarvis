@@ -9,6 +9,7 @@
  * step-up, then one retry.
  */
 import { apiBaseUrl } from '@/config';
+import { markReachable, markUnreachable } from '@/offline/status';
 
 import type { Prover } from './dpop';
 import type { Json } from './webauthn';
@@ -159,11 +160,18 @@ export class ApiClient {
       h.Authorization = `Bearer ${this.token}`;
     }
     if (body !== undefined) h['Content-Type'] = 'application/json';
-    const res = await this.fetchImpl(url, {
-      method,
-      headers: h,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method,
+        headers: h,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (err) {
+      markUnreachable(); // the laptop may be asleep (#145)
+      throw err;
+    }
+    markReachable();
     if (!res.ok) {
       const detail = await detailOf(res);
       if (res.status === 401) throw new UnauthorizedError(401, detail);
