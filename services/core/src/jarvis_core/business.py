@@ -26,8 +26,10 @@ transaction open during a model call. Only the steps differ.
 
 **A Board turn** (the owner's message is exactly "Ask the board"; code
 decides, owner decision 2026-12-05): the Board reads the task's latest
-accepted research, if it has two or more options and the budget covers six
-worst-case calls. Three members write independent views, then one rebuttal
+accepted research, if it has two or more options and its whole worst case
+(six member calls, the verifier, the CEO review) can be held up front as one
+envelope, released on every way out. One request runs at most one Board.
+Three members write independent views, then one rebuttal
 round (:mod:`jarvis_agents.board`); code works out the pick and dissents;
 every point is verified (L0-L2) and the Business CEO reviews it (L3). The
 Board never replaces L2 and never re-runs.
@@ -42,6 +44,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
+from decimal import Decimal
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -55,9 +58,11 @@ from jarvis_agents import (
     business_ceo,
     departments,
     marketing_content,
+    prompts,
     strategy_research,
 )
 from jarvis_agents.departments import BUSINESS_CEO_ACTOR, Department
+from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.marketing_content import ContentResult
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.roles import Role
@@ -70,9 +75,16 @@ from jarvis_agents.strategy_research import (
     Stance,
 )
 from jarvis_agents.thread import ThreadMessage
+from jarvis_agents.thread import render as threads_render
 from jarvis_core import audit, verification
 from jarvis_core.audit import ref
-from jarvis_core.db.models import BusinessResult, ContentDraft, Message, Task
+from jarvis_core.db.models import (
+    AuditLogEntry,
+    BusinessResult,
+    ContentDraft,
+    Message,
+    Task,
+)
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.personal import (
     MAX_REVISIONS,
@@ -93,6 +105,9 @@ from jarvis_guardian.dlp import Ref
 SUBJECT = "business_result"
 BOARD_SUBJECT = "board_result"
 BOARD_ACTOR = "agent:board"
+# One Board point as data at its largest: option name, stance, text, five
+# source refs and JSON keys (sizes the CEO's and the verifier's input).
+MAX_POINT_DATA_CHARS = 80 + 400 + 5 * 12 + 120
 ALL_KINDS = frozenset(k.value for k in ResearchKind)
 FINDINGS_HEADER = "Findings (from what you gave me; nothing was looked up):"
 OPTIONS_HEADER = "Options:"
@@ -478,7 +493,7 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         if not owner:
             return
         if board.is_board_request(owner[-1].text):
-            _board(run, task, today, time_zone, thread)
+            _board(run, task, today, time_zone, thread, owner[-1])
         else:
             _work(run, task, today, time_zone, thread)
     except _Stop as stop:
@@ -733,50 +748,116 @@ def latest_research(run: _Run) -> BusinessResult | None:
     )
 
 
+def _answered(run: _Run, request: ThreadMessage) -> bool:
+    """Whether this "Ask the board" message already started (or was refused)
+    a Board: one request runs at most one Board, even when a later pass of
+    the same run sees it again as the newest message (coordinator review)."""
+    found = run.db.scalar(
+        select(AuditLogEntry.id)
+        .where(
+            AuditLogEntry.owner_id == run.owner_id,
+            AuditLogEntry.target == run.target,
+            AuditLogEntry.action.in_(("board.start", "board.refused")),
+            AuditLogEntry.details["request"].astext == request.source_id,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+def _followup_texts(
+    name: str, seat: board.BoardInput, thread: Sequence[ThreadMessage]
+) -> tuple[str, str]:
+    """The largest inputs the verifier and the CEO review can get after the
+    Board: the thread plus every final point at its maximum size (three
+    seats, six points each), for sizing the envelope."""
+    points = 3 * board.MAX_POINTS
+    point = MAX_POINT_DATA_CHARS
+    thread_text = threads_render(thread)
+    verifier = prompts.load("verifier").text + thread_text + "x" * (points * point)
+    review = (
+        prompts.load(business_ceo.REVIEW_PROMPT).render(assistant_name=name)
+        + seat.scope
+        + BOARD_BRIEF
+        + thread_text
+        + "x" * (points * point + 2000)
+    )
+    return verifier, review
+
+
+def board_envelope_usd(
+    gateway: Gateway[Any],
+    name: str,
+    seat: board.BoardInput,
+    thread: Sequence[ThreadMessage],
+) -> Decimal:
+    """Six member calls, the verifier and the CEO review, each at its role's
+    worst case for the largest input it can get."""
+    verifier, review = _followup_texts(name, seat, thread)
+    return (
+        gateway.worst_case_usd(Role.BOARD, board.input_text(seat, name)) * board.CALLS
+        + gateway.worst_case_usd(Role.VERIFIER, verifier)
+        + gateway.worst_case_usd(Role.CEO, review)
+    )
+
+
 def _board(
     run: _Run,
     task: Task,
     today: date,
     time_zone: str,
     thread: list[ThreadMessage],
+    request: ThreadMessage,
 ) -> None:
+    if _answered(run, request):
+        return
+    asked = {"request": Ref(request.source_id)}
     name = assistant_name(run.db, run.owner_id)
     stored = latest_research(run)
     if stored is None:
-        run.record(SYSTEM_ACTOR, "board.refused", {"reason": "no_research"})
+        run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "no_research"})
         raise _Stop(BOARD_NO_RESEARCH)
     research = research_from_json(stored.body)
     if len(research.options) < 2:
-        run.record(SYSTEM_ACTOR, "board.refused", {"reason": "too_few_options"})
+        run.record(
+            SYSTEM_ACTOR, "board.refused", {**asked, "reason": "too_few_options"}
+        )
         raise _Stop(BOARD_TOO_FEW_OPTIONS)
     seat = board_input(task.scope or task.title, thread, research)
-    run.db.commit()  # no transaction open during the budget check
-    text = board.input_text(seat, name)
-
-    async def fits() -> bool:
-        # Six member calls plus the verifier and the CEO review that follow,
-        # each at its role's worst case (review finding M3).
-        gw = run.gateway
-        need = (
-            gw.worst_case_usd(Role.BOARD, text) * board.CALLS
-            + gw.worst_case_usd(Role.VERIFIER, text)
-            + gw.worst_case_usd(Role.CEO, text)
+    need = board_envelope_usd(run.gateway, name, seat, thread)
+    run.db.commit()  # no transaction open while the envelope is held
+    try:
+        envelope = anyio.from_thread.run(
+            partial(run.gateway.hold_budget, run.owner_id, Role.BOARD, need)
         )
-        return bool(need <= await gw.remaining_usd(run.owner_id))
+    except BudgetExceededError:
+        run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "budget"})
+        raise _Stop(BOARD_NO_BUDGET) from None
+    try:
+        run.record(
+            SYSTEM_ACTOR,
+            "board.start",
+            {
+                **asked,
+                "research": Ref.of("business_result", stored.id),
+                "options": len(seat.options),
+            },
+        )
+        _board_rounds(run, name, today, time_zone, thread, seat, envelope)
+    finally:
+        # Whatever the Board didn't draw goes back, on every way out.
+        anyio.from_thread.run(run.gateway.release_budget, envelope)
 
-    affordable = anyio.from_thread.run(fits)
-    if not affordable:
-        run.record(SYSTEM_ACTOR, "board.refused", {"reason": "budget"})
-        raise _Stop(BOARD_NO_BUDGET)
-    run.record(
-        SYSTEM_ACTOR,
-        "board.start",
-        {
-            "research": Ref.of("business_result", stored.id),
-            "options": len(seat.options),
-        },
-    )
 
+def _board_rounds(
+    run: _Run,
+    name: str,
+    today: date,
+    time_zone: str,
+    thread: list[ThreadMessage],
+    seat: board.BoardInput,
+    envelope: Any,
+) -> None:
     def ask(
         member: board.Member, round_no: int, others: Sequence[board.View]
     ) -> board.View:
@@ -791,6 +872,7 @@ def _board(
                 round_no=round_no,
                 board=seat,
                 others=others,
+                budget=envelope,
             ),
         )
         run.record(
@@ -826,7 +908,14 @@ def _board(
     )
     claims = board_claims(outcome)
     checks = _verify(
-        run, name, today, ZoneInfo(time_zone), thread, claims, BOARD_CLAIM_KINDS
+        run,
+        name,
+        today,
+        ZoneInfo(time_zone),
+        thread,
+        claims,
+        BOARD_CLAIM_KINDS,
+        budget=envelope,
     )
     desk = report(STAKES, *checks)
     run.record(
@@ -848,6 +937,7 @@ def _board(
             brief=BOARD_BRIEF,
             thread=thread,
             result=outcome,
+            budget=envelope,
         ),
     )
     run.record(
@@ -890,6 +980,7 @@ def _verify(
     thread: Sequence[ThreadMessage],
     claims: Sequence[Claim],
     allowed_kinds: frozenset[str],
+    budget: Any = None,
 ) -> list[Check]:
     """L0, L1 and, if they pass, L2 for one result's claims. L0 checks the
     claim kinds again, behind the scope guard."""
@@ -919,6 +1010,7 @@ def _verify(
                     source_text=texts,
                     flagged={code.partition(":")[0] for code in grounding.flags},
                     owner_zone=zone,
+                    budget=budget,
                 ),
             )
         )

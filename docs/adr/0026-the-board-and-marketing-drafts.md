@@ -23,10 +23,10 @@ Slice 2 adds the Business CEO's Marketing & Content department and the Board. Ma
 | 9 | **Input is code-checked data only**: the task's scope, the owner's thread, and the task's latest accepted research (stored sealed in `business_results`), with findings and points tagged by claim ref. Members cite owner messages (`S` refs) or research claims (`I` refs); code maps them to source ids and refuses anything else | "Never sees raw untrusted content"; rule 6. In slice 3, web text reaches the Board only as the quarantined reader's typed fields |
 | 10 | **Every Board point is verified (L0-L2) and the Business CEO reviews the outcome (L3)** before it is shown. A failure shows nothing; the Board doesn't re-run itself | "Never replaces the L2 verifier"; "before L3 CEO review" |
 | 11 | **Only the owner starts it**: a message in a business task that is exactly "Ask the board" (any case, trailing punctuation), recognised by code; the app's button sends that text. No router call, no model decision | Owner decision 2026-12-05: on the owner's ask only, no automatic high-stakes trigger yet |
-| 12 | **Budget checked before round 1**: six worst-case calls at the `board` role's cap must fit in what the owner has left, or the Board doesn't start. Each call is still held and refused by the gateway on its own | "Its calls count against the spend cap"; no half-finished board |
+| 12 | **The Board's budget is held before round 1**: one envelope hold covers six member calls, the verifier and the CEO review, each at its role's worst case for its largest input (the CEO's: three seats of six points at their maximum size, plus the thread). If it can't be held, the Board doesn't start. Each Board call's hold is drawn from the envelope; what is left is released on every way out | "Its calls count against the spend cap"; another task can't take the money mid-board, so a board is never cut off after paid calls |
 | 13 | **New model role `board`**: `claude-sonnet-5-5`, output cap 1536, overrides `JARVIS_MODEL_BOARD` and `JARVIS_MAX_TOKENS_BOARD` | Owner decision 2026-12-05 |
 
-The gateway gains `worst_case_usd` and `can_afford`, and the spend guard protocol gains `remaining_usd`. That is a shared-module change, named in the PR.
+The gateway gains `worst_case_usd`, `hold_budget` and `release_budget`, and `ModelRequest.budget`; the spend guard's `reserve` takes `within` (an envelope to draw from). That is a shared-module change, named in the PR.
 
 ## Consequences
 - Two tables (migration 0027): `content_drafts` and `business_results`, both with `owner_id` and sealed text.
@@ -37,7 +37,7 @@ The gateway gains `worst_case_usd` and `can_afford`, and the spend guard protoco
 - A draft body can state a fact that isn't listed in its facts. Code can't catch it; L3 is asked to. The owner reads every draft before using it.
 - Copy on a phone relies on selecting the text: there is no clipboard dependency in the app yet.
 - Injected text in the owner's own thread can still talk two members into picking a listed option. Code accepts any valid pick; what limits the damage is that every point must cite owned sources and pass L0-L3, and every dissent is shown. "Can't force a pick" holds only for picks outside the options (eval `board-pick-outside-options`).
-- The budget check covers the six member calls plus one verifier and one CEO call, but holds nothing: another task can spend in between, and then a later call is refused by the gateway on its own.
+- One "Ask the board" message starts at most one Board (recorded by its message id). A message sent while another pass is running may still wait for the next pass (#192).
 - A Strategy & Research question that doesn't end in "?" refuses the whole result (a slice 2 tightening, #174). Real-model effect unmeasured.
 - How real models behave as Board members (staying in seat, citing well) is untested until a real-model run, which needs the coordinator's go-ahead.
 

@@ -321,10 +321,15 @@ class SlowReserveGuard(CheckpointGuard):
     """Reserve takes a while, so a cancellation lands while it runs."""
 
     async def reserve(
-        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+        self,
+        owner_id: uuid.UUID,
+        role: Role,
+        model: str,
+        amount_usd: Decimal,
+        within: FakeHold | None = None,
     ) -> FakeHold:
         await anyio.sleep(0.05)
-        return await super().reserve(owner_id, role, model, amount_usd)
+        return await super().reserve(owner_id, role, model, amount_usd, within)
 
 
 async def test_cancelled_while_reserving_releases_the_hold() -> None:

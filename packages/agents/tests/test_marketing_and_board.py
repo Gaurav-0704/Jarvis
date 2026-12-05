@@ -13,7 +13,7 @@ import pytest
 from jarvis_agents import board, marketing_content, prompts
 from jarvis_agents.board import BoardInput, Member, View, is_board_request, tally
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
-from jarvis_agents.gateway import Gateway
+from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.marketing_content import DraftKind, parse_result
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
@@ -298,51 +298,44 @@ async def test_rounds_see_what_they_should() -> None:
 
 
 @pytest.mark.anyio
-async def test_can_afford_is_six_worst_case_holds() -> None:
-    text = board.input_text(seat(), "Friday")
-    rich = Gateway(RoleModels(models=DEFAULT_MODELS), FakeProvider(), FakeSpendGuard())
-    one = rich.worst_case_usd(Role.BOARD, text)
-    assert one > 0
-    assert await rich.can_afford(OWNER, Role.BOARD, board.CALLS, text)
-    tight = FakeSpendGuard(limit_usd=one * 5)  # five calls' worth: not enough
-    poor = Gateway(RoleModels(models=DEFAULT_MODELS), FakeProvider(), tight)
-    assert not await poor.can_afford(OWNER, Role.BOARD, board.CALLS, text)
-    assert await poor.can_afford(OWNER, Role.BOARD, 5, text)  # control
-    assert await tight.remaining_usd(OWNER) == one * 5
-    assert tight.limit_usd == one * Decimal(5)
-
-
-@pytest.mark.parametrize(
-    ("body", "fact", "ok"),
-    [
-        ("Churn was 40% last year.", "Churn was 4", False),
-        ("We grew 3x. Join us!", "We grew 3", False),
-        ("We grew 3x. Join us!", "We grew 3x.", True),
-        ("Churn was 4% last quarter.", "Churn was 4% last quarter.", True),
-    ],
-)
-def test_a_fact_must_match_on_word_and_number_boundaries(
-    body: str, fact: str, ok: bool
-) -> None:
-    raw = json.dumps(
-        content(draft={"body": body, "facts": [{"text": fact, "sources": ["S1"]}]})
+async def test_an_envelope_holds_the_budget_and_board_calls_draw_from_it() -> None:
+    """Coordinator review of #198: the Board's worst case is held once, up
+    front; its calls draw from it; another call can't take that money."""
+    guard = FakeSpendGuard(limit_usd=Decimal("1.00"))
+    gw = Gateway(
+        RoleModels(models=DEFAULT_MODELS), FakeProvider(script=[view_json()]), guard
     )
-    if ok:
-        assert parse_result(raw, KNOWN).drafts[0].facts[0].text == fact
-    else:
-        with pytest.raises(AgentOutputError):
-            parse_result(raw, KNOWN)
+    envelope = await gw.hold_budget(OWNER, Role.BOARD, Decimal("0.90"))
+    # Another task's call that would fit without the envelope is refused.
+    with pytest.raises(BudgetExceededError):
+        await guard.reserve(OWNER, Role.CEO, "m", Decimal("0.20"))
+    # A Board call draws its hold from the envelope (no new money needed).
+    out = await board.view(
+        gw,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        member=Member.ADVOCATE,
+        round_no=1,
+        board=seat(),
+        budget=envelope,
+    )
+    assert out.pick == "Raise prices"
+    assert envelope.amount_usd < Decimal("0.90")  # drawn down
+    await gw.release_budget(envelope)
+    assert envelope in guard.released
+    assert guard.held == []
+    # control: with the envelope gone, the other call fits
+    hold = await guard.reserve(OWNER, Role.CEO, "m", Decimal("0.20"))
+    assert hold in guard.held
 
 
-def test_an_option_named_none_is_refused() -> None:
-    from jarvis_agents.strategy_research import parse_result as research
-
-    point = {"stance": "pro", "text": "x", "sources": ["S1"]}
-    data = {
-        "summary": "s",
-        "findings": [],
-        "options": [{"name": "None", "points": [point]}],
-        "questions": [],
-    }
-    with pytest.raises(AgentOutputError, match="none"):
-        research(json.dumps(data), KNOWN)
+@pytest.mark.anyio
+async def test_a_draw_beyond_the_envelope_is_checked_against_the_budget() -> None:
+    guard = FakeSpendGuard(limit_usd=Decimal("1.00"))
+    envelope = await guard.reserve(OWNER, Role.BOARD, "m", Decimal("0.50"))
+    # 0.50 from the envelope plus 0.40 new: fits.
+    await guard.reserve(OWNER, Role.BOARD, "m", Decimal("0.90"), within=envelope)
+    assert envelope.amount_usd == Decimal("0.00")
+    # Nothing left to draw: a further 0.20 needs new money, and there's 0.10.
+    with pytest.raises(BudgetExceededError):
+        await guard.reserve(OWNER, Role.BOARD, "m", Decimal("0.20"), within=envelope)

@@ -17,8 +17,8 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider, StepScript
-from jarvis_agents.gateway import Gateway, ProviderCall
-from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderCall
+from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 from jarvis_core import business, orchestrator, personal
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -281,16 +281,51 @@ def test_a_draft_can_be_edited_and_discarded_by_its_owner_only(
     assert "copy" not in json.dumps([e.details for e in entries])
 
 
-def test_drafts_have_no_send_post_or_schedule_route() -> None:
-    from jarvis_core.api import drafts as api
+def test_no_route_in_the_app_sends_posts_publishes_or_schedules(
+    app_settings: Settings,
+) -> None:
+    """Walks every route of the whole app, not only the drafts router
+    (coordinator review): nothing sends, posts, publishes, schedules or
+    shares, and the drafts routes are exactly read, edit and discard."""
+    from jarvis_core.app import create_app
 
-    routes = {(m, r.path) for r in api.router.routes for m in r.methods}  # type: ignore[attr-defined]
-    assert routes == {
+    spec = create_app(app_settings).openapi()
+    routes = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+    assert len(routes) > 40  # control: the whole app was walked
+    words = ("send", "post", "publish", "schedule", "share", "tweet")
+    outbound = [
+        (m, p)
+        for m, p in routes
+        if any(w in seg for seg in p.lower().split("/") for w in words)
+    ]
+    assert outbound == []
+    assert {(m, p) for m, p in routes if p.startswith("/drafts")} == {
         ("GET", "/drafts"),
         ("GET", "/drafts/{draft_id}"),
         ("PATCH", "/drafts/{draft_id}"),
         ("POST", "/drafts/{draft_id}/discard"),
     }
+
+
+def test_a_draft_patch_with_an_unknown_field_is_refused(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        row = ContentDraft(
+            owner_id=owner, kind="post", title="t", audience="", channel="", body="b"
+        )
+        db.add(row)
+        db.flush()
+        draft_id = row.id
+    r = client.patch(f"/drafts/{draft_id}", headers=h, json={"status": "published"})
+    assert r.status_code == 422
+    r = client.patch(
+        f"/drafts/{draft_id}", headers=h, json={"body": "b2", "publish": True}
+    )
+    assert r.status_code == 422
+    ok = client.patch(f"/drafts/{draft_id}", headers=h, json={"body": "b2"})  # control
+    assert ok.status_code == 200
 
 
 def test_drafts_outside_the_scope_are_held_back_and_not_stored(
@@ -406,7 +441,9 @@ def test_the_board_weighs_the_options_and_code_picks(
     with Session(migrated_engine) as db:
         rows = db.scalars(
             select(LlmUsage.role).where(
-                LlmUsage.owner_id == owner, LlmUsage.role == "board"
+                LlmUsage.owner_id == owner,
+                LlmUsage.role == "board",
+                LlmUsage.status == "settled",  # the six calls, not the envelope
             )
         ).all()
     assert len(rows) == 6
@@ -473,7 +510,8 @@ def test_the_board_refuses_to_start(
     assert script.seen == []  # not one board call
     assert _bodies(migrated_engine, task.id)[-1] == note
     (refused,) = _audit(migrated_engine, owner, "board.refused")
-    assert refused.details == {"reason": reason}
+    assert refused.details["reason"] == reason
+    assert refused.details["request"].startswith("message:")
 
 
 def test_the_board_needs_research_first(
@@ -659,3 +697,156 @@ def test_ask_the_board_on_a_closed_task_goes_to_the_router(
     assert r.status_code == 201
     assert script.seen == ["router"]
     assert orchestrator.BOARD_REPLY not in _bodies(migrated_engine, task_id)
+
+
+def _open_holds(engine: Engine, owner: uuid.UUID) -> list[LlmUsage]:
+    with Session(engine) as db:
+        return list(
+            db.scalars(
+                select(LlmUsage).where(
+                    LlmUsage.owner_id == owner, LlmUsage.status == "reserved"
+                )
+            )
+        )
+
+
+def test_the_board_holds_its_budget_so_another_task_cant_take_it(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Coordinator review: the Board's worst case is held before round 1. A
+    concurrent call from another task that would leave the Board short is
+    refused, and the Board still finishes; the envelope is released."""
+    app: Any = client.app
+    other: dict[str, Any] = {}
+
+    def first_member(call: ProviderCall) -> str:
+        # Another task asks for everything that isn't held right now.
+        guard = app.state.gateway._guard
+        spent = guard.summary(other["owner"])[0]
+        try:
+            guard.reserve_sync(
+                other["owner"],
+                Role.CEO,
+                "claude-opus-5-5",
+                spent.remaining_usd + Decimal("0.0001"),
+            )
+            other["result"] = "held"
+        except BudgetExceededError:
+            other["result"] = "refused"
+        # And something that does fit is still allowed (control).
+        hold = guard.reserve_sync(
+            other["owner"], Role.CEO, "claude-opus-5-5", Decimal("0.0001")
+        )
+        guard.release_sync(hold)
+        return member("Raise prices")
+
+    owner, h, _, _, task = _research_task(
+        client,
+        migrated_engine,
+        app_settings,
+        {
+            "board": [first_member] + [member("Raise prices")] * 5,
+            "business_review": [ACCEPT],
+        },
+    )
+    other["owner"] = owner
+    _ask(client, h, task)
+    assert other["result"] == "refused"
+    assert _bodies(migrated_engine, task.id)[-1].startswith(business.BOARD_HEADER)
+    assert _open_holds(migrated_engine, owner) == []  # envelope released
+    with Session(migrated_engine) as db:
+        envelope = db.scalars(
+            select(LlmUsage).where(
+                LlmUsage.owner_id == owner,
+                LlmUsage.role == "board",
+                LlmUsage.status == "released",
+            )
+        ).all()
+    assert len(envelope) == 1
+
+
+def test_the_envelope_is_released_when_the_board_stops_early(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    forged = member("Raise prices", ref=f"message:{uuid.uuid4()}")
+    owner, h, _, _, task = _research_task(
+        client, migrated_engine, app_settings, {"board": [forged]}
+    )
+    _ask(client, h, task)
+    assert _bodies(migrated_engine, task.id)[-1] == business.BUSINESS_NO_USABLE_RESULT
+    assert _open_holds(migrated_engine, owner) == []
+
+
+def test_one_request_runs_at_most_one_board(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """A later pass (or another run) that sees the same "Ask the board"
+    message as the newest one doesn't start a second Board."""
+    owner, h, script, _, task = _research_task(
+        client,
+        migrated_engine,
+        app_settings,
+        {"board": [member("Raise prices")] * 6, "business_review": [ACCEPT]},
+    )
+    _ask(client, h, task)
+    assert script.seen.count("board") == 6
+    # Run the task again with nothing new from the owner.
+    app: Any = client.app
+    with Session(migrated_engine) as db, db.begin():
+        run_id = personal.claim_run(db, owner_id=owner, task_id=task.id)
+    assert run_id is not None
+    personal.run_task(
+        app.state.session_factory,
+        app.state.gateway,
+        owner_id=owner,
+        task_id=task.id,
+        run_id=run_id,
+    )
+    assert script.seen.count("board") == 6  # no second Board
+    starts = _audit(migrated_engine, owner, "board.start")
+    assert len(starts) == 1 and starts[0].details["request"].startswith("message:")
+
+
+def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
+    """Coordinator review: the verifier and CEO estimates are sized from the
+    largest outcome (three seats, six points each) plus the thread, not from
+    the Board's own input."""
+    from jarvis_agents import board as board_mod
+    from jarvis_agents.strategy_research import MAX_TEXT_CHARS
+    from jarvis_agents.thread import ThreadMessage
+
+    seat = business.board_input(
+        "s",
+        [ThreadMessage("message:a", "user", "notes " * 200)],
+        business.research_from_json(
+            json.dumps(
+                {
+                    "findings": [],
+                    "options": [
+                        {
+                            "name": n,
+                            "points": [
+                                {"stance": "pro", "text": "t", "sources": ["message:a"]}
+                            ],
+                        }
+                        for n in ("A", "B")
+                    ],
+                }
+            )
+        ),
+    )
+    point = board_mod.BoardPoint(
+        option="A" * 80,
+        stance=board_mod.Stance.FOR,
+        text="x" * MAX_TEXT_CHARS,
+        sources=tuple(f"message:{uuid.uuid4()}" for _ in range(5)),
+    )
+    views = [
+        board_mod.View(
+            member=m, round=2, pick=None, points=(point,) * board_mod.MAX_POINTS
+        )
+        for m in board_mod.Member
+    ]
+    biggest = board_mod.tally(("A", "B"), views).as_data()
+    _, review = business._followup_texts("Friday", seat, seat.thread)
+    assert len(review) > len(biggest) + len("notes " * 200)

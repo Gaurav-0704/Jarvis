@@ -207,11 +207,17 @@ class DbSpendGuard:
     # --- SpendGuard protocol (async; DB work runs in a worker thread) ---------
 
     async def reserve(
-        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+        self,
+        owner_id: uuid.UUID,
+        role: Role,
+        model: str,
+        amount_usd: Decimal,
+        within: DbReservation | None = None,
     ) -> DbReservation:
-        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`."""
+        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`;
+        ``within`` is an envelope to draw from (see the protocol)."""
         return await anyio.to_thread.run_sync(
-            self.reserve_sync, owner_id, role, model, amount_usd
+            self.reserve_sync, owner_id, role, model, amount_usd, within
         )
 
     async def settle(
@@ -232,18 +238,13 @@ class DbSpendGuard:
 
     # --- Synchronous implementation ---------------------------------------------
 
-    async def remaining_usd(self, owner_id: uuid.UUID) -> Decimal:
-        """The tightest of today's and this month's remaining budget."""
-        return await anyio.to_thread.run_sync(self.remaining_sync, owner_id)
-
-    def remaining_sync(self, owner_id: uuid.UUID) -> Decimal:
-        """See :meth:`remaining_usd`."""
-        with self._factory() as db:
-            periods = current_spend(db, owner_id, self._limits, self._clock())
-        return min(p.remaining_usd for p in periods)
-
     def reserve_sync(
-        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+        self,
+        owner_id: uuid.UUID,
+        role: Role,
+        model: str,
+        amount_usd: Decimal,
+        within: DbReservation | None = None,
     ) -> DbReservation:
         """See :meth:`reserve`."""
         if amount_usd < 0:
@@ -253,11 +254,28 @@ class DbSpendGuard:
         with self._factory() as db, db.begin():
             _lock_owner(db, owner_id)
             periods = current_spend(db, owner_id, self._limits, now)
-            over = [p for p in periods if p.spent_usd + amount_usd > p.limit_usd]
+            # Drawn from an open envelope of this owner: that money is
+            # already counted as spent, so only the rest is new (#141).
+            envelope = (
+                db.get(LlmUsage, within.id, with_for_update=True)
+                if within is not None
+                else None
+            )
+            draw = Decimal(0)
+            if (
+                envelope is not None
+                and envelope.owner_id == owner_id
+                and envelope.status == "reserved"
+                and envelope.reserved_usd is not None
+            ):
+                draw = min(amount_usd, envelope.reserved_usd)
+            over = [p for p in periods if p.spent_usd - draw + amount_usd > p.limit_usd]
             if over:
                 self._on_stop(db, owner_id, over, now)
                 refused = True
             else:
+                if envelope is not None and draw:
+                    envelope.reserved_usd -= draw
                 row = LlmUsage(
                     id=uuid.uuid4(),
                     owner_id=owner_id,

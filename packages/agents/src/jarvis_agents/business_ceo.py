@@ -105,6 +105,7 @@ async def review_result[R: Reservation](
     brief: str,
     thread: Sequence[threads.ThreadMessage],
     result: Reviewable,
+    budget: R | None = None,
 ) -> CeoReview:
     """L3: check the department's result before the owner sees it."""
     prompt = prompts.load(REVIEW_PROMPT)
@@ -120,6 +121,7 @@ async def review_result[R: Reservation](
             quote("department_result", result.as_data(threads.refs_of(thread))),
         ],
         BUSINESS_REVIEW_SCHEMA,
+        budget,
     )
     review = parse_review(text)
     return CeoReview(

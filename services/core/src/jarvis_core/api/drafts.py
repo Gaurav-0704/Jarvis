@@ -65,6 +65,8 @@ class DraftOut(BaseModel):
 class DraftPatch(BaseModel):
     """Edit a draft's title or body. Send only the fields to change."""
 
+    model_config = ConfigDict(extra="forbid")
+
     title: DraftTitle | None = None
     body: Body | None = None
 

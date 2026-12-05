@@ -322,8 +322,10 @@ async def view[R: Reservation](
     round_no: int,
     board: BoardInput,
     others: Sequence[View] = (),
+    budget: R | None = None,
 ) -> View:
-    """One member's view in one round (one model call)."""
+    """One member's view in one round (one model call). ``budget`` is the
+    Board's envelope (:meth:`Gateway.hold_budget`) the call draws from."""
     if round_no not in (1, 2) or (round_no == 1) != (not others):
         msg = "round 1 sees no other views; round 2 sees the others' round 1"
         raise ValueError(msg)
@@ -342,6 +344,7 @@ async def view[R: Reservation](
             ],
             effort=Effort.MEDIUM,
             response_schema=VIEW_SCHEMA,
+            budget=budget,
         )
     )
     if response.stop_reason != "end_turn":

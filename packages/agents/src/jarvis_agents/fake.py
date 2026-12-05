@@ -95,21 +95,27 @@ class FakeSpendGuard:
         return sum((c for _, _, c in self.settled), Decimal(0))
 
     async def reserve(
-        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+        self,
+        owner_id: uuid.UUID,
+        role: Role,
+        model: str,
+        amount_usd: Decimal,
+        within: FakeHold | None = None,
     ) -> FakeHold:
-        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`."""
+        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`;
+        ``within`` is an envelope to draw from (see the protocol)."""
         open_holds = sum((h.amount_usd for h in self.held), Decimal(0))
-        if self.spent + open_holds + amount_usd > self.limit_usd:
+        draw = Decimal(0)
+        if within is not None and within in self.held and within.owner_id == owner_id:
+            draw = min(amount_usd, within.amount_usd)
+        if self.spent + open_holds - draw + amount_usd > self.limit_usd:
             msg = "budget exceeded"
             raise BudgetExceededError(msg)
+        if within is not None and draw:
+            within.amount_usd -= draw
         hold = FakeHold(owner_id, role, model, amount_usd)
         self.held.append(hold)
         return hold
-
-    async def remaining_usd(self, owner_id: uuid.UUID) -> Decimal:
-        """The limit less settled cost and open holds, never negative."""
-        open_holds = sum((h.amount_usd for h in self.held), Decimal(0))
-        return max(self.limit_usd - self.spent - open_holds, Decimal(0))
 
     async def settle(
         self,
