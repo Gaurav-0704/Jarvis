@@ -163,7 +163,7 @@ def _status_file(tmp: Path, kind: str) -> Path:
         "version": 1,
         "last_attempt": good,
         "ok": True,
-        "error": None,
+        "error": "backup_suspect" if kind == "suspect" else None,
         "last_success": good,
         "offsite": {"offsite-failed": "failed", "old": "ok"}.get(kind, "ok"),
         "last_offsite_success": good,

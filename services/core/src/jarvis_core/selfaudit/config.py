@@ -368,6 +368,14 @@ def check_backups(settings: Settings, env: Mapping[str, str]) -> Result:
             f"No good backup within the last {settings.backup_max_age_hours} hours.",
             "Check the scheduled task (schedule-backup.ps1) and the cycle's log.",
         )
+    if status is not None and status.error == "backup_suspect":
+        return fail(
+            name,
+            "The newest backup is much smaller than the ones kept (was the "
+            "database reset?); old backups are no longer being deleted.",
+            "Check the data; to accept the new size, run backup-cycle.sh once "
+            "with JARVIS_BACKUP_ACCEPT_SHRINK=1.",
+        )
     if status is not None and status.offsite == "failed":
         return fail(
             name,
@@ -380,7 +388,11 @@ def check_backups(settings: Settings, env: Mapping[str, str]) -> Result:
             "Backups stay on this laptop only (no off-site copy).",
             "Set JARVIS_BACKUP_OFFSITE_DIR (owner decision, ADR 0037).",
         )
-    return passed(name, "A recent backup exists and was copied off-site.")
+    return passed(
+        name,
+        "A recent backup exists and was copied to the off-site folder "
+        "(its upload by a sync client is not checked).",
+    )
 
 
 CHECKS: tuple[Callable[[Settings, Mapping[str, str]], Result], ...] = (

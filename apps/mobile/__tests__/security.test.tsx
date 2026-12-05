@@ -51,6 +51,7 @@ describe('security report (#146)', () => {
       'login_failures', 'step_up_failures', 'scope_blocks', 'recovery_used', 'recovery_failed',
       'passkey_added', 'device_revoked', 'kill_switch_off', 'budget_stopped',
       'audit_check_failed', 'self_audit_failed', 'backup_failed', 'backup_stale',
+      'backup_suspect',
     ]) {
       expect(FINDING_TEXT[kind]).toBeTruthy();
     }
@@ -129,7 +130,10 @@ describe('security report (#146)', () => {
     };
     expect(backupText(base).text).toContain('kept on this laptop only');
     expect(backupText(base).bad).toBe(false);
-    expect(backupText({ ...base, offsite: 'ok' }).text).toContain('copied off-site');
+    expect(backupText({ ...base, offsite: 'ok' }).text).toContain(
+      'copied to the off-site folder (upload not checked)',
+    );
+    expect(backupText({ ...base, error: 'backup_suspect' }).bad).toBe(true);
     expect(backupText({ ...base, offsite: 'failed' }).bad).toBe(true);
     expect(backupText({ ...base, stale: true }).text).toContain('too old');
     expect(backupText({ ...base, last_success: null }).text).toBe('Backups: no good backup yet.');

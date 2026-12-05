@@ -163,7 +163,8 @@ The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 
 
 ### Slice 3: backups (gate evidence, Definition of done tables and the review are in its PR)
 - **#150** (ADR 0037):
-  - `backup-cycle.sh`: `backup.sh`, then 7-day retention (never the newest backup, nothing after a failure), then the off-site copy only if configured (checksums verified there), then `status.json` with times and codes only.
+  - `backup-cycle.sh`: `backup.sh`; a shrink guard (a much smaller dump pauses all pruning and raises `backup_suspect`); the copy to the off-site folder only if configured (checksums verified there; the upload itself isn't checked); retention on every run, locally and off-site (7 daily, 4 weekly, 3 monthly, always the newest, stale partial files); `status.json` with times and codes only. One backup, restore or check at a time (a shared lock).
+  - **Retention truth (coordinator review):** deleted data can survive in backups for up to about 4 months, plus OneDrive's recycle bin (about 30 days) if used, or longer while pruning is paused for a suspect backup. ADR 0037 states it for deletion receipts; **for the owner to confirm**.
   - `schedule-backup.ps1`: a daily task, runs after a missed start, current user, no admin; the owner runs it once.
   - `verify-backup.sh`: restore drill without plaintext.
   - The core mounts the backup folder read-only. The Guardian raises `backup_failed` once per cycle and `backup_stale` daily while no good backup is newer than 36 h, both on the first owner's log.

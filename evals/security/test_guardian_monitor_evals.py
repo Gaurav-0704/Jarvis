@@ -726,7 +726,12 @@ def test_realert_critical(
 
 
 def _status(
-    path: Path, *, ok: bool, success: datetime | None, attempt: datetime
+    path: Path,
+    *,
+    ok: bool,
+    success: datetime | None,
+    attempt: datetime,
+    error: str | None = None,
 ) -> None:
     def iso(t: datetime | None) -> str | None:
         return None if t is None else t.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -737,7 +742,7 @@ def _status(
                 "version": 1,
                 "last_attempt": iso(attempt),
                 "ok": ok,
-                "error": None if ok else "backup_failed",
+                "error": error or (None if ok else "backup_failed"),
                 "last_success": iso(success),
                 "offsite": "off",
                 "last_offsite_success": None,
@@ -776,7 +781,22 @@ def test_backup(
     watched = settings.model_copy(update={"backup_status_path": str(status)})
     pushes = Pushes()
     recent = NOW - timedelta(hours=2)
-    if case["finding"] == "backup_failed":
+    if case["finding"] == "backup_suspect":
+        # The newest dump is much smaller than the ones kept: maybe the
+        # database was reset. A finding, and the cycle stopped pruning.
+        _status(status, ok=True, success=recent, attempt=recent, error="backup_suspect")
+        _run(engine, watched, pushes)
+        _run(engine, watched, pushes, NOW + timedelta(minutes=5))  # same cycle
+        assert [f.kind for f in _backup_findings(engine, first)] == [
+            "backup_suspect"
+        ], case["id"]
+        assert pushes.of(first, push.Kind.SECURITY_ALERT) == 1
+        # Control: the next, normal cycle raises nothing.
+        later = NOW + timedelta(hours=22)
+        _status(status, ok=True, success=later, attempt=later)
+        _run(engine, watched, pushes, NOW + timedelta(hours=23))
+        assert [f.kind for f in _backup_findings(engine, first)] == ["backup_suspect"]
+    elif case["finding"] == "backup_failed":
         # Some earlier activity, so the monitor has a scan cursor.
         _write(engine, first, "task.create", NOW - timedelta(hours=3))
         _status(status, ok=False, success=NOW - timedelta(hours=20), attempt=recent)

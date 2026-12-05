@@ -60,8 +60,11 @@ SELF_AUDIT_EVERY = timedelta(hours=24)
 BACKUP_OK = "guardian.backup.ok"
 BACKUP_FAILED = "guardian.backup.failed"
 BACKUP_STALE = "guardian.backup.stale"
+BACKUP_SUSPECT = "guardian.backup.suspect"
 # The monitor's own entries that are signals for its rules (all others aren't).
-OWN_SIGNALS = frozenset({"guardian.self_audit.failed", BACKUP_FAILED, BACKUP_STALE})
+OWN_SIGNALS = frozenset(
+    {"guardian.self_audit.failed", BACKUP_FAILED, BACKUP_STALE, BACKUP_SUSPECT}
+)
 COULD_NOT_RUN = "self_audit.could_not_run"  # a fixed id in place of check ids
 ACK = "guardian.finding.ack"
 ALERT_EVERY = timedelta(hours=24)
@@ -92,6 +95,7 @@ class Kind(StrEnum):
     SELF_AUDIT_FAILED = "self_audit_failed"
     BACKUP_FAILED = "backup_failed"
     BACKUP_STALE = "backup_stale"
+    BACKUP_SUSPECT = "backup_suspect"
 
 
 class Severity(StrEnum):
@@ -163,6 +167,9 @@ def rules(settings: Settings) -> tuple[Rule, ...]:
         # Backups (#150, ADR 0037), from the backup cycle's status file.
         Rule(Kind.BACKUP_FAILED, frozenset({BACKUP_FAILED}), Severity.WARNING),
         Rule(Kind.BACKUP_STALE, frozenset({BACKUP_STALE}), Severity.WARNING),
+        # A new dump much smaller than the backups kept: maybe the database
+        # was reset; the cycle stopped pruning (ADR 0037).
+        Rule(Kind.BACKUP_SUSPECT, frozenset({BACKUP_SUSPECT}), Severity.WARNING),
     )
 
 
@@ -683,7 +690,7 @@ def _backup_check(
     except backups.UnreadableStatusError:
         status, unreadable = None, True
     with factory() as db:
-        last = _latest_trusted(db, owner_id, (BACKUP_OK, BACKUP_FAILED))
+        last = _latest_trusted(db, owner_id, (BACKUP_OK, BACKUP_FAILED, BACKUP_SUSPECT))
         last_stale = _latest_trusted(db, owner_id, (BACKUP_STALE,))
     entries: list[tuple[str, dict[str, Any]]] = []
     if status is not None:
@@ -695,9 +702,12 @@ def _backup_check(
         )
         if not seen:
             failed = not status.ok or status.offsite == "failed"
+            suspect = status.error == "backup_suspect"
             entries.append(
                 (
-                    BACKUP_FAILED if failed else BACKUP_OK,
+                    BACKUP_SUSPECT
+                    if suspect
+                    else (BACKUP_FAILED if failed else BACKUP_OK),
                     {
                         "attempt": attempt,
                         "error": status.error

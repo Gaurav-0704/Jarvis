@@ -75,10 +75,21 @@ in your password manager.
 
 ## Scheduled backups, off-site copy, alerts (Phase 6, #150, ADR 0037)
 
-`backup-cycle.sh` runs `backup.sh`, keeps 7 days (`JARVIS_BACKUP_KEEP_DAYS`),
-copies the new backup to `JARVIS_BACKUP_OFFSITE_DIR` **only if you set it**
-(checksums verified there), and writes `status.json` (times and fixed codes
-only). The core reads that file (read-only) and the Guardian alerts on a
+`backup-cycle.sh` runs `backup.sh`, copies the new backup to
+`JARVIS_BACKUP_OFFSITE_DIR` **only if you set it** (checksums verified in that
+folder; whether OneDrive then uploads it is not checked), prunes old backups,
+and writes `status.json` (times and fixed codes only).
+
+Retention, in both places, on every run: the last 7 days, the newest of each
+of the last 4 weeks and of the last 3 months, and always the newest backup.
+So a backup can be up to about 4 months old (ADR 0037). If a new dump is much
+smaller than the ones kept (was the database reset?), nothing is pruned and
+the app shows a "backup suspect" finding. After checking your data, accept
+the new size once:
+```bash
+JARVIS_BACKUP_ACCEPT_SHRINK=1 bash infra/laptop/backup-cycle.sh
+```
+ The core reads that file (read-only) and the Guardian alerts on a
 failed or stale backup; Settings, Security shows the last good backup. The
 cycle's log is `~/.jarvis/backup-cycle.log` (inside WSL); one cycle runs at a
 time.

@@ -1,13 +1,14 @@
-"""infra/laptop/backup-cycle.sh (#150, ADR 0037), with a fake backup step.
+"""infra/laptop/backup-cycle.sh (#150, ADR 0037), with a fake backup.sh.
 
-The real backup.sh needs Docker and age; it is covered end to end by
-infra/laptop/test-laptop-stack.sh (#148). Here the cycle's own logic is
-checked: the status file, retention, the off-site copy and its checksum
-check, and failures. Every refusal has a control.
+The harness copies the real cycle script into a temporary folder next to a
+fake ``backup.sh`` (the production script has no test hook). The real
+backup.sh needs Docker and age; it is covered end to end by
+infra/laptop/test-laptop-stack.sh (#148). Every refusal has a control.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
@@ -22,44 +23,36 @@ CYCLE = ROOT / "infra" / "laptop" / "backup-cycle.sh"
 NOW = datetime(2026, 12, 6, 3, 0, tzinfo=UTC)
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("bash") is None or shutil.which("sha256sum") is None,
-    reason="needs bash and coreutils (Linux CI, the dev container)",
+    any(shutil.which(t) is None for t in ("bash", "sha256sum", "flock")),
+    reason="needs bash, coreutils and flock (Linux CI, the dev container)",
 )
+
+FAKE_BACKUP = """#!/usr/bin/env bash
+# Stand-in for backup.sh: one backup named FAKE_STAMP, FAKE_SIZE bytes.
+set -e
+cd "$JARVIS_BACKUP_DIR"
+case "${FAKE_MODE:-ok}" in
+  fail) echo 'pg_dump: could not connect to /secret/path' >&2; exit 1 ;;
+  incomplete) head -c 10 /dev/zero > "jarvis-$FAKE_STAMP.dump.age"; exit 0 ;;
+esac
+head -c "${FAKE_SIZE:-1000}" /dev/zero > "jarvis-$FAKE_STAMP.dump.age"
+printf 'cps' > "jarvis-$FAKE_STAMP.checkpoints.age"
+sha256sum "jarvis-$FAKE_STAMP.dump.age" "jarvis-$FAKE_STAMP.checkpoints.age" \\
+  > "jarvis-$FAKE_STAMP.sha256"
+if [ "${FAKE_MODE:-ok}" = tampered ]; then printf x >> "jarvis-$FAKE_STAMP.dump.age"; fi
+"""
 
 
 def _stamp(at: datetime) -> str:
     return at.strftime("%Y%m%dT%H%M%SZ")
 
 
-def _fake_backup(tmp: Path, mode: str = "ok") -> str:
-    """A stand-in for backup.sh: writes one backup at NOW (or fails)."""
-    script = tmp / "fake-backup.sh"
-    stamp = _stamp(NOW)
-    body = {
-        "ok": f"""
-cd "$JARVIS_BACKUP_DIR"
-printf 'dump' > jarvis-{stamp}.dump.age
-printf 'cps' > jarvis-{stamp}.checkpoints.age
-sha256sum jarvis-{stamp}.dump.age jarvis-{stamp}.checkpoints.age > jarvis-{stamp}.sha256
-""",
-        "fail": "echo 'pg_dump: could not connect to /secret/path' >&2; exit 1",
-        "incomplete": f'cd "$JARVIS_BACKUP_DIR"; printf d > jarvis-{stamp}.dump.age',
-        "tampered": f"""
-cd "$JARVIS_BACKUP_DIR"
-printf 'dump' > jarvis-{stamp}.dump.age
-printf 'cps' > jarvis-{stamp}.checkpoints.age
-sha256sum jarvis-{stamp}.dump.age jarvis-{stamp}.checkpoints.age > jarvis-{stamp}.sha256
-printf 'changed' > jarvis-{stamp}.dump.age
-""",
-    }[mode]
-    script.write_text("#!/usr/bin/env bash\nset -e\n" + body, encoding="utf-8")
-    return str(script)
-
-
-def _old_backup(directory: Path, at: datetime) -> str:
+def _backup_set(directory: Path, at: datetime, size: int = 1000) -> str:
+    """A complete backup (three files) made at ``at``."""
+    directory.mkdir(parents=True, exist_ok=True)
     stamp = _stamp(at)
-    for ext in ("dump.age", "checkpoints.age"):
-        (directory / f"jarvis-{stamp}.{ext}").write_text("old", encoding="utf-8")
+    (directory / f"jarvis-{stamp}.dump.age").write_bytes(b"\0" * size)
+    (directory / f"jarvis-{stamp}.checkpoints.age").write_text("cps", "utf-8")
     subprocess.run(  # noqa: S603 - fixed arguments, test data
         [  # noqa: S607 - coreutils on PATH, as the script uses
             "sha256sum",
@@ -73,30 +66,48 @@ def _old_backup(directory: Path, at: datetime) -> str:
     return stamp
 
 
+def _stamps(directory: Path) -> set[str]:
+    return {
+        p.name.removeprefix("jarvis-").removesuffix(".sha256")
+        for p in directory.glob("jarvis-*.sha256")
+    }
+
+
 def _run(
-    tmp: Path, mode: str = "ok", offsite: Path | None = None, keep: int | str = 7
+    tmp: Path,
+    *,
+    mode: str = "ok",
+    size: int = 1000,
+    offsite: Path | None = None,
+    extra: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, object]]:
+    laptop = tmp / "laptop"
+    laptop.mkdir(exist_ok=True)
+    shutil.copy(CYCLE, laptop / "backup-cycle.sh")
+    (laptop / "backup.sh").write_text(FAKE_BACKUP, encoding="utf-8")
     backups = tmp / "backups"
     env = {
         "PATH": os.environ["PATH"],
-        "HOME": str(tmp),
+        "HOME": str(tmp / "home"),
         "JARVIS_ENV_FILE": str(tmp / "none.env"),
         "JARVIS_BACKUP_DIR": str(backups),
-        "JARVIS_BACKUP_KEEP_DAYS": str(keep),
-        "JARVIS_BACKUP_TEST_SCRIPT": _fake_backup(tmp, mode),
-        "JARVIS_BACKUP_LOG": str(tmp / "wsl" / "backup-cycle.log"),
         "JARVIS_BACKUP_NOW": str(int(NOW.timestamp())),
+        "FAKE_STAMP": _stamp(NOW),
+        "FAKE_SIZE": str(size),
+        "FAKE_MODE": mode,
+        **(extra or {}),
     }
     if offsite is not None:
         env["JARVIS_BACKUP_OFFSITE_DIR"] = str(offsite)
-    done = subprocess.run(  # noqa: S603 - the repo's own script
-        ["bash", str(CYCLE)],  # noqa: S607 - bash on PATH, as the task runs it
+    done = subprocess.run(  # noqa: S603 - the repo's own script, copied
+        ["bash", str(laptop / "backup-cycle.sh")],  # noqa: S607 - bash on PATH
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    status = json.loads((backups / "status.json").read_text(encoding="utf-8"))
+    status_file = backups / "status.json"
+    status = json.loads(status_file.read_text("utf-8")) if status_file.exists() else {}
     return done.returncode, status
 
 
@@ -112,51 +123,120 @@ def test_a_good_cycle_writes_the_status(tmp_path: Path) -> None:
         "offsite": "off",
         "last_offsite_success": None,
         "keep_days": 7,
+        "keep_weeks": 4,
+        "keep_months": 3,
         "backups_kept": 1,
     }
 
 
 def test_nothing_leaves_without_an_offsite_folder(tmp_path: Path) -> None:
     _run(tmp_path)
-    copies = [p for p in tmp_path.rglob("jarvis-*") if "backups" not in p.parts]
-    assert copies == []
+    assert {p.name for p in tmp_path.iterdir()} == {"laptop", "backups", "home"}
 
 
-def test_retention_deletes_old_backups_but_keeps_the_newest(tmp_path: Path) -> None:
+def _expected_kept(stamps: list[datetime]) -> set[str]:
+    """Retention as ADR 0037 states it: the last 7 days, the newest of each
+    of the last 4 weeks and 3 months, and the newest."""
+    ordered = sorted(stamps, reverse=True)
+    keep = {_stamp(ordered[0])}
+    keep |= {_stamp(t) for t in ordered if t >= NOW - timedelta(days=7)}
+    weeks: list[tuple[int, int]] = []
+    months: list[tuple[int, int]] = []
+    for t in ordered:
+        week = (t.isocalendar()[0], t.isocalendar()[1])
+        if len(weeks) < 4 and week not in weeks:
+            weeks.append(week)
+            keep.add(_stamp(t))
+        if len(months) < 3 and (t.year, t.month) not in months:
+            months.append((t.year, t.month))
+            keep.add(_stamp(t))
+    return keep
+
+
+def test_retention_keeps_days_weeks_and_months(tmp_path: Path) -> None:
     backups = tmp_path / "backups"
-    backups.mkdir()
-    old = _old_backup(backups, NOW - timedelta(days=10))
-    recent = _old_backup(backups, NOW - timedelta(days=3))
+    old = [NOW - timedelta(days=d) for d in range(1, 121)]
+    for t in old:
+        _backup_set(backups, t)
     _run(tmp_path)
-    names = {p.name for p in backups.iterdir()}
-    assert not any(old in n for n in names)
-    assert f"jarvis-{recent}.dump.age" in names  # control: within 7 days
+    assert _stamps(backups) == _expected_kept([*old, NOW])
+    # Months back: a copy from October survives (the third month).
+    assert any(s.startswith("202610") for s in _stamps(backups))
 
 
-def test_a_failed_backup_keeps_the_older_ones(tmp_path: Path) -> None:
+def test_empty_nights_cannot_delete_the_real_backups(tmp_path: Path) -> None:
+    """The data-loss case: the database was reset (empty), and the night's
+    dump is tiny. The shrink guard stops all pruning and flags it."""
+    backups = tmp_path / "backups"
+    real = [NOW - timedelta(days=d) for d in range(8, 40)]
+    for t in real:
+        _backup_set(backups, t, size=50_000)
+    code, status = _run(tmp_path, size=200)
+    assert code == 1
+    assert status["error"] == "backup_suspect" and status["ok"] is True
+    assert {_stamp(t) for t in real} <= _stamps(backups)  # nothing pruned
+    # Control: once the owner accepts the new size, retention runs again.
+    code, status = _run(
+        tmp_path,
+        size=200,
+        extra={
+            "JARVIS_BACKUP_ACCEPT_SHRINK": "1",
+            "FAKE_STAMP": _stamp(NOW + timedelta(hours=1)),
+        },
+    )
+    assert code == 0 and status["error"] is None
+    assert len(_stamps(backups)) < len(real) + 1
+
+
+def test_a_similar_size_is_not_suspect(tmp_path: Path) -> None:
+    _backup_set(tmp_path / "backups", NOW - timedelta(days=1), size=1000)
+    code, status = _run(tmp_path, size=900)
+    assert code == 0 and status["error"] is None
+
+
+def test_the_newest_backup_is_kept_however_old(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    only = _backup_set(backups, NOW - timedelta(days=200))
+    _run(tmp_path, mode="fail")
+    assert _stamps(backups) == {only}
+
+
+def test_retention_runs_even_after_a_failed_backup(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    stamps = [NOW - timedelta(days=d) for d in range(1, 30)]
+    for t in stamps:
+        _backup_set(backups, t)
+    code, status = _run(tmp_path, mode="fail")
+    assert code == 1 and status["error"] == "backup_failed"
+    assert _stamps(backups) == _expected_kept(stamps)
+
+
+def test_old_partial_files_are_deleted(tmp_path: Path) -> None:
     backups = tmp_path / "backups"
     backups.mkdir()
-    old = _old_backup(backups, NOW - timedelta(days=10))
-    _run(tmp_path, "fail")
-    # Pruning happens only after a good backup: never down to nothing.
-    assert (backups / f"jarvis-{old}.dump.age").exists()
+    old = backups / "jarvis-20261101T030000Z.dump.age.partial"
+    new = backups / "jarvis-20261206T020000Z.dump.age.partial"
+    for p in (old, new):
+        p.write_text("x", "utf-8")
+    two_days_ago = (datetime.now(UTC) - timedelta(days=2)).timestamp()
+    os.utime(old, (two_days_ago, two_days_ago))
+    _run(tmp_path)
+    assert not old.exists()
+    assert new.exists()  # control: may still be being written
 
 
-def test_offsite_copy_is_made_and_verified(tmp_path: Path) -> None:
+def test_offsite_copy_is_made_verified_and_pruned(tmp_path: Path) -> None:
     offsite = tmp_path / "offsite"
+    earlier = [NOW - timedelta(days=d) for d in range(1, 120, 3)]
+    for t in earlier:
+        _backup_set(offsite, t)
     code, status = _run(tmp_path, offsite=offsite)
     assert code == 0
     assert status["offsite"] == "ok"
     assert status["last_offsite_success"] == "2026-12-06T03:00:00Z"
-    stamp = _stamp(NOW)
-    assert {p.name for p in offsite.iterdir()} == {
-        f"jarvis-{stamp}.dump.age",
-        f"jarvis-{stamp}.checkpoints.age",
-        f"jarvis-{stamp}.sha256",
-    }
-    # No path is ever written to the status file.
+    assert _stamps(offsite) == _expected_kept([*earlier, NOW])
     raw = (tmp_path / "backups" / "status.json").read_text(encoding="utf-8")
-    assert str(tmp_path) not in raw
+    assert str(tmp_path) not in raw  # no path in the status
 
 
 def test_an_unreachable_offsite_folder_fails_the_cycle(tmp_path: Path) -> None:
@@ -165,7 +245,20 @@ def test_an_unreachable_offsite_folder_fails_the_cycle(tmp_path: Path) -> None:
     code, status = _run(tmp_path, offsite=blocked)
     assert code == 1
     assert status["ok"] is True and status["offsite"] == "failed"
-    # Control: a reachable folder works (above).
+
+
+@pytest.mark.parametrize("where", ["same", "inside"])
+def test_an_offsite_folder_in_the_backup_folder_is_refused(
+    tmp_path: Path, where: str
+) -> None:
+    backups = tmp_path / "backups"
+    target = backups if where == "same" else backups / "offsite"
+    code, status = _run(tmp_path, offsite=target)
+    assert code == 2
+    assert status == {}  # refused before anything ran
+    # Control: a folder beside it is fine.
+    code, _ = _run(tmp_path, offsite=tmp_path / "beside")
+    assert code == 0
 
 
 @pytest.mark.parametrize(
@@ -179,53 +272,63 @@ def test_an_unreachable_offsite_folder_fails_the_cycle(tmp_path: Path) -> None:
 def test_failures_are_fixed_codes_without_details(
     tmp_path: Path, mode: str, error: str
 ) -> None:
-    code, status = _run(tmp_path, mode, offsite=tmp_path / "offsite")
+    offsite = tmp_path / "offsite"
+    code, status = _run(tmp_path, mode=mode, offsite=offsite)
     assert code == 1
     assert status["ok"] is False and status["error"] == error
     assert status["last_success"] is None
-    assert status["offsite"] == "off"  # nothing copied after a failure
+    assert status["offsite"] == "failed"  # set up, but nothing good to copy
+    assert not offsite.exists() or not _stamps(offsite)
     raw = (tmp_path / "backups" / "status.json").read_text(encoding="utf-8")
     assert "secret" not in raw and "pg_dump" not in raw
 
 
 def test_a_failure_keeps_the_last_success_time(tmp_path: Path) -> None:
     _run(tmp_path)
-    for p in (tmp_path / "backups").glob("jarvis-*"):
-        p.unlink()
-    code, status = _run(tmp_path, "fail")
+    code, status = _run(tmp_path, mode="fail")
     assert code == 1
     assert status["last_success"] == "2026-12-06T03:00:00Z"
 
 
 def test_leading_zero_days_are_decimal(tmp_path: Path) -> None:
     """'08' is eight days (bash would read it as invalid octal and abort)."""
-    code, status = _run(tmp_path, keep="08")
+    code, status = _run(tmp_path, extra={"JARVIS_BACKUP_KEEP_DAYS": "08"})
     assert code == 0
     assert status["keep_days"] == 8
 
 
-def test_the_log_stays_out_of_the_backup_folder(tmp_path: Path) -> None:
-    """The backup folder may be synced (Documents to OneDrive); the log may
-    name paths, so it lives inside WSL instead."""
-    _run(tmp_path, "fail")
-    backups = tmp_path / "backups"
-    assert not [p for p in backups.iterdir() if p.name.endswith(".log")]
-    assert (tmp_path / "wsl" / "backup-cycle.log").exists()
+def test_the_log_is_private_and_outside_the_backup_folder(tmp_path: Path) -> None:
+    _run(tmp_path, mode="fail")
+    assert not [p for p in (tmp_path / "backups").iterdir() if p.suffix == ".log"]
+    log = tmp_path / "home" / ".jarvis" / "backup-cycle.log"
+    assert log.exists()
+    assert log.stat().st_mode & 0o077 == 0  # umask 077 before writing
 
 
-def test_a_second_cycle_at_the_same_time_is_refused(tmp_path: Path) -> None:
-    import fcntl
-
-    lock = tmp_path / "wsl" / "backup-cycle.lock"
+def test_a_second_run_at_the_same_time_is_refused(tmp_path: Path) -> None:
+    lock = tmp_path / "home" / ".jarvis" / "backup.lock"
     lock.parent.mkdir(parents=True)
     backups = tmp_path / "backups"
     backups.mkdir()
     (backups / "status.json").write_text('{"before": true}', encoding="utf-8")
-    with lock.open("w") as held:  # another cycle holds the lock
+    with lock.open("w") as held:  # a restore or another cycle holds the lock
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         code, status = _run(tmp_path)
         assert code == 3
-        assert status == {"before": True}  # the other run's status is untouched
-    # Control: once the other run is done, the cycle runs.
+        assert status == {"before": True}
+    # Control: once it's released, the cycle runs.
     code, _ = _run(tmp_path)
     assert code == 0
+
+
+@pytest.mark.parametrize("script", ["backup.sh", "restore.sh", "verify-backup.sh"])
+def test_the_other_backup_scripts_take_the_same_lock(script: str) -> None:
+    text = (ROOT / "infra" / "laptop" / script).read_text(encoding="utf-8")
+    assert "JARVIS_BACKUP_LOCK:-$HOME/.jarvis/backup.lock" in text
+    assert "flock -n 9" in text
+
+
+def test_the_cycle_has_no_test_hook() -> None:
+    text = CYCLE.read_text(encoding="utf-8")
+    assert "TEST" not in text
+    assert 'bash "$HERE/backup.sh"' in text

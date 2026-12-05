@@ -25,6 +25,12 @@ USAGE="usage: restore.sh <backup path without extension> <age identity file>"
 BASE=$(realpath -m "${1:?$USAGE}")
 IDENTITY=$(realpath -m "${2:?$USAGE}")
 ENV_FILE=$(realpath -m "${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}")
+# One backup, restore or check at a time (#150): the same lock as
+# backup-cycle.sh.
+LOCK=${JARVIS_BACKUP_LOCK:-$HOME/.jarvis/backup.lock}
+mkdir -p "$(dirname "$LOCK")"
+exec 9>"$LOCK"
+flock -n 9 || { echo "another backup, restore or check is running" >&2; exit 3; }
 cd "$(dirname "$0")"
 # On every exit, success or failure: the private key file is still there.
 trap 'echo "reminder: delete the age private key now if it is a temporary copy: rm $IDENTITY" >&2' EXIT

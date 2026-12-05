@@ -25,6 +25,14 @@ JARVIS_BACKUP_RECIPIENT=${JARVIS_BACKUP_RECIPIENT:-$(setting JARVIS_BACKUP_RECIP
 OUT=${JARVIS_BACKUP_DIR:?set JARVIS_BACKUP_DIR (for example /mnt/c/Users/<you>/Documents/JarvisBackups)}
 RECIPIENT=${JARVIS_BACKUP_RECIPIENT:?set JARVIS_BACKUP_RECIPIENT (your age public key, age1...)}
 OUT=$(realpath -m "$OUT")  # before the cd below, so a relative path works
+# One backup, restore or check at a time (#150): the same lock as
+# backup-cycle.sh.
+LOCK=${JARVIS_BACKUP_LOCK:-$HOME/.jarvis/backup.lock}
+if [ "${JARVIS_BACKUP_LOCK_HELD:-}" != 1 ]; then  # the cycle holds it
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>"$LOCK"
+  flock -n 9 || { echo "another backup, restore or check is running" >&2; exit 3; }
+fi
 cd "$(dirname "$0")"
 [ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (copy infra/laptop/laptop.env.example)" >&2; exit 1; }
 # shellcheck disable=SC2206  # extra compose flags, split on spaces on purpose

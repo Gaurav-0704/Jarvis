@@ -25,6 +25,7 @@ export const FINDING_TEXT: Record<string, string> = {
   self_audit_failed: 'The security self-audit found a problem with this server.',
   backup_failed: 'The last backup failed (or its off-site copy did).',
   backup_stale: 'No recent backup: the last good one is too old, or none exists.',
+  backup_suspect: 'The newest backup is much smaller than the ones kept. Was the database reset?',
 };
 
 const ADVICE = "If this wasn't you, revoke the device below, turn on the kill switch and check Activity.";
@@ -142,11 +143,17 @@ export function SecurityReport() {
 export function backupText(b: BackupSummary): { text: string; bad: boolean } {
   if (!b.readable) return { text: 'Backups: the status file can’t be read.', bad: true };
   if (!b.last_success) return { text: 'Backups: no good backup yet.', bad: true };
+  if (b.error === 'backup_suspect') {
+    return {
+      text: 'Backups: the newest is much smaller than the ones kept (was the database reset?). Old backups are being kept until you check.',
+      bad: true,
+    };
+  }
   const offsite =
     b.offsite === 'ok'
-      ? 'copied off-site'
+      ? 'copied to the off-site folder (upload not checked)'
       : b.offsite === 'failed'
-        ? 'off-site copy FAILED'
+        ? 'copy to the off-site folder FAILED'
         : 'kept on this laptop only';
   const when = formatDateTime(b.last_success);
   return {

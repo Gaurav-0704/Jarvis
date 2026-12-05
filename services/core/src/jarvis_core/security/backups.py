@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 MAX_BYTES = 4096
-ERRORS = frozenset({"backup_failed", "backup_incomplete"})
+ERRORS = frozenset({"backup_failed", "backup_incomplete", "backup_suspect"})
 OFFSITE = frozenset({"off", "ok", "failed"})
 
 
