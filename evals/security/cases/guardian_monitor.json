@@ -23,6 +23,8 @@
     {"id": "daily-self-audit-failure", "kind": "self_audit", "why": "the daily self-audit finds the app connecting as a role that could rewrite the log: a critical finding, shown only to the first owner (D2)", "finding": "self_audit_failed"},
     {"id": "failed-push-is-retried", "kind": "push_failure", "why": "a push that no device took must not use up the day's alert (or the week's report)"},
     {"id": "events-during-an-outage", "kind": "outage", "why": "a kill switch turned off while the monitor was down for longer than the lookback is still reported (the scan cursor, not the time window)"},
+    {"id": "backup-failed", "kind": "backup", "why": "the night's backup failed: a finding and a push, once per cycle (#150)", "finding": "backup_failed"},
+    {"id": "backup-stale", "kind": "backup", "why": "no good backup for longer than the limit (or an unreadable status file): a finding at most once a day, and no text from the file reaches the log (#150)", "finding": "backup_stale"},
     {"id": "weekly-report-push", "kind": "weekly", "why": "the weekly report push goes once, on Monday morning in the owner's time zone"}
   ]
 }

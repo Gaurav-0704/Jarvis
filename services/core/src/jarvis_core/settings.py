@@ -138,6 +138,12 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # --- Backups (#150, ADR 0037). Unset: not monitored (e.g. staging). ---
+    # status.json written by infra/laptop/backup-cycle.sh, mounted read-only.
+    backup_status_path: str | None = None
+    # A backup older than this is a finding (daily schedule plus slack).
+    backup_max_age_hours: int = Field(default=36, ge=2, le=24 * 30)
+
     # --- Guardian monitor (#143, ADR 0036; owner decision D3, 2026-12-05) ---
     guardian_monitor_minutes: int = Field(default=5, ge=1, le=60)
     # How far back each pass looks (a rescan finds the same findings).
@@ -171,6 +177,7 @@ class Settings(BaseSettings):
         "app_role_password",
         "audit_keys",
         "audit_checkpoint_path",
+        "backup_status_path",
         "encryption_keys",
         "name_hash_keys",
         "bootstrap_token",

@@ -71,8 +71,28 @@ bash infra/laptop/backup.sh
 ```
 It writes the encrypted database dump and the signed audit checkpoint file.
 No plaintext touches the disk. The keyrings are not in the backup; they are
-in your password manager. Scheduling, an off-site copy and alerts are
-Phase 6.
+in your password manager.
+
+## Scheduled backups, off-site copy, alerts (Phase 6, #150, ADR 0037)
+
+`backup-cycle.sh` runs `backup.sh`, keeps 7 days (`JARVIS_BACKUP_KEEP_DAYS`),
+copies the new backup to `JARVIS_BACKUP_OFFSITE_DIR` **only if you set it**
+(checksums verified there), and writes `status.json` (times and fixed codes
+only). The core reads that file (read-only) and the Guardian alerts on a
+failed or stale backup; Settings, Security shows the last good backup.
+
+Schedule it once, in your own PowerShell (no admin; one task for your user):
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-backup.ps1
+```
+It runs daily at 03:00, and as soon as it can after a missed start. Remove
+it with `Unregister-ScheduledTask -TaskName "Jarvis backup" -Confirm:$false`.
+
+Monthly restore drill (no plaintext written; key on a RAM disk, delete after):
+```bash
+bash infra/laptop/verify-backup.sh /mnt/c/.../jarvis-20261205T030000Z /dev/shm/jarvis-backup.key
+rm /dev/shm/jarvis-backup.key
+```
 
 ## Restore (into a fresh stack)
 

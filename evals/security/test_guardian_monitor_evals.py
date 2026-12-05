@@ -56,6 +56,7 @@ KINDS = {
     "self_audit",
     "push_failure",
     "outage",
+    "backup",
 }
 _EXTRA = {
     "burst": {
@@ -68,6 +69,7 @@ _EXTRA = {
     },
     "single": {"action", "finding"},
     "self_audit": {"finding"},
+    "backup": {"finding"},
 }
 AUDIT_KEYS = "a1:" + generate_key()
 KEYRING = Keyring.from_env_value(AUDIT_KEYS)
@@ -626,3 +628,94 @@ def test_outage(case: dict[str, Any], engine: Engine, settings: Settings) -> Non
     # Control: an event before the cursor is not raised again.
     _run(engine, settings, pushes, NOW + timedelta(hours=1))
     assert len(_findings(engine, owner)) == 1
+
+
+def _status(
+    path: Path, *, ok: bool, success: datetime | None, attempt: datetime
+) -> None:
+    def iso(t: datetime | None) -> str | None:
+        return None if t is None else t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "last_attempt": iso(attempt),
+                "ok": ok,
+                "error": None if ok else "backup_failed",
+                "last_success": iso(success),
+                "offsite": "off",
+                "last_offsite_success": None,
+                "keep_days": 7,
+                "backups_kept": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _backup_findings(engine: Engine, owner: uuid.UUID) -> list[report.FindingView]:
+    """Backup findings only: with a broken status file the daily self-audit
+    fails its backup check too and raises its own finding."""
+    return [f for f in _findings(engine, owner) if f.kind.startswith("backup_")]
+
+
+@pytest.mark.parametrize("case", _of("backup"), ids=lambda c: c["id"])
+def test_backup(
+    case: dict[str, Any], engine: Engine, settings: Settings, tmp_path: Path
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(text("DELETE FROM audit_log"))
+        conn.execute(text("DELETE FROM audit_checkpoints"))
+        conn.execute(text("DELETE FROM users"))
+    first, second = _owner(engine), _owner(engine)
+    status = tmp_path / "status.json"
+    watched = settings.model_copy(update={"backup_status_path": str(status)})
+    pushes = Pushes()
+    recent = NOW - timedelta(hours=2)
+    if case["finding"] == "backup_failed":
+        # Some earlier activity, so the monitor has a scan cursor.
+        _write(engine, first, "task.create", NOW - timedelta(hours=3))
+        _status(status, ok=False, success=NOW - timedelta(hours=20), attempt=recent)
+        _run(engine, watched, pushes)
+        _run(engine, watched, pushes, NOW + timedelta(minutes=5))  # same cycle
+        assert [f.kind for f in _backup_findings(engine, first)] == ["backup_failed"], (
+            case["id"]
+        )
+        assert pushes.of(first, push.Kind.SECURITY_ALERT) == 1
+        # Control: the next night's good cycle raises nothing new.
+        later = NOW + timedelta(hours=22)
+        _status(status, ok=True, success=later, attempt=later)
+        _run(engine, watched, pushes, NOW + timedelta(hours=23))
+        assert [f.kind for f in _backup_findings(engine, first)] == ["backup_failed"]
+        # Days later, past the lookback, the same cycle isn't raised again.
+        _run(engine, watched, pushes, NOW + timedelta(days=7))
+        kinds = [f.kind for f in _backup_findings(engine, first)]
+        assert kinds.count("backup_failed") == 1
+    else:
+        old = NOW - timedelta(hours=72)
+        _status(status, ok=True, success=old, attempt=old)
+        _run(engine, watched, pushes)
+        _run(engine, watched, pushes, NOW + timedelta(hours=1))  # once a day
+        assert [f.kind for f in _backup_findings(engine, first)] == ["backup_stale"], (
+            case["id"]
+        )
+        # A status file that isn't one the cycle wrote is stale too, and none
+        # of its text reaches the activity log.
+        status.write_text('{"version": 1, "error": "rm -rf / at /home/owner"}', "utf-8")
+        _run(engine, watched, pushes, NOW + timedelta(hours=26))
+        assert [f.kind for f in _backup_findings(engine, first)] == ["backup_stale"] * 2
+        with engine.connect() as conn:
+            logged = " ".join(
+                str(d)
+                for d in conn.scalars(text("SELECT details::text FROM audit_log"))
+            )
+        assert "rm -rf" not in logged and "/home/owner" not in logged
+        # Control: a recent good backup raises nothing.
+        fresh = NOW + timedelta(hours=50)
+        _status(status, ok=True, success=fresh, attempt=fresh)
+        _run(engine, watched, pushes, NOW + timedelta(hours=51))
+        assert len(_backup_findings(engine, first)) == 2
+    # Instance-wide: only the first owner hears about backups (D2).
+    assert _findings(engine, second) == []  # no finding of any kind

@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -135,6 +136,8 @@ def _fill(value: Any, tmp: Path) -> Any:
         return "sk-ant-api03-" + "x" * 40
     if value == "<vapid>":
         return "vapid-placeholder"
+    if value.startswith("<status:"):
+        return str(_status_file(tmp, value[len("<status:") : -1]))
     if value.startswith("<dir:"):
         mode, _, rest = value[5:].partition(">")
         directory = tmp / f"d{mode}"
@@ -143,6 +146,28 @@ def _fill(value: Any, tmp: Path) -> Any:
             directory.chmod(int(mode, 8))
         return str(directory) + rest
     return value
+
+
+def _status_file(tmp: Path, kind: str) -> Path:
+    """A backup-cycle status file (#150) of the given kind."""
+    now = datetime.now(UTC)
+    good = (now - timedelta(hours=3 if kind != "old" else 72)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    body = {
+        "version": 1,
+        "last_attempt": good,
+        "ok": True,
+        "error": None,
+        "last_success": good,
+        "offsite": {"offsite-failed": "failed", "old": "ok"}.get(kind, "ok"),
+        "last_offsite_success": good,
+        "keep_days": 7,
+        "backups_kept": 3,
+    }
+    path = tmp / f"status-{kind}.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
 
 
 def _settings(raw: dict[str, Any], tmp: Path) -> Settings:

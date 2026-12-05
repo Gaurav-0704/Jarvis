@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Restore drill without restoring (Phase 6 slice 3, #150). Run in WSL:
+#   bash infra/laptop/verify-backup.sh /mnt/c/.../jarvis-20261205T030000Z /dev/shm/age.key
+#
+# Proves a backup can be restored, without touching the live database:
+# the checksums match, the dump decrypts with your key and pg_restore can
+# read its table of contents, and the checkpoint file decrypts. Nothing is
+# written to disk in plain text (the streams go straight into pg_restore's
+# --list and a line count). For a full restore, use restore.sh on a fresh
+# stack (test-laptop-stack.sh shows the whole cycle).
+#
+# Like restore.sh, it never copies or deletes the key file you pass; delete
+# a temporary copy yourself afterwards.
+set -euo pipefail
+
+AGE=${AGE:-age}
+USAGE="usage: verify-backup.sh <backup path without extension> <age identity file>"
+BASE=$(realpath -m "${1:?$USAGE}")
+IDENTITY=$(realpath -m "${2:?$USAGE}")
+ENV_FILE=$(realpath -m "${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}")
+cd "$(dirname "$0")"
+trap 'echo "reminder: delete the age private key now if it is a temporary copy: rm $IDENTITY" >&2' EXIT
+# shellcheck disable=SC2206  # extra compose flags, split on spaces on purpose
+COMPOSE=(docker compose -f compose.yaml --env-file "$ENV_FILE" ${JARVIS_COMPOSE_ARGS:-})
+
+for f in "$BASE.dump.age" "$BASE.checkpoints.age" "$BASE.sha256"; do
+  [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+(cd "$(dirname "$BASE")" && sha256sum --check --quiet "$(basename "$BASE").sha256")
+echo "ok - checksums match"
+
+entries=$($AGE -d -i "$IDENTITY" "$BASE.dump.age" \
+  | "${COMPOSE[@]}" exec -T db pg_restore --list | grep -c ' TABLE DATA ' || true)
+[ "${entries:-0}" -gt 0 ] || { echo "FAIL - the dump has no table data" >&2; exit 1; }
+echo "ok - the dump decrypts and lists $entries tables with data"
+
+lines=$($AGE -d -i "$IDENTITY" "$BASE.checkpoints.age" | wc -l)
+echo "ok - the checkpoint file decrypts ($lines lines)"
+echo "backup $(basename "$BASE") verified"

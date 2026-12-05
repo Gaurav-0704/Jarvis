@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from jarvis_agents.anthropic_provider import anthropic_env_names
@@ -292,6 +293,51 @@ def check_budget(settings: Settings, env: Mapping[str, str]) -> Result:
     return passed(name, "Model spend caps are set.")
 
 
+def check_backups(settings: Settings, env: Mapping[str, str]) -> Result:
+    """Backups are monitored and recent (#150, ADR 0037). Read-only: the
+    status file the backup cycle writes; never a backup itself."""
+    from jarvis_core.security import backups  # no cycle at import time
+
+    name = "config.backups"
+    raw = settings.backup_status_path
+    if raw is None:
+        if _deployed(settings, env) and not _on_railway(env):
+            return warn(
+                name,
+                "Backups are not monitored here (JARVIS_BACKUP_STATUS_PATH unset).",
+                "Use infra/laptop/compose.yaml, which sets it.",
+            )
+        return passed(name, "Backups are not monitored here (staging or local).")
+    try:
+        status = backups.read_status(Path(raw))
+    except backups.UnreadableStatusError:
+        return fail(
+            name,
+            "The backup status file can't be read.",
+            "Run infra/laptop/backup-cycle.sh and check its log on the laptop.",
+        )
+    max_age = timedelta(hours=settings.backup_max_age_hours)
+    if backups.stale(status, datetime.now(UTC), max_age):
+        return fail(
+            name,
+            f"No good backup within the last {settings.backup_max_age_hours} hours.",
+            "Check the scheduled task (schedule-backup.ps1) and the cycle's log.",
+        )
+    if status is not None and status.offsite == "failed":
+        return fail(
+            name,
+            "The off-site copy of the last backup failed.",
+            "Check that JARVIS_BACKUP_OFFSITE_DIR is reachable.",
+        )
+    if status is not None and status.offsite == "off":
+        return warn(
+            name,
+            "Backups stay on this laptop only (no off-site copy).",
+            "Set JARVIS_BACKUP_OFFSITE_DIR (owner decision, ADR 0037).",
+        )
+    return passed(name, "A recent backup exists and was copied off-site.")
+
+
 CHECKS: tuple[Callable[[Settings, Mapping[str, str]], Result], ...] = (
     check_environment,
     check_origins,
@@ -305,4 +351,5 @@ CHECKS: tuple[Callable[[Settings, Mapping[str, str]], Result], ...] = (
     check_jobs,
     check_push,
     check_budget,
+    check_backups,
 )
