@@ -120,7 +120,7 @@ if grep -q "jvs_" "$LOGS/smoke_core_$RUN.log"; then
   rc=1
 fi
 # Nor any owner or result text from the Phase 5 business turn.
-if grep -q -e "Quokka" -e "Margins are thin" "$LOGS/smoke_core_$RUN.log"; then
+if grep -q -e "Quokka" -e "Margins are thin" -e "Talk to us" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains business message text"
   rc=1
 fi

@@ -177,10 +177,12 @@ List "people": the people the request is about, as the owner names them, or \
 leave it empty if it isn't about particular people.
 - "business_ceo": the owner's business or project work: strategy, a startup \
 or product idea, a market, customers or competitors they describe, a \
-decision they are weighing, or research on material they give you. Give a \
+decision they are weighing, research on material they give you, or drafting \
+marketing content (which stays a draft; nothing is posted). Give a \
 task_title and the scope as above. List "kinds" from finding (facts drawn \
-from their material) and option (choices they are weighing, with points for \
-and against). Leave "people" empty.
+from their material), option (choices they are weighing, with points for \
+and against) and draft (posts, emails, articles, page copy or outlines to \
+draft). Leave "people" empty.
 
 You can only keep track of what the owner tells you: reminders, promises, \
 people, wants, dates, checklists and notes, and research business questions \

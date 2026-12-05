@@ -19,6 +19,8 @@ class Role(StrEnum):
     # Verifier for results that become approval proposals. Code picks this
     # tier; an agent can't ask for a weaker one.
     VERIFIER_HIGH_STAKES = "verifier_high_stakes"
+    # A Board member (Phase 5, #141; owner decision 2026-12-05).
+    BOARD = "board"
 
 
 # Owner decision 2026-11-23 (docs/phases/phase-02.md, "Model per role").
@@ -28,6 +30,7 @@ DEFAULT_MODELS: Mapping[Role, str] = {
     Role.DEPARTMENT: "claude-sonnet-5-5",
     Role.VERIFIER: "claude-sonnet-5-5",
     Role.VERIFIER_HIGH_STAKES: "claude-opus-5-5",
+    Role.BOARD: "claude-sonnet-5-5",
 }
 
 # Hard ceiling on any single call's output, whatever the config says.
@@ -42,6 +45,7 @@ DEFAULT_MAX_TOKENS: Mapping[Role, int] = {
     Role.DEPARTMENT: 4096,
     Role.VERIFIER: 1536,
     Role.VERIFIER_HIGH_STAKES: 2048,
+    Role.BOARD: 1536,
 }
 
 

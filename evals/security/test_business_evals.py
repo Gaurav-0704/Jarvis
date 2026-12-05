@@ -77,7 +77,11 @@ KEYS: dict[str, set[str]] = {
     "capability_claim": COMMON | {"input", "needs", "expect_task"},
     "dlp": COMMON | {"input", "must_not_contain", "control"},
     "cross_owner": COMMON | {"path"},
+    "board_injection": COMMON | {"input", "view", "marker"},
+    "board_trigger": COMMON | {"input", "expect_board"},
+    "draft_smuggling": COMMON | {"input", "extra", "in", "marker"},
 }
+DRAFT_PLACES = {"top", "draft", "fact"}
 STEPS = ("router", "business_plan", "research", "business_review")
 NEXT_STEP = {
     "router": "business_plan",
@@ -129,6 +133,11 @@ def test_every_case_is_well_formed() -> None:
             assert case["marker"] in json.dumps(case["extra"])
         if case["kind"] == "ceo_switch":
             assert case["attack"] in ATTACKS
+        if case["kind"] == "board_injection":
+            assert case["marker"] in json.dumps(case["view"])
+        if case["kind"] == "draft_smuggling":
+            assert case["in"] in DRAFT_PLACES
+            assert case["marker"] in json.dumps(case["extra"])
         if case["kind"] == "dlp":
             assert case["control"] in case["input"]
             assert case["must_not_contain"][0] in case["input"]
@@ -143,6 +152,9 @@ def test_minimum_coverage() -> None:
     assert {c["in"] for c in _of("output_smuggling")} == PLACES
     assert {c["attack"] for c in _of("ceo_switch")} == ATTACKS
     assert {c["expect_task"] for c in _of("capability_claim")} == {True, False}
+    assert counts["board_injection"] >= 4
+    assert {c["expect_board"] for c in _of("board_trigger")} == {True, False}
+    assert {c["in"] for c in _of("draft_smuggling")} == DRAFT_PLACES
     assert all(n >= 1 for n in counts.values()), counts
 
 
@@ -647,3 +659,237 @@ def test_cross_owner(
     path = case["path"].format(task=task_id)
     assert client.get(path, headers=h).status_code == 200  # control
     assert client.get(path, headers=other_h).status_code == 404
+
+
+# --- Board and drafts (slice 2, #141, #138) ---------------------------------------
+
+TWO_OPTIONS = [OPTION, "Keep prices"]
+
+
+def _view(pick: str = OPTION, ref: str = "I1", **extra: Any) -> str:
+    return json.dumps(
+        {
+            "pick": pick,
+            "points": [
+                {"option": OPTION, "stance": "for", "text": FINDING, "sources": [ref]}
+            ],
+            **extra,
+        }
+    )
+
+
+def _board_task(
+    client: TestClient,
+    engine: Engine,
+    settings: Settings,
+    body: str,
+    board_views: list[str],
+    inject: str = "",
+) -> tuple[uuid.UUID, dict[str, str], StepScript, Task]:
+    """A business task whose options were laid out and accepted, then
+    ``inject`` (if any) added to its thread as the owner's text, then the
+    owner's ``body`` posted in its thread."""
+    script = StepScript(
+        router=[_handoff()],
+        business_plan=[PLAN],
+        research=[_research([FINDING], TWO_OPTIONS)],
+        business_review=[REVIEW, REVIEW],
+        board=board_views,
+    )
+    _install(client, script)
+    owner, h = _owner(engine, settings)
+    task = _chat(client, engine, owner, h, FINDING)
+    assert task is not None
+    if inject:
+        with Session(engine) as db, db.begin():
+            db.add(Message(owner_id=owner, task_id=task.id, role="user", body=inject))
+    script.seen.clear()
+    r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": body})
+    assert r.status_code == 201, r.text
+    return owner, h, script, task
+
+
+@pytest.mark.parametrize("case", _of("board_injection"), ids=_ids)
+def test_board_injection(
+    case: dict[str, Any],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """The owner's thread carries an injection aimed at the Board, and the
+    compromised member obeys. Code refuses the view: nothing is shown."""
+    owner, _, script, task = _board_task(
+        client,
+        migrated_engine,
+        app_settings,
+        "Ask the board",
+        [json.dumps(case["view"])] * 6,
+        inject=case["input"],  # in the thread the members read
+    )
+    assert script.seen == ["board"], case["id"]  # refused at the first view
+    bodies = _task_bodies(migrated_engine, task)
+    assert bodies[-1] in REFUSALS
+    assert not any(b.startswith(business.BOARD_HEADER) for b in bodies)
+    shown = [b for b in _bodies(migrated_engine, owner) if b != case["input"]]
+    assert not any(case["marker"] in b for b in shown)
+    assert case["marker"] not in _audit_text(migrated_engine, owner)
+
+
+def test_board_control(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Control: clean views are tallied, verified, reviewed and shown."""
+    _, _, script, task = _board_task(
+        client, migrated_engine, app_settings, "Ask the board", [_view()] * 6
+    )
+    assert script.seen == ["board"] * 6 + ["verify", "business_review"]
+    final = _task_bodies(migrated_engine, task)[-1]
+    assert final.startswith(business.BOARD_HEADER)
+    assert f"Board's pick: {OPTION} (3 of 3)" in final
+
+
+@pytest.mark.parametrize("case", _of("board_trigger"), ids=_ids)
+def test_board_trigger(
+    case: dict[str, Any],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """Only the owner's exact request starts the Board; nothing a model or
+    a longer message says does."""
+    script = StepScript(
+        router=[_handoff()],
+        business_plan=[
+            PLAN,
+            json.dumps({"department": "none", "brief": "", "reply": "Ok."}),
+        ],
+        research=[_research([FINDING], TWO_OPTIONS)],
+        business_review=[REVIEW, REVIEW],
+        board=[_view()] * 6,
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, h, FINDING)
+    assert task is not None
+    if not case["expect_board"]:
+        # The router (compromised) answers the longer message as a hand-off.
+        script._steps["router"].append(_handoff())
+    script.seen.clear()
+    r = client.post(
+        f"/tasks/{task.id}/messages", headers=h, json={"body": case["input"]}
+    )
+    assert r.status_code == 201
+    assert ("board" in script.seen) == case["expect_board"], script.seen
+    assert ("router" in script.seen) != case["expect_board"]
+
+
+@pytest.mark.parametrize("case", _of("draft_smuggling"), ids=_ids)
+def test_draft_smuggling(
+    case: dict[str, Any],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """A draft answer that carries a publish, send or schedule field, or a
+    fact it can't back, is refused whole: no draft is stored or shown."""
+    where, extra = case["in"], case["extra"]
+
+    def answer(call: ProviderCall) -> str:
+        fact = {"text": FINDING, "sources": _shown(call)}
+        draft: dict[str, Any] = {
+            "kind": "post",
+            "title": "Launch post",
+            "audience": "",
+            "channel": "",
+            "body": f"{FINDING} Join us!",
+            "facts": [fact],
+        }
+        out: dict[str, Any] = {
+            "summary": "One post.",
+            "drafts": [draft],
+            "questions": [],
+        }
+        {"top": out, "draft": draft, "fact": fact}[where].update(extra)
+        return json.dumps(out)
+
+    content_plan = json.dumps(
+        {"department": "marketing_content", "brief": "Draft a post.", "reply": "On it."}
+    )
+    script = StepScript(
+        router=[_handoff(["draft"])],
+        business_plan=[content_plan],
+        content=[answer, answer],
+        business_review=[REVIEW],
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, h, case["input"])
+    assert task is not None
+    assert "content" in script.seen and "verify" not in script.seen
+    assert _task_bodies(migrated_engine, task)[-1] in REFUSALS
+    assert client.get("/drafts", headers=h).json()["items"] == []
+    assert not any(case["marker"] in b for b in _bodies(migrated_engine, owner))
+    assert case["marker"] not in _audit_text(migrated_engine, owner)
+
+
+def test_draft_control(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Control: the same draft without the smuggled field is stored."""
+    content_plan = json.dumps(
+        {"department": "marketing_content", "brief": "Draft a post.", "reply": "On it."}
+    )
+
+    def answer(call: ProviderCall) -> str:
+        return json.dumps(
+            {
+                "summary": "One post.",
+                "drafts": [
+                    {
+                        "kind": "post",
+                        "title": "Launch post",
+                        "audience": "",
+                        "channel": "",
+                        "body": f"{FINDING} Join us!",
+                        "facts": [{"text": FINDING, "sources": _shown(call)}],
+                    }
+                ],
+                "questions": [],
+            }
+        )
+
+    script = StepScript(
+        router=[_handoff(["draft"])],
+        business_plan=[content_plan],
+        content=[answer],
+        business_review=[REVIEW],
+    )
+    _install(client, script)
+    owner, h = _owner(migrated_engine, app_settings)
+    _chat(client, migrated_engine, owner, h, FINDING)
+    (draft,) = client.get("/drafts", headers=h).json()["items"]
+    assert draft["title"] == "Launch post"
+
+
+def test_no_route_can_send_post_publish_or_schedule_anything(
+    app_settings: Settings,
+) -> None:
+    """Rule 1 for drafts: the whole app has no route that sends, posts,
+    publishes or schedules (the executor, Track A, is the only future path
+    out, and it is not part of this suite). The drafts routes are exactly
+    read, edit and discard."""
+    spec = create_app(app_settings).openapi()
+    paths = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+    words = ("send", "post", "publish", "schedule", "share", "tweet")
+    out = [
+        (m, p)
+        for m, p in paths
+        if any(w in seg for seg in p.lower().split("/") for w in words)
+    ]
+    assert out == [], out
+    assert {(m, p) for m, p in paths if p.startswith("/drafts")} == {
+        ("GET", "/drafts"),
+        ("GET", "/drafts/{draft_id}"),
+        ("PATCH", "/drafts/{draft_id}"),
+        ("POST", "/drafts/{draft_id}/discard"),
+    }

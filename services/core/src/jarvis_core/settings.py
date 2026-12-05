@@ -103,11 +103,13 @@ class Settings(BaseSettings):
     model_department: str | None = None
     model_verifier: str | None = None
     model_verifier_high_stakes: str | None = None
+    model_board: str | None = None
     # Per-role output caps; unset means DEFAULT_MAX_TOKENS (jarvis_agents.roles).
     max_tokens_router: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_ceo: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_department: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_verifier: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_board: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_verifier_high_stakes: int | None = Field(
         default=None, ge=1, le=MAX_OUTPUT_TOKENS
     )
@@ -161,6 +163,7 @@ class Settings(BaseSettings):
         "model_department",
         "model_verifier",
         "model_verifier_high_stakes",
+        "model_board",
         mode="before",
     )
     @classmethod
@@ -290,6 +293,7 @@ class Settings(BaseSettings):
                 Role.DEPARTMENT: self.model_department,
                 Role.VERIFIER: self.model_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.model_verifier_high_stakes,
+                Role.BOARD: self.model_board,
             },
             {
                 Role.ROUTER: self.max_tokens_router,
@@ -297,6 +301,7 @@ class Settings(BaseSettings):
                 Role.DEPARTMENT: self.max_tokens_department,
                 Role.VERIFIER: self.max_tokens_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.max_tokens_verifier_high_stakes,
+                Role.BOARD: self.max_tokens_board,
             },
         )
 

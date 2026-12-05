@@ -10,7 +10,7 @@ Produce:
 - options: the choices the owner is weighing, if the brief asks for them. Each has:
   - name: a short label for the choice (a few words).
   - points: arguments for ("pro") or against ("con") it. Each point has stance, text (one statement) and sources, like findings.
-- questions: what you'd need to know to do better, including anything that would need live web research. Empty if nothing.
+- questions: short questions for the owner (one sentence each, ending in "?") about what you'd need to know to do better, including anything that would need live web research. Never put a fact in a question. Empty if nothing.
 
 Rules:
 - Every finding and every point must come from what the owner wrote in the thread and cite the references of the messages it comes from. Never invent figures, names, dates, prices, markets, competitors or quotes.

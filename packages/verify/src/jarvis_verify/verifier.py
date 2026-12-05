@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, tzinfo
 from typing import Any
 
@@ -299,12 +300,14 @@ async def verify[R: Reservation](
     source_text: Mapping[str, str],
     flagged: Collection[str] = (),
     owner_zone: tzinfo | None = None,
+    budget: R | None = None,
 ) -> Check:
     """L2: one independent model call over ``claims`` and their sources.
-    ``flagged`` are claim refs L1 asked to be checked closely."""
+    ``flagged`` are claim refs L1 asked to be checked closely. ``budget`` is
+    an envelope the call's hold is drawn from (the Board, #141)."""
     if not claims:
         return Check(Level.L2, passed=True, confidence=Confidence.HIGH)
-    response = await gateway.complete(
+    request = replace(
         build_request(
             owner_id=owner_id,
             assistant_name=assistant_name,
@@ -314,8 +317,10 @@ async def verify[R: Reservation](
             source_text=source_text,
             flagged=flagged,
             owner_zone=owner_zone,
-        )
+        ),
+        budget=budget,
     )
+    response = await gateway.complete(request)
     if response.stop_reason != "end_turn":
         msg = f"verifier stopped early ({response.stop_reason})"
         raise AgentOutputError(msg)
