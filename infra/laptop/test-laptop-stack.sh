@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# End-to-end check of the laptop host (#136, #139, #148), with throwaway
+# secrets in a temp dir and its own Compose project, so it never touches the
+# real stack. Run in WSL (needs docker; age runs in a test container):
+#   JARVIS_IMAGE=jarvis-core:laptop bash infra/laptop/test-laptop-stack.sh
+#
+# 1. init-secrets: files exist, mode 0400, right owners.
+# 2. up: migrate as the owner, core as jarvis_app (REQUIRE_APP_ROLE), /health.
+# 3. Listeners: the core is published on 127.0.0.1 only; the db not at all.
+# 4. Data: one owner, audit entries, a sealed people card, a signed checkpoint.
+# 5. backup.sh, then wipe every volume.
+# 6. restore.sh into the fresh stack: the audit check passes, counts match,
+#    the sealed card decrypts, the core starts again as jarvis_app.
+# 7. Controls: restore over a non-empty database is refused; a wrong-key
+#    identity can't decrypt; the core refuses to start as the owner role.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+IMAGE=${JARVIS_IMAGE:-jarvis-core:laptop}
+PROJECT=jarvis-laptop-test
+PORT=18800
+TMP=$(mktemp -d)
+AGE_IMAGE=jarvis-age-test:local
+# alpine:3.21, pinned by digest; age from Alpine's signed package repository.
+ALPINE=alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+
+export JARVIS_IMAGE=$IMAGE JARVIS_SECRETS_DIR=$TMP/secrets JARVIS_ENV_FILE=$TMP/laptop.env
+export JARVIS_COMPOSE_ARGS="-p $PROJECT"
+export AGE="docker run --rm -i -v $TMP:$TMP $AGE_IMAGE age"
+COMPOSE=(docker compose -f compose.yaml --env-file "$JARVIS_ENV_FILE" -p "$PROJECT")
+pass=0
+ok() { pass=$((pass + 1)); echo "ok $pass - $*"; }
+fail() {
+  echo "FAIL - $*" >&2
+  "${COMPOSE[@]}" logs --no-color --tail 40 core migrate >&2 2>&1 || true
+  exit 1
+}
+healthy() {
+  for _ in $(seq 60); do
+    curl -fsS "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"status":"ok"' && return 0
+    sleep 1
+  done
+  return 1
+}
+cleanup() {
+  docker run --rm --user 0 -v "$TMP:/t" --entrypoint rm "$IMAGE" -f /t/owner_url >/dev/null 2>&1 || true
+  "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  docker run --rm --user 0 -v "$TMP:/t" --entrypoint rm "$IMAGE" -rf /t/secrets >/dev/null 2>&1 || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+docker image inspect "$IMAGE" >/dev/null || fail "build $IMAGE first"
+printf 'FROM %s\nRUN apk add --no-cache age\n' "$ALPINE" | docker build -q -t "$AGE_IMAGE" - >/dev/null
+cat >"$JARVIS_ENV_FILE" <<EOF
+JARVIS_RP_ID=laptop.test.ts.net
+JARVIS_ALLOWED_ORIGINS=["https://laptop.test.ts.net"]
+JARVIS_VAPID_SUBJECT=https://laptop.test.ts.net
+JARVIS_SECRETS_DIR=$TMP/secrets
+JARVIS_CORE_PORT=$PORT
+EOF
+
+# 1. secrets
+bash init-secrets.sh </dev/null >/dev/null
+modes=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c \
+  'for f in /s/*; do stat -c "%n %a %u" "$f"; done')
+echo "$modes" | grep -v " 400 " && fail "a secret file isn't 0400"
+echo "$modes" | grep -q "/s/postgres_password 400 999" || fail "postgres_password owner"
+[ "$(echo "$modes" | grep -c " 400 10001")" = 9 ] || fail "core secret owners"
+ok "10 secret files, 0400, owned by 10001 (postgres_password by 999)"
+sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c 'sha256sum /s/*'; }
+first=$(sums)
+bash init-secrets.sh </dev/null >/dev/null
+[ "$(sums)" = "$first" ] || fail "rerun replaced a key"
+ok "rerunning init-secrets keeps every existing file"
+
+# 2. up
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 >/dev/null 2>&1
+healthy || fail "health"
+ok "stack up; /health ok"
+role=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc \
+  "SELECT usename FROM pg_stat_activity WHERE datname = 'jarvis' AND usename <> 'jarvis' LIMIT 1")
+[ "$role" = jarvis_app ] || fail "core connects as '$role', expected jarvis_app"
+ok "core connects as jarvis_app"
+
+# 3. listeners
+core_ports=$(docker port "$PROJECT-core-1")
+[ "$core_ports" = "8000/tcp -> 127.0.0.1:$PORT" ] || fail "core published as: $core_ports"
+[ -z "$(docker port "$PROJECT-db-1")" ] || fail "db is published"
+ok "core published on 127.0.0.1:$PORT only; db not published"
+
+# 4. data
+seed='
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from jarvis_core import audit, audit_checkpoint
+from jarvis_core.db import sealed
+from jarvis_core.db.models import Person, User
+from jarvis_core.settings import Settings
+from jarvis_guardian.dlp import Ref
+s = Settings()
+audit.configure(s.audit_keyring())
+sealed.configure(s.keyring(), s.name_hash_keyring())
+f = sessionmaker(create_engine(s.sqlalchemy_url()))
+uid = uuid.uuid4()
+with f() as db, db.begin():
+    db.add(User(id=uid, owner_id=uid, display_name="Owner"))
+    db.flush()
+    db.add(Person(owner_id=uid, name="Restore Marker", name_hash=sealed.name_hash(uid, "Restore Marker")))
+    for _ in range(3):
+        audit.append(db, owner_id=uid, actor="system", action="test.entry", target=Ref.of("user", uid))
+res = audit_checkpoint.run(f, path=Path(s.audit_checkpoint_path), alert=lambda db, o: None)
+assert all(not r.problems for r in res), res
+print(uid)
+'
+owner=$("${COMPOSE[@]}" exec -T core python -c "$seed" | tail -n 1)
+count_sql="SELECT (SELECT count(*) FROM audit_log)||'/'||(SELECT count(*) FROM people)||'/'||(SELECT count(*) FROM audit_checkpoints)"
+before=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc "$count_sql")
+ok "seeded owner $owner (audit/people/checkpoints: $before)"
+
+# 5. backup, then wipe
+"${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc "SELECT name FROM people LIMIT 1" | grep -q '^v1:' \
+  || fail "people.name isn't sealed at rest"
+docker run --rm -v "$TMP:$TMP" "$AGE_IMAGE" age-keygen -o "$TMP/age.key" 2>/dev/null
+recipient=$(docker run --rm -v "$TMP:$TMP" "$AGE_IMAGE" age-keygen -y "$TMP/age.key")
+mkdir -p "$TMP/backups"
+JARVIS_BACKUP_DIR=$TMP/backups JARVIS_BACKUP_RECIPIENT=$recipient bash backup.sh >/dev/null
+base=$(ls "$TMP"/backups/*.dump.age | sed 's/\.dump\.age$//')
+grep -qa "Restore Marker" "$base.dump.age" && fail "plaintext in the encrypted dump"
+head -c 21 "$base.dump.age" | grep -q "age-encryption.org/v1" || fail "dump isn't age-encrypted"
+ok "backup written and encrypted (no marker text in it)"
+"${COMPOSE[@]}" down -v >/dev/null
+ok "volumes wiped"
+
+# 7a. a wrong key can't decrypt, and nothing is restored
+docker run --rm -v "$TMP:$TMP" "$AGE_IMAGE" age-keygen -o "$TMP/wrong.key" 2>/dev/null
+wout=$(bash restore.sh "$base" "$TMP/wrong.key" 2>&1) && fail "restored with the wrong key"
+echo "$wout" | grep -qi "no identity matched" || { echo "$wout" | tail -5 >&2; fail "wrong key: not an age decryption error"; }
+left=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc \
+  "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+[ "$left" = 0 ] || fail "wrong key left $left tables behind"
+"${COMPOSE[@]}" down -v >/dev/null 2>&1
+ok "control: the wrong age key restores nothing (age refused it; database still empty)"
+
+# 6. restore
+rout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1 || true)
+echo "$rout" | grep -q "^$owner ok$" || { echo "$rout" | grep -v "^ Container|^ Volume|^ Network" | tail -25 >&2; fail "audit check after restore"; }
+after=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc "$count_sql")
+[ "$after" = "$before" ] || fail "counts $after != $before"
+ok "restored: audit check ok for $owner, counts match ($after)"
+name=$("${COMPOSE[@]}" run --rm -T --no-deps core python -c '
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from jarvis_core.db import sealed
+from jarvis_core.db.models import Person
+from jarvis_core.settings import Settings
+s = Settings(); sealed.configure(s.keyring(), s.name_hash_keyring())
+with Session(create_engine(s.sqlalchemy_url())) as db:
+    print(db.scalars(select(Person)).first().name)
+' | tail -n 1)
+[ "$name" = "Restore Marker" ] || fail "sealed card after restore: '$name'"
+ok "the sealed card decrypts with the same keyring after restore"
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 >/dev/null 2>&1
+healthy || fail "health after restore"
+ok "core starts again after restore"
+
+# 7b. restore over data is refused
+bout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1) && fail "restore over a live database"
+echo "$bout" | grep -q "refusing: the database already has" || fail "7b failed for another reason"
+ok "control: restore refuses a database that has tables"
+
+# 7c. the core refuses the owner role. The owner URL goes in as a 0400 file
+# owned by the service user, never on a command line.
+docker run --rm --user 0 -v "$TMP:/t" --entrypoint sh "$IMAGE" -c \
+  'cp /t/secrets/migration_database_url /t/owner_url && chown 10001:10001 /t/owner_url && chmod 0400 /t/owner_url'
+out=$("${COMPOSE[@]}" run --rm -T --no-deps -v "$TMP/owner_url:/run/secrets/owner_url:ro" \
+  -e JARVIS_DATABASE_URL_FILE=/run/secrets/owner_url core \
+  python -c 'from jarvis_core.app import create_app; create_app()' 2>&1 || true)
+echo "$out" | grep -q "the app's database role is a superuser" \
+  || fail "core started as the database owner"
+ok "control: the core refuses to start as the owner role"
+
+# 7d. wiping only the database and restoring an older backup must not replace
+# the newer signed checkpoints in their own volume.
+"${COMPOSE[@]}" down >/dev/null 2>&1
+docker volume rm "${PROJECT}_db-data" >/dev/null
+dout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1) && fail "restore replaced the live checkpoint file"
+echo "$dout" | grep -q "refusing: the audit-checkpoints volume already holds" || fail "7d failed for another reason"
+ok "control: restore refuses to overwrite a live checkpoint file"
+echo "all $pass checks passed"

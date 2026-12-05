@@ -40,6 +40,7 @@ class TaskOut(BaseModel):
     id: uuid.UUID
     title: str
     status: TaskStatus
+    ceo: Literal["personal", "business"] = "personal"  # which CEO works it (#132)
     created_at: datetime
     updated_at: datetime
 

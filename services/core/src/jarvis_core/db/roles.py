@@ -14,6 +14,11 @@ split the two URLs.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import secrets
+
 from sqlalchemy import Connection, Engine, text
 
 APP_ROLE = "jarvis_app"
@@ -87,3 +92,61 @@ def check_app_role(conn: Connection) -> None:
             ):
                 msg = f"the app's database role may {privilege} {table}"
                 raise AppRoleError(msg)
+
+
+# --- Laptop host: the app role's login (#136) ---------------------------------
+
+SCRAM_ITERATIONS = 4096
+_PRINTABLE_ASCII = frozenset(chr(c) for c in range(0x21, 0x7F))
+
+
+def scram_sha256_verifier(
+    password: str, salt: bytes | None = None, iterations: int = SCRAM_ITERATIONS
+) -> str:
+    """A Postgres SCRAM-SHA-256 verifier (RFC 5802/7677) for ``password``.
+
+    Postgres stores exactly this string, so sending it in ``ALTER ROLE ...
+    PASSWORD`` means the plain password never reaches the server, its logs
+    or ``pg_stat_activity``. Only printable ASCII passwords are accepted:
+    Postgres applies SASLprep, which is the identity on them, so the
+    verifier matches what the client computes at login.
+    """
+    if not password or not set(password) <= _PRINTABLE_ASCII:
+        msg = "the app role password must be non-empty printable ASCII"
+        raise AppRoleError(msg)
+    salt = salt if salt is not None else secrets.token_bytes(16)
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
+    client_key = hmac.new(salted, b"Client Key", hashlib.sha256).digest()
+    stored_key = hashlib.sha256(client_key).digest()
+    server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
+    b64 = base64.b64encode
+    return (
+        f"SCRAM-SHA-256${iterations}:{b64(salt).decode()}"
+        f"${b64(stored_key).decode()}:{b64(server_key).decode()}"
+    )
+
+
+_VERIFIER_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=$:-"
+)
+
+
+def set_app_role_login(engine: Engine, password: str, role: str = APP_ROLE) -> None:
+    """Let ``role`` log in with ``password`` (as a SCRAM verifier).
+
+    The role must already exist (migration 0025 creates it). ALTER ROLE takes
+    no bind parameters, so the verifier is checked to hold only base64 and
+    separator characters before it is put in the statement.
+    """
+    verifier = scram_sha256_verifier(password)
+    if not set(verifier) <= _VERIFIER_CHARS:  # pragma: no cover - by construction
+        msg = "unexpected characters in the SCRAM verifier"
+        raise AppRoleError(msg)
+    with engine.begin() as conn:
+        if not role_exists(conn, role):
+            msg = f"role {role} doesn't exist; run the migrations as the owner first"
+            raise AppRoleError(msg)
+        # Not text(): it would read ":<base64>" in the verifier as a bind
+        # parameter. The verifier has no quote, colon-name or percent issue
+        # for the driver (checked above).
+        conn.exec_driver_sql(f"ALTER ROLE \"{role}\" WITH LOGIN PASSWORD '{verifier}'")

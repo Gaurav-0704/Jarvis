@@ -9,6 +9,7 @@
  * step-up, then one retry.
  */
 import { apiBaseUrl } from '@/config';
+import { markReachable, markUnreachable } from '@/offline/status';
 
 import type { Prover } from './dpop';
 import type { Json } from './webauthn';
@@ -204,11 +205,18 @@ export class ApiClient {
       h.Authorization = `Bearer ${this.token}`;
     }
     if (body !== undefined) h['Content-Type'] = 'application/json';
-    const res = await this.fetchImpl(url, {
-      method,
-      headers: h,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method,
+        headers: h,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (err) {
+      markUnreachable(); // the laptop may be asleep (#145)
+      throw err;
+    }
+    markReachable();
     if (!res.ok) {
       const detail = await detailOf(res);
       if (res.status === 401) throw new UnauthorizedError(401, detail);
@@ -507,6 +515,19 @@ export class ApiClient {
     return this.request<Commitment>('POST', `/commitments/${encodeURIComponent(id)}/${action}`);
   }
 
+  // Drafts (#138): read, edit, discard. Nothing sends or posts a draft.
+  drafts(cursor?: string | null) {
+    return this.request<Page<Draft>>('GET', `/drafts${qs({ cursor })}`);
+  }
+
+  editDraft(id: string, patch: { title?: string; body?: string }) {
+    return this.request<Draft>('PATCH', `/drafts/${encodeURIComponent(id)}`, patch);
+  }
+
+  discardDraft(id: string) {
+    return this.request<Draft>('POST', `/drafts/${encodeURIComponent(id)}/discard`);
+  }
+
   // People cards (#53)
   people(cursor?: string | null) {
     return this.request<Page<Person>>('GET', `/people${qs({ cursor })}`);
@@ -613,6 +634,28 @@ export interface Task {
   id: string;
   title: string;
   status: TaskStatus;
+  /** Which CEO works the task (#132). Older servers leave it out. */
+  ceo?: 'personal' | 'business';
+  created_at: string;
+  updated_at: string;
+}
+
+export type DraftKind = 'post' | 'email' | 'article' | 'page_copy' | 'outline';
+
+/** A Marketing & Content draft (#138). It stays in the app: there is no
+ * send, post, publish or schedule call for it anywhere. */
+export interface Draft {
+  id: string;
+  task_id: string | null;
+  message_id: string | null;
+  kind: DraftKind;
+  title: string;
+  audience: string;
+  channel: string;
+  body: string;
+  status: 'draft' | 'discarded';
+  /** Changed by the owner after its facts were verified. */
+  edited: boolean;
   created_at: string;
   updated_at: string;
 }

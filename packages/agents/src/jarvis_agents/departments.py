@@ -25,6 +25,7 @@ class Department(StrEnum):
 
     LIFE_ADMIN = "life_admin"
     STRATEGY_RESEARCH = "strategy_research"
+    MARKETING_CONTENT = "marketing_content"
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,13 @@ DEPARTMENTS: dict[Department, DepartmentSpec] = {
         department=Department.STRATEGY_RESEARCH,
         actor="agent:strategy_research",
         prompt="strategy_research",
+        ceo_actor=BUSINESS_CEO_ACTOR,
+        ceo=Ceo.BUSINESS,
+    ),
+    Department.MARKETING_CONTENT: DepartmentSpec(
+        department=Department.MARKETING_CONTENT,
+        actor="agent:marketing_content",
+        prompt="marketing_content",
         ceo_actor=BUSINESS_CEO_ACTOR,
         ceo=Ceo.BUSINESS,
     ),

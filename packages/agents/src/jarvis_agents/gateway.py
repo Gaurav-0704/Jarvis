@@ -92,6 +92,9 @@ class ModelRequest:
     max_tokens: int | None = None
     effort: Effort = Effort.MEDIUM
     response_schema: JsonSchema | None = None
+    # A budget envelope (:meth:`Gateway.hold_budget`) this call's hold is
+    # drawn from, for multi-call steps that must not stop halfway (#141).
+    budget: Reservation | None = None
 
     def __post_init__(self) -> None:
         if not self.messages:
@@ -167,9 +170,20 @@ class SpendGuard[R: Reservation](Protocol):
     """
 
     async def reserve(
-        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+        self,
+        owner_id: uuid.UUID,
+        role: Role,
+        model: str,
+        amount_usd: Decimal,
+        within: R | None = None,
     ) -> R:
-        """Hold ``amount_usd``, or raise :class:`BudgetExceededError`."""
+        """Hold ``amount_usd``, or raise :class:`BudgetExceededError`.
+
+        ``within``: an open hold of the same owner (an envelope) to draw this
+        hold from. Up to what the envelope has left moves from it to the new
+        hold, so only the rest is checked against the budgets; the envelope
+        shrinks by the amount drawn. Releasing a drawn hold returns its money
+        to the budget, not to the envelope."""
         ...
 
     async def settle(
@@ -216,6 +230,30 @@ class Gateway[R: Reservation]:
         self._provider = provider
         self._guard = guard
 
+    def worst_case_usd(self, role: Role, input_text: str) -> Decimal:
+        """The hold one call for ``role`` with ``input_text`` would take, at
+        the role's output cap (before redaction, which only shortens)."""
+        model = self._models.model_for(role)
+        return worst_case_cost(
+            model, estimate_input_tokens(input_text), self._models.max_tokens_for(role)
+        )
+
+    async def hold_budget(
+        self, owner_id: uuid.UUID, role: Role, amount_usd: Decimal
+    ) -> R:
+        """Hold ``amount_usd`` up front for a multi-call step (the Board,
+        #141), or raise :class:`BudgetExceededError`. Pass the result as
+        ``ModelRequest.budget`` so each call's hold is drawn from it, and
+        :meth:`release_budget` it on every way out."""
+        return await self._guard.reserve(
+            owner_id, role, self._models.model_for(role), amount_usd
+        )
+
+    async def release_budget(self, envelope: R) -> None:
+        """Release what is left of an envelope from :meth:`hold_budget`."""
+        with anyio.CancelScope(shield=True):
+            await self._guard.release(envelope)
+
     async def complete(self, request: ModelRequest) -> ModelResponse:
         """Redact, reserve budget, call the model, settle, log metadata."""
         model = self._models.model_for(request.role)
@@ -250,9 +288,18 @@ class Gateway[R: Reservation]:
         # Shielded: a cancellation that lands while the hold is being written
         # waits for it, so the hold is never written but lost.
         with anyio.CancelScope(shield=True):
-            reservation = await self._guard.reserve(
-                request.owner_id, request.role, model, worst
-            )
+            if request.budget is None:
+                reservation = await self._guard.reserve(
+                    request.owner_id, request.role, model, worst
+                )
+            else:
+                reservation = await self._guard.reserve(
+                    request.owner_id,
+                    request.role,
+                    model,
+                    worst,
+                    within=request.budget,  # type: ignore[arg-type]
+                )
         try:
             await anyio.lowlevel.checkpoint_if_cancelled()
         except BaseException:

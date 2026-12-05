@@ -49,7 +49,10 @@ RUN set -eu; \
 COPY --from=web /web/dist /app/web
 ENV JARVIS_WEB_DIR=/app/web
 
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarvis
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarvis \
+    && install -d -o 10001 -g 10001 -m 0700 /var/lib/jarvis/audit
+# /var/lib/jarvis/audit: the laptop host's checkpoint volume (#136). A new
+# Docker named volume takes this owner and mode, so no root start is needed.
 # Drops root to 10001 if the platform starts the container as root (a volume
 # for the audit checkpoints, #18); otherwise runs the command as is.
 COPY services/core/entrypoint.sh /usr/local/bin/jarvis-entrypoint

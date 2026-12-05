@@ -1219,6 +1219,83 @@ class DeletionReceipt(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+DRAFT_KINDS = ("post", "email", "article", "page_copy", "outline")
+DRAFT_STATUSES = ("draft", "discarded")
+BUSINESS_RESULT_KINDS = ("research",)
+
+
+class ContentDraft(Base):
+    """A Marketing & Content draft (#138), stored after L3 accepted it.
+
+    It stays in the app: the owner edits, copies or discards it. Nothing in
+    the system posts, sends or schedules a draft (owner decision
+    2026-12-05). ``edited`` is set once the owner changes it, after which
+    the verification of its facts no longer covers the text. Written by
+    service code only.
+    """
+
+    __tablename__ = "content_drafts"
+    __table_args__ = (
+        CheckConstraint(_in("kind", DRAFT_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", DRAFT_STATUSES), name="status_valid"),
+        Index(
+            "ix_content_drafts_owner_status_created", "owner_id", "status", "created_at"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    # The verified message the draft was shown in (its facts' sources).
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    audience: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    channel: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="draft", server_default="draft"
+    )
+    edited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class BusinessResult(Base):
+    """An accepted Strategy & Research result (#141), kept so the Board can
+    be asked about it later. ``body`` is the checked result as JSON with
+    source ids (sealed). Written by service code only."""
+
+    __tablename__ = "business_results"
+    __table_args__ = (
+        CheckConstraint(_in("kind", BUSINESS_RESULT_KINDS), name="kind_valid"),
+        Index("ix_business_results_task_created", "task_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    created_at: Mapped[datetime] = _created_at()
+
+
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
 sealed.register(Task, "title", "scope", "scope_people")
@@ -1231,6 +1308,8 @@ sealed.register(Decision, "title", "reasoning")
 sealed.register(CalendarEvent, "title", "location")
 sealed.register(Message, "body")
 sealed.register(Capture, "body")
+sealed.register(ContentDraft, "title", "audience", "channel", "body")
+sealed.register(BusinessResult, "body")
 sealed.register(Commitment, "who", "what")
 sealed.register(Person, "name")
 sealed.register(PersonFact, "text")

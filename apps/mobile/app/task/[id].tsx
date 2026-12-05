@@ -6,6 +6,7 @@ import type { Task } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Thread } from '@/chat/Thread';
 import { Screen } from '@/components/Screen';
+import { BUSINESS_QUICK } from '@/tasks/business';
 import { HeldItems } from '@/tasks/HeldItems';
 import { Suggestions } from '@/tasks/Suggestions';
 import { useTheme } from '@/theme';
@@ -57,7 +58,10 @@ export default function TaskScreen() {
       )}
       {task && (
         <View style={[styles.bar, { borderColor: t.border }]}>
-          <Text style={{ color: t.muted }}>Status: {task.status}</Text>
+          <Text style={{ color: t.muted }}>
+            Status: {task.status}
+            {task.ceo === 'business' ? ' · Business CEO' : ''}
+          </Text>
           <Pressable accessibilityRole="button" onPress={() => void toggle()}>
             <Text style={{ color: t.primary, fontWeight: '600' }}>
               {task.status === 'done' ? 'Reopen' : 'Mark done'}
@@ -73,6 +77,7 @@ export default function TaskScreen() {
         send={(api, body) => api.sendTaskMessage(id, body)}
         emptyTitle="No messages on this task yet"
         onCount={setMessages}
+        quick={task?.ceo === 'business' ? BUSINESS_QUICK : []}
       />
     </Screen>
   );

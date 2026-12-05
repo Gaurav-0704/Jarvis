@@ -17,7 +17,9 @@ cooperative model would: the router hands requests mentioning a promise to
 the Personal CEO, Life Admin suggests the commitment, the verifier supports
 it, the CEO accepts it, and the brief picks the first checklist line. A
 request about pricing goes to the Business CEO, whose Strategy & Research
-department returns one finding and one option (Phase 5).
+department returns one finding and two options; "Ask the board" in that
+task gets three members who all pick the first option; a request to draft
+a launch post gets one draft from Marketing & Content (Phase 5).
 """
 
 from __future__ import annotations
@@ -47,6 +49,17 @@ def answer(call: ProviderCall) -> str:
     step = StepScript.step_of(call)
     text = call.messages[-1].content if call.messages else ""
     if step == "router":
+        if "Draft a launch post" in text:  # Marketing & Content (Phase 5, #138)
+            return json.dumps(
+                {
+                    "route": "business_ceo",
+                    "reply": "",
+                    "task_title": "Launch post",
+                    "scope": "Draft a launch post from the owner's notes.",
+                    "kinds": ["draft"],
+                    "people": [],
+                }
+            )
         if "pricing" in text:  # a business request (Phase 5, #132)
             return json.dumps(
                 {
@@ -123,6 +136,48 @@ def answer(call: ProviderCall) -> str:
                 "confidence": "high",
             }
         )
+    if step == "business_plan" and "Draft a launch post" in text:
+        return json.dumps(
+            {
+                "department": "marketing_content",
+                "brief": "Draft one launch post from the notes.",
+                "reply": "Asking Marketing & Content.",
+            }
+        )
+    if step == "content":
+        cited = OWNER_REF.findall(call.messages[0].content)[:1]
+        return json.dumps(
+            {
+                "summary": "One post.",
+                "drafts": [
+                    {
+                        "kind": "post",
+                        "title": "Launch post",
+                        "audience": "founders",
+                        "channel": "LinkedIn",
+                        "body": "Churn was 4% last quarter. Talk to us!",
+                        "facts": [
+                            {"text": "Churn was 4% last quarter.", "sources": cited}
+                        ],
+                    }
+                ],
+                "questions": [],
+            }
+        )
+    if step == "board":
+        return json.dumps(
+            {
+                "pick": "Raise prices",
+                "points": [
+                    {
+                        "option": "Raise prices",
+                        "stance": "for",
+                        "text": "Margins are thin.",
+                        "sources": ["I2"],
+                    }
+                ],
+            }
+        )
     if step == "business_plan":
         return json.dumps(
             {
@@ -147,7 +202,17 @@ def answer(call: ProviderCall) -> str:
                                 "sources": cited,
                             }
                         ],
-                    }
+                    },
+                    {
+                        "name": "Keep prices",
+                        "points": [
+                            {
+                                "stance": "con",
+                                "text": "Margins are thin.",
+                                "sources": cited,
+                            }
+                        ],
+                    },
                 ],
                 "questions": [],
             }
