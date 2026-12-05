@@ -129,3 +129,6 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **#18** (ADR 0015): HMAC-keyed chain hashes with a v1 prefix that the first keyed entry pins and no downgrade after it, every chain keyed from the first verification run (a marker where needed) with its start recorded so a whole-chain rewrite is caught; the app on `jarvis_app` (SELECT and INSERT only on the audit tables; it refuses to start as a stronger role once the URLs are split); signed checkpoints in an append-only file on a volume, an hourly verification job, an audit entry plus a fixed push on a mismatch. `audit_tamper` evals: 20 cases, each with a control. Every step is optional until the owner does it (`OWNER_ACTIONS.md` #11), so merging doesn't break staging.
 - **ADR 0017** (v1.0 hosting on the user's laptop), recorded in the master brief; Phase 4 needs redesign.
 - A pre-existing deadlock between two concurrent device revocations surfaced in testing and was fixed (devices are locked in id order).
+
+## Owner decisions (2026-12-04, operating model)
+- One build session plans, builds, reviews and records; the owner talks only to it. Rules in `docs/OPERATING_MODEL.md`, decision in ADR 0018. (Kept at the end of this file so it does not collide with PR #119; it moves next to the other decisions in the next status update.)
