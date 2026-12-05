@@ -268,8 +268,11 @@ def test_link_device_case(
             elif kind == "other_key":
                 phone = _NewDevice(c)
                 phone.waiting(code)
-                c.post(f"/auth/links/{started['link_id']}/confirm", headers=headers)
+                path = f"/auth/links/{started['link_id']}/confirm"
+                assert c.post(path, headers=headers).status_code == 204
                 assert phone.claim(key=ClientKey()).status_code == 401
+                # Control on this same link: the registering key claims it.
+                assert phone.claim().status_code == 200
             elif kind == "claim_replay":
                 phone = _NewDevice(c)
                 phone.waiting(code)

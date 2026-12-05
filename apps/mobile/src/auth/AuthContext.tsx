@@ -46,7 +46,7 @@ export interface AuthContextValue {
   startLink(input: { code: string; deviceName: string }): Promise<{ linkId: string; match: string }>;
   /** New device, step 2: ask once whether the owner confirmed. Signs in on
    * "signed_in"; "ended" means refused or expired. */
-  claimLink(linkId: string): Promise<'signed_in' | 'waiting' | 'ended'>;
+  claimLink(linkId: string): Promise<'signed_in' | 'waiting' | 'ended' | 'added'>;
   signOut(): Promise<void>;
   stepUp(): Promise<void>;
   refresh(): Promise<void>;
@@ -175,7 +175,10 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
         }
         return 'waiting';
       } catch (err) {
-        if (err instanceof ApiError && err.status === 410) return 'ended';
+        if (err instanceof ApiError && err.status === 410) {
+          // 'added': confirmed, but the claim window passed: sign in with the passkey.
+          return err.detail === 'added' ? 'added' : 'ended';
+        }
         throw err;
       }
     },

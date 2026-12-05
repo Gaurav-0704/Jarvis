@@ -67,6 +67,9 @@ _SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
 _SALT_LEN = 16
 _DUMMY = b"\x00" * _SALT_LEN + b"\x00" * 32
 UNFINISHED = ("open", "redeemed", "verified", "confirmed")
+# What a new link cancels: links still waiting. A confirmed link already
+# added its device, so it is never cancelled (only its claim can expire).
+WAITING = ("open", "redeemed", "verified")
 
 LinkState = Literal[
     "open",
@@ -105,7 +108,9 @@ class LinkStatus:
 class ClaimResult:
     """For the new device: signed in, still waiting, or ended."""
 
-    state: Literal["signed_in", "waiting", "ended"]
+    # "added": the owner confirmed, so the device exists, but the claim window
+    # passed: the new device signs in with its passkey instead.
+    state: Literal["signed_in", "waiting", "ended", "added"]
     session: IssuedSession | None = None
 
 
@@ -169,7 +174,7 @@ def start(db: Session, settings: Settings, principal: Principal) -> StartedLink:
         select(DeviceLink)
         .where(
             DeviceLink.owner_id == principal.user_id,
-            DeviceLink.status.in_(UNFINISHED),
+            DeviceLink.status.in_(WAITING),
         )
         .with_for_update()
     ):
@@ -357,8 +362,15 @@ def verify(
         raise AuthError("link vanished")
     if _state(link, _now()) != "redeemed":
         raise AuthError("link is not waiting for a passkey")
-    checked = _verify_registration(settings, credential, row.challenge)
-    _ensure_credential_free(db, checked.credential_id)
+    try:
+        checked = _verify_registration(settings, credential, row.challenge)
+        _ensure_credential_free(db, checked.credential_id)
+    except AuthError:
+        # The code is spent and its challenge used: end the link now rather
+        # than leave it stuck until it expires (the route commits this).
+        link.status = "failed"
+        _audit(db, link, "auth.link.failed", "system", reason="passkey")
+        raise
     link.credential_id = checked.credential_id
     link.public_key = checked.credential_public_key
     link.sign_count = checked.sign_count
@@ -386,13 +398,17 @@ def claim(
     state = _state(link, _now())
     if state == "verified":
         return ClaimResult("waiting")
-    if state != "confirmed" or link.new_device_id is None:
+    device = db.get(Device, link.new_device_id) if link.new_device_id else None
+    if device is not None and device.revoked_at is not None:
+        if link.status == "confirmed":
+            link.status = "cancelled"
+            _audit(db, link, "auth.link.cancel", "system", reason="device_revoked")
         return ClaimResult("ended")
-    device = db.get(Device, link.new_device_id)
-    if device is None or device.revoked_at is not None:
-        link.status = "cancelled"
-        return ClaimResult("ended")
-    session = _issue_session(db, settings, device, jkt=jkt)
+    if state != "confirmed" or device is None:
+        # Confirmed earlier but the claim window passed: the device exists.
+        added = device is not None and link.status in ("confirmed", "claimed")
+        return ClaimResult("added" if added and link.status != "claimed" else "ended")
+    session = _issue_session(db, settings, device, jkt=jkt, fresh=False)
     link.status = "claimed"
     _audit(db, link, "auth.link.claim", f"user:{link.owner_id}")
     return ClaimResult("signed_in", session)

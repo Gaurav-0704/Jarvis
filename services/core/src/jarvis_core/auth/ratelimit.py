@@ -133,9 +133,11 @@ class RateLimiter:
             return None
 
 
-def _normalise(value: str) -> str:
-    """An IPv4 address as is; an IPv6 address as its /64; anything that
-    isn't an address as one shared "unknown" key (never a free pass)."""
+def _normalise(value: str, *, whole_ipv6: bool = False) -> str:
+    """An IPv4 address as is; an IPv6 address as its /64 (or whole, for
+    tailnet addresses: every device in a tailnet shares one /64, #201);
+    anything that isn't an address as one shared "unknown" key (never a
+    free pass)."""
     try:
         ip = ipaddress.ip_address(value.strip())
     except ValueError:
@@ -143,6 +145,8 @@ def _normalise(value: str) -> str:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return str(ip.ipv4_mapped)
+        if whole_ipv6:
+            return str(ip)
         return str(ipaddress.ip_network(f"{ip}/64", strict=False))
     return str(ip)
 
@@ -184,7 +188,8 @@ def client_key(request: Request) -> str:
     if settings.client_ip_source == "proxy":
         forwarded = _forwarded_for(request)
         if forwarded is not None:
-            return _normalise(forwarded)
+            # Set by the tailnet proxy: one address per device, IPv6 too.
+            return _normalise(forwarded, whole_ipv6=True)
         # Not from the proxy, or no header: the socket peer (never a free pass).
         return _normalise(request.client.host) if request.client else UNKNOWN_CLIENT
     header: str | None = settings.client_ip_header()

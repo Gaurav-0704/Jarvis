@@ -36,7 +36,8 @@ export function linkErrorMessage(err: unknown): string {
 type Step =
   | { kind: 'enter' }
   | { kind: 'waiting'; linkId: string; match: string }
-  | { kind: 'ended' };
+  | { kind: 'ended' }
+  | { kind: 'added' };
 
 /**
  * The new device's side of linking (#45): enter or scan the code, create a
@@ -58,6 +59,7 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
       try {
         const result = await claimLink(step.linkId);
         if (result === 'ended') setStep({ kind: 'ended' });
+        if (result === 'added') setStep({ kind: 'added' });
         // 'signed_in': the auth state changes and this screen goes away.
       } catch {
         // Retried on the next tick.
@@ -81,6 +83,15 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
           {step.match}
         </Text>
         <ActivityIndicator accessibilityLabel="Waiting for confirmation" />
+      </View>
+    );
+  }
+  if (step.kind === 'added') {
+    return (
+      <View style={styles.form}>
+        <Text accessibilityRole="alert">
+          This device was added. Sign in with its passkey (Sign in, then Sign in with a passkey).
+        </Text>
       </View>
     );
   }
@@ -130,10 +141,9 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
         onPress={async () => {
           setBusy(true);
           setError(null);
-          const entered = code;
-          setCode('');
           try {
-            const { linkId, match } = await startLink({ code: entered, deviceName: deviceName.trim() });
+            const { linkId, match } = await startLink({ code, deviceName: deviceName.trim() });
+            setCode(''); // spent: never kept once used
             setStep({ kind: 'waiting', linkId, match });
           } catch (err) {
             setError(linkErrorMessage(err));

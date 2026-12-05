@@ -78,7 +78,7 @@ services:
       # X-Forwarded-For to the device's tailnet address; it is believed only
       # from the sidecar's fixed address below. Anyone else is keyed by peer.
       JARVIS_CLIENT_IP_SOURCE: proxy
-      JARVIS_TRUSTED_PROXIES: '["172.30.47.2"]'
+      JARVIS_TRUSTED_PROXIES: '["${JARVIS_TAILNET_PREFIX:-172.30.47}.2"]'
       JARVIS_REQUIRE_APP_ROLE: "true"
       JARVIS_AUDIT_CHECKPOINT_PATH: /var/lib/jarvis/audit/checkpoints.jsonl
       JARVIS_RP_ID: ${JARVIS_RP_ID:?set JARVIS_RP_ID in laptop.env}
@@ -118,7 +118,7 @@ services:
       backend: {}
       egress: {}
       tailnet:
-        ipv4_address: 172.30.47.3
+        ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.3
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -145,7 +145,7 @@ services:
     networks:
       egress: {}
       tailnet:
-        ipv4_address: 172.30.47.2
+        ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.2
     depends_on:
       - core
 
@@ -157,11 +157,13 @@ networks:
   egress: {}
   # Sidecar to core only, fixed addresses: the core believes X-Forwarded-For
   # only from 172.30.47.2 (#201). No route out.
+  # JARVIS_TAILNET_PREFIX exists for the stack test only (its own subnet
+  # next to a running stack); tailscale/serve.json proxies to the default.
   tailnet:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.47.0/29
+        - subnet: ${JARVIS_TAILNET_PREFIX:-172.30.47}.0/29
 
 volumes:
   db-data:

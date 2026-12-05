@@ -416,3 +416,88 @@ def test_unit_normalise_and_format() -> None:
     assert link.normalise("ABCD-EFGH-JKM0") is None  # 0 isn't in the alphabet
     assert link.normalise("ABCD-EFGH") is None
     assert link.format_code("ABCDEFGHJKMN") == "ABCD-EFGH-JKMN"
+
+
+# --- end states (review of #45) -------------------------------------------------
+
+
+def _confirmed(
+    c: TestClient, owner: dict[str, Any]
+) -> tuple[dict[str, Any], NewDevice]:
+    started = _start(c, owner["token"])
+    phone = NewDevice(c)
+    phone.up_to_waiting(started["code"])
+    r = c.post(
+        f"/auth/links/{started['link_id']}/confirm", headers=_bearer(owner["token"])
+    )
+    assert r.status_code == 204, r.text
+    return started, phone
+
+
+def test_a_linked_session_needs_a_passkey_check_for_sensitive_actions(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    _, phone = _confirmed(client, owner)
+    token = phone.claim().json()["token"]
+    # Claiming proves the key, not the passkey: no fresh step-up window.
+    r = client.post("/auth/links", headers=_bearer(token))
+    assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+    # Control: ordinary reads work.
+    assert client.get("/auth/me", headers=_bearer(token)).status_code == 200
+
+
+def test_a_failed_passkey_check_ends_the_link(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    started = _start(client, owner["token"])
+    phone = NewDevice(client)
+    ceremony = phone.redeem(started["code"]).json()
+    broken = phone.auth.register(ceremony["options"])
+    broken["response"]["clientDataJSON"] = "AAAA"
+    r = client.post(
+        "/auth/link/verify",
+        json={"challenge_id": ceremony["challenge_id"], "credential": broken},
+        headers={"DPoP": phone.key.proof("POST", "http://testserver/auth/link/verify")},
+    )
+    assert r.status_code == 401
+    s = client.get(f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"]))
+    assert s.json()["status"] == "failed"  # not stuck in "redeemed"
+    assert "auth.link.failed" in _actions(migrated_engine, owner["user_id"])
+
+
+def test_a_confirmed_link_is_not_cancelled_and_later_reads_added(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    started, phone = _confirmed(client, owner)
+    _start(client, owner["token"])  # a new link must not cancel this one
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            update(DeviceLink)
+            .where(DeviceLink.id == uuid.UUID(started["link_id"]))
+            .values(expires_at=text("now() - interval '1 second'"))
+        )
+    r = phone.claim()
+    assert r.status_code == 410 and r.json()["status"] == "added"
+    # The device really is there: its passkey signs in.
+    ceremony = client.post("/auth/login/options").json()
+    r = client.post(
+        "/auth/login/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": phone.auth.assert_(ceremony["options"]),
+        },
+    )
+    assert r.status_code == 200
+
+
+def test_claim_after_the_new_device_is_revoked_ends_and_is_audited(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    _, phone = _confirmed(client, owner)
+    devices = client.get("/auth/devices", headers=_bearer(owner["token"])).json()
+    new = next(d for d in devices if d["name"] == "Phone")
+    r = client.delete(f"/auth/devices/{new['id']}", headers=_bearer(owner["token"]))
+    assert r.status_code == 204
+    r = phone.claim()
+    assert r.status_code == 410 and r.json()["status"] == "ended"
+    assert "auth.link.cancel" in _actions(migrated_engine, owner["user_id"])

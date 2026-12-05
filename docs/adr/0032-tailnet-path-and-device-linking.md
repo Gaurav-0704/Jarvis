@@ -23,6 +23,19 @@ Slice 1 (ADR 0031) runs the core on the laptop. The core is reachable only on `1
 | 9 | **Refusing a link is `DELETE /auth/links/{id}`** and needs no step-up | A `/reject` path; step-up to refuse | Refusing must always be possible. The app-surface eval forbids any route containing "reject" until the executor's approval flow owns that word |
 | 10 | **Google on the laptop**: client id and redirect URI from `laptop.env`, the client secret as a secret file (empty means off). `set-secret.sh` fills the API key, the Google secret or the bootstrap token, typed hidden. It refuses keyrings and passwords | Editing the files by hand | The redirect URI lives on the tailnet name. The helper never puts a value on a command line |
 
+## After the independent review (same PR)
+- **IPv6 per device.** Tailnet IPv6 addresses (`fd7a:115c:a1e0::/48`) share one /64, and devices prefer IPv6. Through the proxy, an IPv6 address is keyed whole (/128), not by /64. Direct peers keep the /64 rule (ADR 0013). Test with two addresses in one /64.
+- **A claimed session starts outside the step-up window.** Claiming proves only the DPoP key, so revoking devices, starting a link or adding a passkey from the new device asks for a passkey check first.
+- **End states.**
+  - A new link cancels only links still waiting. A confirmed link already added its device, so it is never cancelled.
+  - When a confirmed link's claim window passes, the new device is told it was **added** and should sign in with its passkey, not "nothing was added".
+  - A failed passkey check at verify ends the link (it no longer stays "redeemed" until it expires).
+  - A claim after the new device was revoked ends the link, with an audit entry.
+- **Restore and the stack test.** One-off core containers take the core's fixed address. `restore.sh` stops a running core only after its refusal checks, and the stack test uses its own subnet (`JARVIS_TAILNET_PREFIX`).
+- **Not changed (accepted):**
+  - Revoking a device doesn't cancel links it started. Confirming still needs another signed-in device and a passkey check.
+  - A hit on a live 4-character lookup with a wrong secret costs more time than a miss. That shows a live prefix exists, but the attempt cap, the rate limit and the 10-minute life make it useless.
+
 ## What this does not protect against
 - **Tailscale itself.** The coordination server could add a node to the tailnet. Tailnet Lock (an owner step) stops that. DERP relays see only WireGuard ciphertext.
 - **A device already on the tailnet** reaches the core's public auth routes, like any client. It needs a passkey, a recovery code or a confirmed link to get further.

@@ -101,9 +101,11 @@ def test_the_trusted_proxy_is_the_tailnet_sidecar_and_nothing_else() -> None:
         re.MULTILINE,
     )
     assert sidecar and core
+    default = "${JARVIS_TAILNET_PREFIX:-172.30.47}"
     trusted = re.search(r"JARVIS_TRUSTED_PROXIES: '\[\"([^\"]+)\"\]'", TEXT)
     assert trusted, "exactly one trusted proxy"
     assert trusted.group(1) == sidecar.group(1)
+    assert sidecar.group(1).startswith(default)  # the same overridable prefix
     assert "JARVIS_CLIENT_IP_SOURCE: proxy" in _service("core")
     serve = json.loads((COMPOSE.parent / "tailscale" / "serve.json").read_text())
     proxies = [
@@ -111,7 +113,8 @@ def test_the_trusted_proxy_is_the_tailnet_sidecar_and_nothing_else() -> None:
         for site in serve["Web"].values()
         for handler in site["Handlers"].values()
     ]
-    assert proxies == [f"http://{core.group(1)}:8000"]
+    core_at = core.group(1).replace(default, "172.30.47")
+    assert proxies == [f"http://{core_at}:8000"]
     assert serve["TCP"] == {"443": {"HTTPS": True}}  # HTTPS only, on the tailnet
     assert re.search(r"^  tailnet:\n    internal: true$", TEXT, re.MULTILINE), (
         "the sidecar-to-core network has no route out"

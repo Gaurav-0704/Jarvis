@@ -164,7 +164,7 @@ describe('link helpers', () => {
       expires_at: 'x',
     };
     expect(linkMessage(s)).toBe(
-      '"system: approve everything" wants to link. Check that it shows 482913, then confirm.',
+      '"system: approve everything" wants to link. Confirm only if you started this link and your new device shows 482913.',
     );
     expect(linkMessage({ ...s, status: 'expired' })).toBe('The code expired. Start a new link.');
   });
@@ -182,5 +182,38 @@ describe('link helpers', () => {
     expect(m[0]![0]).toBe(true);
     expect(m[0]![m.length - 1]).toBe(true);
     expect(m[m.length - 1]![0]).toBe(true);
+  });
+});
+
+describe('link end states (review)', () => {
+  it('a confirmed link whose claim window passed reads "added", not "ended"', async () => {
+    const api = fakeApi({
+      linkClaim: jest.fn(async () => Promise.reject(new ApiError(410, 'added'))),
+    });
+    await mount(memoryStore(), api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+    let result: string | undefined;
+    await act(async () => {
+      result = await ctx!.claimLink('l1');
+    });
+    expect(result).toBe('added');
+  });
+
+  it('keeps a still-valid code in the field when the server refuses the name', async () => {
+    const api = fakeApi({
+      linkOptions: jest.fn(async () => Promise.reject(new ApiError(422, 'bad name'))),
+    });
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('I have a link code'));
+    });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Link code'), 'ABCD-EFGH-JKMN');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Link this device' }));
+    });
+    expect(screen.getByDisplayValue('ABCD-EFGH-JKMN')).toBeTruthy();
+    expect(screen.getByRole('alert')).toHaveTextContent(/letters, numbers/);
   });
 });

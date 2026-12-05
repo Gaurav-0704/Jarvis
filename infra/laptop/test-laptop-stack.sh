@@ -19,6 +19,7 @@ cd "$(dirname "$0")"
 IMAGE=${JARVIS_IMAGE:-jarvis-core:laptop}
 PROJECT=jarvis-laptop-test
 PORT=18800
+NET=172.30.48  # its own subnet, so it runs next to a live stack
 TMP=$(mktemp -d)
 AGE_IMAGE=jarvis-age-test:local
 # alpine:3.21, pinned by digest; age from Alpine's signed package repository.
@@ -58,6 +59,7 @@ JARVIS_ALLOWED_ORIGINS=["https://laptop.test.ts.net"]
 JARVIS_VAPID_SUBJECT=https://laptop.test.ts.net
 JARVIS_SECRETS_DIR=$TMP/secrets
 JARVIS_CORE_PORT=$PORT
+JARVIS_TAILNET_PREFIX=$NET
 EOF
 
 # 1. secrets
@@ -109,10 +111,10 @@ ok "core published on 127.0.0.1:$PORT only; db not published"
 # set to the device's tailnet address. Recovery allows 5 tries per 15 min.
 probe='
 import sys, urllib.request, urllib.error
-xff, n = sys.argv[1], int(sys.argv[2])
+xff, n, core = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 codes = []
 for _ in range(n):
-    req = urllib.request.Request("http://172.30.47.3:8000/auth/recover/options",
+    req = urllib.request.Request(f"http://{core}:8000/auth/recover/options",
                                  data=b"{}", method="POST",
                                  headers={"Content-Type": "application/json",
                                           "X-Forwarded-For": xff})
@@ -123,17 +125,17 @@ for _ in range(n):
 print(" ".join(map(str, codes)))
 '
 as_proxy() { # address xff count
-  docker run --rm --network "${PROJECT}_tailnet" --ip "$1" --entrypoint python "$IMAGE" -c "$probe" "$2" "$3"
+  docker run --rm --network "${PROJECT}_tailnet" --ip "$1" --entrypoint python "$IMAGE" -c "$probe" "$2" "$3" "$NET.3"
 }
-flood=$(as_proxy 172.30.47.2 100.101.1.66 6)
+flood=$(as_proxy $NET.2 100.101.1.66 6)
 [ "${flood##* }" = 429 ] || fail "the flooding device was not limited: $flood"
-other=$(as_proxy 172.30.47.2 100.101.1.7 1)
+other=$(as_proxy $NET.2 100.101.1.7 1)
 [ "$other" != 429 ] || fail "another device was locked out by the flood"
 ok "per-device limits: the flooding device gets 429, another device still gets in ($other)"
 # Control: the same header from any other address is ignored (keyed by peer).
-spoof=$(as_proxy 172.30.47.4 100.101.1.8 6)
+spoof=$(as_proxy $NET.4 100.101.1.8 6)
 [ "${spoof##* }" = 429 ] || fail "untrusted sender not limited by its own address: $spoof"
-fresh=$(as_proxy 172.30.47.2 100.101.1.8 1)
+fresh=$(as_proxy $NET.2 100.101.1.8 1)
 [ "$fresh" != 429 ] || fail "a header from an untrusted sender was believed"
 ok "control: X-Forwarded-For from an untrusted address is ignored"
 

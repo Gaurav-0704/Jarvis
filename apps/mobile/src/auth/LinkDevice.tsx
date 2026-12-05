@@ -27,8 +27,9 @@ export function linkMessage(s: LinkStatus | null): string {
     case 'redeemed':
       return `"${s.device_name ?? ''}" is creating its passkey.`;
     case 'verified':
-      return `"${s.device_name ?? ''}" wants to link. Check that it shows ${s.match ?? ''}, then confirm.`;
+      return `"${s.device_name ?? ''}" wants to link. Confirm only if you started this link and your new device shows ${s.match ?? ''}.`;
     case 'confirmed':
+      return 'Added. The new device signs in by itself; if it was closed, it signs in with its passkey.';
     case 'claimed':
       return 'Linked. The new device is signed in.';
     case 'rejected':

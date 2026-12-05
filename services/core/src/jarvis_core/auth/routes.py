@@ -453,9 +453,12 @@ class LinkClaimIn(BaseModel):
 
 
 class LinkWaitingOut(BaseModel):
-    """Not yet confirmed (202), or ended (410)."""
+    """Not yet confirmed (202), or over (410): "ended" (refused, expired,
+    revoked) or "added" (confirmed, but the claim window passed: sign in
+    with the new passkey). ``detail`` repeats it for clients that read it."""
 
     status: str
+    detail: str
 
 
 class LinkStartOut(BaseModel):
@@ -540,7 +543,7 @@ def link_claim(
     response.status_code = (
         status.HTTP_202_ACCEPTED if result.state == "waiting" else status.HTTP_410_GONE
     )
-    return LinkWaitingOut(status=result.state)
+    return LinkWaitingOut(status=result.state, detail=result.state)
 
 
 @protected_router.post("/auth/links")

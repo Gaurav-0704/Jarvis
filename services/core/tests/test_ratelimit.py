@@ -305,3 +305,15 @@ def test_proxy_source_needs_exact_addresses(proxies: list[str]) -> None:
     Settings(
         client_ip_source="proxy", trusted_proxies=[PROXY]
     ).validate_for_environment()
+
+
+def test_proxy_source_keys_tailnet_ipv6_per_device() -> None:
+    """Tailnet IPv6 addresses share one /64 (fd7a:115c:a1e0::/48): through the
+    proxy each address is its own key, or every device would share one."""
+    a = client_key(_proxied([("X-Forwarded-For", "fd7a:115c:a1e0::1a2b:3c4d")], PROXY))
+    b = client_key(_proxied([("X-Forwarded-For", "fd7a:115c:a1e0::5e6f:7081")], PROXY))
+    assert a != b
+    assert a == "fd7a:115c:a1e0::1a2b:3c4d"
+    # Control: a direct (not proxied) IPv6 peer is still keyed by its /64.
+    direct = _request(Environment.LOCAL, {}, "2001:db8:1:2:3:4:5:6")
+    assert client_key(direct) == "2001:db8:1:2::/64"
