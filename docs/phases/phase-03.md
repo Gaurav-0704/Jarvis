@@ -13,6 +13,11 @@ Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gat
 
 ## Owner decisions (2026-12-04)
 - The master brief's Phase 3 "data-loss filter" is in slice 3: the URL one-time-token rule and the `dlp.md` update. The outbound filter is in slice 4. The other v0 DLP gaps for email are tracked in #120 and are not slice 3 scope.
+- Slice 3 does not request Calendar read-only and does not sync the owner's calendar (CLAUDE.md rule 3 and master brief section 6 allow the app-created calendar scope only). Meeting invites still reach Jarvis through email. Original slice 3 text: "OAuth: Gmail read-only, Calendar read-only and the app-created calendar scope; never `gmail.send`." and "Gmail and Calendar read-only incremental sync."
+- The app-created calendar scope is requested in slice 4, when it is first used, not in slice 3.
+- Master brief section 11 is reworded to the single-session model (ADR 0018; PR for #121).
+- The next slice of a phase starts once the previous slice PR is merged and the owner's checks are in; a new phase starts only on the owner's word (ADR 0018).
+- Before the Phase 3 gate, one fix slice: #113, #114, #116, #117, #118, #120. At the gate: #122, #123. The other open issues stay in later phases.
 
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
@@ -21,7 +26,7 @@ Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gat
 - No automatic move to slice 3 or to Phase 4.
 
 ## Goal
-Make the core safe to hold real Google data, then connect it read-only. Slices 1 and 2 are the prerequisites: auth that can't be brute-forced or lost for good, an end-to-end gate that doesn't fail at random, and defenses for untrusted content (emails) before any email reaches an agent. Slice 3 connects Gmail and Calendar read-only, with a quarantined reader. Slice 4 adds Gmail drafts and calendar proposals through approval and the executor. Slice 5 adds the Personal Finance and Career departments.
+Make the core safe to hold real Google data, then connect it read-only. Slices 1 and 2 are the prerequisites: auth that can't be brute-forced or lost for good, an end-to-end gate that doesn't fail at random, and defenses for untrusted content (emails) before any email reaches an agent. Slice 3 connects Gmail read-only, with a quarantined reader. Slice 4 adds Gmail drafts and calendar proposals through approval and the executor. Slice 5 adds the Personal Finance and Career departments.
 
 ## Scope
 
@@ -52,8 +57,8 @@ No Google account, no network, fixture emails only. No migrations.
 17. Shared docs for slice 2 and slice 2b: `BUILD_STATE.md`, `CHANGELOG.md`, this file.
 
 ### Slice 3: Google read-only (not started)
-- OAuth: Gmail read-only, Calendar read-only and the app-created calendar scope; never `gmail.send`.
-- Gmail and Calendar read-only incremental sync.
+- OAuth: Gmail read-only; never `gmail.send`. No Calendar scope in this slice (owner decision 2026-12-04).
+- Gmail read-only incremental sync.
 - The quarantined reader: no tools, returns typed fields that code validates (ADR 0014), into the checklist.
 - **#69** egress allowlist.
 - Disconnect = delete, with a deletion receipt.
@@ -62,13 +67,17 @@ No Google account, no network, fixture emails only. No migrations.
 
 ### Slice 4: Drafts and calendar (not started)
 - Gmail drafts (compose scope).
-- Jarvis calendar event proposals on the app-created calendar.
+- The app-created calendar scope (OAuth) and Jarvis calendar event proposals on that calendar.
 - First use of approval to executor.
 - **#70** outbound rate limits and stop-all.
 - The outbound data-loss filter (with the executor).
 
 ### Slice 5: Departments (not started)
 - Personal Finance (from email) and Career.
+
+### Fix slice before the gate (owner decision 2026-12-04; not started)
+- #113 device clock skew, #114 time formats, #116 entrypoint root path in CI, #117 pre-#112 sessions, #118 routine verifier lost claims, #120 DLP v0 gaps for email.
+- At the gate: #122 OWASP names, #123 benchmark categories.
 
 Owner decisions (2026-11-30): v1.0 runs on the user's laptop, the phone pairs with it, Railway staging stays the development environment (ADR 0017); #17 and #18 stay blockers and are built before any Gmail work (slice 2b).
 
