@@ -82,10 +82,11 @@ and writes `status.json` (times and fixed codes only).
 
 Retention, in both places, on every run: the last 7 days, the newest of each
 of the last 4 weeks and of the last 3 months, and always the newest backup.
-So a backup can be up to about 4 months old (ADR 0037). If a new dump is much
-smaller than the ones kept (was the database reset?), nothing is pruned and
-the app shows a "backup suspect" finding. After checking your data, accept
-the new size once:
+So a backup can be up to about 4 months old, or longer after gaps (ADR 0037).
+If a new dump is less than half the size of the last good one (was the
+database reset?), nothing is pruned and the app shows a "backup suspect"
+finding. After checking your data, accept the new size once (later nights
+then compare with it):
 ```bash
 JARVIS_BACKUP_ACCEPT_SHRINK=1 bash infra/laptop/backup-cycle.sh
 ```
