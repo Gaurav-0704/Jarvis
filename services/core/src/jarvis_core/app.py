@@ -56,6 +56,8 @@ from jarvis_core.logging import configure_logging
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
 from jarvis_core.push import service as push_service
+from jarvis_core.security import monitor as guardian_monitor
+from jarvis_core.security import routes as security_routes
 from jarvis_core.settings import Settings, get_settings
 from jarvis_core.web import add_security_headers, mount_web_app
 from jarvis_core.worker_health import WorkerHeartbeat
@@ -170,6 +172,19 @@ def _audit_tick(app: FastAPI) -> bool:
     return True
 
 
+def _monitor_tick(app: FastAPI) -> bool:
+    """The Guardian monitor (#143): code rules over the activity log."""
+    try:
+        settings: Settings = app.state.settings
+        app.state.guardian_monitor.tick(
+            app.state.session_factory, settings, push_notifier(settings)
+        )
+    except Exception as exc:
+        logger.error("guardian monitor failed", extra={"error": type(exc).__name__})
+        return False
+    return True
+
+
 def _jobs_once(app: FastAPI) -> None:
     daily_ok = True
     try:
@@ -179,7 +194,9 @@ def _jobs_once(app: FastAPI) -> None:
         daily_ok = False
     # Its own try: a failing daily job must not stop the audit check (#18).
     audit_ok = _audit_tick(app)
-    if daily_ok and audit_ok:
+    # Its own try too: the Guardian monitor (#143) runs whatever else failed.
+    monitor_ok = _monitor_tick(app)
+    if daily_ok and audit_ok and monitor_ok:
         app.state.worker.beat()  # only completed ticks count (#95)
 
 
@@ -235,6 +252,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     audit.configure(settings.audit_keyring())
     if settings.audit_keys is None and settings.is_deployed():
         logger.warning("JARVIS_AUDIT_KEYS is not set: audit hashes are unkeyed")
+    app.state.guardian_monitor = guardian_monitor.Scheduler(
+        settings.guardian_monitor_minutes
+    )
     app.state.audit_checkpoints = audit_checkpoint.Scheduler(
         settings.audit_checkpoint_minutes
     )
@@ -280,6 +300,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(records_api.router)
     app.include_router(push_routes.router)
     app.include_router(llm_routes.router)
+    app.include_router(security_routes.router)
     # Static web app at /app/ (public, no data) plus GET / redirect (#33).
     mount_web_app(app, settings.web_dir)
 

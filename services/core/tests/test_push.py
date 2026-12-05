@@ -157,6 +157,8 @@ def test_payloads_are_fixed_and_contentless() -> None:
         "nudge",
         "evening_wrap_up",
         "audit_alert",
+        "security_alert",
+        "security_report",
     }
     for kind in service.Kind:
         body = json.loads(service.payload(kind))

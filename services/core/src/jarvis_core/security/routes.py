@@ -1,0 +1,72 @@
+"""Security report routes (#146): read-only, plus acknowledging a finding.
+
+``GET /security/report`` is the signed-in owner's report. ``POST
+/security/findings/{seq}/ack`` records that they have seen one of their
+findings; another owner's finding (or any other seq) is a 404. Nothing
+here changes sessions, devices, settings or the kill switch: the Guardian
+observes and tells (ADR 0036).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from pydantic import BaseModel
+
+from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.security import report
+
+router = APIRouter(prefix="/security", dependencies=[Depends(require_principal)])
+
+
+class FindingOut(BaseModel):
+    """One finding: a fixed kind and severity, counts and ids only."""
+
+    seq: int
+    ts: datetime
+    kind: str
+    severity: str
+    count: int
+    acknowledged: bool
+
+
+class ReportOut(BaseModel):
+    """The owner's security report."""
+
+    findings: list[FindingOut]
+    open_findings: int
+    active_devices: int
+    active_sessions: int
+    recovery_codes_left: int
+    audit_log_ok: bool
+    audit_entries: int
+    kill_switch: bool
+
+
+@router.get("/report")
+def get_report(principal: CurrentPrincipal, db: DbSession) -> ReportOut:
+    """The signed-in owner's security report."""
+    r = report.build(db, principal.user_id, datetime.now(UTC))
+    return ReportOut(
+        findings=[FindingOut(**vars(f)) for f in r.findings],
+        open_findings=r.open_findings,
+        active_devices=r.active_devices,
+        active_sessions=r.active_sessions,
+        recovery_codes_left=r.recovery_codes_left,
+        audit_log_ok=r.audit_log_ok,
+        audit_entries=r.audit_entries,
+        kill_switch=r.kill_switch,
+    )
+
+
+@router.post("/findings/{seq}/ack", status_code=status.HTTP_204_NO_CONTENT)
+def acknowledge(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    seq: int = Path(ge=1, le=2**62),
+) -> Response:
+    """Mark one of the owner's findings as seen."""
+    if not report.acknowledge(db, principal.user_id, seq, datetime.now(UTC)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -63,6 +63,8 @@ class Kind(StrEnum):
     NUDGE = "nudge"
     EVENING_WRAP_UP = "evening_wrap_up"
     AUDIT_ALERT = "audit_alert"
+    SECURITY_ALERT = "security_alert"
+    SECURITY_REPORT = "security_report"
 
 
 _PAYLOADS: dict[Kind, dict[str, str]] = {
@@ -106,6 +108,18 @@ _PAYLOADS: dict[Kind, dict[str, str]] = {
     Kind.AUDIT_ALERT: {
         "title": "Activity log check failed",
         "body": "Your activity log may have been changed. Open Settings.",
+        "url": "/settings",
+    },
+    # Guardian monitor (#143) and weekly report (#146): fixed text, never the
+    # finding itself.
+    Kind.SECURITY_ALERT: {
+        "title": "Security alert",
+        "body": "Something needs a look. Open Settings, Security.",
+        "url": "/settings",
+    },
+    Kind.SECURITY_REPORT: {
+        "title": "Your weekly security report",
+        "body": "Open Settings, Security to see it.",
         "url": "/settings",
     },
 }
