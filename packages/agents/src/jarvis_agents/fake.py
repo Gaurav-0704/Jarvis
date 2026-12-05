@@ -95,13 +95,24 @@ class FakeSpendGuard:
         return sum((c for _, _, c in self.settled), Decimal(0))
 
     async def reserve(
-        self, owner_id: uuid.UUID, role: Role, model: str, amount_usd: Decimal
+        self,
+        owner_id: uuid.UUID,
+        role: Role,
+        model: str,
+        amount_usd: Decimal,
+        within: FakeHold | None = None,
     ) -> FakeHold:
-        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`."""
+        """Hold ``amount_usd`` or raise :class:`BudgetExceededError`;
+        ``within`` is an envelope to draw from (see the protocol)."""
         open_holds = sum((h.amount_usd for h in self.held), Decimal(0))
-        if self.spent + open_holds + amount_usd > self.limit_usd:
+        draw = Decimal(0)
+        if within is not None and within in self.held and within.owner_id == owner_id:
+            draw = min(amount_usd, within.amount_usd)
+        if self.spent + open_holds - draw + amount_usd > self.limit_usd:
             msg = "budget exceeded"
             raise BudgetExceededError(msg)
+        if within is not None and draw:
+            within.amount_usd -= draw
         hold = FakeHold(owner_id, role, model, amount_usd)
         self.held.append(hold)
         return hold
@@ -130,7 +141,8 @@ class StepScript:
     The step is told apart by the call's response schema: ``router``,
     ``plan`` and ``review`` (Personal CEO), ``work`` (Life Admin),
     ``business_plan`` and ``business_review`` (Business CEO) and
-    ``research`` (Strategy & Research). An
+    ``research`` (Strategy & Research), ``content`` (Marketing & Content)
+    and ``board`` (a Board member, either round). An
     answer may be a callable taking the call, for answers that depend on
     what the model was sent (such as message ids to cite). A step that runs
     out raises, so tests fail loudly.
@@ -143,7 +155,13 @@ class StepScript:
     @staticmethod
     def step_of(call: ProviderCall) -> str:
         """Which agent step ``call`` is."""
-        from jarvis_agents import business_ceo, engineering, strategy_research
+        from jarvis_agents import (
+            board,
+            business_ceo,
+            engineering,
+            marketing_content,
+            strategy_research,
+        )
         from jarvis_agents.daily_brief import BRIEF_SCHEMA
         from jarvis_agents.life_admin import RESULT_SCHEMA
         from jarvis_agents.personal_ceo import (
@@ -161,6 +179,8 @@ class StepScript:
             "business_plan": business_ceo.PLAN_SCHEMA,
             "business_review": business_ceo.BUSINESS_REVIEW_SCHEMA,
             "research": strategy_research.RESULT_SCHEMA,
+            "content": marketing_content.RESULT_SCHEMA,
+            "board": board.VIEW_SCHEMA,
             "engineering": engineering.RESULT_SCHEMA,
             "engineering_review": engineering.REVIEW_SCHEMA,
         }

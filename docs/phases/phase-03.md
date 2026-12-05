@@ -31,6 +31,15 @@ Slice 3 defaults accepted (relayed by the coordinator):
 - #69's network-level control is an accepted risk on Railway staging (ADR 0020); a Docker egress proxy is proposed for the Phase 4 laptop host.
 - While the Google OAuth app is in Testing, refresh tokens last 7 days and the owner reconnects weekly; app verification is a Phase 11 decision.
 
+Slice 4 (ADR 0022), "accept all recommendations" (relayed by the coordinator):
+1. The executor runs in-process (`services/executor`, run by the core's job worker); its boundaries are enforced by repo tests.
+2. The kill switch also stops already-approved actions. Refined the same day by Phase 8 decision D8: the one exception is the owner's own emergency call. The kill switch doesn't stop it, but stop-all outbound does. So an action kind can be marked **owner-alarm**, and the executor's kill-switch check skips such kinds; the stop-all check never does.
+3. `gmail.compose` is accepted, with sending blocked in code by a host, method and path egress allowlist and a repo test.
+4. No attendees on calendar events; `sendUpdates=none` always.
+5. Draft replies are written only from the owner's own instruction, never by a model reading the email.
+6. #70 defaults: per recipient 3/hour and 10/day; per action kind 10/hour and 30/day; total 20/hour.
+7. Phase 8 decision D3 needs a **standing approval** (passkey-signed once, re-verified on every use) built on this approval format; slice 4 leaves room for it (ADR 0022 D2).
+
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
@@ -77,12 +86,61 @@ No Google account, no network, fixture emails only. No migrations.
 - **#106** flag-only.
 - Data-loss filter for email (master brief, Phase 3): a DLP rule for one-time tokens in URLs (password-reset and magic sign-in links), and `docs/security/dlp.md` brought up to date.
 
-### Slice 4: Drafts and calendar (not started)
+### Slice 4: Drafts and calendar (Step A done 2026-12-05; code starts after the slice 3 live checks and the owner's answers to ADR 0022)
 - Gmail drafts (compose scope).
 - The app-created calendar scope (OAuth) and Jarvis calendar event proposals on that calendar.
 - First use of approval to executor.
 - **#70** outbound rate limits and stop-all.
 - The outbound data-loss filter (with the executor).
+
+#### Slice 4 Step A (2026-12-05)
+Issues: #202 executor, #203 signed approvals, #204 Gmail drafts, #205 Jarvis calendar, #206 outbound DLP, #70 rate limits and stop-all. Design: ADR 0022 (proposed; six open questions for the owner).
+
+Coverage (master brief, word by word):
+
+| Brief text | Where |
+|---|---|
+| Section 10, Phase 3: "drafts" | Slice 4 (#204) |
+| Section 10, Phase 3: "Jarvis calendar" | Slice 4 (#205) |
+| Section 10, Phase 3: "data-loss filter" (outbound half) | Slice 4 (#206); inbound in slice 3; email gaps #120 in the fix slice |
+| Section 5: "drafts replies for approval" | Slice 4 (#204, #203) |
+| Section 5: "Jarvis calendar: proposes events; I approve" | Slice 4 (#205, #203) |
+| Section 4 item 10: "Permanent decision log of every approval and rejection" | Slice 4 (#203) |
+| Section 3: "Diff-style cards, risk level, verifier result ... extra confirm for high-risk" | Slice 4 (#203) card, risk, verifier result, diff, a passkey per approval; **batching low-risk** is not in slice 4 (proposed as a later issue) |
+| Section 2 rule 1 / CLAUDE.md rule 1: nothing leaves without approval | Slice 4 (#202, #203) |
+| #70 (rate limits, stop-all) | Slice 4 |
+| Section 6: "Calendar: app-created calendar scope" | Slice 4 (#205) |
+
+Rules check (CLAUDE.md, 13 rules):
+1. Approval-first: complies by design. A passkey assertion over the proposal's hash; the executor re-verifies it before acting. **Calendar events have no attendees in slice 4** (attendees make Google email other people: owner decision, ADR 0022 Q4).
+2. No payments: complies. No payment paths; bills stay read-only items.
+3. Gmail scopes: complies with a **flag**. `gmail.compose` is the only Google scope that creates drafts, and Google lets it send drafts too. Proposed: the egress allowlist for writes is host plus method plus path, `drafts/send` and `messages/send` are refused in code, and a repo test checks it (owner decision, ADR 0022 Q3). Calendar: `calendar.app.created` only.
+4. Scope guard: complies. Proposals come from the task's scope kinds; the executor runs only the approved payload.
+5. Audit by code: complies. The executor writes `execute.*`; approve and reject are audited.
+6. Provenance: complies. Proposals carry source refs (`email:`, `email_item:`, `message:`).
+7. Quarantine: complies by design. Draft text comes only from the owner's instruction; no model reads the email to draft (owner decision, ADR 0022 Q5).
+8. Secrets: complies. Same sealed token storage; new scopes are re-consented, never widened silently.
+9. DLP: complies. At proposal time (the owner approves what is sent) and re-checked by the executor (refuse, never silently redact).
+10. Multi-user: complies. Every new table has `owner_id`.
+11. Protected paths: `services/executor/`, approval routes, `packages/guardian/` (egress write paths). The PR will be marked for owner review.
+12. No marketplaces: complies. First-party REST calls.
+13. Every endpoint authed: complies. Approve and reject routes need a session (approve also needs a passkey assertion).
+
+Acceptance criteria (to be checked row by row in the slice 4 PR):
+
+| # | Criterion |
+|---|---|
+| S4-1 | No action runs without a stored passkey assertion over the current payload's hash: a missing assertion, a payload edited after approval, another owner's approval, an expired approval and a replayed (already executed) approval are each refused, each with a positive control |
+| S4-2 | The executor is the only code that can build a Google write client or call a write path; `drafts/send`, `messages/send` and any other path are refused by the egress transport and audited (repo test and evals, with a switch-off control) |
+| S4-3 | Re-consent asks for exactly the enabled scope set; a grant wider than requested is refused and revoked; turning a switch off re-consents smaller |
+| S4-4 | Drafts are created only from the owner's instruction; no model call made to draft sees the email body (eval over the provider calls, with a control) |
+| S4-5 | Calendar events land only on the assistant's own calendar, with no attendees and `sendUpdates=none`; ids are derived from the approval (a retry doesn't duplicate) |
+| S4-6 | Outbound DLP: the owner sees and approves the redacted payload; the executor refuses a payload with a finding |
+| S4-7 | #70: per-recipient, per-kind and total limits, serialised per owner (concurrency test); stop-all refuses every action, fails closed, audited, needs step-up to turn off |
+| S4-8 | Kill switch on: nothing executes, even when approved |
+| S4-9 | Every approve and reject writes a Decision row and an audit entry; executions are audited by the executor with ids only |
+| S4-10 | Approval card (risk, verifier result, diff) and the two Settings switches are checked in the web build under `/app`, and on the iPhone at the gate |
+| S4-11 | No transaction is open during any Google call (probe test with a control); exactly-once across a crash (draft marker adoption, calendar id) |
 
 ### Slice 5: Departments (not started)
 - Personal Finance (from email) and Career.

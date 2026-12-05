@@ -27,16 +27,24 @@ version = 1
 sha256 = "a7a62f5d4c09e31b6a736a4135ebd716b1bec79b19bce788506df268a5c9bded"
 
 [business_ceo_plan]
-version = 1
-sha256 = "22c05df22ea5776c7656f7ba54c6f142f7db308f6773caf4f5c4c09e10099703"
+version = 2
+sha256 = "a7aed2ad1904f2daa7803db4dcc5da9e4adb30a3abca11be1be721b73b8fa88d"
 
 [business_ceo_review]
-version = 1
-sha256 = "db5381b3fb9022d2c3cf30034fa47d3d8891cd41c3252921446849b609bfb5c3"
+version = 2
+sha256 = "05430177b3ecc615792afe0739d1b40d1babe3da7e1040c749f94d84676645e8"
 
 [strategy_research]
+version = 2
+sha256 = "783dd3c2ddce0677f1746348a76948efe82da0e763f44c71b8926cc5753203ea"
+
+[marketing_content]
 version = 1
-sha256 = "8c579bbfce194608284e2f7f1e2f0f4abecec3e429e750b76d7aae713311dae7"
+sha256 = "975039b599b9387cb3b7a7350c447a02e7e2191ab337c85e1213fc8558f640ec"
+
+[board_member]
+version = 1
+sha256 = "5dfd6182f35a9a5e6061a1941de98d0d7af8b2298ff0be238b707d9863d1f995"
 
 [engineering]
 version = 2

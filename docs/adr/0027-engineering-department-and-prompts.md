@@ -8,7 +8,7 @@ Master brief section 8: for each fix or feature, the Engineering department prod
 ## Decision
 | # | Decision | Why |
 |---|---|---|
-| 1 | **A router route `engineering`**; the task is owned by the department (`tasks.ceo = 'engineering'`, migration 0028). There is no plan step: Engineering reports to Jarvis, not to a CEO | Master brief section 7. A task can't move between owners (ADR 0025) |
+| 1 | **A router route `engineering`**; the task is owned by the department (`tasks.ceo = 'engineering'`, migration 0029). There is no plan step: Engineering reports to Jarvis, not to a CEO | Master brief section 7. A task can't move between owners (ADR 0025) |
 | 2 | **The department reads only the owner's request and code-built context**: the CLAUDE.md rules, the repo layout and the protected-path list, held as constants with repo tests that they match CLAUDE.md. It never reads the repository, GitHub issues, pull requests, comments or the web | Owner decision 4. Issues and comments on a public repository are untrusted content (rule 7); Claude Code reads the code itself when the owner runs it |
 | 3 | **Typed output, every requirement sourced**: one item (kind, title, problem, acceptance criteria, out of scope, areas, notes for the implementer) or questions. The problem, each criterion **and the notes** cite the owner's messages and are claims for the verification desk (L0-L2), so nothing reaches the prompt that the owner didn't ask for | Rule 6; the scope guard holds the item to what the owner asked |
 | 4 | **The high-stakes verifier, then an engineering review (CEO role) as L3** | Owner decision 6. Each item becomes an approval proposal in slice 2 |
@@ -18,7 +18,7 @@ Master brief section 8: for each fix or feature, the Engineering department prod
 | 8 | **Items are stored sealed** (`engineering_items`: title, issue body, prompt) with `owner_id`; the app lists them with Show, Copy (web) and Discard. No route files, sends or runs anything | Rule 1; slice 2 adds filing through a signed approval |
 
 ## Consequences
-- One new table and a widened `tasks.ceo` check (migration 0028; renumbered if it merges after another migration).
+- One new table and a widened `tasks.ceo` check (migration 0029; renumbered if it merges after another migration).
 - The router prompt has a third hand-off. Requests about the assistant itself no longer go to the Personal CEO.
 - The audit log records `engineering.item_created` with the item id, the owner-only flag and the matched protected names (codes from the fixed list), never request or item text.
 

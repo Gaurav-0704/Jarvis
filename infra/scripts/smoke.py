@@ -454,7 +454,7 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
     blinks = [s["link"] for cl in bver.get("claims", []) for s in cl["sources"]]
     check(
         "business findings cite their source with a link",
-        len(bver.get("claims", [])) == 2 and bool(blinks) and all(blinks),
+        len(bver.get("claims", [])) == 3 and bool(blinks) and all(blinks),
         str(blinks),
     )
     body = (biz or {}).get("body", "")
@@ -462,6 +462,58 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
         "business result is findings and options, rendered by code",
         "- Churn was 4% last quarter. [I1]" in body
         and "  - For: Margins are thin. [I2]" in body,
+    )
+
+    # 1c. The Board on that task (#141): the owner's exact request, six
+    # member calls, a pick by code, verified L0-L3.
+    tasks = c.get("/tasks", headers=bearer).json()["items"]
+    biz_task: dict[str, Any] = next(
+        (t for t in tasks if t["title"] == "Pricing options"), {}
+    )
+    check("business task says Business CEO", biz_task.get("ceo") == "business")
+    r = c.post(
+        f"/tasks/{biz_task.get('id')}/messages",
+        json={"body": "Ask the board"},
+        headers=bearer,
+    )
+    check("ask the board 201", r.status_code == 201, str(r.status_code))
+
+    def board_final() -> dict[str, Any] | None:
+        msgs = c.get(f"/tasks/{biz_task.get('id')}/messages", headers=bearer).json()
+        return next(
+            (
+                m
+                for m in msgs["items"]
+                if m.get("verification") and m["body"].startswith("The Board's view")
+            ),
+            None,
+        )
+
+    bd = _wait(board_final, lambda m: m is not None, 30)
+    bdver = (bd or {}).get("verification") or {}
+    check(
+        "board view verified L0-L3 with a pick by code",
+        bdver.get("passed") is True
+        and "Board's pick: Raise prices (3 of 3)" in (bd or {}).get("body", ""),
+        str([lv["level"] for lv in bdver.get("levels", [])]),
+    )
+
+    # 1d. A draft (#138): kept under Drafts, nothing posted.
+    r = c.post(
+        "/chat/messages",
+        json={"body": "Draft a launch post from my notes: churn was 4% last quarter."},
+        headers=bearer,
+    )
+    check("draft request 201", r.status_code == 201, str(r.status_code))
+    drafts = _wait(
+        lambda: c.get("/drafts", headers=bearer).json()["items"],
+        lambda items: len(items) == 1,
+        30,
+    )
+    check(
+        "draft kept under Drafts",
+        len(drafts or []) == 1 and (drafts or [{}])[0].get("title") == "Launch post",
+        str(len(drafts or [])),
     )
 
     # 1e. Engineering (Phase 7, #209-#212): an item with a ready prompt,

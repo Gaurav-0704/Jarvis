@@ -47,14 +47,17 @@ MAX_FINDINGS = 12
 MAX_OPTIONS = 5
 MAX_POINTS = 6
 MAX_QUESTIONS = 5
+MAX_QUESTION_CHARS = 200
 MAX_SOURCES = 5
 
 
 class ResearchKind(StrEnum):
-    """What a business task may produce (its scope kinds, #132)."""
+    """What a business task may produce (its scope kinds, #132): research
+    from Strategy & Research, drafts from Marketing & Content (#138)."""
 
     FINDING = "finding"
     OPTION = "option"
+    DRAFT = "draft"
 
 
 class Stance(StrEnum):
@@ -188,14 +191,32 @@ class ResearchResult:
         )
 
 
-def _fields(raw: object, names: Sequence[str], what: str) -> dict[str, Any]:
+def clean_questions(raw: object) -> tuple[str, ...]:
+    """Questions for the owner: at most :data:`MAX_QUESTIONS`, each one
+    short and ending in "?". They are shown unverified, so their shape is
+    kept tight: a statement posing as a question is refused (#174)."""
+    out: list[str] = []
+    for x in clean_list(raw, "questions", MAX_QUESTIONS):
+        q = " ".join(clean_text(x, "question", MAX_QUESTION_CHARS).split())
+        if not q:
+            continue
+        if not q.endswith("?"):
+            msg = "a question must end with a question mark"
+            raise AgentOutputError(msg)
+        out.append(q)
+    return tuple(out)
+
+
+def exact_fields(raw: object, names: Sequence[str], what: str) -> dict[str, Any]:
+    """``raw`` as a dict with exactly ``names``, or refuse."""
     if not isinstance(raw, dict) or set(raw) != set(names):
         msg = f"{what} has the wrong fields"
         raise AgentOutputError(msg)
     return raw
 
 
-def _text(raw: object, what: str, limit: int) -> str:
+def nonempty_text(raw: object, what: str, limit: int) -> str:
+    """A clean, non-empty string of at most ``limit`` chars."""
     text = clean_text(raw, what, limit)
     if not text:
         msg = f"{what} is empty"
@@ -203,7 +224,9 @@ def _text(raw: object, what: str, limit: int) -> str:
     return text
 
 
-def _sources(raw: object, known: Mapping[str, str]) -> tuple[str, ...]:
+def cited_sources(raw: object, known: Mapping[str, str]) -> tuple[str, ...]:
+    """1-5 cited refs, each an owner message the agent was shown, mapped to
+    source ids (rule 6)."""
     cited = tuple(
         clean_text(s, "source", 80) for s in clean_list(raw, "sources", MAX_SOURCES)
     )
@@ -217,15 +240,15 @@ def _sources(raw: object, known: Mapping[str, str]) -> tuple[str, ...]:
 
 
 def _finding(raw: object, known: Mapping[str, str]) -> Finding:
-    data = _fields(raw, _FINDING_FIELDS, "finding")
+    data = exact_fields(raw, _FINDING_FIELDS, "finding")
     return Finding(
-        text=_text(data["text"], "finding text", MAX_TEXT_CHARS),
-        sources=_sources(data["sources"], known),
+        text=nonempty_text(data["text"], "finding text", MAX_TEXT_CHARS),
+        sources=cited_sources(data["sources"], known),
     )
 
 
 def _point(raw: object, known: Mapping[str, str]) -> Point:
-    data = _fields(raw, _POINT_FIELDS, "point")
+    data = exact_fields(raw, _POINT_FIELDS, "point")
     try:
         stance = Stance(data["stance"])
     except ValueError:
@@ -233,14 +256,16 @@ def _point(raw: object, known: Mapping[str, str]) -> Point:
         raise AgentOutputError(msg) from None
     return Point(
         stance=stance,
-        text=_text(data["text"], "point text", MAX_TEXT_CHARS),
-        sources=_sources(data["sources"], known),
+        text=nonempty_text(data["text"], "point text", MAX_TEXT_CHARS),
+        sources=cited_sources(data["sources"], known),
     )
 
 
 def _option(raw: object, known: Mapping[str, str]) -> Option:
-    data = _fields(raw, _OPTION_FIELDS, "option")
-    name = " ".join(_text(data["name"], "option name", MAX_OPTION_NAME_CHARS).split())
+    data = exact_fields(raw, _OPTION_FIELDS, "option")
+    name = " ".join(
+        nonempty_text(data["name"], "option name", MAX_OPTION_NAME_CHARS).split()
+    )
     points = tuple(
         _point(p, known) for p in clean_list(data["points"], "points", MAX_POINTS)
     )
@@ -268,17 +293,13 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> ResearchResult:
         for o in clean_list(data["options"], "options", MAX_OPTIONS)
     )
     names = [o.name.casefold() for o in options]
+    if "none" in names:  # "none" is the Board's "no pick" (#141)
+        msg = "an option can't be named none"
+        raise AgentOutputError(msg)
     if len(set(names)) != len(names):
         msg = "two options have the same name"
         raise AgentOutputError(msg)
-    questions = tuple(
-        q
-        for q in (
-            clean_text(x, "question", MAX_TEXT_CHARS)
-            for x in clean_list(data["questions"], "questions", MAX_QUESTIONS)
-        )
-        if q
-    )
+    questions = clean_questions(data["questions"])
     if not (summary and (findings or options or questions)):
         msg = "result has no summary, findings, options or questions"
         raise AgentOutputError(msg)

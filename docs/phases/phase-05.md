@@ -1,6 +1,6 @@
 # Phase 5: Business CEO and the Board
 
-Status: **Step A** (2026-12-04). Not started; slice 1 waits on this doc's PR and the owner decisions below.
+Status: **in progress**. Step A (#158) and slice 1 (#170) merged; the owner's decisions are in (2026-12-05, below). Slice 2 is in its PR. Slice 3 waits on Track A's egress allowlist (#69) and executor.
 Milestone: `Phase 5 - Business CEO` (#6). Issues: slice 1 #132-#135, slice 2 #138, #141, #144, slice 3 #147, #149, #152.
 Track: B (Agents), per `docs/ROADMAP.md` (ADR 0019). The owner's approval of the roadmap (2026-12-04) is his word to start this phase.
 Base: the latest `main` per slice (`main` at `f9cb5d3` when this was written).
@@ -64,10 +64,11 @@ No web access, no new outbound path. Research works only from what the owner giv
    - Verification L0-L3 as for Strategy & Research. The verifier checks the cited facts; the copy is the owner's to judge.
 6. **The Board** (#141).
    - Three members with fixed roles: **Advocate** (the strongest case for an option), **Skeptic** (what could go wrong, what is unsupported), **Owner's lens** (fit with what the owner has said they want, from the thread). Their role text is fixed in pinned prompts; a member can't be renamed or replaced by the model or the request.
-   - **Round 1:** each member gets the same input and writes an independent view without seeing the others' (three calls). **Round 2:** one rebuttal: each member sees the other two views and may change its pick once (three calls). Six model calls at most, each through the gateway and counted against the spend cap; the worst-case cost is held before round 1 starts, and the board doesn't start if it doesn't fit.
+   - **Round 1:** each member gets the same input and writes an independent view without seeing the others' (three calls). **Round 2:** one rebuttal: each member sees the other two views and may change its pick once (three calls). Six model calls at most, each through the gateway and counted against the spend cap; the worst-case cost is held before round 1 starts, and the board doesn't start if it doesn't fit. *As built:* one hold (an envelope) for six member calls, the verifier and the CEO review, each at its role's worst case for its largest input, is taken before round 1; if it doesn't fit, the Board doesn't start. Every Board call's hold is drawn from it, and what is left is released on every way out (coordinator review of #198).
    - **Input:** the department's verified, code-checked result (findings, options, their source refs) and the task's scope. Never raw untrusted content (in slice 3, web text reaches the board only as the reader's typed fields). No tools.
    - **Output, assembled by code:** the options; the board's pick, decided in code (an option two or more members pick after the rebuttal; otherwise "no pick: split"); every dissent (each member whose final pick differs, with its reasons); every point with sources. Points without a valid owned source are refused (L0). The board's text is checked by the L2 verifier like any result; it never replaces L2.
    - **Order:** department → L0-L2 → **Board** (when triggered) → L3 Business CEO review, which sees the board's output.
+   - *As built (slice 2):* the owner asks after a research result has been shown, so that result has already passed L0-L3. The Board then reads that stored, accepted result; its own points pass L0-L2, and the Business CEO reviews the Board's outcome (L3) before anything is shown. The Board still comes before an L3 review (of its own output) and never replaces L2.
    - **Trigger:** only when the owner asks (decision 4): an "Ask the board" button on a Business task's verified result, or the words "ask the board" in a Business task's thread, recognised by code. In this phase no result is "high stakes" by code, so the board never runs on its own.
    - New model role `board` with its own model and output cap, configured like the others (decision 4). This changes `jarvis_agents.roles` (shared module, named in the PR's first line).
 7. **App views and evals for slice 2** (#144).
@@ -133,6 +134,14 @@ The Phase 5 line, item by item, and where each is built. Items from section 7 th
 4. **The Board.** (i) In Phase 5 it runs only when the owner asks, on Business tasks; no automatic "high stakes" trigger until a phase defines high-stakes decisions. (ii) New role `board`, default `claude-sonnet-5-5` with an output cap of 1536 and override variables `JARVIS_MODEL_BOARD` / `JARVIS_MAX_TOKENS_BOARD`. Six calls per board; estimate about $0.03-$0.08 per board at Phase 2's measured scale (worst-case hold about $0.50, six holds of about $0.08 like the routine verifier). (iii) The pick is decided by code: the option two or more members pick after the rebuttal, else "split". Recommendation: yes to all three.
 5. **The other section 7 departments** (Product & Engineering, Sales & Customers, Finance & Admin; Health & Routine and Learning) are not in any phase line and are not built in Phase 5. Recommendation: leave them for after v1; Finance & Admin only within rule 2.
 
+## Owner decisions (2026-12-05)
+The owner answered "All recommendations" to decisions 1-5 above (relayed by the coordinator, 2026-12-05):
+1. Slice order as planned: slice 1 Business CEO and Strategy & Research, slice 2 Marketing & Content and the Board, slice 3 web research.
+2. Web pages are fetched only from an owner-approved list, by the executor (#99), through the egress allowlist (#69). No paid search API in Phase 5.
+3. Marketing output stays a draft in the app (edit, copy, discard). No posting integration and no account scopes. Draft kinds: post, email, article, page copy, outline.
+4. The Board runs only when the owner asks, on business tasks; no automatic high-stakes trigger yet. New role `board` on `claude-sonnet-5-5`, output cap 1536, overrides `JARVIS_MODEL_BOARD` and `JARVIS_MAX_TOKENS_BOARD`. Code decides the pick: an option two or more members pick after the rebuttal, else no pick.
+5. The other section 7 departments (Product & Engineering, Sales & Customers, Finance & Admin; Health & Routine and Learning) are not built in Phase 5.
+
 ## Out of scope
 - Posting, publishing, sending or scheduling content anywhere; social-media or publishing accounts and scopes.
 - Any fetch of a URL in slices 1-2. A paid search API unless decision 2 picks it.
@@ -169,4 +178,9 @@ Every issue: the ten items of `docs/BUILD_PROMPT.md` section 2a, reported pass /
 5. Slice 3: whatever decision 2 needs (nothing, or a search account and key if (c) is picked).
 
 ## Results
-None yet.
+
+### Slice 1 (merged in #170, 2026-12-05)
+Business CEO and Strategy & Research, the `business_ceo` route, `tasks.ceo` (migration 0026), business scope kinds, ADR 0025, 27 business evals, a business smoke turn. Gate evidence, the Definition of done tables and the review are in the PR. Follow-ups: #167, #168, #169; coordinator re-review #174 (items 1 and 2 folded into slice 2, item 3 answered in the slice 2 PR).
+
+### Slice 2 (in its PR)
+Marketing & Content (drafts kept in the app), the Board, the Drafts API and screen, the Business label and an "Ask the board" button, migration 0028, ADR 0026. Gate evidence and the Definition of done tables are in the slice 2 PR.

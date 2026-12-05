@@ -30,6 +30,7 @@ def test_owner_decided_defaults() -> None:
         Role.DEPARTMENT: "claude-sonnet-5-5",
         Role.VERIFIER: "claude-sonnet-5-5",
         Role.VERIFIER_HIGH_STAKES: "claude-opus-5-5",
+        Role.BOARD: "claude-sonnet-5-5",  # owner decision 2026-12-05
     }
 
 
@@ -137,6 +138,7 @@ def test_default_output_caps() -> None:
         Role.DEPARTMENT: 4096,
         Role.VERIFIER: 1536,
         Role.VERIFIER_HIGH_STAKES: 2048,
+        Role.BOARD: 1536,  # owner decision 2026-12-05
     }
 
 

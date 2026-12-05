@@ -416,3 +416,15 @@ def test_a_follow_up_stays_with_engineering(
     assert script.seen.count("engineering") == 2 and "plan" not in script.seen
     with Session(migrated_engine) as db:
         assert db.scalar(select(Task.ceo).where(Task.id == task.id)) == "engineering"
+
+
+def test_the_task_list_shows_engineering_tasks(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Smoke found it: the task API refused a task owned by Engineering."""
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(Task(owner_id=owner, title="e", ceo="engineering"))
+    r = client.get("/tasks", headers=h)
+    assert r.status_code == 200
+    assert [t["ceo"] for t in r.json()["items"]] == ["engineering"]

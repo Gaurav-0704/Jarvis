@@ -40,9 +40,20 @@ export interface ThreadProps {
   emptyBody?: string;
   /** Called with the number of loaded messages whenever it changes. */
   onCount?(count: number): void;
+  /** Fixed messages the owner can send with one tap, above the composer
+   * (for example "Ask the board", #141). Sent exactly like typed text. */
+  quick?: readonly { label: string; body: string }[];
 }
 
-export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }: ThreadProps) {
+export function Thread({
+  threadKey,
+  load,
+  send,
+  emptyTitle,
+  emptyBody,
+  onCount,
+  quick = [],
+}: ThreadProps) {
   const t = useTheme();
   const { call } = useAuth();
   const list = usePaged<Message, string>(
@@ -77,14 +88,19 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }
 
   async function submit() {
     if (!canSend) return;
+    await post(text, true);
+  }
+
+  async function post(body: string, typed: boolean) {
+    if (sending) return;
     setSending(true);
     setSendError(null);
     try {
-      const posted = await call((api) => send(api, text));
+      const posted = await call((api) => send(api, body));
       // The list is newest first; the response is oldest first.
       atBottom.current = true; // show what was just sent
       list.prepend([...posted.messages].reverse());
-      setDraft('');
+      if (typed) setDraft('');
     } catch (err) {
       setSendError(errorText(err).replace("Couldn't load", "Couldn't send"));
     } finally {
@@ -165,6 +181,22 @@ export function Thread({ threadKey, load, send, emptyTitle, emptyBody, onCount }
           {sendError}
         </Text>
       )}
+      {quick.length > 0 && (
+        <View style={[styles.quick, { borderColor: t.border }]}>
+          {quick.map((q) => (
+            <Pressable
+              key={q.label}
+              accessibilityRole="button"
+              accessibilityLabel={q.label}
+              disabled={sending}
+              onPress={() => void post(q.body, false)}
+              style={[styles.chip, { borderColor: t.primary }, sending && styles.disabled]}
+            >
+              <Text style={{ color: t.primary, fontWeight: '600' }}>{q.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       <View style={[styles.composer, { borderColor: t.border, backgroundColor: t.surface }]}>
         <TextInput
           accessibilityLabel="Message"
@@ -237,4 +269,6 @@ const styles = StyleSheet.create({
   send: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
   disabled: { opacity: 0.5 },
   error: { padding: 8, textAlign: 'center' },
+  quick: { flexDirection: 'row', gap: 8, paddingHorizontal: 8, paddingTop: 8, borderTopWidth: 1 },
+  chip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
 });
