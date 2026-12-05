@@ -332,3 +332,45 @@ def test_the_cycle_has_no_test_hook() -> None:
     text = CYCLE.read_text(encoding="utf-8")
     assert "TEST" not in text
     assert 'bash "$HERE/backup.sh"' in text
+
+
+def test_after_accepting_once_later_nights_prune_normally(tmp_path: Path) -> None:
+    """The old weekly and monthly copies are big; once the owner accepts the
+    new size, the next nights compare with it (not with those copies), so
+    pruning resumes and deleted data isn't held for months."""
+    backups = tmp_path / "backups"
+    real = [NOW - timedelta(days=d) for d in range(8, 60)]
+    for t in real:
+        _backup_set(backups, t, size=50_000)
+    code, status = _run(tmp_path, size=200)
+    assert status["error"] == "backup_suspect"
+    code, status = _run(
+        tmp_path,
+        size=200,
+        extra={
+            "JARVIS_BACKUP_ACCEPT_SHRINK": "1",
+            "FAKE_STAMP": _stamp(NOW + timedelta(hours=1)),
+        },
+    )
+    assert code == 0 and status["error"] is None
+    for night in (1, 2):
+        at = NOW + timedelta(days=night)
+        code, status = _run(
+            tmp_path,
+            size=210,
+            extra={
+                "JARVIS_BACKUP_NOW": str(int(at.timestamp())),
+                "FAKE_STAMP": _stamp(at),
+            },
+        )
+        assert code == 0, night
+        assert status["error"] is None, night  # not suspect: pruning runs
+    assert len(_stamps(backups)) < len(real)
+
+
+def test_status_file_is_readable_by_the_core(tmp_path: Path) -> None:
+    """The core reads it as another user through a read-only mount; the
+    script's umask 077 must not make it private (it holds no secrets)."""
+    _run(tmp_path)
+    mode = (tmp_path / "backups" / "status.json").stat().st_mode & 0o777
+    assert mode == 0o644

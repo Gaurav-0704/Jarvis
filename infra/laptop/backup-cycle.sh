@@ -102,13 +102,18 @@ secs_of() {
   local s=$1
   date -u -d "${s:0:4}-${s:4:2}-${s:6:2}T${s:9:2}:${s:11:2}:${s:13:2}Z" +%s
 }
-largest_dump() {  # bytes of the largest complete dump kept (0 if none)
-  local dir=$1 s max=0 size
-  for s in $(stamps "$dir"); do
-    size=$(stat -c %s "$dir/jarvis-$s.dump.age" 2>/dev/null || echo 0)
-    [ "$size" -gt "$max" ] && max=$size
-  done
-  echo "$max"
+# The shrink guard's baseline: the dump size of the last good run that wasn't
+# suspect (or that the owner accepted), kept inside WSL. Old weekly and
+# monthly copies don't count, so after one accepted reset the next nights
+# compare with the new size and pruning resumes. Before any baseline exists,
+# the previous complete backup's size is used.
+BASELINE_FILE=${JARVIS_BACKUP_BASELINE:-$(dirname "$LOCK")/backup-baseline}
+baseline_of() {
+  local saved
+  saved=$(head -c 32 "$BASELINE_FILE" 2>/dev/null | tr -dc '0-9')
+  if [ -n "$saved" ]; then echo $((10#$saved)); return; fi
+  if [ -n "$1" ]; then stat -c %s "$DIR/jarvis-$1.dump.age" 2>/dev/null || echo 0
+  else echo 0; fi
 }
 
 # Retention (see the header): the stamps to keep, one per line.
@@ -154,7 +159,7 @@ ok=false
 error=""
 offsite="off"
 before=$(newest "$DIR")
-baseline=$(largest_dump "$DIR")
+baseline=$(baseline_of "$before")
 if bash "$HERE/backup.sh" >"$LOG" 2>&1; then
   stamp=$(newest "$DIR")
   if [ -n "$stamp" ] && [ "$stamp" != "$before" ] \
@@ -165,6 +170,8 @@ if bash "$HERE/backup.sh" >"$LOG" 2>&1; then
     if [ "$baseline" -gt 0 ] && [ $((size * 100)) -lt $((baseline * SHRINK)) ] \
       && [ "$ACCEPT_SHRINK" != "1" ]; then
       error="backup_suspect"
+    else
+      echo "$size" >"$BASELINE_FILE"   # a good (or accepted) size is the new baseline
     fi
   else
     error="backup_incomplete"
@@ -209,6 +216,9 @@ tmp="$DIR/.status.json.partial"
   echo "  \"backups_kept\": $kept"
   echo "}"
 } >"$tmp" && mv "$tmp" "$DIR/status.json"
+# Times and codes only (no secrets): readable by the core's user (uid 10001)
+# through its read-only mount, whatever this script's umask 077.
+chmod 644 "$DIR/status.json"
 
 if $ok && [ -z "$error" ] && [ "$offsite" != "failed" ]; then
   echo "backup cycle done: jarvis-$stamp (off-site folder: $offsite, kept: $kept)"
