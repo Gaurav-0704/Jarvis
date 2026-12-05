@@ -44,6 +44,49 @@ export type EvalRun = {
   report: { fixtures_version: number; tiers: { routine: EvalTier; high: EvalTier } } | null;
 };
 
+/** A deletion receipt (#164): counts and codes only. */
+export type DeletionReceipt = {
+  id: string;
+  created_at: string;
+  counts: Record<string, number>;
+  revocation: 'revoked' | 'failed' | 'not_configured';
+  audit_seq: number;
+  audit_hash: string;
+};
+
+/** The Gmail read-only connection, as Settings shows it (#161). */
+export type GoogleStatus = {
+  configured: boolean;
+  connected: boolean;
+  status: 'active' | 'needs_reconnect' | null;
+  account: string | null;
+  last_sync_at: string | null;
+  last_sync_outcome: string | null;
+  emails: number;
+  open_items: number;
+  receipts: DeletionReceipt[];
+};
+
+/** One synced email, as the owner would see it (visible text only). */
+export type EmailView = {
+  id: string;
+  received_at: string;
+  sender: string;
+  subject: string;
+  body: string;
+  flags: string[];
+  read_status: string;
+  items: {
+    id: string;
+    kind: 'bill' | 'meeting' | 'order' | 'deadline';
+    on_date: string | null;
+    at_time: string | null;
+    amount: string | null;
+    currency: string | null;
+    status: string;
+  }[];
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -256,6 +299,34 @@ export class ApiClient {
       challenge_id: challengeId,
       credential,
     });
+  }
+
+  // Google, Gmail read-only (#161, #164)
+  googleStatus() {
+    return this.request<GoogleStatus>('GET', '/google');
+  }
+
+  /** Start connecting (step-up). Returns Google's consent page URL. */
+  googleConnect() {
+    return this.request<{ authorization_url: string }>('POST', '/google/connect');
+  }
+
+  /** Finish connecting with what Google put on the callback URL. */
+  googleCallback(code: string, state: string) {
+    return this.request<{ connected: boolean; account: string; reconnected: boolean }>(
+      'POST',
+      '/google/callback',
+      { code, state },
+    );
+  }
+
+  /** Disconnect = delete. Returns the deletion receipt. */
+  googleDisconnect() {
+    return this.request<DeletionReceipt>('POST', '/google/disconnect');
+  }
+
+  email(id: string) {
+    return this.request<EmailView>('GET', `/email/${encodeURIComponent(id)}`);
   }
 
   // Devices and settings

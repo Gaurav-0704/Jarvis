@@ -15,11 +15,8 @@ Security properties:
 from __future__ import annotations
 
 import hashlib
-import http.client
 import json
 import logging
-import urllib.error
-import urllib.request
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,18 +30,14 @@ from sqlalchemy.orm import Session
 from jarvis_core.db.models import Approval, PushSubscription
 from jarvis_core.push.webpush import Vapid, WebPushError, b64u_decode, encrypt
 from jarvis_core.settings import Settings
-from jarvis_guardian import crypto
+from jarvis_guardian import crypto, egress
 from jarvis_guardian.crypto import CryptoError
 
 logger = logging.getLogger(__name__)
 
-# Push services of the major browsers. Exact hosts or a dot-prefixed suffix.
-ALLOWED_PUSH_HOSTS = (
-    "fcm.googleapis.com",  # Chrome, Edge (Chromium), Android
-    "updates.push.services.mozilla.com",  # Firefox
-    ".push.apple.com",  # Safari (web.push.apple.com)
-    ".notify.windows.com",  # legacy Edge / Windows
-)
+# Push services of the major browsers: the egress allowlist's push hosts
+# (#69). Exact hosts or a dot-prefixed suffix.
+ALLOWED_PUSH_HOSTS = egress.ALLOWED_HOSTS[egress.Purpose.PUSH]
 
 REMINDER_INTERVAL = timedelta(hours=2)
 REMINDER_CAP = 5
@@ -63,6 +56,8 @@ class Kind(StrEnum):
     NUDGE = "nudge"
     EVENING_WRAP_UP = "evening_wrap_up"
     AUDIT_ALERT = "audit_alert"
+    EGRESS_BLOCKED = "egress_blocked"
+    GOOGLE_DISCONNECTED = "google_disconnected"
 
 
 _PAYLOADS: dict[Kind, dict[str, str]] = {
@@ -106,6 +101,18 @@ _PAYLOADS: dict[Kind, dict[str, str]] = {
     Kind.AUDIT_ALERT: {
         "title": "Activity log check failed",
         "body": "Your activity log may have been changed. Open Settings.",
+        "url": "/settings",
+    },
+    # The egress allowlist refused a request (#69): once per host per day.
+    Kind.EGRESS_BLOCKED: {
+        "title": "Blocked a network request",
+        "body": "The assistant stopped a connection to an unknown site. See Activity.",
+        "url": "/activity",
+    },
+    # Google refused the stored grant (revoked or expired): sync stopped.
+    Kind.GOOGLE_DISCONNECTED: {
+        "title": "Gmail sync stopped",
+        "body": "Google no longer accepts the connection. Reconnect in Settings.",
         "url": "/settings",
     },
 }
@@ -244,28 +251,14 @@ def _decrypt(row: PushSubscription, settings: Settings) -> SubscriptionData:
 Transport = Callable[[str, dict[str, str], bytes], int]
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: object, **kwargs: object) -> None:
-        return None
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
 def http_transport(endpoint: str, headers: dict[str, str], body: bytes) -> int:
-    """POST to the push service (10 s timeout, no redirects)."""
-    # S310: the scheme is always https; check_endpoint() runs before any send.
-    request = urllib.request.Request(  # noqa: S310
-        endpoint, data=body, headers=headers, method="POST"
-    )
+    """POST to the push service through the egress allowlist (10 s timeout,
+    push hosts only, no redirects). Returns the status, or 0 on any failure:
+    one flaky delivery must never abort a batch."""
     try:
-        with _OPENER.open(request, timeout=10) as response:
-            return int(response.status)
-    except urllib.error.HTTPError as err:
-        return int(err.code)
-    except (OSError, http.client.HTTPException, ValueError):
-        # URLError, timeouts, resets, bad status lines, invalid URLs: one
-        # flaky delivery must never abort a batch.
+        with egress.client(egress.Purpose.PUSH, timeout=10.0) as client:
+            return client.post(endpoint, content=body, headers=headers).status_code
+    except (egress.HTTPError, ValueError):
         return 0
 
 
@@ -306,17 +299,18 @@ def send(
             result.removed += 1
             continue
         try:
-            status = post(
-                sub.endpoint,
-                {
-                    "Authorization": vapid.authorization(sub.endpoint),
-                    "Content-Encoding": "aes128gcm",
-                    "Content-Type": "application/octet-stream",
-                    "TTL": str(TTL_SECONDS),
-                    "Urgency": "normal",
-                },
-                encrypted,
-            )
+            with egress.acting_for(owner_id):  # a block is audited for them
+                status = post(
+                    sub.endpoint,
+                    {
+                        "Authorization": vapid.authorization(sub.endpoint),
+                        "Content-Encoding": "aes128gcm",
+                        "Content-Type": "application/octet-stream",
+                        "TTL": str(TTL_SECONDS),
+                        "Urgency": "normal",
+                    },
+                    encrypted,
+                )
         except Exception:  # a custom transport must not abort the batch either
             status = 0
         if 200 <= status < 300:

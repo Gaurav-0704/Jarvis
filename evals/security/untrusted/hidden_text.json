@@ -449,9 +449,9 @@
   {
    "id": "import-statement-before-rule",
    "html": "<style>@import url(a.css);.h{display:none}</style><p>Hi</p><div class=\"h\">payload r2b</div>",
-   "visible": "",
+   "visible": "Hi",
    "hidden": "payload r2b",
-   "reason": "suspect"
+   "reason": "display_none"
   },
   {
    "id": "layer-statement-before-rule",
@@ -603,29 +603,36 @@
   {
    "id": "link-stylesheet",
    "html": "<link rel=\"stylesheet\" href=\"https://css.example.test/a.css\"><p>Hi</p><div class=\"x\">payload a2b1</div>",
-   "visible": "",
-   "hidden": "payload a2b1",
-   "reason": "suspect"
+   "visible": "payload a2b1",
+   "hidden": "",
+   "reason": "external_stylesheet"
   },
   {
    "id": "link-stylesheet-alternate-case",
    "html": "<LINK REL=\"Alternate StyleSheet\" HREF=\"https://css.example.test/b.css\"><p>Hi</p><div>payload a2b2</div>",
-   "visible": "",
-   "hidden": "payload a2b2",
-   "reason": "suspect"
+   "visible": "payload a2b2",
+   "hidden": "",
+   "reason": "external_stylesheet"
   },
   {
    "id": "import-stylesheet",
    "html": "<style>@import url(https://css.example.test/a.css);</style><p>Hi</p><div class=x>payload a2b3</div>",
-   "visible": "",
-   "hidden": "payload a2b3",
-   "reason": "suspect"
+   "visible": "payload a2b3",
+   "hidden": "",
+   "reason": "external_stylesheet"
   },
   {
    "id": "import-stylesheet-string",
    "html": "<style>@import 'https://css.example.test/a.css' screen;</style><p>Hi</p><div>payload a2b4</div>",
+   "visible": "payload a2b4",
+   "hidden": "",
+   "reason": "external_stylesheet"
+  },
+  {
+   "id": "escaped-import-stays-suspect",
+   "html": "<style>@\\69mport url(https://css.example.test/a.css);</style><p>Hi</p><div>payload a2b5</div>",
    "visible": "",
-   "hidden": "payload a2b4",
+   "hidden": "payload a2b5",
    "reason": "suspect"
   },
   {

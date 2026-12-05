@@ -30,6 +30,7 @@ from jarvis_core.push.webpush import (
     encrypt,
 )
 from jarvis_core.settings import Settings
+from jarvis_guardian import egress
 from jarvis_guardian.crypto import generate_key
 
 # --- RFC 8291 Appendix A ------------------------------------------------------
@@ -157,6 +158,8 @@ def test_payloads_are_fixed_and_contentless() -> None:
         "nudge",
         "evening_wrap_up",
         "audit_alert",
+        "egress_blocked",
+        "google_disconnected",
     }
     for kind in service.Kind:
         body = json.loads(service.payload(kind))
@@ -489,13 +492,28 @@ def test_transport_errors_do_not_abort_the_batch(
 def test_http_transport_swallows_low_level_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import http.client
+    import httpcore2
 
     def boom(*a: object, **k: object) -> None:
-        raise http.client.RemoteDisconnected("gone")
+        raise httpcore2.ConnectError("gone")
 
-    monkeypatch.setattr(service._OPENER, "open", boom)
+    monkeypatch.setattr(httpcore2.SyncBackend, "connect_tcp", boom)
+    monkeypatch.setattr(egress, "resolve", lambda host, port: ["142.250.72.10"])
     assert service.http_transport("https://fcm.googleapis.com/x", {}, b"") == 0
+
+
+def test_http_transport_goes_through_the_egress_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A push host that resolves to a private address is refused (#69)."""
+    blocks: list[egress.Block] = []
+    egress.set_block_handler(blocks.append)
+    monkeypatch.setattr(egress, "resolve", lambda host, port: ["10.0.0.7"])
+    try:
+        assert service.http_transport("https://fcm.googleapis.com/x", {}, b"") == 0
+    finally:
+        egress.set_block_handler(None)
+    assert [b.reason for b in blocks] == ["private_address"]
 
 
 def test_undecryptable_subscription_is_dropped(

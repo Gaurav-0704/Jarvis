@@ -191,3 +191,10 @@ class LinkCollector:
         if self._source_ref is None:
             return found
         return tuple(link.with_source(self._source_ref) for link in found)
+
+
+def links_as_data(text: str) -> str:
+    """``text`` with every URL replaced by ``[link to <host> (not opened)]``,
+    so a reader sees where a link points but never its path or query (which
+    can carry one-time tokens or exfiltration targets)."""
+    return _URL_IN_TEXT.sub(lambda m: f"[{describe(m.group(0)).for_agent()}]", text)
