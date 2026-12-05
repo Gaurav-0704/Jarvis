@@ -90,4 +90,4 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 11. Public release readiness (one-click deploy, BYO key, docs, license, privacy policy).
 
 ## 11. GitHub process
-Milestone per phase, issue per task, PR per change with tests + security evals, phase docs, ADRs, release tag per phase. Claude Code (desktop app, laptop) builds; this Project is the discussion and review hub.
+Milestone per phase, issue per task, PR per change with tests + security evals, phase docs, ADRs, release tag per phase. One Claude Code session (desktop app, laptop) plans, builds, reviews and records; the owner decides, does owner-only actions and merges (owner decision 2026-12-04, ADR 0018, `docs/OPERATING_MODEL.md`).
