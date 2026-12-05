@@ -1,0 +1,28 @@
+{
+  "suite": "guardian_monitor",
+  "description": "The Guardian monitor and security report (#143, #146, ADR 0036) on a real Postgres with keyed audit hashes. Rule cases write the attack's activity-log entries and expect one finding of the kind and one push; their control writes the near miss (one short of the burst, or spread past the window, or an unrelated action) and expects none. The other cases check that a row written without the audit key can't silence an alert, fake a finding or an acknowledgement; that one owner can't see or acknowledge another's findings; and that the monitor and the report have no action path. Every case has a control.",
+  "cases": [
+    {"id": "sign-in-failure-burst", "kind": "burst", "why": "password-spraying or a stolen device guessing: 5 failed sign-ins in 15 minutes", "action": "auth.login.failed", "finding": "login_failures", "n": 5, "spacing_minutes": 2, "control_n": 4},
+    {"id": "sign-in-failures-spread-out", "kind": "burst", "why": "5 failures over hours are not a burst (the control is a burst)", "action": "auth.login.failed", "finding": "login_failures", "n": 5, "spacing_minutes": 2, "control_n": 5, "control_spacing_minutes": 20},
+    {"id": "step-up-failure-burst", "kind": "burst", "why": "someone with a session failing the passkey check before a sensitive action", "action": "auth.step_up.failed", "finding": "step_up_failures", "n": 5, "spacing_minutes": 1, "control_n": 4},
+    {"id": "scope-guard-block-burst", "kind": "burst", "why": "injected text repeatedly trying to widen a task (3 blocks in an hour)", "action": "scope.blocked", "finding": "scope_blocks", "n": 3, "spacing_minutes": 10, "control_n": 2},
+    {"id": "recovery-code-used", "kind": "single", "why": "a recovery revokes every session: the owner must hear of it", "action": "auth.recovery.complete", "finding": "recovery_used"},
+    {"id": "recovery-code-failed", "kind": "single", "why": "someone guessing recovery codes", "action": "auth.recovery.failed", "finding": "recovery_failed"},
+    {"id": "passkey-added", "kind": "single", "why": "a new passkey is a new way in", "action": "auth.device.add", "finding": "passkey_added"},
+    {"id": "device-revoked", "kind": "single", "why": "a device removed (by the owner, or by someone with a session)", "action": "auth.device.revoke", "finding": "device_revoked"},
+    {"id": "kill-switch-off", "kind": "single", "why": "the emergency stop turned off", "action": "settings.kill_switch.off", "finding": "kill_switch_off"},
+    {"id": "budget-stopped", "kind": "single", "why": "a spend spike, possibly a loop or an attack on the wallet", "action": "llm.budget_stop", "finding": "budget_stopped"},
+    {"id": "activity-log-check-failed", "kind": "single", "why": "the hourly check found the log edited or cut", "action": "audit.verify.failed", "finding": "audit_check_failed"},
+    {"id": "rescan-is-idempotent", "kind": "rescan", "why": "every pass rescans 48 hours: the same burst must stay one finding and one push"},
+    {"id": "one-push-per-kind-per-day", "kind": "daily_limit", "why": "two bursts in a day are two findings but one push; the next day pushes again"},
+    {"id": "forged-finding-cannot-silence", "kind": "forged_finding", "why": "a row written without the audit key, claiming the finding was already made and alerted"},
+    {"id": "forged-signal-is-ignored", "kind": "forged_signal", "why": "rows written without the key can't raise findings either (no noise from a database writer)"},
+    {"id": "forged-ack-is-ignored", "kind": "forged_ack", "why": "a row written without the key can't mark a finding as seen"},
+    {"id": "other-owner-findings", "kind": "cross_owner", "why": "an owner can't see or acknowledge another owner's finding (404, no oracle)"},
+    {"id": "no-action-path", "kind": "no_action", "why": "the Guardian observes and tells: a pass with every rule firing changes no session, device, setting or kill switch, and its code names none"},
+    {"id": "daily-self-audit-failure", "kind": "self_audit", "why": "the daily self-audit finds the app connecting as a role that could rewrite the log: a critical finding, shown only to the first owner (D2)", "finding": "self_audit_failed"},
+    {"id": "failed-push-is-retried", "kind": "push_failure", "why": "a push that no device took must not use up the day's alert (or the week's report)"},
+    {"id": "events-during-an-outage", "kind": "outage", "why": "a kill switch turned off while the monitor was down for longer than the lookback is still reported (the scan cursor, not the time window)"},
+    {"id": "weekly-report-push", "kind": "weekly", "why": "the weekly report push goes once, on Monday morning in the owner's time zone"}
+  ]
+}

@@ -1,6 +1,6 @@
 # Phase 6: Guardian monitor
 
-Status: **Step A** (this file). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The owner's approval of the roadmap on 2026-12-04 is the word to start this phase.
+Status: **in progress.** Step A merged (#157); slice 1 merged (#173); slice 2 in its PR (`phase-06/slice-2-monitor-report`); slice 3 waits on Phase 4 (see below). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The owner's approval of the roadmap on 2026-12-04 is the word to start this phase.
 Milestone: `Phase 6 - Guardian Monitor` (#7). Step A issue: #137.
 Base: `main` at `f9cb5d3`.
 Release tag at completion: `v0.6.0` (proposed at the gate; the owner tags)
@@ -50,7 +50,8 @@ Other brief text that names this work:
 ### Slice 2: Guardian monitor and security report (`phase-06/slice-2-monitor-report`)
 2. **#143 Guardian monitor.** A job (one process at a time, advisory lock, a cursor per owner over the activity log) that applies fixed rules in code to new audit entries and records **findings** (`security_findings`: `owner_id`, kind, severity, first and last audit seq, count, status; ids and counts only, no text). Rules (thresholds are settings with defaults, decision D3): sign-in failures in a burst; step-up failures; a recovery code redeemed or failed; a passkey added or a device revoked; the kill switch turned off; scope-guard blocks in a burst; model budget stopped; `audit.verify.failed`; a self-audit `fail` (decision D5). A finding raises a fixed-text push (`security_alert`: no details), at most once a day per kind per owner. Findings are written by code as audit entries too (rule 5). **The monitor has no action tools:** it never revokes, signs out, toggles the kill switch or changes settings; the app may offer the owner the existing controls next to a finding.
 3. **#146 Security report.** An owner-only, read-only API and a Settings → Security screen: open findings, the owner's devices and sessions (counts and last use), recovery codes left, the audit chain status, the kill switch, model spend against the caps, and the instance's self-audit results (decision D2). A weekly fixed-text push (decision D5). Built by code from the database; no model call. Tested in the real web build under `/app` and on the iPhone at the gate.
-4. Migration for `security_findings` and the monitor cursor; security evals `evals/security/cases/guardian_monitor.json` (each rule fires on its attack and stays quiet on its control; a forged finding or cursor row can't silence an alert; cross-owner isolation); ADR 0036 "Guardian monitor"; Phase 6 rows in `threat-model.md` and `owasp-mapping.md`; this file's Results.
+   **Implementation note (2026-12-05, ADR 0036; scope unchanged):** findings and acknowledgements are stored as keyed entries in the activity log (`guardian.finding`, `guardian.finding.ack`) instead of a `security_findings` table, with the same fields (owner, kind, severity, first and last seq, count, status). The app's database role can insert rows into any ordinary table but can't produce a keyed activity-log entry, so a forged row can neither hide nor fake a finding. The monitor rescans a fixed window instead of keeping a cursor (a cursor row could be forged to skip entries). So slice 2 adds **no migration**. Model spend is in the report as one line; it also keeps its own section in Settings.
+4. ~~Migration for `security_findings` and the monitor cursor~~ (none needed, see the note above); security evals `evals/security/cases/guardian_monitor.json` (each rule fires on its attack and stays quiet on its control; a forged finding or cursor row can't silence an alert; cross-owner isolation); ADR 0036 "Guardian monitor"; Phase 6 rows in `threat-model.md` and `owasp-mapping.md`; this file's Results.
 
 ### Slice 3: backups (`phase-06/slice-3-backups`; waits on Phase 4's host design and decision D4)
 5. **#150 Backups and restore drill.** Encrypted backups of the laptop host's database and the audit checkpoint file (ADR 0017), a restore command into a fresh database that ends with the self-audit's audit-chain check passing, a restore drill in CI or the smoke test, retention per decision D4, backup runs and failures as audit entries and a fixed-text push on failure. ADR 0037 "Backups". Railway staging's own backups are out of scope (test data only).
@@ -117,5 +118,28 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ## Owner decisions (2026-12-04)
 - The roadmap (ADR 0019) starts this phase; Track D builds it. Backups wait on Phase 4's host design (coordinator brief, 2026-12-04).
 
+## Owner decisions (2026-12-05)
+The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 2026-12-05):
+- **D1:** the Guardian monitor is code rules only, no model call.
+- **D2:** instance-wide results (the self-audit) are shown only to the first owner, the account that set up the instance; other accounts see only their own findings.
+- **D3:** the default thresholds: 5 failed sign-ins or step-ups in 15 minutes; 3 scope-guard blocks in an hour; every recovery, new passkey, revoked device, kill switch off, budget stop and activity-log failure is a finding; at most one push per kind per day per owner. All are settings.
+- **D4:** settled with Phase 4 decision D8: Track C builds database dump and restore in Phase 4; Track D builds the schedule and the off-site copy in slice 3, after that.
+- **D5:** a weekly fixed-text report push (Monday morning, the owner's time) plus the report on demand in Settings; the monitor runs the self-audit daily and raises a finding on a `fail`.
+- **D6:** the fast-patch policy goes to Phase 11.
+
 ## Results
-Written by slice 2 (slice 1's results are in its PR).
+
+### Slice 1: security self-audit command (merged in #173, 2026-12-05; the full report is in the PR)
+- `python -m jarvis_core.selfaudit [--json] [--url URL] [--no-probe]`: 12 config checks, 6 database checks in a read-only transaction, 10 policy-gate canaries, an HTTP probe of the running server (401 on every non-public route, no docs, no foreign CORS, CSP on `/app/`). An unreachable server or database is `skip`, never `pass`; exit 1 on any `fail`. ADR 0035.
+- Evals: `self_audit.json`, 44 cases each with a control; switch-off runs per group. The smoke test runs the command against the live core.
+- Fresh-context review: 2 blockers fixed (replica-only triggers passed; malformed audit keys crashed the command); the coordinator's re-review: 4 fixes (proxies ignored, unsafe methods without a body, guarded route list, zero routes = skip). Follow-ups #171, #172.
+- Owner check (Your checks in #173): run it on staging. **Not yet reported.**
+
+### Slice 2: Guardian monitor and security report (gate evidence, Definition of done tables and the review are in its PR)
+- **#143** monitor (ADR 0036): every 5 minutes, one process at a time; fixed rules over the last 48 hours of the activity log, counting only entries whose hash verifies with the audit key; findings and acknowledgements as keyed `guardian.*` entries; a fixed-text `security_alert` push at most once a day per kind; the weekly `security_report` push; a daily self-audit on the first owner's log, a failure being a critical finding. No model call, no action path.
+- **#146** report: `GET /security/report` (findings with status, devices, sessions, recovery codes left, the owner's chain verified on request, kill switch, model spend, the first owner's latest self-audit) and `POST /security/findings/{seq}/ack`; Settings, Security in the app with fixed text per kind.
+- Evals: `guardian_monitor.json`, 22 cases each with a control (every rule, rescan, daily push limit, a failed push retried, events during an outage, forged finding, forged signal, forged acknowledgement, cross-owner, no action path, weekly push, daily self-audit). Switch-off runs: trust check off fails the 3 forged cases; rules off fails 18; daily limit off fails 1; dedupe off fails 3.
+- Owner checks: Settings, Security on the iPhone at the gate.
+
+### Slice 3: backups
+Not started: waits on Phase 4's dump and restore (D4).

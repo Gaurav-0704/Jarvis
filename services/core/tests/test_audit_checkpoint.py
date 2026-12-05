@@ -409,6 +409,10 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         def tick(self, *_: object, **__: object) -> None:
             calls.append("audit")
 
+    class FakeMonitor:  # the Guardian monitor (#143) runs on its own too
+        def tick(self, *_: object, **__: object) -> None:
+            calls.append("monitor")
+
     class Worker:
         def beat(self) -> None:
             calls.append("beat")
@@ -420,15 +424,16 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
             gateway=None,
             settings=Settings(environment=Environment.TEST),
             audit_checkpoints=FakeScheduler(),
+            guardian_monitor=FakeMonitor(),
             worker=Worker(),
         )
     )
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit"]  # ran, but no heartbeat for a failed tick
+    assert calls == ["audit", "monitor"]  # ran, but no heartbeat for a failed tick
     monkeypatch.setattr(daily_module, "tick", lambda *_: None)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "beat"]  # control
+    assert calls == ["audit", "monitor", "beat"]  # control
 
 
 def test_the_sweep_purges_expired_proofs_of_every_key(
