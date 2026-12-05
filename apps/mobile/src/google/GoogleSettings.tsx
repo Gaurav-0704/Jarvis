@@ -155,7 +155,8 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
             <View style={styles.wrap}>
               <Text accessibilityRole="alert" style={{ color: t.text }}>
                 This deletes every email, item and checklist line synced from Gmail, and asks
-                Google to revoke access. It can’t be undone.
+                Google to revoke access. Briefs already posted in your Daily thread stay. It
+                can’t be undone.
               </Text>
               <Button
                 label="Yes, disconnect and delete"

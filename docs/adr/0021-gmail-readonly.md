@@ -34,11 +34,11 @@ Slice 3 connects the owner's Gmail read-only (owner decisions 2026-12-04: no Cal
 ### Disconnect = delete (#164)
 - Revoke at Google first (best effort, no transaction open), then in one transaction with the connection row locked: delete tokens, emails, reader items, checklist lines that pointed at them, pending OAuth states and queued Google jobs.
 - Append `google.disconnect` (counts, revocation outcome) to the hash-chained audit log, and store a **deletion receipt** (counts, revocation outcome, the audit entry's sequence number and hash). The receipt outlives the data; the app shows it.
-- Not covered: database backups (Phase 6 sets retention), and what Google keeps.
+- Not covered: database backups (Phase 6 sets retention), what Google keeps, and **briefs already posted** to the owner's Daily thread (a code-rendered line such as "Bill from power.example: USD 84.20, due ..." stays in those messages; the app says so before disconnecting). Deleting or redacting them is a follow-up issue.
 
 ## Consequences and known limits
 - **Google "Testing" OAuth apps get refresh tokens that expire after 7 days**, so until the OAuth app is verified (gmail.readonly is a restricted scope, which needs Google's security assessment for public use), the owner reconnects weekly. A Phase 11 decision for public release.
-- Email items can't be marked done yet; bills and deadlines drop off 7 days after their date (#166).
+- Email items can't be marked done yet; bills and deadlines drop off 7 days after their date (#160).
 - The reader uses the department model role; a separate role would need a new spend-ledger code (not done).
 - Links are hosts only for the reader, so it can't tell two links on the same host apart; acceptable for the fields it returns.
 

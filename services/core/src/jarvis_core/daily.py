@@ -218,7 +218,7 @@ def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
 
 
 # Email items (#163): how long each kind stays on the checklist.
-EMAIL_OVERDUE_DAYS = 7  # a bill or deadline this far past drops off (#166)
+EMAIL_OVERDUE_DAYS = 7  # a bill or deadline this far past drops off (#160)
 EMAIL_OPEN_DAYS = 30
 ORDER_UNDATED_DAYS = 7
 
@@ -266,10 +266,19 @@ def _email_entries(
     return out
 
 
+def short_domain(domain: str) -> str:
+    """The registrable part of a sender domain (last two labels), at most 40
+    characters: the sender chooses it, and it reaches the brief model, so it
+    is kept too short to carry an instruction (review finding 3)."""
+    labels = domain.split(".")
+    short = ".".join(labels[-2:]) if len(labels) >= 2 else domain
+    return short if len(short) <= 40 else "unknown"
+
+
 def email_item_line(item: EmailItem, email: EmailMessage) -> str:
     """The checklist line for an email item, rendered by code from typed
     fields and the code-extracted sender domain. No email text."""
-    source = email.sender_domain
+    source = short_domain(email.sender_domain)
     money = f": {item.currency} {item.amount}" if item.amount is not None else ""
     when = item.on_date.isoformat() if item.on_date else ""
     if item.kind == "bill":

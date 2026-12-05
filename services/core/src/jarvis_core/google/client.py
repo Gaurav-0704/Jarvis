@@ -39,7 +39,8 @@ class GoogleAuthError(GoogleError):
 
 
 class HistoryExpiredError(GoogleError):
-    """The stored history id is too old; a bounded full sync is needed."""
+    """The stored history id is too old, or more mail arrived than one pass
+    takes: a bounded full sync is needed (newest first)."""
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,13 @@ class GoogleClient:
         if response.status_code == 401:
             raise GoogleAuthError("gmail refused the access token")
         if response.status_code == 403:
+            reasons = {
+                str(e.get("reason", ""))
+                for e in (_json(response).get("error") or {}).get("errors") or []
+                if isinstance(e, dict)
+            }
+            if reasons & {"rateLimitExceeded", "userRateLimitExceeded"}:
+                raise GoogleError("gmail rate limit")  # retry later
             # Scope removed by the owner in their Google account, or API off.
             raise GoogleAuthError("gmail refused the request")
         if response.status_code == 404 and path == "/history":
@@ -254,7 +262,11 @@ class GoogleClient:
             token = _page_token(data.get("nextPageToken"))
             if token is None or len(ids) >= limit:
                 break
-        return list(dict.fromkeys(ids))[:limit], latest
+        if token is not None or len(set(ids)) > limit:
+            # Truncated: the response's historyId is the mailbox's current one,
+            # so storing it would skip what wasn't fetched (review finding 1).
+            raise HistoryExpiredError("more changes than one pass takes")
+        return list(dict.fromkeys(ids)), latest
 
     def message(self, access_token: str, gmail_id: str) -> dict[str, Any]:
         """One message, ``format=full``."""

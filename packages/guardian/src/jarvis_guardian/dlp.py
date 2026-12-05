@@ -276,10 +276,18 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
         cut = min(
             (i for i in (url.find("?"), url.find("#")) if i >= 0), default=len(url)
         )
+        paths = []
         if 0 <= path_start < cut:
+            paths.append((path_start + 1, cut))
+        hash_at = url.find("#")
+        if hash_at >= 0 and url[hash_at + 1 : hash_at + 2] == "/":
+            # A single-page app's route in the fragment: #/reset/<token>.
+            end = url.find("?", hash_at)
+            paths.append((hash_at + 2, end if end >= 0 else len(url)))
+        for start, stop in paths:
             seen_keyword = False
-            pos = path_start + 1
-            for segment in url[path_start + 1 : cut].split("/"):
+            pos = start
+            for segment in url[start:stop].split("/"):
                 if (
                     seen_keyword
                     and _TOKEN_SEGMENT.match(segment)

@@ -277,6 +277,10 @@ def test_or_text_falls_back_to_filtered_text() -> None:
             "qwertyuiop12",
         ),
         ("www.example.com/unlock/AAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA"),
+        (
+            "Reset: https://app.example.com/#/reset-password/aaaa1111bbbb2222cc",
+            "aaaa1111bbbb2222cc",
+        ),
     ],
 )
 def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:

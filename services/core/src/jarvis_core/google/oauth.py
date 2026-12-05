@@ -242,6 +242,10 @@ def finish(
             else:
                 row.refresh_token = tokens.refresh_token
                 row.status = "active"
+                # Start over with a bounded first sync: a stale history id
+                # could skip mail that arrived while disconnected.
+                row.history_id = history_id
+                row.last_sync_at = None
             row.access_token = tokens.access_token
             row.access_expires_at = at + timedelta(seconds=max(tokens.expires_in, 0))
             db.flush()

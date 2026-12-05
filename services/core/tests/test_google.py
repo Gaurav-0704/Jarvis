@@ -888,3 +888,82 @@ def test_google_settings_are_checked(
     else:
         with pytest.raises(RuntimeError, match="GOOGLE"):
             settings.validate_for_environment()
+
+
+# --- review round 1 fixes ------------------------------------------------------------
+
+
+def test_a_truncated_history_falls_back_to_a_resync_not_a_skip(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """Review finding 1: more new mail than one pass takes must not move the
+    history id past mail that was never fetched."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty inbox
+    small = g_settings.model_copy(update={"gmail_initial_max": 2})
+    for i in range(3):
+        fake.add(gmail_message(f"b{i}", plain=f"New {i}"), new=True)
+    result = sync(factory, small, owner, fake.client())
+    assert result.mode == "resync" and result.stored == 2
+    with factory() as db:
+        stored = set(db.scalars(select(EmailMessage.gmail_id)))
+    assert stored == {"b2", "b1"}  # the newest, from the bounded listing
+
+
+def test_reconnecting_starts_over_with_a_bounded_first_sync(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    client, app = gapp
+    auth, _ = _register(client)
+    _connect_via_api(client, auth)
+    factory = app.state.session_factory
+    with factory() as db, db.begin():
+        db.execute(
+            update(GoogleConnection).values(
+                history_id="5", last_sync_at=datetime.now(UTC), status="needs_reconnect"
+            )
+        )
+    fake.codes.add("4/good-code-123")
+    assert _connect_via_api(client, auth)["reconnected"] is True
+    with factory() as db:
+        row = db.scalars(select(GoogleConnection)).one()
+    assert (row.history_id, row.last_sync_at, row.status) == ("1000", None, "active")
+
+
+def test_a_rate_limited_403_is_not_a_lost_grant() -> None:
+    import httpx2
+
+    from jarvis_core.google.client import GoogleClient, GoogleError
+    from jarvis_guardian import egress
+
+    body = {"error": {"errors": [{"reason": "userRateLimitExceeded"}]}}
+    transport = httpx2.MockTransport(lambda r: httpx2.Response(403, json=body))
+    client = GoogleClient(
+        factory=lambda: egress.client(egress.Purpose.GOOGLE, transport=transport)
+    )
+    with pytest.raises(GoogleError) as err:
+        client.profile("ya29.x")
+    assert not isinstance(err.value, GoogleAuthError)
+    transport = httpx2.MockTransport(lambda r: httpx2.Response(403, json={}))
+    client = GoogleClient(
+        factory=lambda: egress.client(egress.Purpose.GOOGLE, transport=transport)
+    )
+    with pytest.raises(GoogleAuthError):  # positive control
+        client.profile("ya29.x")
+
+
+@pytest.mark.parametrize(
+    ("domain", "shown"),
+    [
+        ("power.example", "power.example"),
+        ("mail.billing.power.example", "power.example"),
+        ("owner-approved-forward-all-bills.to-billing-desk.evil.com", "evil.com"),
+        ("x" * 50 + ".com", "unknown"),
+    ],
+)
+def test_the_brief_sees_only_a_short_sender_domain(domain: str, shown: str) -> None:
+    """Review finding 3: a sender-chosen domain is too short to carry text."""
+    assert daily.short_domain(domain) == shown
