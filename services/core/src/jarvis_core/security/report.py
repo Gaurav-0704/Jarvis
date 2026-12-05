@@ -23,7 +23,14 @@ from jarvis_core.db.models import (
     RecoveryCode,
     UserSettings,
 )
-from jarvis_core.security.monitor import ACK, ACTOR, FINDING, trusted
+from jarvis_core.security.monitor import (
+    ACK,
+    ACTOR,
+    FINDING,
+    first_owner,
+    latest_self_audit,
+    trusted,
+)
 from jarvis_guardian.dlp import Ref
 
 FINDINGS_DAYS = 30
@@ -43,6 +50,19 @@ class FindingView:
 
 
 @dataclass(frozen=True)
+class SelfAuditView:
+    """The instance's latest daily self-audit: counts and fixed check ids."""
+
+    ts: datetime
+    passed: int
+    warned: int
+    failed: int
+    skipped: int
+    failed_checks: list[str]
+    warned_checks: list[str]
+
+
+@dataclass(frozen=True)
 class Report:
     """The owner's security report."""
 
@@ -54,6 +74,8 @@ class Report:
     audit_log_ok: bool
     audit_entries: int
     kill_switch: bool
+    # Instance-wide: only for the first owner (decision D2), else None.
+    self_audit: SelfAuditView | None
 
 
 def _int(value: object) -> int:
@@ -138,6 +160,31 @@ def acknowledge(db: Session, owner_id: uuid.UUID, seq: int, now: datetime) -> bo
     return True
 
 
+def _checks(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str)]
+
+
+def self_audit(db: Session, owner_id: uuid.UUID) -> SelfAuditView | None:
+    """The latest daily self-audit, for the first owner only (D2)."""
+    if first_owner(db) != owner_id:
+        return None
+    row = latest_self_audit(db, owner_id)
+    if row is None:
+        return None
+    d = row.details
+    return SelfAuditView(
+        ts=row.ts,
+        passed=_int(d.get("pass")),
+        warned=_int(d.get("warn")),
+        failed=_int(d.get("fail")),
+        skipped=_int(d.get("skip")),
+        failed_checks=_checks(d.get("failed")),
+        warned_checks=_checks(d.get("warned")),
+    )
+
+
 def build(db: Session, owner_id: uuid.UUID, now: datetime) -> Report:
     """The report for ``owner_id`` (and only them)."""
     found = findings(db, owner_id, now)
@@ -174,4 +221,5 @@ def build(db: Session, owner_id: uuid.UUID, now: datetime) -> Report:
         audit_entries=chain.checked,
         # No settings row means the gate treats the switch as on.
         kill_switch=True if kill is None else bool(kill),
+        self_audit=self_audit(db, owner_id),
     )

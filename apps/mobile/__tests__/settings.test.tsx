@@ -28,6 +28,7 @@ const SECURITY_REPORT = {
   audit_log_ok: true,
   audit_entries: 12,
   kill_switch: false,
+  self_audit: null,
 };
 
 async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {

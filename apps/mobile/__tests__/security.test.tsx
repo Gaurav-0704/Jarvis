@@ -17,6 +17,7 @@ function report(overrides: Partial<Report> = {}): Report {
     audit_log_ok: true,
     audit_entries: 42,
     kill_switch: false,
+    self_audit: null,
     ...overrides,
   };
 }
@@ -88,5 +89,29 @@ describe('security report (#146)', () => {
       expect(screen.getByText('Activity log: the check failed. It may have been changed.')).toBeTruthy(),
     );
     expect(screen.getByText('Kill switch: on (agents are stopped).')).toBeTruthy();
+  });
+
+  it('shows the server self-audit to the account that set the server up', async () => {
+    await mount({
+      securityReport: jest.fn(async () =>
+        report({
+          self_audit: {
+            ts: '2026-12-05T08:00:00Z', passed: 20, warned: 1, failed: 1, skipped: 2,
+            failed_checks: ['database.app_role'], warned_checks: ['database.bootstrap_token'],
+          },
+        }),
+      ),
+    });
+    await waitFor(() =>
+      expect(screen.getByText('Server self-audit: 20 passed, 1 warnings, 1 failed')).toBeTruthy(),
+    );
+    expect(screen.getByText('Failed: database.app_role')).toBeTruthy();
+    expect(screen.getByText('Warning: database.bootstrap_token')).toBeTruthy();
+  });
+
+  it('shows no self-audit block when the server sends none', async () => {
+    await mount({ securityReport: jest.fn(async () => report()) });
+    await waitFor(() => expect(screen.getByText('No open findings.')).toBeTruthy());
+    expect(screen.queryByLabelText('Server self-audit')).toBeNull();
   });
 });

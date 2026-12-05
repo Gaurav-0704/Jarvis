@@ -103,6 +103,7 @@ def test_default_rules_match_the_owner_decision() -> None:
         Kind.KILL_SWITCH_OFF,
         Kind.BUDGET_STOPPED,
         Kind.AUDIT_CHECK_FAILED,
+        Kind.SELF_AUDIT_FAILED,
     }
     assert by_kind[Kind.AUDIT_CHECK_FAILED].severity is Severity.CRITICAL
 

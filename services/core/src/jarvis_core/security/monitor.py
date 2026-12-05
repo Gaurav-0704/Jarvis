@@ -41,6 +41,8 @@ from jarvis_core import audit
 from jarvis_core.db.models import AuditLogEntry, User
 from jarvis_core.owner_time import owner_zone
 from jarvis_core.push import service as push
+from jarvis_core.selfaudit import run_all
+from jarvis_core.selfaudit.results import Status, counts
 from jarvis_core.settings import Settings
 from jarvis_guardian.audit import AuditKeys, AuditRecord, compute_hash
 from jarvis_guardian.dlp import Ref
@@ -50,6 +52,9 @@ logger = logging.getLogger(__name__)
 ACTOR = "system:guardian"
 FINDING = "guardian.finding"
 REPORT_SENT = "guardian.report.sent"
+SELF_AUDIT = "guardian.self_audit"
+SELF_AUDIT_FAILED = "guardian.self_audit.failed"
+SELF_AUDIT_EVERY = timedelta(hours=24)
 ACK = "guardian.finding.ack"
 ALERT_EVERY = timedelta(hours=24)
 REPORT_WEEKDAY = 0  # Monday
@@ -139,6 +144,8 @@ def rules(settings: Settings) -> tuple[Rule, ...]:
             frozenset({"audit.verify.failed"}),
             Severity.CRITICAL,
         ),
+        # The monitor's own daily self-audit run, on the first owner's log (D2).
+        Rule(Kind.SELF_AUDIT_FAILED, frozenset({SELF_AUDIT_FAILED}), Severity.CRITICAL),
     )
 
 
@@ -197,7 +204,13 @@ def detect(
     windows after ``since``) count, so a rescan finds the same crossing."""
     found: list[Detected] = []
     for rule in rule_set:
-        matching = [e for e in events if e.action in rule.actions and e.actor != ACTOR]
+        # The monitor's own entries are never signals, except its self-audit run.
+        matching = [
+            e
+            for e in events
+            if e.action in rule.actions
+            and (e.actor != ACTOR or e.action == SELF_AUDIT_FAILED)
+        ]
         if rule.threshold <= 1:
             found += [
                 Detected(rule.kind, rule.severity, e.seq, e.seq, 1)
@@ -383,6 +396,60 @@ def _notify(
         logger.warning("guardian push failed", extra={"error": type(exc).__name__})
 
 
+def first_owner(db: Session) -> uuid.UUID | None:
+    """The account that set up the instance: the only one shown instance-wide
+    results (decision D2, 2026-12-05)."""
+    return db.scalar(select(User.id).order_by(User.created_at, User.id).limit(1))
+
+
+def latest_self_audit(db: Session, owner_id: uuid.UUID) -> AuditLogEntry | None:
+    """The newest trusted self-audit record on ``owner_id``'s log."""
+    keys = audit.keys()
+    rows = db.scalars(
+        select(AuditLogEntry)
+        .where(
+            AuditLogEntry.owner_id == owner_id,
+            AuditLogEntry.actor == ACTOR,
+            AuditLogEntry.action.in_((SELF_AUDIT, SELF_AUDIT_FAILED)),
+        )
+        .order_by(AuditLogEntry.seq.desc())
+        .limit(20)
+    ).all()
+    return next((r for r in rows if trusted(r, keys)), None)
+
+
+def _daily_self_audit(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    settings: Settings,
+    now: datetime,
+) -> bool:
+    """Run the self-audit (#140) once a day, without the HTTP probe (the
+    server doesn't probe itself), and record the result on the first owner's
+    log: counts and fixed check ids only. A ``fail`` becomes a finding on the
+    same pass (decision D5)."""
+    with factory() as db:
+        last = latest_self_audit(db, owner_id)
+    if last is not None and last.ts <= now < last.ts + SELF_AUDIT_EVERY:
+        return False
+    engine = factory.kw.get("bind")
+    results = run_all(settings, engine=engine, url=None)
+    summary = counts(results)
+    failed = sorted(r.check for r in results if r.status is Status.FAIL)
+    warned = sorted(r.check for r in results if r.status is Status.WARN)
+    with factory() as db, db.begin():
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action=SELF_AUDIT_FAILED if failed else SELF_AUDIT,
+            target=Ref.of("user", owner_id),
+            details={**summary, "failed": failed, "warned": warned},
+            now=now,
+        )
+    return True
+
+
 def run(
     factory: sessionmaker[Session],
     settings: Settings,
@@ -393,6 +460,13 @@ def run(
     at = now or datetime.now(UTC)
     with factory() as db:
         owners = list(db.scalars(select(User.id).order_by(User.created_at)))
+    if owners:
+        try:
+            _daily_self_audit(factory, owners[0], settings, at)
+        except Exception as exc:
+            logger.error(
+                "guardian self-audit error", extra={"error": type(exc).__name__}
+            )
     results: list[OwnerResult] = []
     for owner_id in owners:
         try:

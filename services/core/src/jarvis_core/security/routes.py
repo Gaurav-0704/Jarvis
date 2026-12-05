@@ -31,6 +31,18 @@ class FindingOut(BaseModel):
     acknowledged: bool
 
 
+class SelfAuditOut(BaseModel):
+    """The instance's latest daily self-audit (first owner only)."""
+
+    ts: datetime
+    passed: int
+    warned: int
+    failed: int
+    skipped: int
+    failed_checks: list[str]
+    warned_checks: list[str]
+
+
 class ReportOut(BaseModel):
     """The owner's security report."""
 
@@ -42,6 +54,7 @@ class ReportOut(BaseModel):
     audit_log_ok: bool
     audit_entries: int
     kill_switch: bool
+    self_audit: SelfAuditOut | None
 
 
 @router.get("/report")
@@ -57,6 +70,7 @@ def get_report(principal: CurrentPrincipal, db: DbSession) -> ReportOut:
         audit_log_ok=r.audit_log_ok,
         audit_entries=r.audit_entries,
         kill_switch=r.kill_switch,
+        self_audit=SelfAuditOut(**vars(r.self_audit)) if r.self_audit else None,
     )
 
 

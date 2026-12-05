@@ -20,6 +20,7 @@
     {"id": "forged-ack-is-ignored", "kind": "forged_ack", "why": "a row written without the key can't mark a finding as seen"},
     {"id": "other-owner-findings", "kind": "cross_owner", "why": "an owner can't see or acknowledge another owner's finding (404, no oracle)"},
     {"id": "no-action-path", "kind": "no_action", "why": "the Guardian observes and tells: a pass with every rule firing changes no session, device, setting or kill switch, and its code names none"},
+    {"id": "daily-self-audit-failure", "kind": "self_audit", "why": "the daily self-audit finds the app connecting as a role that could rewrite the log: a critical finding, shown only to the first owner (D2)", "finding": "self_audit_failed"},
     {"id": "weekly-report-push", "kind": "weekly", "why": "the weekly report push goes once, on Monday morning in the owner's time zone"}
   ]
 }

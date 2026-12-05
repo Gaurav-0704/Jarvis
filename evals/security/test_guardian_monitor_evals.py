@@ -53,6 +53,7 @@ KINDS = {
     "cross_owner",
     "no_action",
     "weekly",
+    "self_audit",
 }
 _EXTRA = {
     "burst": {
@@ -64,6 +65,7 @@ _EXTRA = {
         "control_spacing_minutes",
     },
     "single": {"action", "finding"},
+    "self_audit": {"finding"},
 }
 AUDIT_KEYS = "a1:" + generate_key()
 KEYRING = Keyring.from_env_value(AUDIT_KEYS)
@@ -536,3 +538,34 @@ def test_weekly_report(
     _run(engine, settings, pushes, datetime(2026, 12, 7, 9, 0, tzinfo=UTC))
     _run(engine, settings, pushes, datetime(2026, 12, 8, 14, 0, tzinfo=UTC))
     assert pushes.of(other, push.Kind.SECURITY_REPORT) == 0
+
+
+@pytest.mark.parametrize("case", _of("self_audit"), ids=lambda c: c["id"])
+def test_daily_self_audit(
+    case: dict[str, Any], engine: Engine, settings: Settings, db_url: str
+) -> None:
+    # A clean instance: earlier cases forged rows into their owners' logs.
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL session_replication_role = replica"))
+        conn.execute(text("DELETE FROM audit_log"))
+        conn.execute(text("DELETE FROM audit_checkpoints"))
+        conn.execute(text("DELETE FROM users"))
+    first, second = _owner(engine), _owner(engine)
+    pushes = Pushes()
+    # Attack: the URLs are split, yet the app still connects as the owner role.
+    split = settings.model_copy(update={"migration_database_url": SecretStr(db_url)})
+    _run(engine, split, pushes)
+    assert [f.kind for f in _findings(engine, first)] == [case["finding"]], case["id"]
+    assert pushes.of(first, push.Kind.SECURITY_ALERT) == 1
+    with Session(engine) as db:
+        mine = report.self_audit(db, first)
+        theirs = report.self_audit(db, second)
+    assert mine is not None and "database.app_role" in mine.failed_checks
+    assert theirs is None  # instance-wide results: the first owner only
+    assert _findings(engine, second) == []
+    # Control: the next day, with nothing failing, no new finding.
+    _run(engine, settings, pushes, NOW + timedelta(hours=25))
+    with Session(engine) as db:
+        latest = report.self_audit(db, first)
+    assert latest is not None and latest.failed == 0, latest
+    assert len(_findings(engine, first)) == 1

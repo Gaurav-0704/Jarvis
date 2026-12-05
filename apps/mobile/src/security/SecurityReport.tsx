@@ -108,6 +108,22 @@ export function SecurityReport() {
           <Button label="Mark as seen" disabled={busy} onPress={() => void acknowledge(f)} />
         </View>
       ))}
+      {report.self_audit && (
+        <View style={styles.finding} accessibilityLabel="Server self-audit">
+          <Text style={{ color: report.self_audit.failed > 0 ? t.danger : t.text }}>
+            {`Server self-audit: ${report.self_audit.passed} passed, ${report.self_audit.warned} warnings, ${report.self_audit.failed} failed`}
+          </Text>
+          {report.self_audit.failed_checks.map((c) => (
+            <Text key={c} style={{ color: t.danger }}>{`Failed: ${c}`}</Text>
+          ))}
+          {report.self_audit.warned_checks.map((c) => (
+            <Text key={c} style={{ color: t.muted }}>{`Warning: ${c}`}</Text>
+          ))}
+          <Text style={{ color: t.muted }}>
+            {`Checked ${formatDateTime(report.self_audit.ts)}. Details: python -m jarvis_core.selfaudit on the server.`}
+          </Text>
+        </View>
+      )}
       {seen.length > 0 && (
         <Text style={{ color: t.muted }}>{`Seen in the last 30 days: ${seen.length}`}</Text>
       )}

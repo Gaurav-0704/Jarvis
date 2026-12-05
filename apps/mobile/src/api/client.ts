@@ -630,6 +630,19 @@ export interface SecurityReport {
   audit_log_ok: boolean;
   audit_entries: number;
   kill_switch: boolean;
+  /** This server's latest daily self-audit; only the account that set it up sees it. */
+  self_audit: SelfAuditSummary | null;
+}
+
+/** Counts and fixed check names from the daily self-audit (#140). */
+export interface SelfAuditSummary {
+  ts: string;
+  passed: number;
+  warned: number;
+  failed: number;
+  skipped: number;
+  failed_checks: string[];
+  warned_checks: string[];
 }
 
 export interface Spend {
