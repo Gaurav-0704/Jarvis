@@ -17,7 +17,7 @@ Next step: Track A opens the Phase 3 slice 3 PR; #159 (Phase 4 Step A) gets the 
 | 6 | Guardian Monitor | **in_progress** (Track D): Step A merged (#157); slice 1 self-audit command PR open, CI green, coordinator re-review fixes applied; D1-D6 answered 2026-12-05 (all recommendations); backups split with Phase 4 (Track C dump/restore, Track D schedule and off-site) | `phase-06/slice-1-self-audit` | Milestone "Phase 6 - Guardian Monitor": #137, #140 (slice 1), #143, #146 (slice 2), #150 (slice 3); follow-ups #171, #172 | [#157](https://github.com/Gaurav-0704/Jarvis/pull/157) merged; [#173](https://github.com/Gaurav-0704/Jarvis/pull/173) open | Slice 1: 1331 pytest, 457 security evals, smoke 76/76, CI green | Merge #173; run the self-audit on staging after merge (steps in #173) |
 | 7 | Self-Upgrade | not_started | | | | | Sentry + Langfuse accounts |
 | 8 | Emergency Calls | not_started | | | | | Twilio + voice provider accounts |
-| 9 | Native Apps | not_started | | | | | Apple Developer account |
+| 9 | Native Apps | not_started | | | | | None until publishing: Apple and Play enrollment deferred (owner decision 2026-12-05); gate is "ready to submit" |
 | 10 | Federation | not_started | | | | | Second test instance |
 | 11 | Public Release | not_started | | | | | License/README/privacy review |
 

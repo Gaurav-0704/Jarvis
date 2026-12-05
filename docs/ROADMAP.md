@@ -8,7 +8,7 @@ This approval is the owner's word to start each phase below in this order. Scope
 | Session | Builds, in order | Waits on |
 |---|---|---|
 | **Coordinator** | No feature code. Step A checks for each phase, re-reviews every track PR, keeps the status docs, sends the owner's "Your checks", restarts stopped tracks | n/a |
-| **Track A: Google** | Phase 3 slice 3 → slice 4 → slice 5 → fix slice → Phase 3 gate (`v0.3.0`) → Phase 9 native apps | Google OAuth client (live tests only); Apple and Play accounts (Phase 9) |
+| **Track A: Google** | Phase 3 slice 3 → slice 4 → slice 5 → fix slice → Phase 3 gate (`v0.3.0`) → Phase 9 native apps | Google OAuth client (live tests only). Phase 9 needs no store account (owner decision 2026-12-05) |
 | **Track B: Agents** | Phase 5 Business CEO and the Board → Phase 7 Engineering department | Phase 7 needs slice 4's executor merged |
 | **Track C: Laptop** | Phase 4 laptop host, outbound relay, pairing (redesign at Step A, ADR 0017) → Phase 10 federation | Owner decisions on the relay (Phase 4 Step A) |
 | **Track D: Security and operations** | Phase 6 Guardian monitor, security report, self-audit, backups → Phase 8 emergency calls → Phase 11 public release readiness | Phase 6 backups need Phase 4's host design; Phase 8 needs the executor and Twilio |
@@ -21,10 +21,15 @@ This approval is the owner's word to start each phase below in this order. Scope
 | Dec 6 | Slice 4 → slice 5 | Phase 5 gate | Phase 4 | Phase 6 gate |
 | Dec 7 | Fix slice, Phase 3 gate | Phase 7 | Phase 4 gate | Phase 8 |
 | Dec 8 | Phase 9 | Phase 7 | Phase 10 | Phase 8 |
-| Dec 9 | Phase 9 (TestFlight) | Phase 7 gate | Phase 10 | Phase 8 gate → Phase 11 |
+| Dec 9 | Phase 9 (store-ready builds, no submission) | Phase 7 gate | Phase 10 | Phase 8 gate → Phase 11 |
 | Dec 10 | Phase 9 gate | review fixes | Phase 10 gate | Phase 11 |
 | Dec 11 | Final gate on everything | | | Phase 11 gate |
 | Dec 12-13 | Buffer | | | |
+
+## Owner decisions (2026-12-05)
+- **No App Store or Play Store enrollment or publishing now.** The owner uses the whole app for months first; enrollment and submission come after that, as owner steps.
+- Phase 9 (native apps) and Phase 11 (public release readiness) still build everything needed to publish: EAS build profiles for iOS and Android, app icons, splash, bundle ids, permissions text, store listing text and screenshots, privacy policy, data-safety and privacy-label answers, and a written submission checklist. The Phase 9 gate is "ready to submit", not "submitted".
+- Until enrollment: the owner uses the web app on the iPhone (Add to Home Screen, Web Push); Android is tested with a directly installed build (APK), which needs no Play account. An iOS native build can't be installed on the owner's iPhone without the Apple account, so iOS native checks wait for enrollment and are listed as such at the gate.
 
 ## Rules for every track
 1. **Own session, own worktree, own branches.** Branch `phase-NN/slice-N-<slug>` from the latest `main`; every PR targets `main`; never stacked, never force-pushed, never merged by a session.
@@ -39,7 +44,7 @@ This approval is the owner's word to start each phase below in this order. Scope
 
 ## The owner's rhythm
 - **Two check-ins a day, about 8 am and 8 pm.** The coordinator sends one "Your checks" list each time: merges in a safe order, phone checks, decisions. Nothing in between unless a track is blocked.
-- **Setup in one sitting (first check-in):** Google Cloud project and OAuth client, Twilio account and number, Apple Developer enrollment (start first: approval can take 1-2 days), Google Play Console, Claude app opening at Windows sign-in, laptop sleep off while plugged in.
+- **Setup in one sitting (first check-in):** Google Cloud project and OAuth client, Twilio account and number, Claude app opening at Windows sign-in, laptop sleep off while plugged in.
 
 ## Pause and resume
 - All state is on GitHub: branches, PRs, issues, and this file. Nothing lives only in a chat.
