@@ -8,11 +8,10 @@ Status values: `pending`, `deferred`, `done`.
 
 ### 12. One-sitting setup for the parallel tracks (2026-12-05)
 - Status: **pending**. Step-by-step instructions are in the coordinator's "Your checks" list; record results here.
-- Apple Developer enrollment, individual, $99/year (Phase 9; start first, approval takes 1-2 days).
+- Apple Developer enrollment and Google Play Console: **deferred** (owner decision 2026-12-05) until after months of personal use; Phase 9 builds store-ready, nothing is submitted.
 - Google Cloud project `Jarvis`, Gmail API enabled, consent screen in Testing with the owner as test user, OAuth client "Jarvis staging" (Web application) with no redirect URI yet (Phase 3 slice 3 gives the URI). Client ID and secret go only into the password manager and later Railway; Claude checks variable names only.
 - While the Google app is in Testing, refresh tokens last 7 days: reconnect Google weekly (owner accepted 2026-12-05).
 - Twilio account and one voice-capable number (Phase 8).
-- Google Play Console, personal account, $25 once (Phase 9).
 - Claude desktop app opens at Windows sign-in; laptop never sleeps when plugged in; closing the lid does nothing when plugged in (hourly resume task and laptop host, Phase 4 D6).
 - Phase 4 (decisions 2026-12-05): Tailscale on the laptop and the phone (D1); Windows Device Encryption on (D5); the backup key stored offline in the password manager (D4). Exact steps come with the Phase 4 slice that needs them.
 
