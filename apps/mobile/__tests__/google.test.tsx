@@ -220,3 +220,129 @@ describe('email view', () => {
     expect(sourceLabel('email_item')).toBe('Email');
   });
 });
+
+
+describe('signed approvals (ADR 0022)', () => {
+  const PENDING = {
+    id: 'a1',
+    task_id: null,
+    action: 'email.draft.create',
+    target: 'Draft to bills@power.example',
+    summary: 'Create a Gmail draft reply (not sent)',
+    risk: 'medium' as const,
+    status: 'pending' as const,
+    created_at: '2026-12-05T10:00:00Z',
+    expires_at: null,
+    decided_at: null,
+    payload: { to: 'bills@power.example', subject: 'Re: Your bill', body: 'I will pay Friday.' },
+    exec_status: 'none' as const,
+    executable: true,
+  };
+
+  it('shows the exact draft and approves with a passkey over it', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    const approveOptions = jest.fn(async () => ({ challenge_id: 'c9', options: { challenge: 'h' } }));
+    const approveVerify = jest.fn(async () => ({ ...PENDING, status: 'approved' }));
+    const { passkeys } = await mount(<LiveApproval approval={PENDING} />, {
+      approveOptions,
+      approveVerify,
+    });
+    expect(screen.getByText('Gmail draft (not sent) to bills@power.example')).toBeTruthy();
+    expect(screen.getByText('Subject: Re: Your bill')).toBeTruthy();
+    expect(screen.getByText('I will pay Friday.')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+    });
+    expect(approveOptions).toHaveBeenCalledWith('a1');
+    expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'h' });
+    expect(approveVerify).toHaveBeenCalledWith('a1', 'c9', { id: 'p' });
+    expect(screen.getByText('approved')).toBeTruthy();
+  });
+
+  it('rejects without a passkey', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    const rejectApproval = jest.fn(async () => ({ ...PENDING, status: 'rejected' }));
+    const { passkeys } = await mount(<LiveApproval approval={PENDING} />, { rejectApproval });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Reject' }));
+    });
+    expect(rejectApproval).toHaveBeenCalledWith('a1');
+    expect(passkeys.get).not.toHaveBeenCalled();
+  });
+
+  it('says why the executor refused', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    await mount(
+      <LiveApproval
+        approval={{ ...PENDING, status: 'approved', exec_status: 'refused', exec_error: 'outbound_stopped' }}
+      />,
+      {},
+    );
+    expect(screen.getByText('Not run: "Stop all outbound" is on.')).toBeTruthy();
+  });
+
+  it('lists a calendar event with no guests', () => {
+    const { payloadLines } = jest.requireActual('@/approvals/ApprovalCard');
+    const lines = payloadLines({
+      ...PENDING,
+      action: 'calendar.event.create',
+      payload: { title: 'Meeting (power.example)', start: 's', end: 'e', time_zone: 'UTC' },
+    });
+    expect(lines).toContain('No guests are invited.');
+  });
+});
+
+describe('stop all outbound', () => {
+  it('turns on without a passkey and off through step-up', async () => {
+    const { OutboundSwitch } = jest.requireActual('@/google/OutboundSwitch');
+    const setOutbound = jest
+      .fn()
+      .mockResolvedValueOnce({ stopped: true })
+      .mockRejectedValueOnce(new StepUpRequiredError(403, 'step_up_required'))
+      .mockResolvedValueOnce({ stopped: false });
+    const { passkeys } = await mount(<OutboundSwitch />, {
+      outbound: jest.fn(async () => ({ stopped: false })),
+      setOutbound,
+    });
+    await waitFor(() => expect(screen.getByText('Off')).toBeTruthy());
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Stop all outbound'), 'valueChange', true);
+    });
+    expect(screen.getByText('On: nothing leaves the system')).toBeTruthy();
+    expect(passkeys.get).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Stop all outbound'), 'valueChange', false);
+    });
+    expect(passkeys.get).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Off')).toBeTruthy();
+  });
+});
+
+describe('proposals from the email view', () => {
+  it('proposes a reply draft in the owner\'s own words', async () => {
+    const replyDraft = jest.fn(async () => ({ approval_id: 'a2' }));
+    await mount(<EmailScreen />, {
+      email: jest.fn(async () => ({
+        id: 'e1',
+        received_at: '2026-12-04T09:00:00Z',
+        sender: 'Power Co <billing@power.example>',
+        subject: 'Your bill',
+        body: 'Due soon.',
+        flags: [],
+        read_status: 'read',
+        items: [],
+      })),
+      googleStatus: jest.fn(async () => ({ ...CONNECTED, drafts_enabled: true })),
+      replyDraft,
+    });
+    await waitFor(() => expect(screen.getByLabelText('Reply text')).toBeTruthy());
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Reply text'), 'I will pay Friday.');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Propose draft' }));
+    });
+    expect(replyDraft).toHaveBeenCalledWith('e1', 'I will pay Friday.');
+    expect(screen.getByText(/Nothing is created until you approve/)).toBeTruthy();
+  });
+});

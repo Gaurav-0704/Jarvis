@@ -13,7 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from 'react';
 
 import { ApiClient, UnauthorizedError, withStepUp } from '@/api/client';
-import type { Me } from '@/api/client';
+import type { Approval, Me } from '@/api/client';
 import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
 import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
@@ -47,6 +47,8 @@ export interface AuthContextValue {
   addPasskey(deviceName: string): Promise<void>;
   /** Run a protected request with 401 and step-up handling. */
   call<T>(fn: (api: ApiClient) => Promise<T>): Promise<T>;
+  /** Approve one proposal with a passkey over its exact contents (ADR 0022). */
+  approve(approvalId: string): Promise<Approval>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -185,6 +187,16 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     [call, keys],
   );
 
+  const approve = useCallback(
+    (approvalId: string) =>
+      call(async (client) => {
+        const ceremony = await client.approveOptions(approvalId);
+        const credential = await keys.get(ceremony.options);
+        return client.approveVerify(approvalId, ceremony.challenge_id, credential);
+      }),
+    [call, keys],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       state,
@@ -197,8 +209,9 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       refresh: loadMe,
       addPasskey,
       call,
+      approve,
     }),
-    [state, api, signIn, register, recover, signOut, stepUp, loadMe, addPasskey, call],
+    [state, api, signIn, register, recover, signOut, stepUp, loadMe, addPasskey, call, approve],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
