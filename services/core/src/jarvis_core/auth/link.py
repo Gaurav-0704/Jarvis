@@ -1,0 +1,398 @@
+"""Link a new device with a one-time code (#45, ADR 0032).
+
+1. **Start** (signed-in device A, step-up): a code valid for
+   :data:`CODE_TTL` is shown once, as a QR code and as ``XXXX-XXXX-XXXX``.
+   Starting a new link cancels the owner's other unfinished links.
+2. **Redeem** (new device B, public, rate limited): the code is spent at
+   once and yields a passkey registration challenge. A wrong secret counts
+   against the code; after :data:`MAX_ATTEMPTS` the link is dead.
+3. **Verify** (B, public, with a DPoP proof): the new passkey is checked and
+   kept *pending* on the link with B's key thumbprint; a six-digit match
+   string is made for both screens. Nothing is added yet.
+4. **Confirm or reject** (a signed-in device, step-up): the owner sees B's
+   name and the match string. Confirm adds the device (the same
+   ``auth.device.add`` entry as any new passkey); reject ends the link.
+5. **Claim** (B, public, with a proof from the same key as in step 3): once
+   confirmed, B gets a session bound to that key, exactly once.
+
+A stolen code alone is never enough: the owner confirms on a device they
+already hold. B's device name is untrusted text shown on A: it follows the
+assistant-name character rules and is sealed at rest. Every step is an
+audit entry by code, ids only; code values never reach the database, a log
+or the audit log.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, Literal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from jarvis_core import audit
+from jarvis_core.auth.service import (
+    AuthError,
+    IssuedSession,
+    Principal,
+    _add_device,
+    _consume_challenge,
+    _ensure_credential_free,
+    _issue_session,
+    _now,
+    _registration_options,
+    _store_challenge,
+    _verify_registration,
+    require_recent_auth,
+)
+from jarvis_core.db.models import Device, DeviceLink, User
+from jarvis_core.settings import Settings
+from jarvis_guardian.dlp import Ref
+
+PURPOSE_LINK = "register.link"
+CODE_TTL = timedelta(minutes=10)
+CONFIRM_TTL = timedelta(minutes=10)
+MAX_ATTEMPTS = 5
+ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"  # no 0/O, 1/I/L, U
+LOOKUP_LEN = 4  # about 20 bits: finds the link
+SECRET_LEN = 8  # about 39 bits: checked, and only MAX_ATTEMPTS tries
+CODE_LEN = LOOKUP_LEN + SECRET_LEN
+_SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}
+_SALT_LEN = 16
+_DUMMY = b"\x00" * _SALT_LEN + b"\x00" * 32
+UNFINISHED = ("open", "redeemed", "verified", "confirmed")
+
+LinkState = Literal[
+    "open",
+    "redeemed",
+    "verified",
+    "confirmed",
+    "claimed",
+    "rejected",
+    "cancelled",
+    "failed",
+    "expired",
+]
+
+
+@dataclass(frozen=True)
+class StartedLink:
+    """A new link: the code is returned once and never stored."""
+
+    link_id: uuid.UUID
+    code: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class LinkStatus:
+    """What the signed-in device shows."""
+
+    link_id: uuid.UUID
+    status: LinkState
+    device_name: str | None
+    match: str | None
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class ClaimResult:
+    """For the new device: signed in, still waiting, or ended."""
+
+    state: Literal["signed_in", "waiting", "ended"]
+    session: IssuedSession | None = None
+
+
+def normalise(code: str) -> str | None:
+    """Upper-case, drop spaces and dashes; ``None`` unless code-shaped."""
+    raw = "".join(ch for ch in code.upper() if ch not in " -\t")
+    if len(raw) != CODE_LEN or any(ch not in ALPHABET for ch in raw):
+        return None
+    return raw
+
+
+def format_code(raw: str) -> str:
+    """``ABCD-EFGH-JKMN``."""
+    return "-".join(raw[i : i + 4] for i in range(0, len(raw), 4))
+
+
+def _lookup_hash(raw: str) -> bytes:
+    return hashlib.sha256(b"jarvis link v1:" + raw[:LOOKUP_LEN].encode()).digest()
+
+
+def _secret_hash(secret: str, salt: bytes) -> bytes:
+    return salt + hashlib.scrypt(secret.encode(), salt=salt, **_SCRYPT)
+
+
+def _secret_matches(raw: str, stored: bytes) -> bool:
+    salt = stored[:_SALT_LEN]
+    return hmac.compare_digest(_secret_hash(raw[LOOKUP_LEN:], salt), stored)
+
+
+def _new_match() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _audit(
+    db: Session, link: DeviceLink, action: str, actor: str, **details: Any
+) -> None:
+    audit.append(
+        db,
+        owner_id=link.owner_id,
+        actor=actor,
+        action=action,
+        target=Ref.of("device_link", link.id),
+        details=details or None,
+    )
+
+
+def _state(link: DeviceLink, now: datetime) -> LinkState:
+    if link.status in UNFINISHED and link.expires_at <= now:
+        return "expired"
+    return link.status  # type: ignore[return-value]
+
+
+# --- device A ---------------------------------------------------------------
+
+
+def start(db: Session, settings: Settings, principal: Principal) -> StartedLink:
+    """Start a link (step-up). Cancels the owner's other unfinished links."""
+    require_recent_auth(settings, principal)
+    now = _now()
+    for old in db.scalars(
+        select(DeviceLink)
+        .where(
+            DeviceLink.owner_id == principal.user_id,
+            DeviceLink.status.in_(UNFINISHED),
+        )
+        .with_for_update()
+    ):
+        old.status = "cancelled"
+        _audit(db, old, "auth.link.cancel", principal.actor, reason="replaced")
+    raw = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LEN))
+    link = DeviceLink(
+        owner_id=principal.user_id,
+        created_by_device_id=principal.device_id,
+        lookup_hash=_lookup_hash(raw),
+        code_hash=_secret_hash(raw[LOOKUP_LEN:], secrets.token_bytes(_SALT_LEN)),
+        status="open",
+        attempts=0,
+        expires_at=now + CODE_TTL,
+    )
+    db.add(link)
+    db.flush()
+    _audit(
+        db,
+        link,
+        "auth.link.issue",
+        principal.actor,
+        from_device=Ref.of("device", principal.device_id),
+    )
+    return StartedLink(
+        link_id=link.id, code=format_code(raw), expires_at=link.expires_at
+    )
+
+
+def _owned(db: Session, principal: Principal, link_id: uuid.UUID) -> DeviceLink:
+    link = db.get(DeviceLink, link_id, with_for_update=True)
+    if link is None or link.owner_id != principal.user_id:
+        raise LookupError(link_id)  # the route answers 404, no oracle
+    return link
+
+
+def status(db: Session, principal: Principal, link_id: uuid.UUID) -> LinkStatus:
+    """The link as the owner's signed-in device sees it."""
+    link = db.get(DeviceLink, link_id)
+    if link is None or link.owner_id != principal.user_id:
+        raise LookupError(link_id)
+    state = _state(link, _now())
+    return LinkStatus(
+        link_id=link.id,
+        status=state,
+        device_name=link.device_name if state in ("redeemed", "verified") else None,
+        match=link.match_code if state == "verified" else None,
+        expires_at=link.expires_at,
+    )
+
+
+def confirm(
+    db: Session, settings: Settings, principal: Principal, link_id: uuid.UUID
+) -> Device:
+    """Add the new device (step-up). Only a verified, unexpired link."""
+    require_recent_auth(settings, principal)
+    link = _owned(db, principal, link_id)
+    if _state(link, _now()) != "verified":
+        raise AuthError("link is not waiting for confirmation")
+    if link.credential_id is None or link.public_key is None or not link.device_name:
+        raise AuthError("link has no pending passkey")  # pragma: no cover
+    verified = SimpleNamespace(
+        credential_id=link.credential_id,
+        credential_public_key=link.public_key,
+        sign_count=link.sign_count or 0,
+    )
+    device = _add_device(db, link.owner_id, link.device_name, verified)
+    link.status = "confirmed"
+    link.new_device_id = device.id
+    link.expires_at = _now() + CONFIRM_TTL  # time for the new device to claim
+    audit.append(
+        db,
+        owner_id=link.owner_id,
+        actor=principal.actor,
+        action="auth.device.add",
+        target=Ref.of("device", device.id),
+        details={
+            "from_device": Ref.of("device", principal.device_id),
+            "via": Ref.of("device_link", link.id),
+        },
+    )
+    _audit(db, link, "auth.link.confirm", principal.actor)
+    return device
+
+
+def reject(db: Session, principal: Principal, link_id: uuid.UUID) -> None:
+    """End an unfinished link (no step-up: refusing is always allowed)."""
+    link = _owned(db, principal, link_id)
+    if link.status not in ("open", "redeemed", "verified"):
+        return
+    link.status = "rejected"
+    _audit(db, link, "auth.link.reject", principal.actor)
+
+
+# --- device B (public) ----------------------------------------------------------
+
+
+def redeem_options(
+    db: Session, settings: Settings, *, code: str, device_name: str
+) -> tuple[uuid.UUID, str]:
+    """Spend a link code; return a passkey registration challenge.
+
+    One uniform :class:`AuthError` for a malformed, unknown, used, expired or
+    wrong code. A wrong secret counts against the link it names.
+    """
+    raw = normalise(code)
+    if raw is None:
+        _secret_matches("A" * CODE_LEN, _DUMMY)
+        raise AuthError("link code malformed")
+    now = _now()
+    candidates = list(
+        db.scalars(
+            select(DeviceLink)
+            .where(
+                DeviceLink.lookup_hash == _lookup_hash(raw),
+                DeviceLink.status == "open",
+                DeviceLink.expires_at > now,
+            )
+            .with_for_update()
+        )
+    )
+    if not candidates:
+        _secret_matches(raw, _DUMMY)
+    match = next((c for c in candidates if _secret_matches(raw, c.code_hash)), None)
+    if match is None:
+        for link in candidates:
+            link.attempts += 1
+            if link.attempts >= MAX_ATTEMPTS:
+                link.status = "failed"
+            _audit(
+                db,
+                link,
+                "auth.link.failed",
+                "system",
+                attempts=link.attempts,
+                ended=link.status == "failed",
+            )
+        raise AuthError("link code invalid")
+    # The row is locked (FOR UPDATE above), so two redeems of one code are
+    # serialised: the second finds it no longer open and gets the refusal.
+    match.status = "redeemed"
+    match.device_name = device_name  # sealed by the ORM
+    db.flush()
+    user = db.get(User, match.owner_id)
+    if user is None:  # pragma: no cover - FK cascade
+        raise AuthError("unknown user")
+    # No AuthError past this point: the spent code must be committed.
+    existing = list(
+        db.scalars(
+            select(Device.credential_id).where(
+                Device.owner_id == user.id, Device.revoked_at.is_(None)
+            )
+        )
+    )
+    challenge, options = _registration_options(
+        settings, user_id=user.id, user_name=user.display_name, exclude=existing
+    )
+    cid = _store_challenge(
+        db,
+        settings,
+        purpose=PURPOSE_LINK,
+        challenge=challenge,
+        owner_id=user.id,
+        data={"link_id": str(match.id)},
+    )
+    _audit(db, match, "auth.link.redeem", "system")
+    return cid, options
+
+
+def verify(
+    db: Session,
+    settings: Settings,
+    *,
+    challenge_id: uuid.UUID,
+    credential: dict[str, Any],
+    jkt: str,
+) -> tuple[uuid.UUID, str]:
+    """Check the new passkey and keep it pending; return the link id and the
+    match string. The new device's key ``jkt`` is the only one that can claim."""
+    if not jkt:
+        raise AuthError("a proof of the new device's key is required")
+    row = _consume_challenge(db, challenge_id, PURPOSE_LINK)
+    link = db.get(DeviceLink, uuid.UUID(row.data["link_id"]), with_for_update=True)
+    if link is None or link.owner_id != row.owner_id:
+        raise AuthError("link vanished")
+    if _state(link, _now()) != "redeemed":
+        raise AuthError("link is not waiting for a passkey")
+    checked = _verify_registration(settings, credential, row.challenge)
+    _ensure_credential_free(db, checked.credential_id)
+    link.credential_id = checked.credential_id
+    link.public_key = checked.credential_public_key
+    link.sign_count = checked.sign_count
+    link.jkt = jkt
+    link.match_code = _new_match()
+    link.status = "verified"
+    link.expires_at = _now() + CONFIRM_TTL
+    _audit(db, link, "auth.link.verify", "system")
+    return link.id, link.match_code
+
+
+def claim(
+    db: Session, settings: Settings, *, link_id: uuid.UUID, jkt: str
+) -> ClaimResult:
+    """For the new device, proving the key it registered with: a session once
+    the owner confirmed (once only), else waiting or ended."""
+    link = db.get(DeviceLink, link_id, with_for_update=True)
+    if (
+        link is None
+        or not link.jkt
+        or not jkt
+        or not hmac.compare_digest(link.jkt, jkt)
+    ):
+        raise AuthError("unknown link or another key")
+    state = _state(link, _now())
+    if state == "verified":
+        return ClaimResult("waiting")
+    if state != "confirmed" or link.new_device_id is None:
+        return ClaimResult("ended")
+    device = db.get(Device, link.new_device_id)
+    if device is None or device.revoked_at is not None:
+        link.status = "cancelled"
+        return ClaimResult("ended")
+    session = _issue_session(db, settings, device, jkt=jkt)
+    link.status = "claimed"
+    _audit(db, link, "auth.link.claim", f"user:{link.owner_id}")
+    return ClaimResult("signed_in", session)

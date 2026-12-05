@@ -79,6 +79,10 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/login/verify"),
         ("POST", "/auth/recover/options"),
         ("POST", "/auth/recover/verify"),
+        # Link a new device (#45): the new device has no session yet.
+        ("POST", "/auth/link/options"),
+        ("POST", "/auth/link/verify"),
+        ("POST", "/auth/link/claim"),
     }
 )
 

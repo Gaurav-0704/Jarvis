@@ -61,10 +61,16 @@ class Limit:
 CEREMONY = "ceremony"
 # Recovery-code redemption: strict, since a code is a credential (#16).
 RECOVERY = "recovery"
+# Link-code redemption (#45): strict, like recovery (a code is a credential).
+LINK = "link"
+# The new device waiting for the owner to confirm: one request every 2-3 s.
+LINK_POLL = "link_poll"
 
 LIMITS: dict[str, Limit] = {
     CEREMONY: Limit(per_ip=30, global_=1500, window_seconds=60),
     RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
+    LINK: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
+    LINK_POLL: Limit(per_ip=40, global_=2000, window_seconds=60),
 }
 
 
