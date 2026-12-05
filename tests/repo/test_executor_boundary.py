@@ -31,10 +31,12 @@ def _sources() -> list[Path]:
 
 
 def test_only_the_execute_job_imports_the_executor() -> None:
+    """Shipped code only: evals are tests and may exercise the executor."""
     importers = {
         p.relative_to(ROOT).as_posix()
         for p in _sources()
         if not p.is_relative_to(EXECUTOR)
+        and not p.is_relative_to(ROOT / "evals")
         and IMPORTS_EXECUTOR.search(p.read_text(encoding="utf-8"))
     }
     assert importers == {EXECUTE_JOB.relative_to(ROOT).as_posix()}

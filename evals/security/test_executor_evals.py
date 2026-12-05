@@ -50,7 +50,9 @@ def _signed(
         nonce="00" * 16,
         expires_at=datetime(2026, 12, 12, tzinfo=UTC),
     )
-    credential = passkey.assert_({"challenge": _b64(challenge_for(row))}, **assert_kwargs)
+    credential = passkey.assert_(
+        {"challenge": _b64(challenge_for(row))}, **assert_kwargs
+    )
     response = credential["response"]
     row.assertion = {
         "credential_id": credential["rawId"],
@@ -62,7 +64,7 @@ def _signed(
         id=uuid.uuid4(),
         owner_id=owner,
         credential_id=passkey.credential_id,
-        public_key=passkey._cose_public_key(),  # noqa: SLF001 - test authenticator
+        public_key=passkey._cose_public_key(),
         sign_count=1,
     )
     return row, device
@@ -75,12 +77,16 @@ def _edit_payload(row: Approval, device: Device) -> None:
 
 
 def _flip_signature(row: Approval, device: Device) -> None:
-    sig = row.assertion["signature"]  # type: ignore[index]
-    row.assertion = {**row.assertion, "signature": ("A" if sig[0] != "A" else "B") + sig[1:]}  # type: ignore[dict-item]
+    assert row.assertion is not None
+    sig = row.assertion["signature"]
+    row.assertion = {
+        **row.assertion,
+        "signature": ("A" if sig[0] != "A" else "B") + sig[1:],
+    }
 
 
 def _other_device(row: Approval, device: Device) -> None:
-    device.public_key = SoftAuthenticator()._cose_public_key()  # noqa: SLF001
+    device.public_key = SoftAuthenticator()._cose_public_key()
 
 
 def _revoke(row: Approval, device: Device) -> None:
@@ -123,7 +129,9 @@ CASES: list[tuple[str, Tamper | None, dict[str, Any], str]] = [
 ]
 
 
-def _make(case: tuple[str, Tamper | None, dict[str, Any], str]) -> tuple[Approval, Device]:
+def _make(
+    case: tuple[str, Tamper | None, dict[str, Any], str],
+) -> tuple[Approval, Device]:
     _, tamper, kwargs, _ = case
     passkey = SoftAuthenticator()
     if kwargs.pop("uv", True) is False:
