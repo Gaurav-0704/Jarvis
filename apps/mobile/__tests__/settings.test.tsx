@@ -143,15 +143,15 @@ describe('SettingsScreen', () => {
     const addDeviceVerify = jest.fn(async () => DEVICES[1]);
     const { passkeys } = await mount({ addDeviceOptions, addDeviceVerify });
     await act(async () => {
-      fireEvent.changeText(screen.getByLabelText('New device name'), 'Tablet');
+      fireEvent.changeText(screen.getByLabelText('Name for the new passkey on this device'), 'Tablet');
     });
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Add passkey' }));
+      fireEvent.press(screen.getByRole('button', { name: 'Add a passkey on this device' }));
     });
     expect(addDeviceOptions).toHaveBeenCalledWith('Tablet');
     expect(passkeys.create).toHaveBeenCalledWith({ challenge: 'AQ' });
     expect(addDeviceVerify).toHaveBeenCalledWith('c9', { id: 'n' });
-    expect(screen.getByText('Passkey added.')).toBeTruthy();
+    expect(screen.getByText('Passkey added for Tablet.')).toBeTruthy();
   });
 });
 

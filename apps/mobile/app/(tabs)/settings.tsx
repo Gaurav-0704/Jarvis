@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { ApiError } from '@/api/client';
 import type { Device, UserSettings } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { LinkDevice } from '@/auth/LinkDevice';
 import { RecoveryCodes } from '@/auth/RecoveryCodes';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
@@ -22,10 +23,15 @@ function messageFor(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return "That's your only device. Add another passkey before revoking it.";
     if (err.status === 422) return 'Use letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).';
-    if (err.status === 403) return 'That needs a fresh passkey check. Try again.';
+    if (err.status === 403) return "Your passkey check expired. Confirm it's you again, then retry.";
+    if (err.status === 400) {
+      return 'The new passkey was not accepted: it may already be registered on this device. Try again, or link the other device instead.';
+    }
     return `The server returned an error (${err.status}).`;
   }
-  if (err instanceof Error && err.name === 'NotAllowedError') return 'The passkey prompt was cancelled.';
+  if (err instanceof Error && err.name === 'NotAllowedError') {
+    return 'The passkey prompt was cancelled or timed out. Nothing was changed.';
+  }
   return err instanceof Error ? err.message : 'Something went wrong.';
 }
 
@@ -164,7 +170,10 @@ export default function SettingsScreen() {
           )}
         </Section>
 
-        <Section title="Devices" help="Each device holds its own passkey. Adding or revoking one needs a passkey check.">
+        <Section
+          title="Devices"
+          help="Each device holds its own passkey. To add a phone or another computer, link it below. Adding or revoking a passkey needs a passkey check."
+        >
           {devices
             .filter((d) => !d.revoked_at)
             .map((d) => (
@@ -193,10 +202,15 @@ export default function SettingsScreen() {
                 )}
               </Card>
             ))}
+          <LinkDevice onLinked={() => void load()} />
+          <Text style={{ color: t.muted }}>
+            Add a passkey on this device: step 1, confirm it&apos;s you; step 2, create the new passkey (your
+            browser or system asks). For another device, use Link a new device instead.
+          </Text>
           <View style={styles.row}>
             <TextInput
-              accessibilityLabel="New device name"
-              placeholder="New device name"
+              accessibilityLabel="Name for the new passkey on this device"
+              placeholder="Name, e.g. Laptop (work profile)"
               placeholderTextColor={t.muted}
               value={newDevice}
               maxLength={100}
@@ -204,14 +218,15 @@ export default function SettingsScreen() {
               style={[styles.input, styles.grow, { color: t.text, borderColor: t.border }]}
             />
             <Button
-              label="Add passkey"
+              label="Add a passkey on this device"
               disabled={busy || !newDevice.trim()}
               onPress={() =>
                 run(async () => {
-                  await addPasskey(newDevice.trim());
+                  const added = newDevice.trim();
+                  await addPasskey(added);
                   setNewDevice('');
                   await load();
-                  return 'Passkey added.';
+                  return `Passkey added for ${added}.`;
                 })
               }
             />
