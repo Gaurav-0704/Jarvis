@@ -432,7 +432,15 @@ def settle_orphaned_holds(factory: sessionmaker[Session]) -> int:
 def build_gateway(
     settings: Settings, session_factory: sessionmaker[Session] | None
 ) -> Gateway[DbReservation] | None:
-    """The app's gateway, or None when no model key or database is configured."""
+    """The app's gateway, or None when no model key or database is configured.
+
+    Raises when the redactor is required (the laptop) but not configured:
+    every entry point gets the same check, not only the app's startup."""
+    if settings.require_redactor and (
+        settings.redactor_url is None or settings.redactor_token is None
+    ):
+        msg = "JARVIS_REQUIRE_REDACTOR is set but the redactor is not configured"
+        raise RuntimeError(msg)
     if settings.anthropic_api_key is None or session_factory is None:
         return None
     from jarvis_agents.anthropic_provider import AnthropicProvider

@@ -17,6 +17,7 @@ import hmac
 import json
 import logging
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -36,6 +37,8 @@ SOCKET_TIMEOUT = 15
 # (the core then refuses the model call: fail closed).
 MAX_CONCURRENT = 2
 BUSY_WAIT = 15.0  # plus up to ~40 s of scoring: inside the core's 60 s
+# Past this, counted from arrival, the core has given up (its timeout is 60 s).
+WORK_DEADLINE = 58.0
 
 
 def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
@@ -114,11 +117,18 @@ def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
                 return
             out_texts: list[str] = []
             out_kinds: list[list[str]] = []
+            arrived = time.monotonic()
             if not slots.acquire(timeout=BUSY_WAIT):
                 self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"})
                 return
             try:
                 for text in texts:
+                    # The core gives up after 60 s: stop then and free the
+                    # slot for the next request (checked between texts; one
+                    # text is at most 30,000 words, about 40 s).
+                    if time.monotonic() - arrived > WORK_DEADLINE:
+                        self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "late"})
+                        return
                     redacted, kinds = apply(text, detect(text))
                     out_texts.append(redacted)
                     out_kinds.append(kinds)

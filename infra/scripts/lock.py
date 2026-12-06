@@ -62,8 +62,16 @@ CONSTRAINED_BY: dict[Path, list[Path]] = {
     ROOT / "services/redactor/requirements.txt": [
         ROOT / "services/core/requirements.txt",
         ROOT / "infra/requirements/dev.txt",
+        ROOT / "infra/requirements/audit.txt",
+        ROOT / "infra/requirements/build.txt",
     ],
 }
+
+
+def _name(pin: str) -> str:
+    """The normalised package name of ``name==version``."""
+    return pin.split("==", 1)[0].strip().lower().replace("_", "-")
+
 
 WIN_ONLY = {"colorama"}
 
@@ -152,9 +160,13 @@ def main() -> None:
             for p in inputs
             if not p.startswith("./") or (ROOT / p / "pyproject.toml").exists()
         ]
-        constraints = _pins(path)
+        # The other files' pins win over this file's old ones, package by
+        # package: CI installs every lock together (pip-audit), so a shared
+        # package must have one version everywhere.
+        by_name = {_name(p): p for p in _pins(path)}
         for other in CONSTRAINED_BY.get(path, []):
-            constraints += _pins(other)
+            by_name.update({_name(p): p for p in _pins(other)})
+        constraints = list(by_name.values())
         lines = _with_hashes(_freeze(existing, constraints))
         header = [
             f"# {title}",

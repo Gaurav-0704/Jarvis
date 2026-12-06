@@ -94,7 +94,7 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 | Threat | Example | Control | Phase 4 status |
 |---|---|---|---|
 | A secret in prose reaches the model | "the wifi password is hunter2-blue!", "Ship it to 14 Willow Lane" | Stronger regex rules, then a local model as a second layer before every model call | **Done.** `evals/dlp`: regex 43/48 tuning, 23/30 held-out; with the model 46/48 and 27/30, nothing ordinary lost on the tuning set |
-| The redactor fails open | The sidecar is down or answers garbage, and text goes out unredacted | The gateway refuses the call (`RedactionUnavailableError`, not billed) on any failure or a malformed or short answer | **Done.** Gateway and client tests, each with a control |
+| The redactor fails open | The sidecar is down or answers garbage, and text goes out unredacted | The gateway refuses the call (`RedactionUnavailableError`, not billed) on any failure, a malformed or short answer, or a regex marker missing from the answer; `build_gateway` refuses to build without the sidecar where it is required | **Done.** Gateway and client tests, each with a control |
 | The redactor leaks what it reads | The model sends text somewhere | No route out (internal network), no published port, read-only file system, no text in its logs | **Done.** Stack test: no port, no connection out, 401 without the token |
 | A swapped model | A poisoned weights file | Pinned SHA-256 at fetch and again at every start; refuses to run on a mismatch | **Done.** Unit test |
 | Someone else asks the redactor | A process on the laptop | Every route needs the shared token (constant-time); the network is shared only with the core | **Done** |

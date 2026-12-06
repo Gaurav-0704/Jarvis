@@ -414,7 +414,9 @@ async def test_second_layer_runs_after_the_regex_and_before_the_provider(
     )
     # The layer sees regex-redacted text only: the card is already gone.
     assert CARD not in "".join(layer.seen[0])
-    assert "[REDACTED:CARD]" in layer.seen[0][1]
+    # The system prompt is code-written and trusted: never sent to the layer.
+    assert layer.seen[0] == [layer.seen[0][0]] and "Be kind." not in layer.seen[0]
+    assert "[REDACTED:CARD]" in layer.seen[0][0]
     call = provider.calls[0]
     assert "Baker Street" not in call.messages[0].content
     assert "[REDACTED:MODEL_STREET_ADDRESS]" in call.messages[0].content
@@ -429,10 +431,10 @@ async def test_second_layer_runs_after_the_regex_and_before_the_provider(
     [
         FakeSecondLayer(fail=ConnectionError("sidecar down")),
         FakeSecondLayer(fail=TimeoutError()),
-        FakeSecondLayer(answer=[("only one", [])]),  # wrong count
-        FakeSecondLayer(answer=[(1, []), (2, [])]),  # wrong types
-        FakeSecondLayer(answer=[("a", [1]), ("b", [])]),  # kinds not strings
-        FakeSecondLayer(answer=[("a",), ("b",)]),  # not pairs
+        FakeSecondLayer(answer=[("one", []), ("two", [])]),  # wrong count
+        FakeSecondLayer(answer=[(1, [])]),  # wrong types
+        FakeSecondLayer(answer=[("a", [1])]),  # kinds not strings
+        FakeSecondLayer(answer=[("a",)]),  # not pairs
     ],
 )
 async def test_a_failing_second_layer_refuses_the_call(
@@ -448,4 +450,28 @@ async def test_a_failing_second_layer_refuses_the_call(
     assert isinstance(err.value, ProviderError) and not err.value.may_be_billed
     # Control: the same gateway without the layer calls the provider.
     await _gateway(provider, guard).complete(_request(text="hello"))
+    assert len(provider.calls) == 1
+
+
+async def test_a_second_layer_that_drops_a_regex_marker_refuses_the_call(
+    guard: FakeSpendGuard,
+) -> None:
+    """Defence in depth: whatever the sidecar returns, a regex marker that
+    went missing (a secret put back, or text swapped) stops the call."""
+    from jarvis_agents.gateway import RedactionUnavailableError
+
+    class PutsItBack(FakeSecondLayer):
+        async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+            return [(t.replace("[REDACTED:CARD]", CARD), []) for t in texts]
+
+    provider = FakeProvider()
+    with pytest.raises(RedactionUnavailableError, match="marker"):
+        await _layered(provider, guard, PutsItBack()).complete(
+            _request(text=f"card {CARD}")
+        )
+    assert provider.calls == []
+    # Control: adding markers is fine.
+    await _layered(provider, guard, FakeSecondLayer()).complete(
+        _request(text=f"card {CARD} at 1 Baker Street")
+    )
     assert len(provider.calls) == 1

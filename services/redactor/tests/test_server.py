@@ -192,3 +192,15 @@ def test_read_token_strips_one_newline(tmp_path: Path) -> None:
     p = tmp_path / "token"
     p.write_text(TOKEN + "\n")
     assert read_token(str(p)) == TOKEN
+
+
+def test_work_past_the_core_timeout_stops_and_frees_the_slot(
+    base: tuple[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The core has given up: stop scoring and free the slot (503, which
+    the core treats as a failure: fail closed)."""
+    monkeypatch.setattr(srv, "WORK_DEADLINE", -1.0)
+    for _ in range(srv.MAX_CONCURRENT + 1):  # slots are released every time
+        assert _call(base, "POST", "/redact", {"texts": ["a"]})[0] == 503
+    monkeypatch.setattr(srv, "WORK_DEADLINE", 58.0)
+    assert _call(base, "POST", "/redact", {"texts": ["a"]})[0] == 200  # control

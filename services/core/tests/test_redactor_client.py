@@ -76,6 +76,15 @@ async def test_a_network_error_raises() -> None:
         await _client(handler).redact(["a"])
 
 
+async def test_a_lone_surrogate_is_sent_replaced_not_refused_for_ever() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        texts = json.loads(request.content)["texts"]
+        return httpx2.Response(200, json={"texts": texts, "kinds": [[] for _ in texts]})
+
+    out = await _client(handler).redact(["broken \ud800 mail"])
+    assert out == [("broken ? mail", [])]
+
+
 async def test_a_timeout_on_very_long_text_raises() -> None:
     """The gateway then refuses the call (fail closed)."""
 
@@ -143,6 +152,28 @@ def test_url_must_be_http_name_port(url: str) -> None:
     with pytest.raises(ValueError, match="http://<name>:<port>"):
         check_url(url)
     assert check_url("http://redactor:8080/") == "http://redactor:8080"  # control
+
+
+def test_build_gateway_refuses_when_the_redactor_is_required_but_missing() -> None:
+    """Every entry point (the injection eval, future ones), not only the app's
+    startup, gets the check: the layer can't be silently off."""
+    from jarvis_core.llm.spend import build_gateway
+
+    with pytest.raises(RuntimeError, match="JARVIS_REQUIRE_REDACTOR"):
+        build_gateway(Settings(require_redactor=True), None)
+    # Controls: not required, or required and configured.
+    assert build_gateway(Settings(), None) is None
+    assert (
+        build_gateway(
+            Settings(
+                require_redactor=True,
+                redactor_url="http://redactor:8080",
+                redactor_token=SecretStr(TOKEN),
+            ),
+            None,
+        )
+        is None  # no database here, so no gateway; but no refusal either
+    )
 
 
 def test_settings_need_both_or_neither_and_a_long_token() -> None:

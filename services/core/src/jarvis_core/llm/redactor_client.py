@@ -80,7 +80,12 @@ class RedactorClient:
 
     async def _redact_batch(self, texts: list[str]) -> list[tuple[str, list[str]]]:
         # UTF-8 as is, not \u escapes: non-Latin text would grow up to 6x.
-        payload = json.dumps({"texts": texts}, ensure_ascii=False).encode()
+        # A lone surrogate (from a malformed email) has no UTF-8 form: it is
+        # sent, and so reaches the model, as "?" rather than refusing every
+        # call with that text for ever.
+        payload = json.dumps({"texts": texts}, ensure_ascii=False).encode(
+            "utf-8", "replace"
+        )
         async with httpx2.AsyncClient(
             base_url=self._base,
             timeout=TIMEOUT_SECONDS,
@@ -126,7 +131,7 @@ def _batches(texts: list[str]) -> list[list[str]]:
     current: list[str] = []
     size = words = 0
     for text in texts:
-        n = len(text.encode()) + 16
+        n = len(text.encode("utf-8", "replace")) + 16
         w = sum(1 for _ in _WORD.finditer(text))
         if n > BATCH_BYTES or w > BATCH_WORDS:
             raise RedactorError("text too long")

@@ -19,8 +19,10 @@ Agents get no tools through this gateway. A provider receives only text.
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -241,6 +243,16 @@ class SecondLayer(Protocol):
         ...
 
 
+_REGEX_MARKER = re.compile(r"\[REDACTED:[A-Z_]+\]")
+
+
+def _keeps_markers(before: str, after: str) -> bool:
+    """Every regex marker in ``before`` is still in ``after``, as often."""
+    want = Counter(m.group() for m in _REGEX_MARKER.finditer(before))
+    have = Counter(m.group() for m in _REGEX_MARKER.finditer(after))
+    return all(have[k] >= n for k, n in want.items())
+
+
 def _well_formed(item: object) -> bool:
     """A second-layer answer for one text: ``(str, [str, ...])``."""
     return (
@@ -268,13 +280,20 @@ class Gateway[R: Reservation]:
         self._second_layer = second_layer
 
     async def _second_pass(
-        self, system: str, messages: list[Message], kinds: set[str]
-    ) -> tuple[str, list[Message]]:
-        """Run the second layer on the already regex-redacted texts. Any
-        failure, or an answer of the wrong shape, refuses the call."""
+        self, messages: list[Message], kinds: set[str]
+    ) -> list[Message]:
+        """Run the second layer on the already regex-redacted messages. Any
+        failure, an answer of the wrong shape, or a regex marker missing
+        from the answer refuses the call.
+
+        The system prompt is not sent: it is code-written and trusted, and
+        the model could only mangle it. The messages carry everything from
+        the owner and from outside (emails, pages, documents)."""
         if self._second_layer is None:  # pragma: no cover - checked by the caller
             raise RedactionUnavailableError("no second layer")
-        texts = [system, *(m.content for m in messages)]
+        texts = [m.content for m in messages]
+        if not texts:
+            return messages
         try:
             out = await self._second_layer.redact(texts)
         except Exception as exc:  # fail closed on anything
@@ -285,13 +304,18 @@ class Gateway[R: Reservation]:
             raise RedactionUnavailableError("redaction unavailable") from None
         if len(out) != len(texts) or not all(_well_formed(item) for item in out):
             raise RedactionUnavailableError("redaction answer malformed")
+        # Defence in depth: the second layer may add markers, never remove
+        # one the regex layer put there (that would put a secret back).
+        for before, (after, _) in zip(texts, out, strict=True):
+            if not _keeps_markers(before, after):
+                log.warning("second redaction layer dropped a marker; call refused")
+                raise RedactionUnavailableError("redaction answer lost a marker")
         for _, found in out:
             kinds.update(found)
-        new_messages = [
+        return [
             Message(role=m.role, content=text)
-            for m, (text, _) in zip(messages, out[1:], strict=True)
+            for m, (text, _) in zip(messages, out, strict=True)
         ]
-        return out[0][0], new_messages
 
     def worst_case_usd(self, role: Role, input_text: str) -> Decimal:
         """The hold one call for ``role`` with ``input_text`` would take, at
@@ -337,9 +361,7 @@ class Gateway[R: Reservation]:
             messages.append(Message(role=m.role, content=r.text))
         system_text = system_r.text
         if self._second_layer is not None:
-            system_text, messages = await self._second_pass(
-                system_text, messages, kinds
-            )
+            messages = await self._second_pass(messages, kinds)
         call = ProviderCall(
             model=model,
             system=system_text,
