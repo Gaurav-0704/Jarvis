@@ -174,8 +174,36 @@ describe('the Home Screen status bar (#282)', () => {
 describe('text fields are at least 16px (#282)', () => {
   // index.html's touch-screen rule forces 16px on fields so iOS doesn't zoom
   // into them. It would silently override a smaller size set in code, so no
-  // field may set one: every style a TextInput uses is checked here.
+  // field may set one. Checked: inline sizes and the StyleSheet entries a
+  // TextInput names (styles.x). Not seen: a style held in a variable or
+  // imported, a wrapper component's style prop, or a size that isn't a
+  // number literal; none exist today.
   const root = join(__dirname, '..');
+
+  /** Sizes under 16px that the TextInputs in ``code`` use. */
+  function smallFields(code: string): string[] {
+    const small: string[] = [];
+    for (const field of code.match(/<TextInput[\s\S]*?\/>/g) ?? []) {
+      for (const [, size] of field.matchAll(/fontSize:\s*(\d+)/g)) {
+        if (Number(size) < 16) small.push(`inline fontSize ${size}`);
+      }
+      for (const [, name] of field.matchAll(/styles\.(\w+)/g)) {
+        const block = code.match(new RegExp(String.raw`\b${name}:\s*\{([^}]*)\}`));
+        const size = block?.[1]?.match(/fontSize:\s*(\d+)/)?.[1];
+        if (size !== undefined && Number(size) < 16) small.push(`styles.${name} fontSize ${size}`);
+      }
+    }
+    return small;
+  }
+
+  it('catches a small size, inline or in the StyleSheet (control)', () => {
+    const sheet = 'const styles = StyleSheet.create({ input: { fontSize: 14, padding: 8 } });';
+    expect(smallFields(`<TextInput style={styles.input} />\n${sheet}`)).toEqual([
+      'styles.input fontSize 14',
+    ]);
+    expect(smallFields('<TextInput style={{ fontSize: 12 }} />')).toEqual(['inline fontSize 12']);
+    expect(smallFields(`<TextInput style={styles.input} />\n${sheet.replace('14', '16')}`)).toEqual([]);
+  });
   function sources(dir: string): string[] {
     return readdirSync(dir).flatMap((name) => {
       const path = join(dir, name);
@@ -192,19 +220,6 @@ describe('text fields are at least 16px (#282)', () => {
   });
 
   it.each(files.map((f) => [f.slice(root.length + 1)]))('%s', (file) => {
-    const code = readFileSync(join(root, file), 'utf8');
-    const fields = code.match(/<TextInput[\s\S]*?\/>/g) ?? [];
-    const small: string[] = [];
-    for (const field of fields) {
-      for (const [, size] of field.matchAll(/fontSize:\s*(\d+)/g)) {
-        if (Number(size) < 16) small.push(`inline fontSize ${size}`);
-      }
-      for (const [, name] of field.matchAll(/styles\.(\w+)/g)) {
-        const block = code.match(new RegExp(`\b${name}:\s*\{([^}]*)\}`));
-        const size = block?.[1]?.match(/fontSize:\s*(\d+)/)?.[1];
-        if (size !== undefined && Number(size) < 16) small.push(`styles.${name} fontSize ${size}`);
-      }
-    }
-    expect(small).toEqual([]);
+    expect(smallFields(readFileSync(join(root, file), 'utf8'))).toEqual([]);
   });
 });
