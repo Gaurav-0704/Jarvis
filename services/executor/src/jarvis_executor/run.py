@@ -40,7 +40,11 @@ from jarvis_core.actions import (
     SPOKEN_TEXT,
     CalendarEventDraft,
     EmailDraft,
+    FederationAccept,
+    FederationKeyRotation,
     FederationMessage,
+    FederationPair,
+    FederationUnpairNotice,
     GitHubIssue,
     OwnerTestCall,
     OwnerVerifyCall,
@@ -61,7 +65,7 @@ from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import access_token, lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
-from jarvis_executor import limits
+from jarvis_executor import federation_send, limits
 from jarvis_executor.federation_send import FederationSender
 from jarvis_executor.github_write import GitHubWriter
 from jarvis_executor.google_write import GoogleWriter, WriteError
@@ -110,6 +114,9 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             "in_reply_to",
             "number_id",
             "number_hash",
+            # The pasted invite (Phase 10): a code for the inviter's pairing
+            # route, never sent itself; only HMACs derived from it leave.
+            "invite",
             "repo",  # matched exactly against config (ADR 0040)
             "item_id",
         ):
@@ -211,6 +218,20 @@ def prepare(
             return _refuse(db, row, "number_gone", at)
         if number.verified_at is None:
             return _refuse(db, row, "unverified_number", at)
+    if isinstance(typed, FederationAccept):
+        peer = db.get(FederationPeer, typed.peer_id)
+        if (
+            peer is None
+            or peer.owner_id != row.owner_id
+            or peer.status != "pending"
+            or peer.invite_id is None
+            or peer.n_b is None
+        ):
+            return _refuse(db, row, "no_pairing", at)
+    if isinstance(typed, FederationUnpairNotice):
+        peer = db.get(FederationPeer, typed.peer_id)
+        if peer is None or peer.owner_id != row.owner_id or peer.status != "active":
+            return _refuse(db, row, "no_peer", at)
     if isinstance(typed, FederationMessage):
         # Phase 10 (review of slice 2): another owner's peer, or one no
         # longer active, is refused here, before execute.started and before
@@ -347,6 +368,32 @@ def _perform(
     """Step 2: the outbound call (Google, telephony, or the pages of a
     ``web.fetch``). No transaction is open."""
     typed = parse_payload(plan.action, plan.payload)
+    if isinstance(
+        typed,
+        (
+            FederationPair,
+            FederationAccept,
+            FederationUnpairNotice,
+            FederationKeyRotation,
+        ),
+    ):
+        client = (sender or FederationSender()).client
+        at = datetime.now(UTC)
+        if isinstance(typed, FederationPair):
+            return federation_send.pair(
+                client, factory, plan.owner_id, typed, at, settings.federation_origin
+            )
+        if isinstance(typed, FederationAccept):
+            return federation_send.accept(
+                client, factory, plan.owner_id, plan.approval_id, typed, at
+            )
+        if isinstance(typed, FederationUnpairNotice):
+            return federation_send.unpair_notice(
+                client, factory, plan.owner_id, plan.approval_id, typed, at
+            )
+        return federation_send.rotate(
+            client, factory, plan.owner_id, plan.approval_id, at
+        )
     if isinstance(typed, FederationMessage):
         return (sender or FederationSender()).send_message(
             factory,

@@ -27,6 +27,7 @@ expected=$(cat <<EOF
     "\${TS_CERT_DOMAIN}:443": {
       "Handlers": {
         "/federation/inbox": { "Proxy": "${core}/federation/inbox" },
+        "/federation/pair": { "Proxy": "${core}/federation/pair" },
         "/.well-known/agent-card.json": { "Proxy": "${core}/.well-known/agent-card.json" }
       }
     }
@@ -36,7 +37,7 @@ EOF
 )
 squash() { tr -d ' \t\r\n'; }
 [ "$(squash < "$config")" = "$(printf '%s' "$expected" | squash)" ] \
-  || refuse "${config} must be exactly the federation serve config (only the inbox and the card, to ${core}; no TCP forwards, no Funnel)"
+  || refuse "${config} must be exactly the federation serve config (only the inbox, pairing and the card, to ${core}; no TCP forwards, no Funnel)"
 
 if [ "${TS_CHECK_ONLY:-0}" = 1 ]; then
   echo "federation serve config matches ${core}"
