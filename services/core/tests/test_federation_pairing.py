@@ -597,3 +597,41 @@ def test_the_dlp_examples_really_do_trip_the_filter() -> None:
         "jarvis-invite:v1:alice-fed.tail1111.ts.net:"
         "HZ27446FZR6R4KGQZNEP3KAYQPDQDD2M:YBWK-TGW6-WG4C"
     ).findings
+
+
+def test_raising_a_level_needs_step_up_lowering_does_not(two: Two) -> None:
+    _pair(two)
+    peer = _peer(two.alice)
+    settings = two.alice.app.state.settings
+    two.alice.app.state.settings = settings.model_copy(
+        update={"step_up_window_seconds": 0}
+    )
+    try:
+        r = two.alice.client.patch(
+            f"/federation/peers/{peer.id}",
+            json={"level": "partner"},
+            headers=two.alice.auth,
+        )
+        assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+        assert _peer(two.alice).level == "friend"
+    finally:
+        two.alice.app.state.settings = settings
+    # With a recent passkey: raised. Lowering needs only the session.
+    r = two.alice.client.patch(
+        f"/federation/peers/{peer.id}",
+        json={"level": "partner"},
+        headers=two.alice.auth,
+    )
+    assert r.status_code == 200 and _peer(two.alice).level == "partner"
+    two.alice.app.state.settings = settings.model_copy(
+        update={"step_up_window_seconds": 0}
+    )
+    try:
+        r = two.alice.client.patch(
+            f"/federation/peers/{peer.id}",
+            json={"level": "friend"},
+            headers=two.alice.auth,
+        )
+        assert r.status_code == 200 and _peer(two.alice).level == "friend"
+    finally:
+        two.alice.app.state.settings = settings
