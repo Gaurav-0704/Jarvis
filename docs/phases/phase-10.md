@@ -47,7 +47,7 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 |---|---|---|
 | "Identity keys" | 1 | Each user on an instance has an Ed25519 signing key and an X25519 encryption key (ADR 0034). They are sealed at rest with the field-level keyring (ADR 0009), never logged, and never leave the instance. Their fingerprint is part of pairing. Rotation is a signed hand-over (D3) |
 | "A2A agent card" | 1 | `/.well-known/agent-card.json` in the A2A protocol's shape (D2). It is public metadata only: protocol version, endpoint and skills. It carries no name, no key and nothing about the owner (D4) |
-| "invite/QR pairing" | 3 | Built like device linking (ADR 0032): a one-time code shown as a QR code and as text, with the secret in the URL fragment. The code carries the inviter's address and key fingerprint. Both sides check a verification number, which the owner types (ADR 0032's lesson: never compare two shown numbers) |
+| "invite/QR pairing" | 3 | Built like device linking (ADR 0032): a one-time code, shown as an invite string, a QR code and text, read in the other owner's own app (not a link). The code carries the inviter's address and key fingerprint. A commitment step makes the 6-digit verification number unforgeable; one owner reads it to the other over a channel they trust, and that owner types it (ADR 0032's lesson: never compare two shown numbers) |
 | "Partner/Friend levels" | 3, 4 | A level is chosen per peer by each owner, separately; the other side never sees it. Friend is the default. What each level allows is D5 |
 | "free/busy-only default" | 4 | A new peer sees only free/busy blocks for a window the owner sets. Never titles, places or attendees. The source of free/busy is D6 (a rule 3 question) |
 | "end-to-end encrypted messages" | 1, 2 | Every payload is encrypted to the receiving user's key and signed by the sending user's key, inside whatever transport carries it (ADR 0034). A relay, Tailscale or a TLS terminator sees ciphertext only. Replay is refused (message id, time window) |
@@ -73,10 +73,10 @@ Other text that names this work:
 No network. Everything here is tested with test vectors and two in-process identities.
 1. **Identity keys** per user (rule 10): generated on first use, sealed with the field-level keyring (ADR 0009). The public parts and fingerprint are stored in plain form. Rotation is a new key pair plus a hand-over statement signed by the old key (D3).
 2. **The envelope** (ADR 0034):
-   - Typed payload, serialised canonically, encrypted to the recipient's X25519 key and signed by the sender's Ed25519 key over the ciphertext and the header. The header holds the sender, recipient, message id, time and kind.
+   - Typed payload, serialised canonically, encrypted to the recipient's X25519 key and signed by the sender's Ed25519 key over the exact header bytes sent and the ciphertext, length-prefixed. The header holds the per-pairing handles, message id, time and kind; no fingerprints (they are the same in every pairing, so they would let the transport link pairings).
    - The `cryptography` library (already pinned): no new crypto dependency.
    - Size cap; a closed list of kinds.
-   - Replay refused: a message id seen before, or a time outside ±10 minutes.
+   - Replay refused: a time more than 10 minutes from the receiver's clock, or a message id seen before. Seen ids are stored in the database (they survive a restart) until their `sent_at` plus 12 minutes, so every id inside the window is remembered.
 3. **The agent card** at `/.well-known/agent-card.json`: A2A's required fields, filled with fixed values. It shows no name, no key and no user list (D4). It is served without a session (public metadata, like `/health`) and rate-limited.
 4. **Evals:** forged signature, wrong recipient, replay, an oversize or unknown kind, a tampered header, and a card that leaks nothing. Each has a positive control.
 
@@ -88,12 +88,16 @@ No network. Everything here is tested with test vectors and two in-process ident
    - Nothing on it is answered by a model.
 2. **Sending:** only the executor sends (rule 1), through a new egress purpose `federation`:
    - The host is limited to the paired peer's address.
-   - Port 443; no redirects, no proxies.
-   - Tailnet peers are on a carrier-grade NAT range (100.64.0.0/10), which the egress rules refuse by design. So a tailnet peer address is a reviewed exception, the way the redactor client is (ADR 0033 decision 6): only names under `.ts.net` that the owner paired, and only on the `federation` purpose.
-3. **A federation-only tailnet node** (D1 (b)): a second Tailscale sidecar (`jarvis-fed`) whose `tailscale serve` forwards only the inbox and the card paths to the core. This is the node the owner shares with a peer, so a peer can reach those two routes and nothing else (not the app, not `/auth`). A repo test checks the forwarded paths.
+   - Port 443; no redirects; no environment proxies.
+   - **A tailnet peer needs a reviewed exception, twice.** Its address is on the carrier-grade NAT range (100.64.0.0/10), which the egress rules refuse by design. And the sidecar runs in userspace networking (ADR 0032 decision 1), so the core has no route to the tailnet except through the sidecar's own outbound proxy. The `federation` purpose therefore:
+     - accepts only `.ts.net` names the owner paired;
+     - connects only through that sidecar's proxy, set in code to its fixed address, never from the environment.
+
+     This is a named exception in `tests/repo/test_egress_boundary.py`, like the self-audit probe (ADR 0035). It needs the owner's review as a guardian change. The CI test (item 5) can't exercise this path, because CI has no tailnet; the live gate does.
+3. **A federation-only tailnet node** (D1 (b)): a second Tailscale sidecar (`jarvis-fed`) whose `tailscale serve` forwards only the inbox, the card and the pairing paths to the core. This is the node the owner shares with a peer, so a peer can reach those three routes and nothing else (not the app, not `/auth`). A repo test checks the forwarded paths.
 4. **Incoming quarantine:**
-   - Decrypt, verify, run DLP, then the quarantined reader (ADR 0014). It returns typed fields: kind, times, a short summary of at most 200 characters, and a needs-reply flag.
-   - Raw text is sealed at rest, shown to the owner only as untrusted, and deleted on unpair.
+   - Decrypt, verify, run DLP, then the quarantined reader (ADR 0014). It returns closed typed fields only: kind (closed list), times, a topic from a closed list, a word count and a needs-reply flag. There is no free-text summary, because free text from the reader would carry an injection forward (ADR 0014 decision 2).
+   - Raw text is sealed at rest, shown only to the owner, as untrusted text, and deleted on unpair.
    - Provenance (rule 6): every claim derived from it cites `peer_message:<peer>/<id>`.
 5. **The second test instance** (D9):
    - `infra/laptop/test-federation.sh` starts two Compose projects (`jarvis-a`, `jarvis-b`) with separate databases, secrets and keys.
@@ -103,19 +107,28 @@ No network. Everything here is tested with test vectors and two in-process ident
 
 ### Slice 3: pairing and levels (`phase-10/slice-3-pairing`)
 1. **Invite:**
-   - Owner A, after step-up, creates an invite. It is a one-time code (ADR 0032's shape and storage: hashes only, 10 minutes by default, used once, 5 wrong tries at most) carrying A's inbox address and A's key fingerprint.
-   - It is shown as a QR code (`https://<A's address>/app/#invite=<code>`; the secret in the fragment) and as text, for sending by any channel the owner likes.
+   - Owner A, after step-up, creates an invite. It is a one-time code (ADR 0032's shape and storage: hashes only, 10 minutes by default, used once, 5 wrong tries at most) carrying A's federation address and A's key fingerprint.
+   - It is shown as an invite string, `jarvis-invite:v1:<origin>:<fingerprint>:<code>`, as a QR code and as text, for passing by any channel the owner likes. It is not a link: B reads it in **B's own** app (Peers > Add, by scanning or pasting), never by opening a page on A.
+   - Creating the invite is A's passkey approval to give A's **public** keys to whoever holds the code (rule 1): nothing else of A's leaves at this step.
    - Jarvis never sends the invite itself.
-2. **Redeem:**
-   - Owner B pastes or scans the invite. B's app shows what will be shared: B's address, B's key fingerprint and the level B chose. The owner approves with a passkey.
-   - The executor sends the pairing request (action kind `federation.pair`, rule 1).
-3. **Confirm:**
-   - A sees "B wants to pair" with B's fingerprint (quarantined: B's chosen display name is shown only inside quotes, as with device names).
-   - Both instances derive a 6-digit verification number from both keys and the invite. B's app shows it; owner A types it on A's side (ADR 0032's lesson).
-   - A picks a level and approves with a passkey. A's executor sends the acceptance. Both sides store each other's keys.
+2. **Redeem (B):**
+   - B's app shows A's origin (from the invite), B's address and fingerprint that will be shared, and the level B chose. B's owner approves with a passkey.
+   - **The origin is checked before anything is sent:** `https` on port 443 only, and never a name under B's own tailnet suffix or B's own instance. A malicious invite can't point B's executor into B's own network.
+   - B's executor (action kind `federation.pair`) calls **`POST /federation/pair`** on A. This is the one pre-pairing route, authenticated by the invite code:
+     - the code's lookup part, plus an HMAC of the request under the code's secret;
+     - rate-limited like `/auth/link/redeem`;
+     - 5 wrong tries end the invite.
+
+     The request carries B's public keys, B's per-pairing handle and a **commitment**: a hash of a random value `nB`, sent before B sees anything of A's. A answers with its public keys, its handle and a random `nA`. B checks A's keys against the fingerprint in the invite, then reveals `nB`.
+3. **Confirm (A):**
+   - A sees "B wants to pair" with B's fingerprint. B's chosen display name is untrusted text, shown only inside quotes, as with device names.
+   - The verification number is `HMAC-SHA256(invite secret, both fingerprints || nA || nB)`, reduced to 6 digits. B committed to `nB` before seeing `nA`, so an attacker who has the invite can't generate keys until the numbers match. They get one guess in a million.
+   - B's app shows the number. **B's owner tells A's owner over a channel they trust** (a call, or in person), and A's owner types it on A's side (ADR 0032's lesson). The app says this in plain words.
+   - A picks a level and approves with a passkey. A's executor sends the acceptance as the first envelope, encrypted to B's keys. Both sides then store each other's keys and handles.
 4. **Levels and unpairing:**
    - Changing a level needs a session; raising it needs step-up.
-   - Unpairing needs a session only (saying no must be easy). It deletes the peer's keys and messages (D10) and sends a signed "unpaired" notice under the same approval.
+   - Unpairing needs a session only (saying no must be easy). It deletes the peer's keys and messages on this side at once (D10). The peer's later messages are then refused, because it is no longer paired.
+   - Telling the peer is a separate, optional send ("Let them know you unpaired"). Like every send, it needs a passkey approval (rule 1).
 5. **Evals:** a reused invite; a wrong verification number; pairing without the second approval; an instruction-shaped display name; a level change by the peer; a message after unpair. Each has a positive control.
 
 ### Slice 4: free/busy, messages and meeting requests (`phase-10/slice-4-exchange`)
@@ -151,7 +164,7 @@ Tested end to end in containers (a fake VPS, a fake ACME CA), with these evals: 
 ## Rules check (CLAUDE.md, all 13)
 | # | Rule | This phase |
 |---|---|---|
-| 1 | Approval-first | **Applies, central.** Everything sent to another assistant is outbound: pairing, acceptance, messages, meeting requests, unpair notices and free/busy answers. Only the executor sends, each under a signed approval. Free/busy answers run under a **standing** signed approval per peer (D7): a template with limits, revocable, every use audited. If the owner wants a tap for each answer instead, D7 (b) |
+| 1 | Approval-first | **Applies, central.** Everything sent to another assistant is outbound: pairing, acceptance, messages, meeting requests, the optional unpair notice and free/busy answers. Only the executor sends, each under a signed approval. Free/busy answers run under a **standing** signed approval per peer (D7): a template with limits, revocable, every use audited. If the owner wants a tap for each answer instead, D7 (b) |
 | 2 | No banks, payments, purchases | Complies. No payment kinds; the forbidden-domain floor and DLP apply to peer messages. The VPS and domain are the owner's own purchase, outside the code (D11) |
 | 3 | Gmail and Calendar scopes | **Conflict to decide (D6).** Free/busy across the owner's real Google calendars needs a Calendar scope beyond "app-created calendar scope only" (Google's `calendar.freebusy`, which reads busy times only; to be re-checked at slice 4). The recommendation needs **no new scope**: free/busy from the Jarvis calendar plus the owner's set hours. Meeting holds use the app-created calendar with no attendees (D8). Gmail is not touched |
 | 4 | Scope guard | Complies. A peer can only ask for the kinds its level allows (closed list, checked in code). Agents don't act on peer requests; they become proposals |
@@ -163,14 +176,14 @@ Tested end to end in containers (a fake VPS, a fake ACME CA), with these evals: 
 | 10 | Multi-user ready | **Applies.** Identity keys, peers, levels, invites and messages are per `owner_id`. One instance can host several users, each with their own peers. The card doesn't list users (D4) |
 | 11 | Protected paths | Slices 2-4 touch the executor, approval code, guardian egress and `evals/security/`; slices 2 and 5 add CI jobs. Each PR says so; the owner reviews |
 | 12 | No third-party marketplaces | Complies. A2A is a protocol, not a marketplace. There is no agent directory, discovery service or plugin. Peers are added only by invite |
-| 13 | No public ports; auth everywhere | **Applies (D1).** The laptop still listens on nothing: the tailnet sidecar (Design B) and the relay connector (Design A) both dial out. Every federation route is authenticated by a peer's signature, except the agent card (fixed public metadata) and invite redemption (a one-time code, rate-limited, like `/auth/link/redeem`). No WebSocket. With D1 (a) the core becomes reachable from the internet through the relay (ADR 0030 consequences), so the 401-on-every-route test covers the new routes |
+| 13 | No public ports; auth everywhere | **Applies (D1).** The laptop still listens on nothing: the tailnet sidecar (Design B) and the relay connector (Design A) both dial out. Every federation route is authenticated by a peer's signature, except the agent card (fixed public metadata) and the pairing route `POST /federation/pair` (authenticated by the one-time invite code, rate-limited like `/auth/link/redeem`). On the shared federation node (D1 (b)) only these three paths are reachable. No WebSocket. With D1 (a) the core becomes reachable from the internet through the relay (ADR 0030 consequences), so the 401-on-every-route test covers the new routes |
 
 ## Owner decisions needed
 Recommendations first. The build follows them unless the owner says otherwise before the slice that needs them (D2-D4 before slice 1; D1, D9 and D12 before slice 2; D5, D7 and D10 before slice 3; D6 and D8 before slice 4; D11 before slice 5).
 
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
-| D1 | How a peer reaches the owner's assistant (the owner deferred buying a VPS and a domain) | (a) **ADR 0030 Design A relay on a VPS with the owner's domain.** Public address: any peer can reach it. About $4-6/month for the VPS plus about $12/year for the domain (Phase 4 figures; prices re-checked before purchase). The relay sees ciphertext and metadata only. (b) **Tailscale node sharing**, $0: the owner shares a federation-only node with a peer's Tailscale account. Only that person can reach it; both people need Tailscale (node sharing is on every plan, including the free Personal plan; checked 2026-12-06). No public address. (c) Tailscale Funnel, $0: a public `ts.net` address (ports 443, 8443, 10000 only), with TLS ending on the device. But ADR 0030 and Phase 4 chose "no Funnel", and it puts the federation route on the internet through Tailscale's edge | **(b) now, (a) when the owner buys a VPS and a domain.** The protocol doesn't depend on the path (ADR 0034), so the code is the same. (b) costs nothing, keeps the core off the internet, and fits the first peers, who are people the owner knows. Slice 5 builds and tests the relay, so (a) is a purchase plus the written owner steps, not new code. Not (c): it reverses a decision the owner made for this laptop |
+| D1 | How a peer reaches the owner's assistant (the owner deferred buying a VPS and a domain) | (a) **ADR 0030 Design A relay on a VPS with the owner's domain.** Public address: any peer can reach it. About $4-6/month for the VPS plus about $12/year for the domain (Phase 4 figures; prices re-checked before purchase). The relay sees ciphertext and metadata only. (b) **Tailscale node sharing**, $0: the owner shares a federation-only node with a peer's Tailscale account. Only that person can reach it, and only the inbox, card and pairing paths. Both people need Tailscale, and each shares their federation node with the other, so replies can arrive (node sharing is on every plan, including the free Personal plan; checked 2026-12-06). No public address. Sending goes through the sidecar's proxy, a reviewed egress exception (slice 2). (c) Tailscale Funnel, $0: a public `ts.net` address (ports 443, 8443, 10000 only), with TLS ending on the device. But ADR 0030 and Phase 4 chose "no Funnel", and it puts the federation route on the internet through Tailscale's edge | **(b) now, (a) when the owner buys a VPS and a domain.** The protocol doesn't depend on the path (ADR 0034), so the code is the same. (b) costs nothing, keeps the core off the internet, and fits the first peers, who are people the owner knows. Slice 5 builds and tests the relay, so (a) is a purchase plus the written owner steps, not new code. Not (c): it reverses a decision the owner made for this laptop |
 | D2 | Wire format | (a) **A2A-shaped**: the card at `/.well-known/agent-card.json` and `message/send` (JSON-RPC over HTTPS), carrying our own end-to-end envelope as the message part. A2A itself has no end-to-end encryption. (b) Our own protocol only | **(a).** Other implementations can find and talk to it ("open", brief section 4), and the security comes from the envelope, not from A2A. The A2A version (1.0 at this writing; the primary spec is re-checked at slice 1) is pinned in the card |
 | D3 | Identity key rotation and loss | (a) **Rotate with a hand-over signed by the old key**; peers accept the new key only through that statement. Losing the key (no backup) means re-pairing every peer. (b) Also a recovery key the owner keeps offline | **(a).** Keys are in the database, which the encrypted backups already cover (ADR 0037), so loss means losing the database too. (b) adds a second secret to keep for little gain |
 | D4 | What the public agent card reveals | (a) **Fixed metadata only**: protocol version, inbox endpoint, the kinds supported. No name, no key, no user list. (b) Also the assistant's display name | **(a).** The card is readable without pairing. A name tells a scanner whose laptop this is. Names are exchanged only inside pairing |
@@ -178,8 +191,8 @@ Recommendations first. The build follows them unless the owner says otherwise be
 | D6 | Where free/busy comes from (rule 3) | (a) **The Jarvis calendar plus the owner's set hours** (working hours, days off). No new Google scope. (b) Add Google's `calendar.freebusy` scope: busy times from the owner's real calendars, no event details. This changes `CLAUDE.md` rule 3 ("app-created calendar scope only"), a protected file, by the owner's decision. (c) Calendar read-only: no | **(a) for this phase.** No rule change, and nothing about the owner's real calendar leaves through a new scope. If (a) proves too thin, (b) is a separate owner decision with a rule 3 text change, in its own reviewed PR |
 | D7 | How free/busy answers are approved | (a) **A standing approval per peer**, signed with a passkey: "answer free/busy for this peer, at most 20 times a day, within my window". It is revocable, every use is audited, and the owner sees a daily count. (b) A passkey tap for every answer | **(a).** Rule 1 asks for a signed approval, and ADR 0022 already defines standing approvals for repeated, bounded actions. (b) makes free/busy useless in practice |
 | D8 | What an agreed meeting does | (a) **A hold on each owner's own Jarvis calendar**, made by each side's executor, with no attendees and no Google invitation. (b) A Google invitation with attendees (Google emails the other person) | **(a).** (b) is ADR 0022's open "attendees" design and a message to a third party through Google. It stays out of this phase |
-| D9 | What "second test instance" means on one laptop | (a) **A second Compose project** (`jarvis-b`) on the same laptop: its own database volume, secrets folder, identity keys and test owner. Tested two ways: automated, on a shared internal Docker network with no route out (CI and laptop); and live by the owner, from two browser profiles (one passkey each) at two tailnet names (`jarvis`, `jarvis-b`), paired like real peers. About 1 GB more memory while it runs, $0. (b) A second machine or a friend's instance | **(a).** It exercises the real code paths (inbox, executor, egress, quarantine) with no second person and no cost. (b) happens after the gate, when the owner pairs with a real person |
-| D10 | Unpairing and deletion (brief rule 6) | (a) **Unpairing deletes the peer's keys, messages and free/busy answers** on this side, and tells the peer (a signed notice under the same approval). (b) Keep the history, read-only | **(a).** It matches "deleted when I disconnect" (brief rule 6). The audit log keeps ids and codes only, as for Google disconnect |
+| D9 | What "second test instance" means on one laptop | (a) **A second Compose project** (`jarvis-b`) on the same laptop: its own database volume, secrets folder, identity keys and test owner. Tested two ways: automated, on a shared internal Docker network with no route out (CI and laptop); and live by the owner, from two browser profiles (one passkey each) at two tailnet names (`jarvis`, `jarvis-b`), paired like real peers. Both instances are in the owner's one tailnet, so this live test doesn't exercise node sharing between two tailnets. Optionally the owner can test sharing first with a second free Tailscale account for `jarvis-b`. Otherwise sharing is first used with a real peer after the gate. About 1 GB more memory while it runs, $0. (b) A second machine or a friend's instance | **(a).** It exercises the real code paths (inbox, executor, egress, quarantine) with no second person and no cost. (b) happens after the gate, when the owner pairs with a real person |
+| D10 | Unpairing and deletion (brief rule 6) | (a) **Unpairing deletes the peer's keys, messages and free/busy answers** on this side at once; telling the peer is an optional send with its own passkey approval. (b) Keep the history, read-only | **(a).** It matches "deleted when I disconnect" (brief rule 6). The audit log keeps ids and codes only, as for Google disconnect |
 | D11 | When to buy the VPS and domain (cost) | (a) **Not now.** Slice 5 builds and tests the relay locally; buying is an owner step whenever a peer without Tailscale appears. (b) Buy now (about $4-6/month plus about $12/year) and deploy the relay at the gate | **(a).** The owner deferred the purchase; nothing in the gate needs it with D1 (b). The written owner steps make it a 30-minute job later |
 | D12 | Who may hold a federation identity on a multi-user instance | (a) **Every user, each separately**, behind an owner setting that is off by default ("Let other assistants pair with me"). (b) Only the instance's first user | **(a), off by default.** It follows rule 10, and off by default means no user is reachable until they choose to be |
 
@@ -202,7 +215,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | 5 | Pairing needs both owners' passkeys and the typed verification number; a reused invite, a wrong number or a missing approval fails; unpairing deletes the peer's data on this side | 3 |
 | 6 | Free/busy answers show only busy blocks within the owner's window and run only under the peer's standing approval and its limits. A meeting hold appears on each side only after both owners approve, with no attendees | 4 |
 | 7 | The relay forwards TLS it can't read (with a positive control), refuses a stolen connector key and carries the client address; the deploy steps are written for the owner | 5 |
-| 8 | The 401-on-every-route test covers every new route, and the only routes without a session are the card, the inbox (signature) and invite redemption (code) | 1-3 |
+| 8 | The 401-on-every-route test covers every new route, and the only routes without a session are the card, the inbox (signature) and the pairing route (invite code) | 1-3 |
 | 9 | CI green, full tests and security evals pass with counts, smoke passes, a fresh-context review per slice, no attribution lines | 1-5 |
 
 ## Gate (second test instance, owner)
@@ -220,10 +233,27 @@ The exact steps come with slice 4's "Your checks". Results are the owner's; none
 ## Owner actions
 1. Decisions D1-D12 above.
 2. With slice 2: nothing new (the second instance uses throwaway secrets made by the test script).
-3. Before the gate: sign in the second instance's tailnet sidecar once (its login link, as for the first; ADR 0032), and the federation-only node if D1 is (b).
+3. Before the gate: sign in the second instance's tailnet sidecar once (its login link, as for the first; ADR 0032), and the federation-only node if D1 is (b). Optional: a second free Tailscale account for `jarvis-b`, to try node sharing both ways before pairing with a real person (D9).
 4. At the gate: the steps above, with a second browser profile and a second passkey.
 5. Only if D1 (a) or D11 (b): buy a small VPS and a domain (cost stated first), then follow slice 5's deploy steps.
 6. Review and merge each slice PR (protected paths in slices 2-5).
+
+## Fresh-context review of this plan (same PR)
+**Not read by the reviewer:** ADR 0033 (open PR #278), `BUILD_PROMPT.md`, `BUILD_STATE.md`, and live behaviour of A2A, Tailscale or the crypto library. Fixed here:
+- **Pairing couldn't be delivered.** The inbox accepts only paired peers, and the redeemer had no way to get the inviter's keys. Now there is one pre-pairing route, `POST /federation/pair`, authenticated by the invite code, which returns the inviter's public keys, checked against the invite's fingerprint (slice 3, ADR 0034 section 4).
+- **The QR link opened the inviter's app.** It is now an invite string read in the redeemer's own app.
+- **The 6-digit number could be ground** by an attacker holding the invite. A commitment step fixes it: one guess in a million. The plan now says the owners pass the number over a channel they trust.
+- **Sending to a tailnet peer had no route** (the sidecar runs in userspace networking). Sending now goes through the sidecar's proxy, as a named, reviewed egress exception. CI can't test this path; the live gate does.
+- **Fingerprints in the header** let the transport link pairings. They are removed; handles only.
+- **The reader's 200-character summary** was free text reaching agents (against ADR 0014 decision 2). It is now closed fields only.
+- **The unpair notice was sent without a signed approval.** It is now an optional send with a passkey; unpairing itself stays a session-only, local action.
+- **A malicious invite could point the executor into the owner's own tailnet.** Peer origins under the owner's own suffix are refused, and the inviter's origin is shown at approval.
+- **Smaller fixes:**
+  - The egress precedent is now the merged self-audit probe (ADR 0035), not ADR 0033.
+  - Seen message ids are persisted until `sent_at` plus 12 minutes, so the replay window has no gap.
+  - Signatures cover the exact bytes sent, with length prefixes.
+  - Each peer shares their node back.
+  - The one-tailnet live test doesn't exercise node sharing; an optional second Tailscale account can.
 
 ## Results
 Written by slices 1-5.

@@ -29,18 +29,19 @@ Every message between assistants is one envelope:
   - `kind`: from a closed list;
   - `msg_id`: 128 random bits;
   - `sent_at`: UTC, seconds;
-  - `from` and `to`: per-pairing opaque handles, so one user's peers can't link them across pairings;
-  - the sender's and recipient's fingerprints.
+  - `from` and `to`: per-pairing opaque handles. The receiver finds the keys from its pairing record by handle.
+
+  No fingerprints: they are the same in every pairing, so they would let the transport link one user's pairings.
 - **Encryption** to the recipient's X25519 key, with a fresh ephemeral X25519 key per message:
   - shared secret, then HKDF-SHA256 with salt = ephemeral public key || recipient public key, and info = `"jarvis/fed/v1/aead"` || header;
   - ChaCha20-Poly1305 with the header as associated data.
 
   This is HPKE's base mode in substance (RFC 9180). Slice 1 uses the pinned `cryptography` library's HPKE if it offers it, and otherwise these primitives from the same library, with published test vectors. There is no new crypto dependency and no home-made primitive.
-- **Signature**: Ed25519 by the sender over `"jarvis/fed/v1/sig"` || header || ephemeral public key || ciphertext.
+- **Signature**: Ed25519 by the sender over `"jarvis/fed/v1/sig"`, then the header, the ephemeral public key and the ciphertext, each with a 4-byte length prefix. The header is signed and checked as the exact bytes sent, never re-serialised, so no two encodings can disagree.
 - **The receiver's order:** size cap first; then the sender must be a paired peer of the addressed user; then the signature; then decrypt; then the `kind` must be one the peer's level allows. Anything that fails is refused with a fixed code and audited; it is never stored and never read by a model.
 - **Replay:**
   - `sent_at` must be within ±10 minutes of the receiver's clock;
-  - a `msg_id` already seen from that peer in the last 20 minutes is refused.
+  - a `msg_id` already seen from that peer is refused. Seen ids are kept in the database (they survive a restart) until `sent_at` plus 12 minutes, so every id that could still pass the time check is remembered.
 - **What this does not give:** forward secrecy against a later theft of the recipient's long-term key. Messages are short, are kept sealed and are deleted on unpair, so this is accepted for now. A ratchet (Signal's Double Ratchet or MLS) is a later decision if federation grows.
 
 ### 3. Transport: A2A-shaped, path-independent
@@ -51,25 +52,36 @@ Every message between assistants is one envelope:
 - **The inbox**, `POST /federation/inbox`, takes A2A `message/send` (JSON-RPC over HTTPS) with one data part holding the base64 envelope.
   - The envelope's signature is the authentication (rule 13); a session cookie is never accepted there.
   - The answer is only "accepted" or a fixed error code. Replies are separate envelopes sent later by the other side's executor. A model on the receiving side never answers inline, so a peer can't drive a model call and read the result in one request.
-- **Sending** is an executor action under a signed approval (rule 1). It uses a new egress purpose `federation` whose only hosts are the paired peers' addresses; port 443; no redirects; no proxies. Tailnet addresses (100.64.0.0/10) are refused by the egress rules by design, so `.ts.net` peer names on this purpose are a reviewed exception, like the redactor client (ADR 0033 decision 6).
+- **Sending** is an executor action under a signed approval (rule 1). It uses a new egress purpose `federation` whose only hosts are the paired peers' addresses; port 443; no redirects; no environment proxies.
+  - Tailnet addresses (100.64.0.0/10) are refused by the egress rules by design.
+  - The tailnet sidecar runs in userspace networking (ADR 0032), so the core reaches the tailnet only through the sidecar's outbound proxy.
+
+  So, on this purpose only, `.ts.net` names the owner paired are a reviewed exception: they connect through that proxy at its fixed address, set in code. It is a named entry in `tests/repo/test_egress_boundary.py`, like the self-audit probe (ADR 0035).
+- **Peer origins are checked before any send**, including the first pairing call: `https` on port 443, and never the owner's own tailnet suffix or own instance. An invite can't point the executor into the owner's own network.
 - **The path is configuration, not protocol.** A peer address is an `https://` origin. It is either a Tailscale node the owner shares with that person (phase doc D1 (b)), or the owner's domain behind the ADR 0030 Design A relay (D1 (a)). The envelope is the same over both, and neither path can read it.
 
 ### 4. Pairing (summary; detail in the phase doc, slice 3)
-- The invite is a one-time code in ADR 0032's shape and storage, carrying the inviter's origin and fingerprint.
-- The redeemer's executor sends a `pair_request` envelope (approved with a passkey).
-- Both sides derive a 6-digit verification number, `HMAC-SHA256(invite secret, both fingerprints in a fixed order)` reduced to 6 digits. The redeemer's app shows it; the inviter's owner types it (ADR 0032's lesson).
-- The inviter approves with a passkey; its executor sends `pair_accept`.
-- Only then does each side store the other's public keys and handles.
+- **The invite** is a one-time code in ADR 0032's shape and storage, carrying the inviter's origin and fingerprint. It is an invite string read in the redeemer's own app, not a link. Creating it (passkey) is the inviter's approval to give its public keys to the code holder.
+- **Before pairing there is no peer key to check**, so the first exchange is not an envelope. The redeemer's executor (approved with a passkey) calls `POST /federation/pair`, the one pre-pairing route:
+  - It is authenticated by the invite code: the lookup part, and an HMAC of the request under the secret part.
+  - It is rate-limited, and 5 wrong tries end the invite.
+  - The request carries the redeemer's public keys, its handle and a commitment `H(nB)` to a random value.
+  - The inviter answers with its public keys, its handle and a random `nA`.
+  - The redeemer checks the keys against the invite's fingerprint, then reveals `nB`.
+- **Verification number:** `HMAC-SHA256(invite secret, fingerprint A || fingerprint B || nA || nB)`, reduced to 6 digits.
+  - Because of the commitment, an attacker holding the invite can't search for keys that give a chosen number: one guess in a million.
+  - The redeemer's app shows the number. Its owner tells the inviter's owner over a channel they trust (a call, or in person), and the inviter's owner types it (ADR 0032's lesson).
+- The inviter approves with a passkey; its executor sends `pair_accept`, the first envelope. Only then does each side store the other's keys and handles as a pairing.
 
 ## Consequences
 - New:
   - `packages/federation` (keys, envelope, card, inbox handling);
-  - executor action kinds `federation.pair`, `federation.accept`, `federation.message`, `federation.freebusy` (standing), `federation.meeting`, `federation.unpair`;
+  - executor action kinds `federation.pair`, `federation.accept`, `federation.message`, `federation.freebusy` (standing), `federation.meeting`, `federation.unpair_notice` (optional, when the owner chooses to tell the peer);
   - the `federation` egress purpose;
   - federation evals in `evals/security/`.
 
   All are protected paths, reviewed by the owner.
-- The 401-on-every-route test grows three named exceptions: the card, the inbox (signature-authenticated) and invite redemption (code-authenticated).
+- The 401-on-every-route test grows three named exceptions: the card, the inbox (signature-authenticated) and the pairing route `POST /federation/pair` (invite-code-authenticated).
 - ADR 0030 Design A is built in Phase 10 slice 5. Its deployment waits for the owner's VPS and domain (phase doc D11).
 
 ## What this does not protect against
