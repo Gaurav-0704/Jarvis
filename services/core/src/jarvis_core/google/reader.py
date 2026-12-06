@@ -1,7 +1,7 @@
 """Run the quarantined inbox reader over synced emails (#163, ADR 0014).
 
 For each pending email (newest first, at most ``gmail_reader_daily_cap`` per
-owner per UTC day):
+owner per day in the owner's time zone, #345):
 
 1. the policy gate is asked (``agent:inbox_reader`` / ``email.read``, marked
    as untrusted input; the kill switch stops it);
@@ -10,6 +10,11 @@ owner per UTC day):
 3. one reader call (no tools) returns typed items, checked in code;
 4. the items are stored and the email marked read, in a transaction that
    re-locks the connection (a disconnect in between wins).
+
+Older mail can't use up the day: emails received more than ``BACKLOG_AFTER``
+before the run may use at most half the cap, so a first sync's backlog
+doesn't hold back today's bill (#345). Older emails stay pending and are
+read, newest first, on later days with room; nothing is dropped.
 
 A refused answer marks the email ``failed`` (nothing stored). A budget stop
 or provider error leaves it ``pending`` for a later run.
@@ -21,8 +26,9 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
 from sqlalchemy import func, select
@@ -33,7 +39,13 @@ from jarvis_agents.inbox_reader import EmailForReader, ReaderResult, read_email
 from jarvis_agents.output import AgentOutputError
 from jarvis_core import audit, gate
 from jarvis_core.audit import ref
-from jarvis_core.db.models import EmailItem, EmailMessage, GoogleConnection
+from jarvis_core.db.models import (
+    DEFAULT_TIME_ZONE,
+    EmailItem,
+    EmailMessage,
+    GoogleConnection,
+    UserSettings,
+)
 from jarvis_core.google.connection import lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
@@ -45,6 +57,8 @@ logger = logging.getLogger(__name__)
 ACTOR = "agent:inbox_reader"
 BATCH = 10
 MAX_READER_BODY = 8_000
+# Mail received longer ago than this is backlog: it may use half the cap.
+BACKLOG_AFTER = timedelta(hours=48)
 
 FLAG_NOTES = {
     "hidden_text": "hidden text was removed",
@@ -69,8 +83,20 @@ class _Pending:
     email: EmailForReader
 
 
-def _start_of_day(at: datetime) -> datetime:
-    return datetime.combine(at.astimezone(UTC).date(), time(0), tzinfo=UTC)
+def start_of_day(at: datetime, zone: str | None) -> datetime:
+    """Midnight of ``at``'s day in the owner's time zone (#345)."""
+    try:
+        tz = ZoneInfo(zone or DEFAULT_TIME_ZONE)
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo(DEFAULT_TIME_ZONE)
+    return datetime.combine(at.astimezone(tz).date(), time(0), tzinfo=tz)
+
+
+def room_for(cap: int, used: int, backlog_used: int) -> tuple[int, int]:
+    """(emails that may still be read today, of which backlog): backlog may
+    use at most half the cap, recent mail the rest."""
+    room = max(cap - used, 0)
+    return room, min(room, max(cap // 2 - backlog_used, 0))
 
 
 def _take_batch(
@@ -85,24 +111,44 @@ def _take_batch(
         )
         if conn != "active":
             return [], ""
-        used = db.scalar(
+        zone = db.scalar(
+            select(UserSettings.time_zone).where(UserSettings.owner_id == owner_id)
+        )
+        backlog = at - BACKLOG_AFTER
+        read_today = (
             select(func.count())
             .select_from(EmailMessage)
             .where(
                 EmailMessage.owner_id == owner_id,
-                EmailMessage.read_at >= _start_of_day(at),
+                EmailMessage.read_at >= start_of_day(at, zone),
             )
         )
-        room = max(settings.gmail_reader_daily_cap - int(used or 0), 0)
-        rows = db.scalars(
-            select(EmailMessage)
-            .where(
-                EmailMessage.owner_id == owner_id,
-                EmailMessage.read_status == "pending",
-            )
-            .order_by(EmailMessage.received_at.desc())
-            .limit(min(room, BATCH))
-        ).all()
+        used = db.scalar(read_today) or 0
+        backlog_used = (
+            db.scalar(read_today.where(EmailMessage.received_at < backlog)) or 0
+        )
+        room, backlog_room = room_for(
+            settings.gmail_reader_daily_cap, int(used), int(backlog_used)
+        )
+        pending = select(EmailMessage).where(
+            EmailMessage.owner_id == owner_id,
+            EmailMessage.read_status == "pending",
+        )
+        newest = EmailMessage.received_at.desc()
+        rows = list(
+            db.scalars(
+                pending.where(EmailMessage.received_at >= backlog)
+                .order_by(newest)
+                .limit(min(room, BATCH))
+            ).all()
+        )
+        take = min(room - len(rows), backlog_room, BATCH - len(rows))
+        if take > 0:
+            rows += db.scalars(
+                pending.where(EmailMessage.received_at < backlog)
+                .order_by(newest)
+                .limit(take)
+            ).all()
         name = assistant_name(db, owner_id)
         batch = [
             _Pending(

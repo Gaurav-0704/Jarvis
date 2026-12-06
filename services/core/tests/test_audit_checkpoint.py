@@ -449,11 +449,24 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         )
     )
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "pushes", "calls", "reminders"]  # ran, but no heartbeat
+    assert calls == [
+        "audit",
+        "monitor",
+        "pushes",
+        "calls",
+        "reminders",
+    ]  # ran, but no heartbeat
     monkeypatch.setattr(daily_module, "tick", lambda *_: None)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "pushes", "calls", "reminders", "beat"]  # control
+    assert calls == [
+        "audit",
+        "monitor",
+        "pushes",
+        "calls",
+        "reminders",
+        "beat",
+    ]  # control
     # Calls off (the default, 2026-12-06): the pushes still run, calls don't.
     fake.state.settings = Settings(environment=Environment.TEST)
     calls.clear()

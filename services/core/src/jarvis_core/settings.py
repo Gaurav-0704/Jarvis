@@ -224,7 +224,8 @@ class Settings(BaseSettings):
     gmail_initial_days: int = Field(default=14, ge=1, le=90)
     gmail_initial_max: int = Field(default=200, ge=1, le=2000)
     gmail_sync_minutes: int = Field(default=15, ge=5, le=24 * 60)
-    # Reader calls per owner per UTC day (one model call per email).
+    # Reader calls per owner per day in their time zone (one model call per
+    # email). Backlog (older than 48 hours) may use half of it (#345).
     gmail_reader_daily_cap: int = Field(default=40, ge=0, le=1000)
 
     @field_validator(
