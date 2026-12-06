@@ -350,7 +350,7 @@ class AuditCheckpoint(Base):
 
 TASK_STATUSES = ("open", "done", "cancelled")
 # Which CEO owns a task (#132); fixed when the task starts.
-TASK_CEOS = ("personal", "business")
+TASK_CEOS = ("personal", "business", "engineering")
 MESSAGE_ROLES = ("user", "assistant", "system")
 RISK_LEVELS = ("low", "medium", "high")
 APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
@@ -671,6 +671,7 @@ JOB_KINDS = (
     "gmail_sync",
     "email_read",
     "execute",
+    "emergency_call",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -1335,6 +1336,64 @@ class BusinessResult(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+ENGINEERING_KINDS = ("fix", "feature")
+ENGINEERING_STATUSES = ("draft", "filed", "discarded")
+
+
+class EngineeringItem(Base):
+    """An Engineering department item (Phase 7, #212): a GitHub issue draft
+    and, unless it is owner-only, the ready-to-run Claude Code prompt.
+
+    Stored after L3. ``owner_only`` is decided by code (protected paths,
+    CLAUDE.md rule 11): such an item has no prompt. Nothing in slice 1
+    files or sends it; ``filed`` is set by the executor in slice 2. Written
+    by service code only.
+    """
+
+    __tablename__ = "engineering_items"
+    __table_args__ = (
+        CheckConstraint(_in("kind", ENGINEERING_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", ENGINEERING_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "NOT owner_only OR prompt IS NULL", name="owner_only_has_no_prompt"
+        ),
+        Index(
+            "ix_engineering_items_owner_status_created",
+            "owner_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    issue_body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    prompt: Mapped[str | None] = mapped_column(Text)  # sealed; none if owner-only
+    owner_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Label codes from a fixed set (fix, feature, owner-only-review).
+    labels: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="draft", server_default="draft"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 WEB_PAGE_STATUSES = ("fetched", "failed")
 WEB_PAGE_TYPES = ("html", "text")
 
@@ -1384,7 +1443,92 @@ class WebPage(Base):
 
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
+EMERGENCY_CALL_STATUSES = ("queued", "calling", "placed", "refused", "failed")
+
+
+class EmergencyNumber(Base):
+    """The owner's own phone number for emergency calls (Phase 8, ADR 0038).
+    Sealed; ``number_hash`` is the keyed name hash, so the standing approval
+    can name the number without holding it. Only a verified, unrevoked
+    number can be called."""
+
+    __tablename__ = "emergency_numbers"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    number: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    number_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmergencyCode(Base):
+    """A verification code spoken by a call. Only its keyed hash is kept (it
+    is an OTP: rule 9); a few tries, a short life, used once."""
+
+    __tablename__ = "emergency_codes"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    number_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("emergency_numbers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    code_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    tries: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmergencyCall(Base):
+    """One emergency call (ADR 0038): queued by the escalation job for one
+    Guardian finding, placed (or refused) by the executor under the standing
+    approval. Ids and codes only."""
+
+    __tablename__ = "emergency_calls"
+    __table_args__ = (
+        CheckConstraint(_in("status", EMERGENCY_CALL_STATUSES), name="status_valid"),
+        Index("ix_emergency_calls_owner_created", "owner_id", "created_at"),
+        Index(
+            "uq_emergency_calls_owner_finding",
+            "owner_id",
+            "finding_seq",
+            unique=True,
+            postgresql_where=text("finding_seq IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("approvals.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    number_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("emergency_numbers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    finding_seq: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    reason: Mapped[str | None] = mapped_column(String(64))
+    provider_ref: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    # When the executor cleared it to dial: caps and the sweep count from here.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    placed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 sealed.register(Task, "title", "scope", "scope_people")
+sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")
 sealed.register(Device, "name")
@@ -1395,6 +1539,7 @@ sealed.register(Decision, "title", "reasoning")
 sealed.register(CalendarEvent, "title", "location")
 sealed.register(Message, "body")
 sealed.register(Capture, "body")
+sealed.register(EngineeringItem, "title", "issue_body", "prompt")
 sealed.register(ContentDraft, "title", "audience", "channel", "body")
 sealed.register(BusinessResult, "body")
 sealed.register(WebPage, "url", "text")

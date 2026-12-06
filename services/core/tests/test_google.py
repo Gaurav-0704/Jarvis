@@ -999,6 +999,36 @@ def test_a_failed_fetch_is_retried_not_skipped(
         assert set(db.scalars(select(EmailMessage.gmail_id))) == {"e5", "e6"}
 
 
+def test_a_deleted_message_is_skipped_for_good(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#189: a 404 on a fetch is gone, not a retry: the history id moves on."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    with factory() as db:
+        before = db.scalars(select(GoogleConnection)).one().history_id
+    fake.add(gmail_message("e8", plain="One"), new=True)
+    fake.add(gmail_message("e9", plain="Two"), new=True)
+    del fake.messages["e9"]  # deleted after it showed in history
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored) == ("ok", 1)
+    with factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+        assert conn.history_id == str(fake.history_id) != before
+        assert conn.last_sync_outcome == "ok"
+        entry = db.scalars(
+            select(AuditLogEntry)
+            .where(
+                AuditLogEntry.owner_id == owner, AuditLogEntry.action == "google.sync"
+            )
+            .order_by(AuditLogEntry.seq.desc())
+        ).first()
+        assert entry is not None and entry.details["gone"] == 1
+
+
 def test_a_failed_fetch_on_the_first_sync_stays_a_first_sync(
     factory: sessionmaker[Session],
     g_settings: Settings,
@@ -1067,6 +1097,36 @@ def test_concurrent_first_connects_do_not_500_or_cut_off_the_winner(
     assert fake.revoked == []  # same account: revoking would end the winner's grant
     with factory() as db:
         assert db.scalars(select(GoogleConnection)).one().status == "active"
+
+
+def test_a_disconnect_that_keeps_losing_is_retryable_not_404(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#189: grants that keep changing give a retryable 503, nothing deleted."""
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connect_via_api(client, auth)
+    grants = iter(range(100))
+
+    def reconnect_every_time(request: Any) -> None:
+        if request.url.path == "/revoke":
+            with factory() as db, db.begin():
+                row = db.scalars(
+                    select(GoogleConnection).where(GoogleConnection.owner_id == owner)
+                ).one()
+                row.refresh_token = f"1//grant-{next(grants)}"
+
+    fake.on_request = reconnect_every_time
+    r = client.post("/google/disconnect", headers=auth)
+    assert r.status_code == 503 and r.json()["detail"] == "disconnect_busy"
+    assert r.headers["retry-after"] == "5"
+    fake.on_request = None
+    with factory() as db:
+        assert db.scalar(
+            select(GoogleConnection.id).where(GoogleConnection.owner_id == owner)
+        )
+    assert client.post("/google/disconnect", headers=auth).status_code == 200
 
 
 def test_a_reconnect_during_disconnect_is_revoked_too(

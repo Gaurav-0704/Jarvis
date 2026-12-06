@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import threading
 import time
@@ -61,6 +62,10 @@ KINDS = {
     "other_host",
     "stale",
     "future",
+    "clock_slow",
+    "clock_fast",
+    "clock_other_key",
+    "clock_other_token",
     "other_token",
     "no_ath",
     "tampered",
@@ -254,6 +259,33 @@ def test_case(
     elif kind == "future":
         proof = key.proof("GET", ME, token, iat=now + 600)
         assert _get(c, "/auth/me", token, proof) == 401
+    elif kind in ("clock_slow", "clock_fast"):
+        # Floor/ceil so the proof is still past the window when it lands.
+        iat = now - 61 if kind == "clock_slow" else math.ceil(time.time()) + 31
+        before = int(time.time())
+        r = c.get(
+            "/auth/me",
+            headers={
+                "Authorization": f"DPoP {token}",
+                "DPoP": key.proof("GET", ME, token, iat=iat),
+            },
+        )
+        assert r.status_code == 401
+        assert r.json() == {"detail": "proof_clock"}
+        assert before <= int(r.headers["server-time"]) <= int(time.time())
+    elif kind in ("clock_other_key", "clock_other_token"):
+        signer = ClientKey() if kind == "clock_other_key" else key
+        bearer = token if kind == "clock_other_key" else "jvs_" + "x" * 43
+        r = c.get(
+            "/auth/me",
+            headers={
+                "Authorization": f"DPoP {token}",
+                "DPoP": signer.proof("GET", ME, bearer, iat=now - 120),
+            },
+        )
+        assert r.status_code == 401
+        assert r.json() == {"detail": "unauthorized"}
+        assert "server-time" not in r.headers
     elif kind == "other_token":
         proof = key.proof("GET", ME, "jvs_" + "x" * 43)
         assert _get(c, "/auth/me", token, proof) == 401

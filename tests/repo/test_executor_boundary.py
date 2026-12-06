@@ -93,3 +93,23 @@ def test_the_scans_see_what_they_check() -> None:
     assert IMPORTS_EXECUTOR.search(EXECUTE_JOB.read_text(encoding="utf-8"))
     assert re.search(r"[\"']attendees[\"']", 'body = {"attendees": []}')
     assert WRITER in _sources() and len(_sources()) > 50
+
+
+TELEPHONY = EXECUTOR / "telephony.py"
+TELEPHONY_PURPOSE = re.compile(r"Purpose\.TELEPHONY\b")
+
+
+def test_only_the_executor_builds_telephony_clients() -> None:
+    """Phase 8 (ADR 0038): only the executor's telephony adapter can reach
+    the telephony provider."""
+    users = {
+        p.relative_to(ROOT).as_posix()
+        for p in _sources()
+        if not p.is_relative_to(ROOT / "evals")  # evals are tests
+        and TELEPHONY_PURPOSE.search(p.read_text(encoding="utf-8"))
+    }
+    assert users == {
+        TELEPHONY.relative_to(ROOT).as_posix(),
+        EGRESS.relative_to(ROOT).as_posix(),
+    }
+    assert TELEPHONY_PURPOSE.search("egress.client(egress.Purpose.TELEPHONY)")

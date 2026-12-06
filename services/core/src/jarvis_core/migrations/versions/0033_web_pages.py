@@ -6,7 +6,7 @@ never stored (only counted in ``flags``). A failed page has an error code
 and no text.
 
 Revision ID: 0033
-Revises: 0030
+Revises: 0032
 Create Date: 2026-12-06
 """
 
@@ -19,7 +19,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0033"
-down_revision: str | None = "0030"
+down_revision: str | None = "0032"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

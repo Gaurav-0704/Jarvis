@@ -65,6 +65,9 @@ class Purpose(StrEnum):
     # GET only, no query string, no credentials, and never a host that
     # another purpose uses.
     WEB_FETCH = "web_fetch"
+    # The owner's emergency calls (Phase 8, ADR 0038): create a call and read
+    # its status at the telephony provider. Host, method and path allowlisted.
+    TELEPHONY = "telephony"
 
 
 # Exact hosts, or a leading dot for "this domain and its subdomains".
@@ -72,6 +75,7 @@ ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
     Purpose.MODEL: ("api.anthropic.com",),
     Purpose.GOOGLE: ("oauth2.googleapis.com", "gmail.googleapis.com"),
     Purpose.GOOGLE_WRITE: ("gmail.googleapis.com", "www.googleapis.com"),
+    Purpose.TELEPHONY: ("api.twilio.com",),
     Purpose.PUSH: (
         "fcm.googleapis.com",  # Chrome, Edge (Chromium), Android
         "updates.push.services.mozilla.com",  # Firefox
@@ -239,6 +243,8 @@ def _block(purpose: Purpose, host: str, reason: str) -> EgressBlockedError:
 
 
 # The assistant's own calendar: an app-created calendar id (percent-encoded @).
+_TWILIO_ACCOUNT = r"AC[0-9a-f]{32}"
+_TWILIO_CALL = r"CA[0-9a-f]{32}"
 _CALENDAR_ID = r"[A-Za-z0-9._-]{1,200}%40group\.calendar\.google\.com"
 _GMAIL_ID = r"[0-9a-f]{1,32}"
 _EVENT_ID = r"[a-v0-9]{5,1024}"
@@ -255,6 +261,22 @@ ALLOWED_REQUESTS: dict[Purpose, tuple[tuple[str, str, re.Pattern[str]], ...]] = 
             "GET",
             re.compile(
                 rf"/gmail/v1/users/me/(?:profile|messages|history|messages/{_GMAIL_ID})"
+            ),
+        ),
+    ),
+    # Create a call, read one call's status. No other Twilio API (no SMS, no
+    # numbers, no account changes).
+    Purpose.TELEPHONY: (
+        (
+            "api.twilio.com",
+            "POST",
+            re.compile(rf"/2010-04-01/Accounts/{_TWILIO_ACCOUNT}/Calls\.json"),
+        ),
+        (
+            "api.twilio.com",
+            "GET",
+            re.compile(
+                rf"/2010-04-01/Accounts/{_TWILIO_ACCOUNT}/Calls/{_TWILIO_CALL}\.json"
             ),
         ),
     ),

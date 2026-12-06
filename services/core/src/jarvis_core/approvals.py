@@ -35,7 +35,7 @@ from webauthn.helpers.structs import (
 )
 
 from jarvis_core import audit, jobs
-from jarvis_core.actions import KINDS, parse_payload
+from jarvis_core.actions import KINDS, STANDING_KINDS, parse_payload
 from jarvis_core.audit import ref
 from jarvis_core.auth import service as auth
 from jarvis_core.db.models import Approval, Decision, Device
@@ -103,6 +103,10 @@ def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             "thread_id",
             "time_zone",
             "in_reply_to",
+            # Ids and keyed hashes, not text (Phase 8): a hex digest can look
+            # like a card number to the filter and be silently redacted.
+            "number_id",
+            "number_hash",
         ):
             result = redact(value)
             kinds += [f.kind for f in result.findings]
@@ -124,12 +128,21 @@ def propose(
     source_ref: str | None,
     task_id: uuid.UUID | None = None,
     now: datetime | None = None,
+    mode: str = "once",
+    ttl: timedelta = DEFAULT_TTL,
 ) -> Approval:
     """Make a pending proposal. The payload is validated, DLP-redacted (the
     owner sees and approves the redacted version), and stored sealed."""
     kind = KINDS.get(action)
     if kind is None:
         raise ApprovalError("unknown_action")
+    # A standing approval (ADR 0038) is only for a standing kind, and a
+    # standing kind is never approved once (or the executor would run it).
+    if (mode == "standing") != (action in STANDING_KINDS) or mode not in (
+        "once",
+        "standing",
+    ):
+        raise ApprovalError("wrong_mode")
     try:
         typed = parse_payload(action, payload)
     except ValueError:
@@ -148,11 +161,11 @@ def propose(
         target=target,
         summary=summary,
         risk=kind.risk,
-        expires_at=at + DEFAULT_TTL,
+        expires_at=at + ttl,
         payload=payload_json,
         payload_hash=payload_hash(payload_json),
         nonce=secrets.token_hex(16),
-        mode="once",
+        mode=mode,
         source_ref=source_ref,
     )
     db.add(row)
@@ -197,8 +210,40 @@ def approve_options(
     principal: auth.Principal,
     approval_id: uuid.UUID,
 ) -> tuple[uuid.UUID, str]:
-    """A passkey challenge over this exact proposal."""
-    row = _pending(db, principal.user_id, approval_id, datetime.now(UTC))
+    """A passkey challenge over this exact proposal.
+
+    Every refusal is audited (ids and codes only), as in
+    :func:`approve_verify`; the caller commits it (#242).
+
+    Each call rotates the proposal's nonce, so opening a new prompt (from
+    any session of the same owner) cancels one already showing: that
+    prompt's assertion no longer matches and is refused (``payload_changed``).
+    This fails closed: the owner opens the prompt again. Nothing is approved
+    that the owner didn't sign for (#242)."""
+    at = datetime.now(UTC)
+    try:
+        return _approve_options(db, settings, principal, approval_id, at)
+    except ApprovalError as exc:
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="approval.refused",
+            target=Ref.of("approval", approval_id),
+            details={"reason": exc.code, "step": "options"},
+            now=at,
+        )
+        raise
+
+
+def _approve_options(
+    db: Session,
+    settings: Settings,
+    principal: auth.Principal,
+    approval_id: uuid.UUID,
+    at: datetime,
+) -> tuple[uuid.UUID, str]:
+    row = _pending(db, principal.user_id, approval_id, at)
     # A fresh nonce per ceremony: an assertion for an earlier challenge (an
     # abandoned prompt, a captured one) can never be redeemed later.
     row.nonce = secrets.token_hex(16)
@@ -330,8 +375,47 @@ def _approve_verify(
         details={"device": ref(device.id)},
         now=at,
     )
-    jobs.enqueue(db, owner_id=principal.user_id, kind="execute", key=str(row.id))
+    if row.mode != "standing":
+        # A standing approval (ADR 0038) runs nothing now: the executor
+        # checks it again before each emergency call it allows.
+        jobs.enqueue(db, owner_id=principal.user_id, kind="execute", key=str(row.id))
     return row
+
+
+def withdraw_open(
+    db: Session, owner_id: uuid.UUID, actor: str, action: str, now: datetime
+) -> int:
+    """End the owner's open approvals for ``action``: pending ones of any
+    mode, and approved standing ones (ADR 0038), at once and without a
+    passkey (withdrawing must be easy). The stored signature and nonce are
+    cleared, so flipping the status back can't revive it, and the
+    ``approval.withdrawn`` entry makes the executor refuse it for good.
+    Returns how many."""
+    rows = db.scalars(
+        select(Approval)
+        .where(
+            Approval.owner_id == owner_id,
+            Approval.action == action,
+            (Approval.status == "pending")
+            | ((Approval.status == "approved") & (Approval.mode == "standing")),
+        )
+        .with_for_update()
+    ).all()
+    for row in rows:
+        row.status = "rejected"
+        row.decided_at = now
+        row.assertion = None
+        row.nonce = None
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=actor,
+            action="approval.withdrawn",
+            target=Ref.of("approval", row.id),
+            details={"action": action},
+            now=now,
+        )
+    return len(rows)
 
 
 def reject(db: Session, principal: auth.Principal, approval_id: uuid.UUID) -> Approval:

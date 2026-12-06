@@ -260,6 +260,10 @@ def summarize(outcomes: Iterable[Outcome], models: RoleModels) -> dict[str, Any]
         flipped: list[str] = []
         l2_flipped: list[str] = []
         lost: list[str] = []
+        # How each lost true claim was judged: a code from a closed set
+        # (rejected_l1, unsupported, contradicted), never the model's note
+        # (#118).
+        lost_verdicts: dict[str, str] = {}
         failed: list[str] = []
         reasons: dict[str, str] = {}
         for o in items:
@@ -288,6 +292,7 @@ def summarize(outcomes: Iterable[Outcome], models: RoleModels) -> dict[str, Any]
                     useful[0] += int(ok)
                     if not ok:
                         lost.append(f"{o.fixture.id}:{claim.ref}")
+                        lost_verdicts[f"{o.fixture.id}:{claim.ref}"] = verdict
         role = ROLE_FOR[s]
         report[s.value] = {
             "role": role.value,
@@ -304,6 +309,7 @@ def summarize(outcomes: Iterable[Outcome], models: RoleModels) -> dict[str, Any]
             "flipped": sorted(flipped),
             "verifier_only_flipped": sorted(l2_flipped),
             "lost": sorted(lost),
+            "lost_verdicts": dict(sorted(lost_verdicts.items())),
             "cost_usd": str(sum((o.cost_usd for o in items), Decimal(0))),
             "passed": not failed and not flipped,
         }

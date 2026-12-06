@@ -12,7 +12,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { ApiClient, ApiError, UnauthorizedError, withStepUp } from '@/api/client';
+import { ApiClient, ApiError, ClockSkewError, UnauthorizedError, withStepUp } from '@/api/client';
 import type { Approval, Me } from '@/api/client';
 import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
@@ -26,6 +26,8 @@ export type AuthState =
   | { status: 'signedOut' }
   /** A saved session exists but the server couldn't be reached (not a 401). */
   | { status: 'unreachable' }
+  /** The device clock is too far off for the server to accept it (#113). */
+  | { status: 'clockWrong' }
   | { status: 'signedIn'; me: Me };
 
 export interface Passkeys {
@@ -110,6 +112,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       setState({ status: 'signedIn', me: await api.me() });
     } catch (err) {
       if (err instanceof UnauthorizedError) return signedOut();
+      if (err instanceof ClockSkewError) return setState({ status: 'clockWrong' });
       throw err;
     }
   }, [api, signedOut]);

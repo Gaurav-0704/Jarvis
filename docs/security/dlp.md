@@ -17,11 +17,11 @@ Synced email is stored as the converter's visible text, sealed at rest (ADR 0009
 | Kind | Detection | Check |
 |---|---|---|
 | `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), and long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
-| `CARD` | 13-19 digits, spaces or dashes allowed | Luhn |
+| `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four | Luhn |
 | `IBAN` | Country code, check digits, then 4-character groups | mod 97 |
 | `SSN` | `123-45-6789`, or 9 digits after an SSN keyword | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
 | `ACCOUNT` | Digits after account, acct, a/c, routing, ABA or sort code | At least 4 digits |
-| `OTP` | 4-8 digits near an OTP keyword, in either order | none |
+| `OTP` | 4-8 digits near an OTP keyword (English and the languages below), in either order; or 6-8 digits alone on a line right under a line with a code word (code, sign in, enter, verify, ...) | none |
 | `PASSWORD` | The value after password, passcode, PIN or passphrase | none |
 | `RECOVERY_CODE` | A one-time recovery code (#16): five groups of four from the recovery alphabet | One digit, or the upper-case dashed form as shown |
 
@@ -29,14 +29,20 @@ Only the value is replaced, with `[REDACTED:KIND]`. The keyword stays. Findings 
 
 Why URL tokens (owner decision 2026-12-04): a password-reset or magic sign-in link *is* a credential. Whoever holds it can sign in, so it must not reach a model, a log or the audit log.
 
+## Closed in the Phase 3 fix slice (#120)
+- **Card numbers split across lines**, or written as four groups of four with dots or slashes, are caught (still Luhn-checked). A card at the end of a sentence ("... 4111 1111 1111 1111.") is caught too; dotted dates and times are not cards.
+- **A one-time code alone on its line** (six to eight digits, or `123 456`) is caught when the line above it (or the one above a blank line) has a code word: that is how sign-in emails lay codes out. A lone number under an address or a total (postal codes, amounts) is left alone.
+- **Non-English keywords** for codes, passwords and accounts: Spanish, Portuguese, French, German, Italian, Dutch, Polish and Russian. Chinese, Japanese and Korean code and password words have their own patterns, because there is no word boundary between CJK characters. Only the qualified forms count ("código de verificación", "tu código", "numéro de compte", "Kontonummer"): bare words such as "código", "conto" or "rekening" also mean a postal code, a bill or a count.
+- Tests in `packages/guardian/tests/test_dlp.py` (`test_email_gaps_are_redacted`): every positive case fails on the v0 rules. Controls (`test_ordinary_text_is_left_alone`) cover order numbers in a sentence, times, versions, IP addresses, a bare year and four-digit totals.
+
 ## Known gaps (v0)
-- Regex only, English keywords only. The local redaction model comes in Phase 4.
+- Regex only. The local redaction model comes in Phase 4.
+- **Account numbers with no keyword at all are not caught** (decision, #120): in email, long bare digit runs are mostly order, invoice and tracking numbers, so a rule would redact far more than it protects. This waits for the local redaction model. Pinned by `test_account_numbers_without_a_keyword_are_a_known_gap`.
+- **A code inside a sentence with no keyword** ("use 482913 to continue") is not caught, for the same reason.
+- Keywords cover the languages above only.
 - URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify segment, isn't caught. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
-- Email-specific gaps (codes and account numbers without a nearby keyword, non-English keywords, card numbers split across lines) are tracked in #120, in the fix slice before the Phase 3 gate.
-- Account numbers and OTPs without a nearby keyword aren't caught.
 - No coverage for non-US national IDs, passport numbers, driver's licences or tax IDs.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.
-- Card numbers split across lines, or written with other separators (dots, slashes), aren't caught.
 
 ## Typed ids are not filtered
 

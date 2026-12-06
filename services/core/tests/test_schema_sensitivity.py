@@ -81,6 +81,9 @@ NOT_SENSITIVE: dict[str, str] = {
     "tasks.status": CODE,
     "tasks.scope_kinds": "item kind codes",
     "tasks.ceo": CODE,
+    "engineering_items.kind": CODE,
+    "engineering_items.status": CODE,
+    "engineering_items.labels": "label codes from a fixed set",
     "content_drafts.kind": CODE,
     "content_drafts.status": CODE,
     "business_results.kind": CODE,
@@ -130,6 +133,12 @@ NOT_SENSITIVE: dict[str, str] = {
     "approvals.exec_error": "an error code or exception type name, never text",
     "outbound_events.kind": CODE,
     "outbound_events.recipient_digest": "keyed SHA-256 of a recipient; no address",
+    # Emergency calls (Phase 8 slice 1, ADR 0038)
+    "emergency_numbers.number_hash": "keyed hash of the owner's number, not the number",
+    "emergency_codes.code_hash": "keyed hash of a one-time code; never the code",
+    "emergency_calls.status": CODE,
+    "emergency_calls.reason": "a refusal or error code, never text",
+    "emergency_calls.provider_ref": "the telephony provider's call id",
     "google_connections.calendar_id": "the id Google gave the assistant's own calendar",
     "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "
