@@ -432,7 +432,7 @@ async def test_review_174_questions_cant_carry_unsourced_figures() -> None:
         "What do competitors charge?",  # no figure: kept
         "Is 30 dollars still right after churn of 4%?",  # owner's figures
         "Did you know rivals charge 12 dollars?",  # unsourced figure
-        "Should we plan for 2027?",  # unsourced year
+        "Should we plan for 2027?",  # a year names a time: kept (#329)
     ]
     provider = FakeProvider(
         script=[json.dumps(research(options=[], questions=questions))]
@@ -455,5 +455,26 @@ async def test_review_174_questions_cant_carry_unsourced_figures() -> None:
     assert result.questions == (
         "What do competitors charge?",
         "Is 30 dollars still right after churn of 4%?",
+        "Should we plan for 2027?",
     )
-    assert result.dropped_questions == 2
+    assert result.dropped_questions == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "kept"),
+    [
+        ("Is Q4 the right launch window?", True),  # a quarter label
+        ("Should we plan for 2027?", True),  # a year
+        ("Did revenue reach $2027 last month?", False),  # money, not a year
+        ("Is 2027% growth realistic?", False),  # a percentage
+        ("Can we hit 12 dollars in Q3?", False),  # unsourced money
+        ("Can we hit 30 dollars in Q3?", True),  # the owner's money, a quarter
+    ],
+)
+def test_review_329_years_and_quarters_pass_money_and_percentages_dont(
+    question: str, kept: bool
+) -> None:
+    from jarvis_agents.strategy_research import sourced_questions
+
+    owner = "We charge 30 dollars."
+    assert (sourced_questions([question], owner) == (question,)) is kept

@@ -230,14 +230,40 @@ def clean_questions(raw: object) -> tuple[str, ...]:
 _FIGURE = re.compile(r"\d[\d.,]*")
 
 
+_MONEY_BEFORE = ("$", "\u00a3", "\u20ac")
+_MONEY_AFTER = re.compile(
+    r"\s*(?:%|percent\b|dollars?\b|euros?\b|pounds?\b|usd\b|eur\b|gbp\b|[km]\b)",
+    re.IGNORECASE,
+)
+_YEAR = re.compile(r"(?:19|20)\d\d")
+
+
+def _needs_source(question: str, start: int, end: int, figure: str) -> bool:
+    """A year (2027) or a quarter label (Q4) names a time, not a fact, so it
+    needs no source, unless it is money or a percentage (review of #329)."""
+    before, after = question[:start], question[end:]
+    if before.rstrip().endswith(_MONEY_BEFORE) or _MONEY_AFTER.match(after):
+        return True
+    if before.endswith(("Q", "q")) and len(figure) == 1:
+        return False
+    return not _YEAR.fullmatch(figure)
+
+
 def sourced_questions(questions: Sequence[str], owner_text: str) -> tuple[str, ...]:
     """Questions are shown unverified, so a figure in one could smuggle an
-    unsourced fact (#174): keep a question only if every figure in it is in
-    the owner's own messages. Others are dropped, not shown."""
+    unsourced fact (#174): keep a question only if every figure that needs a
+    source is in the owner's own messages. Years and quarter labels pass;
+    money and percentages never do without a source. Others are dropped."""
     said = {f.rstrip(".,") for f in _FIGURE.findall(owner_text)}
-    return tuple(
-        q for q in questions if all(f.rstrip(".,") in said for f in _FIGURE.findall(q))
-    )
+
+    def ok(q: str) -> bool:
+        for m in _FIGURE.finditer(q):
+            figure = m.group().rstrip(".,")
+            if _needs_source(q, m.start(), m.end(), figure) and figure not in said:
+                return False
+        return True
+
+    return tuple(q for q in questions if ok(q))
 
 
 def exact_fields(raw: object, names: Sequence[str], what: str) -> dict[str, Any]:

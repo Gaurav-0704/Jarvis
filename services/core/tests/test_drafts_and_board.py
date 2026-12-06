@@ -945,7 +945,10 @@ def test_review_329_a_board_that_cant_start_doesnt_swallow_the_question(
     )
     assert script.seen == ["business_plan"]  # the question's turn ran
     bodies = _bodies(migrated_engine, task.id)
-    assert business.BOARD_NO_RESEARCH in bodies
+    assert bodies.count(business.BOARD_NO_RESEARCH) == 1  # the note, once
+    # The turn is still recorded as stopped (review of #329).
+    (stopped,) = _audit(migrated_engine, owner, "business.step_stopped")
+    assert stopped.details == {"step": "board"}
     (refused,) = _audit(migrated_engine, owner, "board.refused")
     assert refused.details["reason"] == "no_research"
 
