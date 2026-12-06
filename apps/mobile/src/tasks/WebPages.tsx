@@ -120,7 +120,7 @@ export function WebPages({ taskId }: { taskId: string }) {
         autoCorrect={false}
         value={text}
         onChangeText={setText}
-        placeholder="https://example.com/page"
+        placeholder="One page link per line"
         placeholderTextColor={t.muted}
         style={[styles.input, { color: t.text, borderColor: t.border }]}
       />

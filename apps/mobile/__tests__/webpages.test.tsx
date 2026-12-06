@@ -32,7 +32,7 @@ async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest
 
 async function type(value: string) {
   await act(async () => {
-    fireEvent.changeText(screen.getByPlaceholderText('https://example.com/page'), value);
+    fireEvent.changeText(screen.getByPlaceholderText('One page link per line'), value);
   });
 }
 
