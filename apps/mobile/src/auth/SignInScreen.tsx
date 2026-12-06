@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { passkeysSupported } from '@/api/webauthn';
 
 import { useAuth } from './AuthContext';
+import { linkCodeFromHash, LinkThisDevice } from './LinkThisDevice';
 
-type Mode = 'signIn' | 'setup' | 'recover';
+type Mode = 'signIn' | 'setup' | 'recover' | 'link';
 
 function message(err: unknown, mode: Mode): string {
   if (err instanceof ApiError) {
@@ -29,7 +30,17 @@ function message(err: unknown, mode: Mode): string {
  * recovery with a one-time code when every passkey is lost (#16). */
 export function SignInScreen({ supported = passkeysSupported() }: { supported?: boolean }) {
   const { signIn, register, recover } = useAuth();
-  const [mode, setMode] = useState<Mode>('signIn');
+  // The QR code from a signed-in device opens the app at #link=<code> (#45).
+  const [linkCode] = useState(() =>
+    linkCodeFromHash(typeof window === 'undefined' ? undefined : window.location?.hash),
+  );
+  const [mode, setMode] = useState<Mode>(linkCode ? 'link' : 'signIn');
+  useEffect(() => {
+    // Read once; don't leave the code in the address bar or history.
+    if (linkCode && typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, [linkCode]);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +71,12 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
 
   const canSetup = bootstrapToken.trim() && displayName.trim() && deviceName.trim();
   const canRecover = code.trim() && deviceName.trim();
-  const title = { signIn: 'Sign in', setup: 'First-time setup', recover: 'Use a recovery code' }[mode];
+  const title = {
+    signIn: 'Sign in',
+    setup: 'First-time setup',
+    recover: 'Use a recovery code',
+    link: 'Link this device',
+  }[mode];
 
   function switchTo(next: Mode) {
     setError(null);
@@ -73,7 +89,9 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
       <Text accessibilityRole="header" style={styles.title}>
         {title}
       </Text>
-      {mode === 'recover' ? (
+      {mode === 'link' ? (
+        <LinkThisDevice initialCode={linkCode ?? ''} />
+      ) : mode === 'recover' ? (
         <View style={styles.form}>
           <Text>
             Lost every passkey? Enter one of your recovery codes, then create a new passkey on this
@@ -174,6 +192,9 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
       )}
       {mode === 'signIn' ? (
         <>
+          <Pressable accessibilityRole="link" onPress={() => switchTo('link')}>
+            <Text style={styles.link}>I have a link code</Text>
+          </Pressable>
           <Pressable accessibilityRole="link" onPress={() => switchTo('recover')}>
             <Text style={styles.link}>Use a recovery code</Text>
           </Pressable>

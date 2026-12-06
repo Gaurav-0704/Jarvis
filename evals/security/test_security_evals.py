@@ -63,6 +63,7 @@ def test_every_suite_file_is_known() -> None:
         "inbox_reader",  # run by test_inbox_reader_evals.py
         "self_audit",  # run by test_self_audit_evals.py
         "guardian_monitor",  # run by test_guardian_monitor_evals.py
+        "link_device",  # run by test_link_device_evals.py
     }, "register new suites here"
 
 

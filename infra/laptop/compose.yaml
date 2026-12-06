@@ -74,13 +74,24 @@ services:
     environment:
       JARVIS_ENVIRONMENT: production
       JARVIS_LOG_LEVEL: ${JARVIS_LOG_LEVEL:-INFO}
-      # Rate limits key on the socket peer: no proxy here sets X-Real-IP.
-      JARVIS_CLIENT_IP_SOURCE: peer
+      # Rate limits per tailnet device (#201, ADR 0032): the sidecar sets
+      # X-Forwarded-For to the device's tailnet address; it is believed only
+      # from the sidecar's fixed address below. Anyone else is keyed by peer.
+      JARVIS_CLIENT_IP_SOURCE: proxy
+      JARVIS_TRUSTED_PROXIES: '["${JARVIS_TAILNET_PREFIX:-172.30.47}.2"]'
       JARVIS_REQUIRE_APP_ROLE: "true"
       JARVIS_AUDIT_CHECKPOINT_PATH: /var/lib/jarvis/audit/checkpoints.jsonl
+      # backup-cycle.sh's status file (#150): read-only, times and codes only.
+      JARVIS_BACKUP_STATUS_PATH: /var/lib/jarvis/backups/status.json
       JARVIS_RP_ID: ${JARVIS_RP_ID:?set JARVIS_RP_ID in laptop.env}
       JARVIS_ALLOWED_ORIGINS: ${JARVIS_ALLOWED_ORIGINS:?set JARVIS_ALLOWED_ORIGINS in laptop.env}
       JARVIS_VAPID_SUBJECT: ${JARVIS_VAPID_SUBJECT:-}
+      # Google (Phase 3, ADR 0021): off unless all three are set. The
+      # redirect URI is on the tailnet name, for example
+      # https://jarvis.<tailnet>.ts.net/app/google-callback.
+      JARVIS_GOOGLE_CLIENT_ID: ${JARVIS_GOOGLE_CLIENT_ID:-}
+      JARVIS_GOOGLE_REDIRECT_URI: ${JARVIS_GOOGLE_REDIRECT_URI:-}
+      JARVIS_GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
       JARVIS_DATABASE_URL_FILE: /run/secrets/database_url
       JARVIS_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
       JARVIS_NAME_HASH_KEYS_FILE: /run/secrets/name_hash_keys
@@ -96,18 +107,58 @@ services:
       - vapid_private_key
       - anthropic_api_key
       - bootstrap_token
+      - google_client_secret
     volumes:
       # Signed audit checkpoints outside Postgres (ADR 0015). The image makes
       # /var/lib/jarvis/audit owned by 10001, mode 0700; a new volume keeps it.
       - audit-checkpoints:/var/lib/jarvis/audit
+      # The backup folder, read-only: the Guardian reads status.json there to
+      # alert on a failed or stale backup (ADR 0037). The core can't write,
+      # delete or decrypt backups (it has no age key).
+      - "${JARVIS_BACKUP_DIR:-${HOME}/.jarvis/backups}:/var/lib/jarvis/backups:ro"
     ports:
+      # For checks on the laptop only (health, the stack test). Phones and
+      # the laptop's browser use the tailnet name through the sidecar.
       - "127.0.0.1:${JARVIS_CORE_PORT:-8000}:8000"
     networks:
-      - backend
-      - egress
+      backend: {}
+      egress: {}
+      tailnet:
+        ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.3
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  tailscale:
+    # The phone path (ADR 0030 Design B, owner decision D1): a node on the
+    # owner's private tailnet that serves the core over HTTPS on its tailnet
+    # name. It connects outbound only; nothing listens on the laptop's own
+    # network. Signed in once by the owner (a login link in its log), then
+    # approved in the admin console (device approval on, Tailnet Lock on).
+    # tailscale/tailscale:stable (1.104.7), pinned by digest
+    image: tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    restart: unless-stopped
+    hostname: ${JARVIS_TAILNET_HOSTNAME:-jarvis}
+    # Refuses to start when serve.json and JARVIS_TAILNET_PREFIX disagree,
+    # then runs Tailscale's containerboot (tailscale/check-serve.sh).
+    entrypoint: ["/bin/sh", "/config/check-serve.sh"]
+    environment:
+      JARVIS_TAILNET_PREFIX: ${JARVIS_TAILNET_PREFIX:-172.30.47}
+      TS_HOSTNAME: ${JARVIS_TAILNET_HOSTNAME:-jarvis}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_ACCEPT_DNS: "false"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./tailscale/serve.json:/config/serve.json:ro
+      - ./tailscale/check-serve.sh:/config/check-serve.sh:ro
+    networks:
+      egress: {}
+      tailnet:
+        ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.2
+    depends_on:
+      - core
 
 networks:
   # No route out: the database can't reach the internet, nor anything reach it.
@@ -115,10 +166,21 @@ networks:
     internal: true
   # The core's way out: the model provider and the push services.
   egress: {}
+  # Sidecar to core only, fixed addresses: the core believes X-Forwarded-For
+  # only from 172.30.47.2 (#201). No route out.
+  # JARVIS_TAILNET_PREFIX exists for the stack test only (its own subnet
+  # next to a running stack); tailscale/serve.json proxies to the default,
+  # and the sidecar refuses to start when the two disagree.
+  tailnet:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${JARVIS_TAILNET_PREFIX:-172.30.47}.0/29
 
 volumes:
   db-data:
   audit-checkpoints:
+  tailscale-state:
 
 secrets:
   postgres_password:
@@ -141,3 +203,5 @@ secrets:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/anthropic_api_key
   bootstrap_token:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/bootstrap_token
+  google_client_secret:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/google_client_secret

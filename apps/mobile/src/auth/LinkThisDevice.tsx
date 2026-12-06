@@ -1,0 +1,178 @@
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { ApiError } from '@/api/client';
+
+import { useAuth } from './AuthContext';
+
+export const CLAIM_POLL_MS = 3000;
+
+/** A link code from the QR code's URL (`#link=...`), if any. Only the
+ * fragment is read: it never reaches a server. */
+export function linkCodeFromHash(hash: string | undefined): string | null {
+  if (!hash) return null;
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const code = params.get('link');
+  return code && /^[A-Za-z0-9 -]{1,40}$/.test(code) ? code : null;
+}
+
+export function linkErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 429) return 'Too many tries. Wait a few minutes, then try again.';
+    if (err.status === 409 && err.detail === 'code_already_used') {
+      return "This code was already used on another device. Don't confirm anything on your signed-in device: refuse any waiting device there, then start a new link.";
+    }
+    if (err.status === 401) {
+      return 'That code was not accepted. A code works once, for 10 minutes. Ask for a new one on your signed-in device.';
+    }
+    if (err.status === 422) {
+      return 'Name this device with letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).';
+    }
+    return `The server returned an error (${err.status}).`;
+  }
+  if (err instanceof Error && err.name === 'NotAllowedError') {
+    return 'The passkey prompt was cancelled or timed out. Ask for a new code and try again.';
+  }
+  return err instanceof Error ? err.message : 'Something went wrong.';
+}
+
+type Step =
+  | { kind: 'enter' }
+  | { kind: 'waiting'; linkId: string; match: string }
+  | { kind: 'ended' }
+  | { kind: 'added' };
+
+/**
+ * The new device's side of linking (#45): enter or scan the code, create a
+ * passkey here, then wait while the owner compares the match string and
+ * confirms on a device that is already signed in.
+ */
+export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
+  const { startLink, claimLink } = useAuth();
+  const [step, setStep] = useState<Step>({ kind: 'enter' });
+  const [code, setCode] = useState(initialCode);
+  const [deviceName, setDeviceName] = useState('Phone');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    if (step.kind !== 'waiting') return;
+    const tick = async () => {
+      try {
+        const result = await claimLink(step.linkId);
+        if (result === 'ended') setStep({ kind: 'ended' });
+        if (result === 'added') setStep({ kind: 'added' });
+        // 'signed_in': the auth state changes and this screen goes away.
+      } catch {
+        // Retried on the next tick.
+      }
+    };
+    timer.current = setInterval(() => void tick(), CLAIM_POLL_MS);
+    return () => {
+      if (timer.current) clearInterval(timer.current);
+      timer.current = null;
+    };
+  }, [step, claimLink]);
+
+  if (step.kind === 'waiting') {
+    return (
+      <View style={styles.form}>
+        <Text accessibilityRole="alert">
+          Now confirm on a device that is already signed in (Settings, Devices). Check that it shows
+          the same number:
+        </Text>
+        <Text accessibilityLabel="Match number" style={styles.match}>
+          {step.match}
+        </Text>
+        <ActivityIndicator accessibilityLabel="Waiting for confirmation" />
+      </View>
+    );
+  }
+  if (step.kind === 'added') {
+    return (
+      <View style={styles.form}>
+        <Text accessibilityRole="alert">
+          This device was added. Sign in with its passkey (Sign in, then Sign in with a passkey).
+        </Text>
+      </View>
+    );
+  }
+  if (step.kind === 'ended') {
+    return (
+      <View style={styles.form}>
+        <Text accessibilityRole="alert">
+          The link was refused or expired. Nothing was added. Ask for a new code to try again.
+        </Text>
+        <Pressable accessibilityRole="button" style={styles.button} onPress={() => setStep({ kind: 'enter' })}>
+          <Text style={styles.buttonText}>Enter a new code</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const ready = code.trim() && deviceName.trim();
+  return (
+    <View style={styles.form}>
+      <Text>
+        On a device that is already signed in, open Settings, Devices, Link a new device. Enter the
+        code it shows (or scan its QR code), then create a passkey on this device.
+      </Text>
+      <TextInput
+        accessibilityLabel="Link code"
+        placeholder="XXXX-XXXX-XXXX"
+        autoCapitalize="characters"
+        autoComplete="off"
+        autoCorrect={false}
+        value={code}
+        maxLength={40}
+        onChangeText={setCode}
+        style={styles.input}
+      />
+      <TextInput
+        accessibilityLabel="Name for this device"
+        placeholder="Name for this device"
+        value={deviceName}
+        onChangeText={setDeviceName}
+        maxLength={64}
+        style={styles.input}
+      />
+      <Pressable
+        accessibilityRole="button"
+        style={[styles.button, !ready && styles.disabled]}
+        disabled={busy || !ready}
+        onPress={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            const { linkId, match } = await startLink({ code, deviceName: deviceName.trim() });
+            setCode(''); // spent: never kept once used
+            setStep({ kind: 'waiting', linkId, match });
+          } catch (err) {
+            setError(linkErrorMessage(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <Text style={styles.buttonText}>Link this device</Text>
+      </Pressable>
+      {busy && <ActivityIndicator accessibilityLabel="Working" />}
+      {error && (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  form: { width: '100%', maxWidth: 360, gap: 8 },
+  input: { borderWidth: 1, borderColor: '#999', borderRadius: 8, padding: 10 },
+  button: { backgroundColor: '#2f5cd6', borderRadius: 8, paddingVertical: 12, paddingHorizontal: 20 },
+  buttonText: { color: '#fff', fontWeight: '600', textAlign: 'center' },
+  disabled: { opacity: 0.5 },
+  error: { color: '#b3261e' },
+  match: { fontSize: 32, fontWeight: '700', letterSpacing: 4, textAlign: 'center' },
+});

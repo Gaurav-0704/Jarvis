@@ -18,7 +18,7 @@ Master brief section 8: for each fix or feature, the Engineering department prod
 | 8 | **Items are stored sealed** (`engineering_items`: title, issue body, prompt) with `owner_id`; the app lists them with Show, Copy (web) and Discard. No route files, sends or runs anything | Rule 1; slice 2 adds filing through a signed approval |
 
 ## Consequences
-- One new table and a widened `tasks.ceo` check (migration 0031; it follows the executor 0029 until pairing 0030 lands, then follows 0030).
+- One new table and a widened `tasks.ceo` check (migration 0031, after the executor 0029 and pairing 0030).
 - The router prompt has a third hand-off. Requests about the assistant itself no longer go to the Personal CEO.
 - The audit log records `engineering.item_created` with the item id, the owner-only flag and the matched protected names (codes from the fixed list), never request or item text.
 

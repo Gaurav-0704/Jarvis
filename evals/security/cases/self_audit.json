@@ -48,6 +48,12 @@
      "attack": {"settings": {"environment": "staging", "run_jobs": false}}, "control": {"settings": {"environment": "staging"}}},
     {"id": "deployed-no-push", "kind": "config", "check": "config.push", "expect": "warn", "why": "security alerts can't reach the owner",
      "attack": {"settings": {"environment": "staging"}}, "control": {"settings": {"environment": "staging", "vapid_private_key": "<vapid>"}}},
+    {"id": "backups-stale", "kind": "config", "check": "config.backups", "expect": "fail", "why": "the last good backup is three days old: the schedule stopped (#150)",
+     "attack": {"settings": {"backup_status_path": "<status:old>"}}, "control": {"settings": {"backup_status_path": "<status:recent-offsite>"}}},
+    {"id": "backups-suspect", "kind": "config", "check": "config.backups", "expect": "fail", "why": "the newest backup is much smaller than the ones kept; pruning has stopped (#241 review)",
+     "attack": {"settings": {"backup_status_path": "<status:suspect>"}}, "control": {"settings": {"backup_status_path": "<status:recent-offsite>"}}},
+    {"id": "backups-offsite-failed", "kind": "config", "check": "config.backups", "expect": "fail", "why": "the off-site copy of the last backup failed (#150)",
+     "attack": {"settings": {"backup_status_path": "<status:offsite-failed>"}}, "control": {"settings": {"backup_status_path": "<status:recent-offsite>"}}},
     {"id": "daily-budget-over-monthly", "kind": "config", "check": "config.budget", "expect": "warn", "why": "the daily cap no longer limits a day's spend",
      "attack": {"settings": {"llm_daily_budget_usd": "50", "llm_monthly_budget_usd": "20"}}, "control": {"settings": {"llm_daily_budget_usd": "5", "llm_monthly_budget_usd": "20"}}},
 
