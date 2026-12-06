@@ -239,11 +239,24 @@ _UNIT_WORDS = re.compile(
     r"|yen\b|rupees?\b|francs?\b)",
     re.IGNORECASE,
 )
-# An upper-case currency code after the figure (2026 CHF, 1999 USD).
-_CODE = re.compile(r"\s*[A-Z]{3}\b")
-# A year is a time only after one of these words, or after a quarter label.
+# Currency codes, any case (review of #355): an explicit ISO list, plus any
+# upper-case three-letter code.
+_CODE = re.compile(
+    r"\s*(?:(?i:usd|eur|gbp|inr|jpy|cny|chf|cad|aud|nzd|sgd|hkd|sek|nok|dkk"
+    r"|brl|mxn|zar|krw|rub)|[A-Z]{3})\b"
+)
+# A year is a time only as a whole time phrase (review of #355, fail closed):
+# right after one of these words or a quarter label ...
 _TIME_BEFORE = re.compile(
-    r"(?:\b(?:in|by|for|of|since|during|until|before|after)|\bq[1-4])\s+$",
+    r"(?:\b(?:in|since|during|until|before|after|by)|\bq[1-4]"
+    # the second year of "in 2026 or 2027"
+    r"|\b(?:in|since|during|until|before|after|by)\s+(?:q[1-4]\s+)?(?:19|20)\d\d"
+    r"\s+(?:and|or|to))\s+$",
+    re.IGNORECASE,
+)
+# ... and followed by the end, punctuation, or and/or/to and another year.
+_TIME_AFTER = re.compile(
+    r"\s*(?:$|[?.!,;:)]|(?:and|or|to)\s+(?:q[1-4]\s+)?(?:19|20)\d\d\b)",
     re.IGNORECASE,
 )
 
@@ -260,16 +273,22 @@ def _symbol_next_to(before: str, after: str) -> bool:
 
 def _needs_source(question: str, start: int, end: int, figure: str) -> bool:
     """Whether a figure in a question needs a source in the owner's words.
-    Exempt, as names of a time: a quarter label (Q4), and a year after
-    in/by/for/of/since/during/until/before/after or a quarter label ("in
-    2026", "by Q4 2026"). Anything with a currency symbol, a unit or a
-    letter attached is an amount and always needs one (review of #355)."""
+    Exempt, as names of a time: a quarter label (Q4), and a year that is a
+    whole time phrase: after in/since/during/until/before/after/by or a
+    quarter label, and followed by the end, punctuation, or and/or/to and
+    another year ("in 2026?", "by Q4 2026,", "from 2026 to 2027"). Anything
+    else is treated as an amount and needs a source: fail closed (review of
+    #355). A currency symbol, unit, code or attached letter always does."""
     before, after = question[:start], question[end:]
     if _symbol_next_to(before, after) or _UNIT_WORDS.match(after) or _CODE.match(after):
         return True
     if before[-1:] in ("Q", "q") and len(figure) == 1:
-        return False
-    return not (_YEAR.fullmatch(figure) and _TIME_BEFORE.search(before))
+        return False  # a quarter label names a time
+    return not (
+        _YEAR.fullmatch(figure)
+        and _TIME_BEFORE.search(before)
+        and _TIME_AFTER.match(after)
+    )
 
 
 def sourced_questions(questions: Sequence[str], owner_text: str) -> tuple[str, ...]:
@@ -282,7 +301,8 @@ def sourced_questions(questions: Sequence[str], owner_text: str) -> tuple[str, .
     def ok(q: str) -> bool:
         for m in _FIGURE.finditer(q):
             figure = m.group().rstrip(".,")
-            if _needs_source(q, m.start(), m.end(), figure) and figure not in said:
+            end = m.start() + len(figure)  # punctuation after it stays "after"
+            if _needs_source(q, m.start(), end, figure) and figure not in said:
                 return False
         return True
 
