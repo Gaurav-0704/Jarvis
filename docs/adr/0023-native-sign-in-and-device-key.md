@@ -1,6 +1,6 @@
 # ADR 0023: Native sign-in: passkey ceremonies in the system browser sheet, DPoP with a hardware device key
 
-Status: **proposed** in the Phase 9 Step A PR (2026-12-05), for the owner's decision (D1, D4 in `docs/phases/phase-09.md`). Issues #262, #263, #264. Extends ADR 0016 (session binding) and ADR 0032 (device linking) to native apps; leaves ADR 0022 (signed approvals) unchanged.
+Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), from the Phase 9 Step A PR (D1, D4 in `docs/phases/phase-09.md`). Issues #262, #263, #264. Extends ADR 0016 (session binding) and ADR 0032 (device linking) to native apps; leaves ADR 0022 (signed approvals) unchanged.
 
 ## Context
 - **The web app has two guarantees.**
@@ -42,7 +42,7 @@ Status: **proposed** in the Phase 9 Step A PR (2026-12-05), for the owner's deci
   - Android is tested on the emulator and the owner's device with a directly installed APK.
   - The iOS module compiles but can't run on a device until enrollment.
   - The Secure Enclave isn't available in the iOS simulator.
-- **To re-check at the start of slice 1** against Apple's and Google's documentation:
+- **To re-check at the start of slice 2** against Apple's and Google's documentation:
   - whether ASWebAuthenticationSession and Custom Tabs offer the platform's passkeys;
   - the association-file requirement this ADR depends on.
 

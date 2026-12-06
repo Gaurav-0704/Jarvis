@@ -1,31 +1,40 @@
 # Phase 9: Native apps
 
-Status: **Step A (this file), decisions waiting for the owner.** Track A of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase. **No Phase 9 code starts until the owner has answered the decisions below.**
+Status: **Step A done; decisions D1-D13 accepted by the owner (2026-12-05); iPhone first, Android last.** Track A of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 9 - Native Apps` (#10). Step A issue: #260.
 Base: `main` at `23a8017`.
 Release tag at completion: `v0.9.0` (proposed at the gate; the owner tags).
 
 ## How this phase is built
-- Three slices, one PR each, from the latest `main`, targeting `main`, never stacked. Reports go in the PR description.
+- Four slices, one PR each, from the latest `main`, targeting `main`, never stacked. Reports go in the PR description. **iPhone first, Android last** (owner, 2026-12-05): slice 1 is the iPhone, and testing on the owner's Android phone is the last step of the gate.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
 - **File ownership.** This Step A PR creates this file and ADRs 0023 and 0024.
-  - Slice 1 owns `apps/mobile` native config, the native module, the core hand-off routes and their migration.
-  - Slice 2 owns the push-token migration and the FCM egress purpose.
-  - Slice 3 owns `docs/native/` and the privacy policy draft.
+  - Slice 1 owns the web app's Home Screen files (`apps/mobile/public/`) and the iPhone-specific screens.
+  - Slice 2 owns `apps/mobile` native config, the native module, the core hand-off routes and their migration.
+  - Slice 3 owns the push-token migration and the FCM egress purpose.
+  - Slice 4 owns `docs/native/` and the privacy policy draft.
   - Track A never edits `BUILD_STATE.md`, `CHANGELOG.md`, `OWNER_ACTIONS.md`, `ROADMAP.md` or the master brief; it asks the coordinator.
   - ADR numbers 0023 and 0024 are used. Both were free on `main` and in every open PR at `23a8017`.
 - **Protected paths.**
-  - Slice 1 touches:
+  - Slice 2 touches:
     - auth and approval code (the hand-off routes end in a linked device, a step-up or an approval);
     - `.github/workflows/ci.yml`: one added step, the Android bundle export with the secrets check (D11).
-  - Slice 2 touches:
+  - Slice 3 touches:
     - `packages/guardian/src/jarvis_guardian/egress.py` (the `push_fcm` purpose);
     - auth code: push tokens are removed on sign-out, device revoke and the #117 sweep.
   - Each PR says so at the top; the owner reviews.
 - **No store account.** Owner decision 2026-12-05 (#186): no App Store or Play enrollment or submission now. The gate is "ready to submit".
-  - Android is tested with a directly installed APK.
-  - iOS native checks wait for enrollment and are listed as such at the gate.
-  - The owner keeps using the web app on the iPhone (Add to Home Screen, Web Push).
+- **What "iPhone first" means until enrollment.** A native iOS build can't be installed on an iPhone without an Apple Developer account, and the owner has no Mac. (Without a paid account, a device install needs Xcode on a Mac, and the build stops working after 7 days.) So:
+  - **The iPhone experience is the web app** added to the Home Screen, reached over the tailnet, with Web Push. Slice 1 polishes it and checks it fully on the owner's iPhone.
+  - **Native iOS is built and ready**: EAS profiles, bundle id, icons, permission texts, and the iOS code of the device-key module. It installs on the first day of enrollment.
+  - **Android is tested last**, with a directly installed APK on the owner's Android phone, at the end of the gate.
+  - iOS native checks that need a device are listed at the gate as "waits for enrollment", never as passed.
+- **A faster path to native on the iPhone, if wanted (not decided, not needed now).** The Apple Developer Program (individual, about US$99 a year as Apple lists it; check Apple's site before paying) is enrollment, not publishing. With it, without a Mac:
+  - EAS builds in the cloud can be installed on the owner's registered iPhone (internal distribution) or through TestFlight, with no App Store review and nothing public;
+  - APNs (native iOS push) works;
+  - the Secure Enclave key and the browser-sheet passkeys can be tested on the real phone.
+
+  It would move the iOS native checks from "waits for enrollment" to the gate. The owner can decide this at any time; the build doesn't change either way.
 
 ## Goal
 The same app as the web app, as installable iOS and Android apps that keep every security property the web app has:
@@ -34,24 +43,24 @@ The same app as the web app, as installable iOS and Android apps that keep every
 - passkey-signed approvals (ADR 0022);
 - no public port (rule 13).
 
-Built far enough that submitting to both stores is a list of owner steps, not more engineering.
+Built far enough that submitting to both stores is a list of owner steps, not more engineering. **iPhone first:** until enrollment, the owner's iPhone runs the Home Screen web app over the tailnet, polished and fully checked (slice 1); native iOS installs on the first day of enrollment. **Android last:** checked on the owner's Android phone at the end of the gate.
 
 ## Coverage: the brief's Phase 9 line, word by word
 Master brief section 10, item 9 (quoted in full): "9. Native apps."
 
 | Brief item | Slice | Issue | Notes |
 |---|---|---|---|
-| "Native" | 1, 2 | #261, #262, #263, #264, #265 | Native builds of the existing Expo app (one code base, ADR 0001). The web-only pieces get native counterparts: the DPoP key (#262), passkey ceremonies (#263), pairing (#264) and push (#265) |
-| "apps" | 1, 3 | #261, #266 | iOS and Android, each built ready to submit: EAS profiles, bundle ids, icons, splash, permission texts (#261), and listing, screenshots, privacy policy, privacy labels, data-safety answers and a submission checklist (#266). Not submitted (owner decision 2026-12-05) |
+| "Native" | 2, 3 | #261, #262, #263, #264, #265 | Native builds of the existing Expo app (one code base, ADR 0001). The web-only pieces get native counterparts: the DPoP key (#262), passkey ceremonies (#263), pairing (#264) and push (#265) |
+| "apps" | 1, 2, 4 | #270, #261, #266 | The iPhone first, as the Home Screen web app until enrollment (#270); iOS and Android each built ready to submit: EAS profiles, bundle ids, icons, splash, permission texts (#261), and listing, screenshots, privacy policy, privacy labels, data-safety answers and a submission checklist (#266). Not submitted (owner decision 2026-12-05) |
 
 Other brief and roadmap text that names this work:
 | Text | Where | How this phase covers it |
 |---|---|---|
 | "App (Expo): web first, then iPhone, Android, desktop." | Brief section 5 | iPhone and Android: this phase. **Desktop: not in any slice; shown to the owner as D10** (recommendation: the web app installed as a desktop app, no wrapper) |
-| "push" | Brief section 10, item 1; moved here by the owner in Phase 1 (`docs/phases/phase-01.md`, "Phase 1 ships Web Push only. Native push moves to Phase 9"; ADR 0006) | Slice 2 (#265): Android through FCM now; iOS through APNs, written but switched on at enrollment (D5) |
+| "push" | Brief section 10, item 1; moved here by the owner in Phase 1 (`docs/phases/phase-01.md`, "Phase 1 ships Web Push only. Native push moves to Phase 9"; ADR 0006) | Slice 3 (#265): Android through FCM now; iOS through APNs, written but switched on at enrollment (D5) |
 | "Notifications: push; repeated for approvals; phone call only for emergencies." | Brief section 6 | Native push carries the same notification kinds and the same fixed, content-free text as Web Push (ADR 0006); approval reminders unchanged |
 | EAS build profiles, app icons, splash, bundle ids, permissions text, store listing text and screenshots, privacy policy, data-safety and privacy-label answers, a written submission checklist | `docs/ROADMAP.md`, owner decisions 2026-12-05 | #261 (profiles, icons, splash, bundle ids, permission texts) and #266 (the rest) |
-| "privacy policy" | Brief section 10, item 11 (Phase 11, Track D) | Slice 3 writes the app's privacy policy (stores require one); Phase 11 reuses it for the public release. The coordinator is told so the two tracks don't write two |
+| "privacy policy" | Brief section 10, item 11 (Phase 11, Track D) | Slice 4 writes the app's privacy policy (stores require one); Phase 11 reuses it for the public release. The coordinator is told so the two tracks don't write two |
 | Passkey and DPoP on native | ADR 0016 ("Native apps (Phase 9) aren't covered yet … Native needs a key in the platform key store"; a bearer fallback was rejected) | #262 (device key), #263 (passkey ceremonies), ADR 0023 |
 | Pairing with the laptop over Tailscale | ADR 0030 (tailnet path, no Funnel), ADR 0032 (linking with a QR or a typed code) | #264: the native app takes the server address from the link QR, and the link ceremony runs as in ADR 0032 |
 
@@ -75,7 +84,7 @@ A native app can use passkeys for a domain only if the domain publishes an assoc
 - Apple: `apple-app-site-association` (AASA), with the app's Associated Domains entitlement. Apple's servers fetch it from the public internet.
 - Android: `assetlinks.json`. Google's Digital Asset Links service fetches it.
 
-The laptop has no public port (rule 13), so neither fetch can reach it. Apple's developer mode can skip its servers, but only for development-signed builds. (Re-checked against Apple's and Google's current documentation at the start of slice 1; a different answer reopens D1.)
+The laptop has no public port (rule 13), so neither fetch can reach it. Apple's developer mode can skip its servers, but only for development-signed builds. (Re-checked against Apple's and Google's current documentation at the start of slice 2; a different answer reopens D1.)
 
 So a native passkey can't use the tailnet name directly. The options are in D1. The recommendation keeps everything on the tailnet:
 - **The passkey ceremonies run in the system browser sheet.** That is ASWebAuthenticationSession on iOS and Chrome Custom Tabs on Android: the platform's own browser, on the `*.ts.net` origin, using the owner's synced passkeys. Three ceremonies use it: `link`, `step_up` and `approve:<id>`.
@@ -97,8 +106,27 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
 
 ## Scope
 
-### Slice 1: native sign-in, pairing and an installable Android build (`phase-09/slice-1-native-core`)
-1. **#261 Config and build profiles.**
+### Slice 1: iPhone first: the Home Screen web app (`phase-09/slice-1-iphone-web`)
+Until enrollment, this is the iPhone app. The web app already has the basics: a manifest with `display: standalone`, an apple-touch-icon, Web Push from the Home Screen app on iOS 16.4+, refresh on resume. Slice 1 makes it feel like an app and checks every flow on the owner's iPhone.
+1. **#270 Home Screen polish.**
+   - `viewport-fit=cover` with safe-area padding, so nothing sits under the notch or the home indicator in standalone mode.
+   - Status-bar style; a 180×180 apple-touch-icon and maskable icons from the D3 source image; a launch background colour.
+   - No zoom on form focus.
+2. **#270 Linking inside the Home Screen app.** On iPhone the Home Screen app keeps its own storage, separate from Safari. Scanning the link QR with the camera opens Safari, so it would link Safari, not the Home Screen app.
+   - The link screen says so.
+   - The Home Screen app gets a "Paste link or code" field next to the typed code (ADR 0032).
+   - Checked on the owner's iPhone in this slice.
+3. **#270 Tailscale off.** A failed request to the tailnet name shows "Can't reach your server. Is Tailscale on?" instead of a generic error. The same text is used by the native app (#264).
+4. **#270 Web Push from the Home Screen app.** Every notification kind is checked through the tailnet host: approval waiting, reminders, the budget kinds and the test.
+5. **#270 The iPhone check list**, in the "Your checks" format:
+   - add to Home Screen, link, sign in, step-up, approve a draft;
+   - push arrives and opens the right screen;
+   - offline banner, refresh on resume;
+   - Tailscale off and on.
+
+### Slice 2: native sign-in, pairing and build profiles (`phase-09/slice-2-native-core`)
+Tested on the Android emulator while building. On a device it is tested last, at the gate. The iOS code is built in the iOS profiles but can't run on a device before enrollment.
+6. **#261 Config and build profiles.**
    - Bundle id and Android package (D2). Display name "Assistant", as now: the assistant name is a user setting, never in the binary.
    - EAS profiles:
      - `development` (dev client);
@@ -109,14 +137,14 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
    - **No over-the-air updates** (`expo-updates` off, D9).
    - The native JS bundle gets the same secrets check as the web bundle (`scripts/check-bundle.mjs`).
    - `expo-clipboard` for Copy.
-2. **#262 Device key for DPoP** (ADR 0023). A first-party Expo native module in this repo:
+7. **#262 Device key for DPoP** (ADR 0023). A first-party Expo native module in this repo:
    - Kotlin: Android Keystore, StrongBox when present.
    - Swift: Secure Enclave.
    - It makes a non-exportable P-256 key, returns its public JWK and signs proofs.
    - It plugs into the existing `Prover` interface, so `client.ts` (clock-skew retry included, #113) is unchanged.
    - A missing or broken key store means no proof and no session. No bearer fallback (ADR 0016).
    - Tested on Android (emulator and the owner's device). The iOS code compiles in the iOS build, but can't run on a device before enrollment.
-3. **#263 Browser-sheet ceremonies** (ADR 0023, D1).
+8. **#263 Browser-sheet ceremonies** (ADR 0023, D1).
    - New core routes (protected path: auth and approvals):
      - **Hand-off start.**
        - Takes a ceremony kind (`link`, `step_up`, `approve:<id>`), the app's DPoP proof, a random `state` and the hash of a verifier the app keeps.
@@ -139,15 +167,15 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
      - a step-up or approve hand-off started without a session, or by another owner's session;
      - a forged return link;
      - an approval whose proposal changed after the hand-off started.
-4. **#264 Server address and pairing.**
+9. **#264 Server address and pairing.**
    - First run: scan the link QR (`expo-camera`) or paste the link.
    - The app accepts only an `https://` origin (D6) and a link code, then runs the ADR 0032 link ceremony in the browser sheet.
    - It checks the server is reachable and says plainly when it isn't: "Can't reach your server. Is Tailscale on?"
    - The address is kept in SecureStore with the session token.
-5. Core tests, app tests (jest native project), security evals, this file's Results.
+10. Core tests, app tests (jest native project), security evals, this file's Results.
 
-### Slice 2: native push (`phase-09/slice-2-native-push`)
-6. **#265 Push tokens and FCM** (ADR 0024, D5).
+### Slice 3: native push (`phase-09/slice-3-native-push`)
+11. **#265 Push tokens and FCM** (ADR 0024, D5).
    - A native device registers its push token through a session route. One row per device, with `owner_id`. Tokens are sealed and removed on sign-out, device revoke and the #117 sweep.
    - The core sends through **FCM HTTP v1** over a new egress purpose `push_fcm`:
      - `oauth2.googleapis.com` (token);
@@ -157,8 +185,8 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
    - Android 13+ notification permission asked at the moment it is useful (Settings → Notifications), not at first launch.
    - Tests with a fake sender; one live push to the owner's Android device at the gate.
 
-### Slice 3: store readiness and the gate (`phase-09/slice-3-store-ready`)
-7. **#266 Everything needed to submit**, under `docs/native/`:
+### Slice 4: store readiness and the gate (`phase-09/slice-4-store-ready`)
+12. **#266 Everything needed to submit**, under `docs/native/`:
    - store listing text (name D7, subtitle, description, keywords, support URL);
    - screenshots from the Android build: phone sizes for Play, and the same screens at iPhone sizes from the Android build or web (D12);
    - privacy policy draft (shared with Phase 11);
@@ -166,7 +194,10 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
    - age rating answers;
    - review notes;
    - **a submission checklist**: enroll, create the app records, upload, answer forms, request review, one step per line in the "Your checks" format.
-8. Gate: the Android APK installed on the owner's device; the owner's checks; the iOS items listed as "waits for enrollment".
+13. Gate, in this order:
+    1. the iPhone check list (slice 1) on the owner's iPhone;
+    2. the native iOS items listed as "waits for enrollment" (built, not installed);
+    3. **last**, the Android APK installed on the owner's Android phone, with linking, step-up, an approval and push checked.
 
 ## Rules check (CLAUDE.md, all 13)
 | # | Rule | This phase |
@@ -181,12 +212,12 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
 | 8 | Secrets | **Applies.** The FCM service-account key is an environment variable on the host (name only in docs), never logged; the self-audit checks it is well-formed. Signing keys (D9) never enter the repo. The native bundle gets the same no-secrets check as the web bundle. `EXPO_PUBLIC_*` values are public by design and hold no secret |
 | 9 | Data-loss filter | Complies. Push payloads are fixed text; nothing from the owner's data crosses FCM or APNs |
 | 10 | Multi-user ready | Complies. Hand-offs and push tokens have `owner_id`; one owner's hand-off can't be claimed for another (eval) |
-| 11 | Protected paths | **Applies.** Slice 1: auth and approval code (hand-off routes) and one step in `.github/workflows/ci.yml`. Slice 2: `packages/guardian/src/jarvis_guardian/egress.py` (new purpose) and auth code (token removal). Each PR says so at the top; the owner reviews |
+| 11 | Protected paths | **Applies.** Slice 2: auth and approval code (hand-off routes) and one step in `.github/workflows/ci.yml`. Slice 3: `packages/guardian/src/jarvis_guardian/egress.py` (new purpose) and auth code (token removal). Each PR says so at the top; the owner reviews |
 | 12 | No third-party marketplaces | Complies. Expo's own modules (`expo-camera`, `expo-notifications`, `expo-web-browser`, `expo-clipboard`) and a first-party native module in this repo. **Expo's push service is not used** (D5); no third-party passkey library is needed (D1) |
 | 13 | No public ports; auth everywhere | Complies. The phone reaches the laptop over the tailnet only; the app listens on nothing. Only a `link` hand-off can start without a session (like `/auth/link/options`: rate-limited, needs a DPoP proof, and ends only after a signed-in device confirms the match number). Step-up and approval hand-offs need the app's session. A claim needs the result code, the verifier and a proof from the same key. **D1 option (b) would add a public domain** for association files only (no app data); not recommended |
 
-## Owner decisions needed
-Recommendations first. The build follows them unless the owner says otherwise before slice 1 starts.
+## Owner decisions (asked at Step A)
+All accepted as recommended by the owner on 2026-12-05 (see "Owner decisions" below).
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | D1 | How native apps use passkeys on a tailnet-only host | (a) **Browser sheet**: ceremonies in ASWebAuthenticationSession / Custom Tabs on the `*.ts.net` origin, result bound to the app's device key (ADR 0023). (b) **Public association domain**: the owner buys a domain; a static site serves only the AASA and `assetlinks.json` files; the core moves to a subdomain on the tailnet with its own certificate; rp id becomes that domain. Native passkey prompts appear in-app. (c) Native apps without passkeys (a device-key-only login) | **(a).** It needs no domain, no public file, no certificate change and no executor change, and the passkeys are the ones the owner already has. Cost: approving shows a browser sheet instead of an in-app prompt (one extra slide-up). (b) can follow at public release (Phase 11) if wanted. (c) breaks ADR 0022 (approvals are passkey assertions) |
@@ -199,7 +230,7 @@ Recommendations first. The build follows them unless the owner says otherwise be
 | D8 | Google connect on native | (a) Stays in the web app (one-time setup; native says "Connect from the web app"). (b) Through the browser sheet as well | **(a)** for this phase; (b) as an issue if the owner wants it |
 | D9 | Updates and signing | (a) **No over-the-air updates**: every change ships as a reviewed, built release (an OTA channel could push code outside PR review). (b) EAS Update. Android signing: EAS-managed keystore (simplest; Play App Signing re-signs at submission) or a keystore the owner keeps in a password manager | **(a), and an EAS-managed keystore** for the preview APK. Revisit signing at submission |
 | D10 | Desktop (brief section 5: "then … desktop"; not in the Phase 9 line) | (a) The web app installed as a desktop app (Chrome or Edge "Install"), documented, no new code. (b) A desktop wrapper (Electron or Tauri) as a later phase | **(a)** now; (b) as an issue only if the owner wants a wrapper |
-| D11 | Builds in CI | (a) CI keeps checking the native code without building binaries (jest native project, `tsc`, an `expo export` of the Android bundle with the secrets check). Binaries are built with EAS by the owner's account when needed. (b) EAS builds in CI (needs an Expo access token as a CI secret) | **(a).** No new CI secret. It needs one small `.github/workflows/ci.yml` change in slice 1 (the Android bundle export next to the web one), flagged for the owner |
+| D11 | Builds in CI | (a) CI keeps checking the native code without building binaries (jest native project, `tsc`, an `expo export` of the Android bundle with the secrets check). Binaries are built with EAS by the owner's account when needed. (b) EAS builds in CI (needs an Expo access token as a CI secret) | **(a).** No new CI secret. It needs one small `.github/workflows/ci.yml` change in slice 2 (the Android bundle export next to the web one), flagged for the owner |
 | D13 | Push in builds that other people install (later, at public release) | FCM and APNs credentials belong to whoever publishes the app: one Firebase project and one Apple team are built in. (a) **Owner-only push now**: the build carries the owner's Firebase project, and anyone self-hosting builds the app with their own Firebase project (documented in Phase 11). (b) A push relay the owner runs for other people's servers (a hosted service, against the self-hosted model). (c) Native push only through the store build, with a relay (same as b) | **(a).** Only the owner uses the app until publishing; Phase 11 revisits with the public release |
 | D12 | Screenshots for iOS before enrollment | (a) Taken from the Android build and web at iPhone sizes, replaced by real iOS shots at enrollment. (b) Left for enrollment | **(a)**, marked as provisional in the checklist |
 
@@ -216,24 +247,42 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 | # | Item | Slice |
 |---|---|---|
-| 1 | A native request without a proof from the device key is refused (no bearer fallback); the key is created non-exportable and in secure hardware where the device has it (checked on Android through the Keystore's key info, reported per device) | 1 |
-| 2 | Hand-off security evals, each with a positive control, all refused: a claim with another key, without the verifier or with a wrong `state`; a replayed or expired hand-off or result code; a step-up or approve hand-off without a session or for another owner; a forged return link; a changed proposal. A correct hand-off links, steps up or approves. There is no hand-off that signs in without a confirming device | 1 |
-| 3 | Approvals made from the native app verify in the unchanged executor (same assertion format, eval) | 1 |
-| 4 | The Android preview APK installs on the owner's device; linking it from a signed-in device, a step-up and an approval work from it (owner, at the gate) | 1 (owner) |
-| 5 | No secret in either native bundle (the same check as the web bundle); no over-the-air update channel configured | 1 |
-| 6 | Push reaches the owner's Android device with the fixed text only; FCM is reached only through its egress purpose; tokens are removed on sign-out and revoke | 2 |
-| 7 | `docs/native/` holds every store answer and a submission checklist an owner can follow without engineering; the privacy policy draft is shared with Phase 11 | 3 |
-| 8 | iOS items that need enrollment are listed at the gate as "waits for enrollment", not as passed | 3 |
-| 9 | CI green, full tests and security evals pass with counts, smoke passes, a fresh-context review per slice, no attribution lines | 1, 2, 3 |
+| 1 | The iPhone check list passes on the owner's iPhone from the Home Screen app over the tailnet. It covers add to Home Screen, link, sign in, step-up, approve, push for every kind, offline, resume, and Tailscale off and on. Owner, reported per step | 1 (owner) |
+| 2 | Nothing sits under the notch or home indicator in standalone mode; linking works inside the Home Screen app (not only in Safari); "Is Tailscale on?" shows when the server can't be reached | 1 |
+| 3 | A native request without a proof from the device key is refused (no bearer fallback); the key is created non-exportable and in secure hardware where the device has it (checked on Android through the Keystore's key info, reported per device) | 2 |
+| 4 | Hand-off security evals, each with a positive control, all refused: a claim with another key, without the verifier or with a wrong `state`; a replayed or expired hand-off or result code; a step-up or approve hand-off without a session or for another owner; a forged return link; a changed proposal. A correct hand-off links, steps up or approves. There is no hand-off that signs in without a confirming device | 2 |
+| 5 | Approvals made from the native app verify in the unchanged executor (same assertion format, eval) | 2 |
+| 6 | No secret in either native bundle (the same check as the web bundle); no over-the-air update channel configured; the iOS production and preview profiles build | 2 |
+| 7 | Push is sent through FCM only via its egress purpose, with the fixed text only; tokens are removed on sign-out and revoke (tests with a fake sender) | 3 |
+| 8 | `docs/native/` holds every store answer and a submission checklist an owner can follow without engineering; the privacy policy draft is shared with Phase 11 | 4 |
+| 9 | iOS items that need a device are listed at the gate as "waits for enrollment", not as passed | 4 |
+| 10 | **Last:** the Android APK installs on the owner's Android phone; linking it from a signed-in device, a step-up, an approval and a push work (owner, reported per step) | 4 (owner) |
+| 11 | CI green, full tests and security evals pass with counts, smoke passes, a fresh-context review per slice, no attribution lines | 1-4 |
 
 ## Owner actions
-1. Decisions D1-D13, before slice 1.
-2. Before slice 2: create a Firebase project and a service-account key for FCM, and put it in the host's environment (variable name in `docs/native/push.md`; never in chat). Free.
-3. At the gate: install the Android APK on your Android phone (or tell us there isn't one: then an Android emulator on the laptop is used, and "on a real device" waits). Run the "Your checks" list.
-4. Later, at enrollment (not this phase): the submission checklist in `docs/native/`.
+1. Slice 1: run the iPhone check list on your iPhone (Home Screen app, Tailscale on).
+2. Before slice 3: create a Firebase project and a service-account key for FCM, and put it in the host's environment (variable name in `docs/native/push.md`; never in chat). Free.
+3. At the gate, last: install the Android APK on your Android phone and run its checks.
+4. Any time you want native on the iPhone sooner: Apple Developer Program enrollment (about US$99 a year; see "A faster path" above). Not needed for this phase.
+5. Later, at publishing (not this phase): the submission checklist in `docs/native/`.
 
 ## Owner decisions (2026-12-05)
 - No App Store or Play Store enrollment or publishing now. Phase 9 builds everything needed to publish; the gate is "ready to submit". Android is tested with a directly installed APK; iOS native checks wait for enrollment (`docs/ROADMAP.md`, #186).
+- **D1-D13: "accept as recommended"** (the owner, relayed by the coordinator, 2026-12-05). ADRs 0023 and 0024 are accepted.
+  - D1 passkey ceremonies in the system browser sheet, bound to the device key; no stand-alone native sign-in;
+  - D2 `io.github.gaurav-0704.jarvis` (iOS), `io.github.gaurav_0704.jarvis` (Android), overridable for forks;
+  - D3 a monogram icon made in the repo;
+  - D4 device key usable while unlocked;
+  - D5 FCM direct now, APNs at enrollment, no Expo push service;
+  - D6 server address from the link QR or text, `https://` only;
+  - D7 a neutral store name; privacy answers declare push device ids only;
+  - D8 Google connect stays in the web app;
+  - D9 no over-the-air updates, EAS-managed keystore for the preview APK;
+  - D10 desktop is the installed web app;
+  - D11 CI checks native code without building binaries (one `ci.yml` step);
+  - D12 provisional iOS screenshots;
+  - D13 owner-only push now.
+- **iPhone first, Android last** (the owner, 2026-12-05). The owner has an Android phone but wants it tested last: the iPhone is the daily phone. Until enrollment, the iPhone is served by the Home Screen web app over the tailnet (slice 1, fully checked); native iOS is built ready and installs on the first day of enrollment.
 
 ## Results
-Written by slices 1-3.
+Written by slices 1-4.
