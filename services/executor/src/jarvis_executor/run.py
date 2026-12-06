@@ -41,6 +41,7 @@ from jarvis_core.actions import (
     CalendarEventDraft,
     EmailDraft,
     FederationMessage,
+    GitHubIssue,
     OwnerTestCall,
     OwnerVerifyCall,
     WebFetch,
@@ -62,6 +63,7 @@ from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
 from jarvis_executor import limits
 from jarvis_executor.federation_send import FederationSender
+from jarvis_executor.github_write import GitHubWriter
 from jarvis_executor.google_write import GoogleWriter, WriteError
 from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
 from jarvis_executor.verify import SignatureError, verify_approval
@@ -108,6 +110,8 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             "in_reply_to",
             "number_id",
             "number_hash",
+            "repo",  # matched exactly against config (ADR 0040)
+            "item_id",
         ):
             continue
         values = value if isinstance(value, list) else [value]
@@ -185,6 +189,16 @@ def prepare(
         return _refuse(db, row, "invalid_payload", at)
     if _dlp_findings(payload):
         return _refuse(db, row, "dlp_finding", at)
+    if isinstance(typed, GitHubIssue):
+        # ADR 0040: only the instance's configured repository, and only with
+        # a token in config. A repository changed since approval is refused.
+        if settings.github_token is None or settings.engineering_repo is None:
+            return _refuse(db, row, "not_configured", at)
+        if typed.repo != settings.engineering_repo:
+            return _refuse(db, row, "repo_changed", at)
+        if settings.engineering_operator_id != row.owner_id:
+            # A card approved before the operator changed can't file (D1).
+            return _refuse(db, row, "not_operator", at)
     if isinstance(typed, OwnerTestCall):
         # #221: refused here, before execute.started, not after; the call
         # step checks again (the number may change in between).
@@ -328,6 +342,7 @@ def _perform(
     fetcher: PageFetcher,
     telephony: Telephony | None = None,
     sender: FederationSender | None = None,
+    github: GitHubWriter | None = None,
 ) -> str:
     """Step 2: the outbound call (Google, telephony, or the pages of a
     ``web.fetch``). No transaction is open."""
@@ -343,6 +358,12 @@ def _perform(
         )
     if isinstance(typed, WebFetch):
         return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)
+    if isinstance(typed, GitHubIssue):
+        if settings.github_token is None:
+            raise WriteError("not_configured")
+        return (github or GitHubWriter()).file_issue(
+            settings.github_token.get_secret_value(), plan.approval_id, typed
+        )
     if isinstance(typed, (OwnerVerifyCall, OwnerTestCall)):
         try:
             provider = telephony or from_settings(settings)
@@ -370,6 +391,7 @@ def execute(
     fetcher: PageFetcher | None = None,
     telephony: Telephony | None = None,
     sender: FederationSender | None = None,
+    github: GitHubWriter | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
     """Run one approved action. Returns an outcome code for the job."""
@@ -388,6 +410,7 @@ def execute(
                 fetcher or PageFetcher(),
                 telephony,
                 sender,
+                github,
             )
     except Exception as exc:
         code = exc.code if isinstance(exc, WriteError) else type(exc).__name__

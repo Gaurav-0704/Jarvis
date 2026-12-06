@@ -39,10 +39,12 @@ def handlers(settings: Settings | None) -> dict[str, Handler]:
         if outcome == "executed":
             # A web.fetch card's pages go to the quarantined reader next
             # (Phase 5 slice 3b, ADR 0029); other kinds are untouched.
-            from jarvis_core import web_research
+            from jarvis_core import engineering_filing, web_research
 
             with factory() as db, db.begin():
                 web_research.queue_read(db, job.owner_id, uuid.UUID(job.key))
+                # A filed Engineering issue marks its item (ADR 0040).
+                engineering_filing.mark_filed(db, uuid.UUID(job.key))
         return outcome[:32]
 
     def emergency_call(factory: sessionmaker[Session], job: Claimed) -> str | None:

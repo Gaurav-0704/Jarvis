@@ -370,7 +370,10 @@ def test_items_are_owner_scoped_and_can_be_discarded(
 
 
 def test_nothing_in_the_app_files_sends_or_runs_an_item(app_settings: Settings) -> None:
-    """Slice 1 has no outbound path: walk every route of the app."""
+    """No route files, sends or runs an item: walk every route of the app.
+    Slice 2 adds exactly two: ``file`` makes an approval proposal (the
+    executor files only after a passkey), and ``github/status`` reads
+    config (ADR 0040)."""
     from jarvis_core.app import create_app
 
     spec = create_app(app_settings).openapi()
@@ -379,8 +382,10 @@ def test_nothing_in_the_app_files_sends_or_runs_an_item(app_settings: Settings) 
         ("GET", "/engineering"),
         ("GET", "/engineering/{item_id}"),
         ("POST", "/engineering/{item_id}/discard"),
+        ("POST", "/engineering/{item_id}/file"),
+        ("GET", "/engineering/github/status"),
     }
-    words = ("file", "send", "run", "execute", "publish", "issue", "github")
+    words = ("send", "run", "execute", "publish", "issue", "push", "merge")
     assert [
         (m, p)
         for m, p in routes

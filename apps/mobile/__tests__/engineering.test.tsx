@@ -5,7 +5,12 @@ import type { ApiClient, EngineeringItem, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 
-import EngineeringScreen, { ENGINEERING_NOTE, OWNER_ONLY_TEXT } from '../app/(tabs)/engineering';
+import EngineeringScreen, {
+  ENGINEERING_NOTE,
+  FILE_NOTE,
+  NOT_SET_UP,
+  OWNER_ONLY_TEXT,
+} from '../app/(tabs)/engineering';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
@@ -58,14 +63,48 @@ describe('Engineering (Phase 7)', () => {
   it('shows the issue and the prompt, with no file, send or run control', async () => {
     await mount(<EngineeringScreen />, {
       engineeringItems: jest.fn(async () => ({ items: [item()], next_cursor: null })),
+      githubStatus: jest.fn(async () => ({ configured: true, repo: 'o/r', can_file: false })),
     });
     expect(await screen.findByText('Reminders lose the due date')).toBeTruthy();
     expect(screen.getByText(ENGINEERING_NOTE)).toBeTruthy();
     await press('Show prompt');
     expect(screen.getByLabelText('Claude Code prompt')).toBeTruthy();
-    for (const word of [/file/i, /send/i, /run/i, /execute/i, /github/i, /approve/i]) {
+    // Not the instance operator: no filing control (owner decision D1).
+    for (const word of [/file on/i, /send/i, /run/i, /execute/i, /github/i, /approve/i]) {
       expect(screen.queryAllByRole('button', { name: word })).toEqual([]);
     }
+  });
+
+  it('lets the operator ask to file, which only requests an approval (ADR 0040)', async () => {
+    const fileEngineeringItem = jest.fn(async () => ({ approval_id: 'a1' }));
+    await mount(<EngineeringScreen />, {
+      engineeringItems: jest.fn(async () => ({ items: [item()], next_cursor: null })),
+      githubStatus: jest.fn(async () => ({ configured: true, repo: 'o/r', can_file: true })),
+      fileEngineeringItem,
+    });
+    expect(await screen.findByText('GitHub filing: o/r')).toBeTruthy();
+    await press('File on GitHub');
+    expect(fileEngineeringItem).toHaveBeenCalledWith('e1');
+    expect(await screen.findByText(FILE_NOTE)).toBeTruthy();
+  });
+
+  it('shows a filed item with its issue and no controls', async () => {
+    const engineeringItems = jest.fn(async (_c: unknown, status: string) => ({
+      items:
+        status === 'filed'
+          ? [item({ status: 'filed', issue_number: 12, issue_url: 'https://h/o/r/issues/12' })]
+          : [],
+      next_cursor: null,
+    }));
+    await mount(<EngineeringScreen />, {
+      engineeringItems,
+      githubStatus: jest.fn(async () => ({ configured: false, repo: null, can_file: false })),
+    });
+    expect(await screen.findByText(NOT_SET_UP)).toBeTruthy();
+    await press('Show filed');
+    expect(await screen.findByText('Filed as #12 (https://h/o/r/issues/12)')).toBeTruthy();
+    expect(screen.queryByLabelText('Discard')).toBeNull();
+    expect(screen.queryByLabelText('File on GitHub')).toBeNull();
   });
 
   it('shows no prompt control for an owner-only item', async () => {

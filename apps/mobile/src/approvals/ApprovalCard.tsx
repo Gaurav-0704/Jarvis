@@ -58,6 +58,15 @@ export function payloadLines(a: Approval): string[] {
       'No guests are invited.',
     ];
   }
+  if (a.action === 'github.issue.create') {
+    const labels = Array.isArray(p.labels) ? p.labels.map(String).join(', ') : '';
+    return [
+      `GitHub issue in ${String(p.repo ?? '')}. Nothing else on GitHub is touched.`,
+      `Title: ${String(p.title ?? '')}`,
+      `Labels: ${labels}`,
+      String(p.body ?? ''),
+    ];
+  }
   if (a.action === 'web.fetch') {
     const urls = Array.isArray(p.urls) ? p.urls.map(String) : [];
     return [

@@ -254,6 +254,72 @@ class FederationMessage(BaseModel):
         return value
 
 
+# GitHub issues filed from Engineering items (Phase 7 slice 2, ADR 0040).
+ISSUE_LABELS = ("fix", "feature", "owner-only-review", "from-assistant")
+_REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
+# @-mentions and cross-repository references notify people or backlink
+# other repositories once an issue is filed (review of #305): refused.
+_MENTION = re.compile(r"(?<![\w.])@[a-z0-9][\w-]*|\b[\w.-]+/[\w.-]+#\d+", re.IGNORECASE)
+
+
+class GitHubIssue(BaseModel):
+    """An issue in the instance's engineering repository. Built by code from
+    an Engineering item: the repository comes from config (never a model),
+    the labels from a fixed set, and the ready-to-run prompt is never filed.
+    The executor refuses it if the configured repository has changed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repo: str
+    # The Engineering item this files, set by code: the writer's marker, so a
+    # card proposed again after a lost answer adopts the issue (review of #305).
+    item_id: uuid.UUID
+    title: str = Field(min_length=1, max_length=256)
+    body: str = Field(min_length=1, max_length=20_000)
+    labels: tuple[str, ...] = Field(min_length=2, max_length=3)
+
+    @field_validator("repo")
+    @classmethod
+    def _repo(cls, value: str) -> str:
+        if not _REPO.fullmatch(value) or ".." in value:
+            msg = "repo must be owner/name"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        if _MENTION.search(value):
+            msg = "title has a mention or a cross-repository reference"
+            raise ValueError(msg)
+        return _one_line(value, "title")
+
+    @field_validator("body")
+    @classmethod
+    def _body(cls, value: str) -> str:
+        if _CONTROL.search(value):
+            msg = "body has control characters"
+            raise ValueError(msg)
+        if _MENTION.search(value):
+            msg = "body has a mention or a cross-repository reference"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("labels")
+    @classmethod
+    def _labels(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        kinds = [label for label in value if label in ("fix", "feature")]
+        if (
+            not set(value) <= set(ISSUE_LABELS)
+            or len(set(value)) != len(value)
+            or "from-assistant" not in value
+            or len(kinds) != 1
+        ):
+            msg = "labels: fix or feature, from-assistant, maybe owner-only-review"
+            raise ValueError(msg)
+        return tuple(sorted(value))
+
+
 @dataclass(frozen=True)
 class ActionKind:
     """What the executor needs to know about one kind of action."""
@@ -268,6 +334,8 @@ class ActionKind:
         """Who the action reaches, for per-recipient rate limits."""
         if isinstance(payload, EmailDraft):
             return [payload.to]
+        if isinstance(payload, GitHubIssue):
+            return [f"repo:{payload.repo}"]  # owner decision D2: 3/hour, 10/day
         if isinstance(payload, WebFetch):
             return payload.hosts()  # per-host limits: no hammering one site
         if isinstance(payload, OwnerTestCall):
@@ -287,6 +355,10 @@ KINDS: dict[str, ActionKind] = {
         "calendar.event.create", CalendarEventDraft, CALENDAR_APP, risk="low"
     ),
     "web.fetch": ActionKind("web.fetch", WebFetch, None, risk="medium"),
+    # Phase 7 slice 2 (ADR 0040): an issue in the configured repository.
+    "github.issue.create": ActionKind(
+        "github.issue.create", GitHubIssue, None, risk="medium"
+    ),
     # Phase 8 (ADR 0038): calls to the owner's own verified number only.
     "call.owner_verify": ActionKind(
         "call.owner_verify", OwnerVerifyCall, None, risk="low"

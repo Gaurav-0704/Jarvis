@@ -691,3 +691,16 @@ def test_the_summary_is_checked_too() -> None:
     data = {"summary": "See evil.com", "items": [], "questions": ["Which one?"]}
     with pytest.raises(AgentOutputError, match="summary"):
         eng.parse_result(json.dumps(data), KNOWN)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Ask @someone to review.", "Ping @org/team.", "Like other/repo#12 did."],
+)
+def test_review_305_mentions_and_cross_repo_refs_are_refused(text: str) -> None:
+    assert "mention" in eng.body_problems(text), text
+
+
+def test_review_305_ordinary_text_is_not_a_mention() -> None:
+    for text in ("Fix issue #12 in the app.", "Costs 5 dollars @ 2 per item."):
+        assert "mention" not in eng.body_problems(text), text
