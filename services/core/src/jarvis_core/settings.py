@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import uuid
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
@@ -158,6 +159,18 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # --- Filing Engineering issues on GitHub (Phase 7 slice 2, ADR 0040) ---
+    # Owner decisions (phase-07.md): the repository is set per instance and a
+    # model never chooses it (decision 8); a fine-grained token for that one
+    # repository with "Issues: read and write" only, in config only, never
+    # stored or shown (decision 2, D3); only the instance operator files (D1).
+    # Filing is off unless all three are set.
+    engineering_repo: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+    )
+    github_token: SecretStr | None = None
+    engineering_operator_id: uuid.UUID | None = None
+
     # --- Emergency calls (Phase 8, ADR 0038; owner decisions D4, D6) ---
     # "fake" records calls in memory (CI, evals, smoke); "twilio" places real
     # calls through the telephony egress purpose. Unset: no calls are placed
@@ -198,6 +211,10 @@ class Settings(BaseSettings):
     # Must be on one of JARVIS_ALLOWED_ORIGINS and end in /google-callback,
     # e.g. https://app.example.com/app/google-callback.
     google_redirect_uri: str | None = None
+    # --- Federation (Phase 10, ADR 0034). Off unless set: the origin peers
+    # reach this instance at (https://<host>, no path). The public agent card
+    # is served only while it is set.
+    federation_origin: str | None = None
     # First sync: this many days of INBOX, at most this many messages.
     gmail_initial_days: int = Field(default=14, ge=1, le=90)
     gmail_initial_max: int = Field(default=200, ge=1, le=2000)
@@ -212,6 +229,9 @@ class Settings(BaseSettings):
         "audit_keys",
         "audit_checkpoint_path",
         "telephony_provider",
+        "engineering_repo",
+        "github_token",
+        "engineering_operator_id",
         "twilio_account_sid",
         "twilio_api_key_sid",
         "twilio_api_key_secret",
@@ -227,6 +247,7 @@ class Settings(BaseSettings):
         "google_client_id",
         "google_client_secret",
         "google_redirect_uri",
+        "federation_origin",
         "model_router",
         "model_ceo",
         "model_department",
@@ -369,6 +390,21 @@ class Settings(BaseSettings):
         self._check_redactor()
         self.role_models()  # raises ValueError for an unpriced or empty model
         self._check_google()
+        if self.federation_origin is not None:
+            from jarvis_federation.card import check_origin
+
+            try:
+                check_origin(self.federation_origin)
+            except ValueError as exc:
+                raise RuntimeError(f"JARVIS_FEDERATION_ORIGIN: {exc}") from None
+
+    def github_configured(self) -> bool:
+        """Whether Engineering items can be filed (repo, token, operator)."""
+        return (
+            self.engineering_repo is not None
+            and self.github_token is not None
+            and self.engineering_operator_id is not None
+        )
 
     def google_configured(self) -> bool:
         """Whether the Gmail connection can be offered (all three set)."""

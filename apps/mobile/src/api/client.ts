@@ -672,10 +672,21 @@ export class ApiClient {
     return this.request<Draft>('POST', `/drafts/${encodeURIComponent(id)}/discard`);
   }
 
-  // Engineering items (Phase 7, #212): read and discard. Nothing files,
-  // sends or runs an item from the app.
-  engineeringItems(cursor?: string | null) {
-    return this.request<Page<EngineeringItem>>('GET', `/engineering${qs({ cursor })}`);
+  // Engineering items (Phase 7, #212, #214): read, discard, and propose
+  // filing (an approval card; the executor files only after a passkey).
+  engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
+    return this.request<Page<EngineeringItem>>('GET', `/engineering${qs({ cursor, status })}`);
+  }
+
+  fileEngineeringItem(id: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/engineering/${encodeURIComponent(id)}/file`,
+    );
+  }
+
+  githubStatus() {
+    return this.request<GitHubStatus>('GET', '/engineering/github/status');
   }
 
   discardEngineeringItem(id: string) {
@@ -830,6 +841,17 @@ export interface EngineeringItem {
   status: 'draft' | 'filed' | 'discarded';
   created_at: string;
   updated_at: string;
+  /** The filed issue, once its approval ran (ADR 0040). */
+  issue_number?: number | null;
+  issue_url?: string | null;
+}
+
+/** GitHub filing set-up, as Settings sees it: never the token. */
+export interface GitHubStatus {
+  configured: boolean;
+  repo: string | null;
+  /** The caller is the instance operator (owner decision D1). */
+  can_file: boolean;
 }
 
 export interface Task {

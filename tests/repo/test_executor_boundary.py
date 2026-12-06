@@ -58,6 +58,27 @@ def test_only_the_executor_builds_write_clients() -> None:
     }
 
 
+def test_only_the_executor_files_github_issues_and_reads_the_token() -> None:
+    """ADR 0040: the ``github_write`` purpose and the per-run repository pin
+    are used by the GitHub writer alone, and only the executor reads the
+    token's value."""
+    for pattern, owner in (
+        (re.compile(r"Purpose\.GITHUB_WRITE\b"), EXECUTOR / "github_write.py"),
+        (re.compile(r"\bwriting_to_repo\("), EXECUTOR / "github_write.py"),
+        (re.compile(r"github_token\.get_secret_value\("), EXECUTOR / "run.py"),
+    ):
+        users = {
+            p.relative_to(ROOT).as_posix()
+            for p in _sources()
+            if not p.is_relative_to(ROOT / "evals")
+            and pattern.search(p.read_text(encoding="utf-8"))
+        }
+        expected = {owner.relative_to(ROOT).as_posix()}
+        if pattern.pattern != r"github_token\.get_secret_value\(":
+            expected.add(EGRESS.relative_to(ROOT).as_posix())
+        assert users == expected, pattern.pattern
+
+
 def test_only_the_executor_fetches_web_pages() -> None:
     """The ``web_fetch`` purpose is used by the page fetcher alone, and the
     per-approval host set is set nowhere else."""

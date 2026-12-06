@@ -85,10 +85,11 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 5. Business CEO: Strategy & Research, Marketing & Content; the Board (section 7).
 6. Guardian monitor, security report, backups, security self-audit command.
 7. Engineering dept (self-upgrade): issues plus ready Claude Code prompts that the owner runs; it never runs code changes itself.
-8. Emergency calls.
-9. Native apps.
+8. Emergency calls. **Owner decision 2026-12-06:** no Twilio and no Google Voice for now; emergency alerts are repeated push notifications, with a Settings note on letting them through iPhone Focus modes. Twilio calling stays built but switched off until the owner asks for it.
+9. Native apps. **Owner decision 2026-12-06:** no store enrollment or publishing now (no Apple Developer Program, no Google Play). The daily app is the iPhone Home Screen web app plus the laptop host; Phase 9 stops at "ready to publish later" (store-ready files and a checklist), with no paid accounts.
 10. Federation.
-11. Public release readiness (one-click deploy, BYO key, docs, license, privacy policy).
+11. Public release readiness (one-click deploy, BYO key, docs, license, privacy policy). **Owner decision 2026-12-06:** no public release now; Phase 11 stops at "ready to publish later".
+12. UI redesign (owner decision 2026-12-06), after every other phase: a modern look (for example 3D or animated styles, or the latest design practice at that time) across the whole app, and making it easier to use. Planned at its own Step A with options for the owner.
 
 ## 11. GitHub process
 Milestone per phase, issue per task, PR per change with tests + security evals, phase docs, ADRs, release tag per phase. One Claude Code session (desktop app, laptop) plans, builds, reviews and records; the owner decides, does owner-only actions and merges (owner decision 2026-12-04, ADR 0018, `docs/OPERATING_MODEL.md`).

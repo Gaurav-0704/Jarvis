@@ -319,6 +319,10 @@ _REFUSED: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             r"|\[\.\]|\(\.\)|\bhxxps?\b",
         ),
         ("code", r"`"),
+        # Review of #305: once filed, "@someone", "@org/team" and
+        # "other/repo#1" would notify real people or backlink other
+        # repositories. Neither has a place in a task.
+        ("mention", r"(?<![\w.])@[a-z0-9][\w-]*|\b[\w.-]+/[\w.-]+#\d+"),
         ("pipe", r"\|"),
         ("markup", r"[<>]|&(?:lt|gt|#\d+|#x[0-9a-f]+);"),
         (
