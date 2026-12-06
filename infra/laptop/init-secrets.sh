@@ -106,6 +106,10 @@ fi
 # later with: bash infra/laptop/set-secret.sh google_client_secret
 put google_client_secret "" '^$'
 
+# Twilio API key secret (Phase 8, emergency calls): empty means no calls.
+# Fill it later with: bash infra/laptop/set-secret.sh twilio_api_key_secret
+put twilio_api_key_secret "" '^$'
+
 # Owners and modes, through a container (no sudo).
 docker run --rm --user 0 -v "$DIR:/s" --entrypoint sh "$IMAGE" -c "
   set -e
