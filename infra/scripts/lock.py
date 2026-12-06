@@ -51,6 +51,7 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
             "./packages/guardian",
             "./packages/agents",
             "./packages/verify",
+            "./packages/federation",
             "./services/core",
         ],
     ),

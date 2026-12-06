@@ -32,24 +32,34 @@ Every message between assistants is one envelope:
   - `from` and `to`: per-pairing opaque handles. The receiver finds the keys from its pairing record by handle.
 
   No fingerprints: they are the same in every pairing, so they would let the transport link one user's pairings.
-- **Encryption** to the recipient's X25519 key, with a fresh ephemeral X25519 key per message:
-  - shared secret, then HKDF-SHA256 with salt = ephemeral public key || recipient public key, and info = `"jarvis/fed/v1/aead"` || header;
-  - ChaCha20-Poly1305 with the header as associated data.
+- **Encryption** (as built in slice 1): HPKE base mode (RFC 9180) from the pinned `cryptography` library's `hpke` module (50.0.2): X25519, HKDF-SHA256, ChaCha20-Poly1305, to the recipient's X25519 key, with a fresh encapsulated key per message, and with `info` = `"jarvis/fed/v1/hpke\0"` || the header bytes. A ciphertext therefore can't be moved under another header. There is no new crypto dependency and no home-made primitive.
+- **Signature**: Ed25519 by the sender over `"jarvis/fed/v1/sig\0"`, then the header and the HPKE ciphertext (which carries the encapsulated key), each with a 4-byte length prefix. The header is signed and checked as the exact bytes sent, never re-serialised. A header is accepted only in its one canonical encoding, and only up to 512 bytes.
+- **The receiver's order** (`jarvis_federation.envelope.open_envelope`):
+  1. size cap;
+  2. framing;
+  3. a canonical header;
+  4. a kind on the closed list;
+  5. the addressed user exists;
+  6. the sender is that user's paired peer;
+  7. the kind is one the peer's level allows;
+  8. the time window;
+  9. the signature;
+  10. replay;
+  11. decryption;
+  12. a strict JSON object payload.
 
-  This is HPKE's base mode in substance (RFC 9180). Slice 1 uses the pinned `cryptography` library's HPKE if it offers it, and otherwise these primitives from the same library, with published test vectors. There is no new crypto dependency and no home-made primitive.
-- **Signature**: Ed25519 by the sender over `"jarvis/fed/v1/sig"`, then the header, the ephemeral public key and the ciphertext, each with a 4-byte length prefix. The header is signed and checked as the exact bytes sent, never re-serialised, so no two encodings can disagree.
-- **The receiver's order:** size cap first; then the sender must be a paired peer of the addressed user; then the signature; then decrypt; then the `kind` must be one the peer's level allows. Anything that fails is refused with a fixed code and audited; it is never stored and never read by a model.
+  Steps 4-8 are cheap lookups decided **before** the signature, so their codes (`unknown_kind`, `not_for_me`, `unknown_peer`, `kind_not_allowed`, `bad_time`) would tell anyone holding an old envelope whether a pairing still exists and what its level allows. So **the inbox (slice 2) answers every refusal with one generic error** and keeps the specific code only in its own log and audit. Anything refused is never stored and never read by a model.
 - **Replay:**
   - `sent_at` must be within ±10 minutes of the receiver's clock;
   - a `msg_id` already seen from that peer is refused. Seen ids are kept in the database (they survive a restart) until `sent_at` plus 12 minutes, so every id that could still pass the time check is remembered.
 - **What this does not give:** forward secrecy against a later theft of the recipient's long-term key. Messages are short, are kept sealed and are deleted on unpair, so this is accepted for now. A ratchet (Signal's Double Ratchet or MLS) is a later decision if federation grows.
 
 ### 3. Transport: A2A-shaped, path-independent
-- **The agent card** at `/.well-known/agent-card.json` follows A2A's required fields, pinned to the A2A version current at slice 1 (1.0 at this writing).
-  - It names the inbox endpoint and the supported kinds as skills, with fixed text.
-  - It carries no owner name, no key and no user list (phase doc D4).
-  - Served without a session, rate-limited.
-- **The inbox**, `POST /federation/inbox`, takes A2A `message/send` (JSON-RPC over HTTPS) with one data part holding the base64 envelope.
+- **The agent card** at `/.well-known/agent-card.json` follows **A2A 1.0.0** (checked against a2a-protocol.org on 2026-12-06): the required fields `name`, `description`, `supportedInterfaces`, `version`, `capabilities`, `defaultInputModes`, `defaultOutputModes` and `skills`. The endpoint is one entry in `supportedInterfaces` (`url`, `protocolBinding` "JSONRPC", `protocolVersion` "1.0"); 1.0 has no top-level `url` or `protocolVersion`.
+  - Fixed text: no owner or assistant name, no key and no user list (phase doc D4).
+  - Served without a session, rate-limited, and only on the federation host (the request's Host must be the configured origin's host), so asking the app's own name doesn't reveal the federation node's name.
+- **The inbox**, `POST /federation/inbox`, takes the A2A 1.0 JSON-RPC method **`SendMessage`** (JSON-RPC over HTTPS) with one `data` part holding the base64 envelope.
+  - Every refusal is the same generic error to the network (above).
   - The envelope's signature is the authentication (rule 13); a session cookie is never accepted there.
   - The answer is only "accepted" or a fixed error code. Replies are separate envelopes sent later by the other side's executor. A model on the receiving side never answers inline, so a peer can't drive a model call and read the result in one request.
 - **Sending** is an executor action under a signed approval (rule 1). It uses a new egress purpose `federation` whose only hosts are the paired peers' addresses; port 443; no redirects; no environment proxies.
