@@ -1065,7 +1065,7 @@ def test_test_call(case: dict[str, Any], o: Owner) -> None:
             {"o": o.owner},
         )
     assert execute(o.factory, o.settings, approval, telephony=o.phone) == (
-        "failed:unverified_number"
+        "refused:unverified_number"
     )
     assert len(o.phone.calls) == calls + 1
 

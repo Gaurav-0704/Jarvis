@@ -175,6 +175,18 @@ def prepare(
         return _refuse(db, row, "invalid_payload", at)
     if _dlp_findings(payload):
         return _refuse(db, row, "dlp_finding", at)
+    if isinstance(typed, OwnerTestCall):
+        # #221: refused here, before execute.started, not after; the call
+        # step checks again (the number may change in between).
+        number = db.get(EmergencyNumber, typed.number_id)
+        if (
+            number is None
+            or number.owner_id != row.owner_id
+            or number.revoked_at is not None
+        ):
+            return _refuse(db, row, "number_gone", at)
+        if number.verified_at is None:
+            return _refuse(db, row, "unverified_number", at)
     if kind.scope is not None:  # a Google write: the grant must allow it
         conn = db.scalar(
             select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)

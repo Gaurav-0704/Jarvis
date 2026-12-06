@@ -331,7 +331,8 @@ _TWILIO = {
     "JARVIS_TWILIO_ACCOUNT_SID": re.compile(r"^AC[0-9a-f]{32}$"),
     "JARVIS_TWILIO_API_KEY_SID": re.compile(r"^SK[0-9a-f]{32}$"),
     "JARVIS_TWILIO_API_KEY_SECRET": re.compile(r"^[A-Za-z0-9]{32}$"),
-    "JARVIS_TWILIO_FROM_NUMBER": re.compile(r"^\+[1-9][0-9]{7,14}$"),
+    # The same shape as the telephony adapter's E164 check.
+    "JARVIS_TWILIO_FROM_NUMBER": re.compile(r"^\+[1-9][0-9]{6,14}$"),
 }
 
 
