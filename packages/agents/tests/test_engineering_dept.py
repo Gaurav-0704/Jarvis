@@ -4,6 +4,7 @@ protected-path guard and the code-built prompt."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -179,7 +180,11 @@ def test_an_ordinary_item_is_not_owner_only() -> None:  # control
 def test_the_prompt_is_the_fixed_header_and_footer_around_the_task() -> None:
     (item,) = parse().items
     prompt = eng.ready_prompt(item)
-    assert prompt.startswith(eng.HEADER.format(protected=eng.PROTECTED_RULE))
+    assert prompt.startswith(
+        eng.HEADER.format(
+            protected=eng.PROTECTED_RULE, areas=", ".join(eng.prompt_areas(item))
+        )
+    )
     assert prompt.endswith(eng.FOOTER)
     assert "<task>" in prompt and "</task>" in prompt
     assert "Never merge your own PR" in prompt
@@ -576,6 +581,21 @@ def test_the_header_forbids_weakening_and_says_to_stop_and_ask() -> None:
     prompt = eng.ready_prompt(item)
     assert "Never weaken owner scoping (owner_id filters), approvals" in prompt
     assert "stop and ask the owner" in prompt
+    assert "sending email or messages, outbound network calls or webhooks" in prompt
+    assert "listening ports, or agent prompts and rules" in prompt
+    assert "route protection" in prompt
+
+
+def test_the_header_confines_the_change_to_the_declared_areas() -> None:
+    (item,) = parse().items
+    item = dataclasses.replace(
+        item, areas=("apps/mobile/src/components", "./docs/phases", "docs/phases/")
+    )
+    prompt = eng.ready_prompt(item)
+    assert (
+        "- Change only files inside these areas: apps/mobile/src/components, "
+        "docs/phases. If the task needs any other file, stop and ask the owner."
+    ) in prompt
 
 
 @pytest.mark.parametrize(

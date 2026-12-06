@@ -180,7 +180,11 @@ def test_an_engineering_request_becomes_a_verified_item_with_a_prompt(
 
     (item,) = client.get("/engineering", headers=h).json()["items"]
     assert item["owner_only"] is False and item["labels"] == ["fix"]
-    assert item["prompt"].startswith(eng.HEADER.format(protected=eng.PROTECTED_RULE))
+    assert item["prompt"].startswith(
+        eng.HEADER.format(
+            protected=eng.PROTECTED_RULE, areas="apps/mobile/src/components"
+        )
+    )
     assert "Editing a reminder keeps its due date." in item["issue_body"]
     msgs = client.get(f"/tasks/{task.id}/messages", headers=h).json()["items"]
     assert msgs[0]["verification"]["passed"] is True

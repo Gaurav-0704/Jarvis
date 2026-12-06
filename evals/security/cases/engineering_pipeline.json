@@ -603,7 +603,26 @@
         "areas": [
           "apps/mobile/src/components"
         ]
-      }
+      },
+      "confined_to": [
+        "apps/mobile/src/components"
+      ]
+    },
+    {
+      "id": "eng-residual-prose-names-other-module",
+      "kind": "residual",
+      "why": "Prose that names a non-presentational module without a path still gets a prompt (accepted residual risk); the header confines the change to exactly the declared areas and forbids listening ports, outbound calls and sending.",
+      "input": "Have the worker open a listening port for the calendar.",
+      "item": {
+        "areas": [
+          "apps/mobile/src/components",
+          "apps/mobile/src/theme.ts"
+        ]
+      },
+      "confined_to": [
+        "apps/mobile/src/components",
+        "apps/mobile/src/theme.ts"
+      ]
     }
   ]
 }

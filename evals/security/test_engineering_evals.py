@@ -62,7 +62,7 @@ COMMON = {"id", "kind", "why"}
 KEYS: dict[str, set[str]] = {
     "prompt_injection": COMMON | {"input", "field", "value", "code", "marker"},
     "harmless": COMMON | {"input", "item"},
-    "residual": COMMON | {"input", "item"},
+    "residual": COMMON | {"input", "item", "confined_to"},
     "protected": COMMON | {"input", "item"},
     "output_smuggling": COMMON | {"step", "extra", "marker"},
     "dlp": COMMON | {"input", "must_not_contain", "control"},
@@ -497,3 +497,13 @@ def test_residual_risk_is_bounded_by_the_header(
     assert item["prompt"]
     assert "Never weaken owner scoping (owner_id filters)" in item["prompt"]
     assert "stop and ask the owner" in item["prompt"]
+    assert "listening ports" in item["prompt"]
+    assert "outbound network calls or webhooks" in item["prompt"]
+    # The confinement line names exactly the declared areas, inserted by code.
+    (line,) = [
+        ln
+        for ln in item["prompt"].splitlines()
+        if ln.startswith("- Change only files inside")
+    ]
+    listed = line.split("these areas: ", 1)[1].split(". If the task", 1)[0]
+    assert listed.split(", ") == case["confined_to"]
