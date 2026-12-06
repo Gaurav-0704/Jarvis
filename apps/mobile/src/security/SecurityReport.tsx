@@ -23,6 +23,8 @@ export const FINDING_TEXT: Record<string, string> = {
   budget_stopped: 'Model calls stopped: the spend cap was reached.',
   audit_check_failed: 'The activity log check failed: it may have been changed.',
   self_audit_failed: 'The security self-audit found a problem with this server.',
+  emergency_call_blocked:
+    "An emergency call couldn't be placed: the emergency number or its approval needs setting up again.",
   backup_failed: 'The last backup failed (or its off-site copy did).',
   backup_stale: 'No recent backup: the last good one is too old, or none exists.',
   backup_suspect: 'The newest backup is much smaller than the ones kept. Was the database reset?',

@@ -110,11 +110,13 @@ def test_default_rules_match_the_owner_decision() -> None:
         Kind.BUDGET_STOPPED,
         Kind.AUDIT_CHECK_FAILED,
         Kind.SELF_AUDIT_FAILED,
+        Kind.EMERGENCY_CALL_BLOCKED,  # Phase 8 (ADR 0038)
         Kind.BACKUP_FAILED,  # ADR 0037, from the backup cycle's status
         Kind.BACKUP_STALE,
         Kind.BACKUP_SUSPECT,
     }
     assert by_kind[Kind.AUDIT_CHECK_FAILED].severity is Severity.CRITICAL
+    assert by_kind[Kind.EMERGENCY_CALL_BLOCKED].severity is Severity.WARNING
 
 
 def test_a_lookback_too_short_for_the_bursts_is_refused() -> None:

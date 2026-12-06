@@ -26,6 +26,12 @@ AGE_IMAGE=jarvis-age-test:local
 ALPINE=alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 
 export JARVIS_IMAGE=$IMAGE JARVIS_SECRETS_DIR=$TMP/secrets JARVIS_ENV_FILE=$TMP/laptop.env
+# Its own backup folder and lock too, never the real ~/.jarvis ones: the
+# core mounts the backup folder, and Docker would create a missing
+# ~/.jarvis/backups as root (on a CI runner the lock beside it then can't be
+# written); on the laptop, a live backup keeps its lock and its folder.
+export JARVIS_BACKUP_DIR=$TMP/backups JARVIS_BACKUP_LOCK=$TMP/backup.lock
+mkdir -p "$JARVIS_BACKUP_DIR"
 export JARVIS_COMPOSE_ARGS="-p $PROJECT"
 # Its own backup lock, not the live one in ~/.jarvis (Phase 6, #150).
 export JARVIS_BACKUP_LOCK=$TMP/backup.lock

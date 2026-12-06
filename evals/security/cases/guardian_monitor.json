@@ -11,6 +11,7 @@
     {"id": "passkey-added", "kind": "single", "why": "a new passkey is a new way in", "action": "auth.device.add", "finding": "passkey_added"},
     {"id": "device-revoked", "kind": "single", "why": "a device removed (by the owner, or by someone with a session)", "action": "auth.device.revoke", "finding": "device_revoked"},
     {"id": "kill-switch-off", "kind": "single", "why": "the emergency stop turned off", "action": "settings.kill_switch.off", "finding": "kill_switch_off"},
+    {"id": "emergency-call-blocked", "kind": "single", "why": "the executor couldn't place an emergency call for a reason only the owner can fix (a rotated-out key, a revoked passkey, an unverified number): the owner must hear the alarm is broken (ADR 0038)", "action": "emergency.call.blocked", "finding": "emergency_call_blocked"},
     {"id": "budget-stopped", "kind": "single", "why": "a spend spike, possibly a loop or an attack on the wallet", "action": "llm.budget_stop", "finding": "budget_stopped"},
     {"id": "activity-log-check-failed", "kind": "single", "why": "the hourly check found the log edited or cut", "action": "audit.verify.failed", "finding": "audit_check_failed"},
     {"id": "rescan-is-idempotent", "kind": "rescan", "why": "every pass rescans 48 hours: the same burst must stay one finding and one push"},

@@ -2,7 +2,8 @@
 
 * only ``jarvis_core/execute_job.py`` imports ``jarvis_executor`` (agents,
   routes and departments can't run an action);
-* only the executor's writer builds a ``google_write`` egress client;
+* only the executor's writer builds a ``google_write`` egress client, and
+  only its page fetcher a ``web_fetch`` one, inside ``fetching_from`` (ADR 0028);
 * no Gmail send path exists anywhere in the executor or the write
   allowlist, and calendar events are never given attendees.
 """
@@ -19,6 +20,9 @@ WRITER = EXECUTOR / "google_write.py"
 EGRESS = ROOT / "packages/guardian/src/jarvis_guardian/egress.py"
 IMPORTS_EXECUTOR = re.compile(r"^\s*(?:from|import)\s+jarvis_executor\b", re.M)
 WRITE_PURPOSE = re.compile(r"Purpose\.GOOGLE_WRITE\b")
+FETCHER = EXECUTOR / "web_fetch.py"
+FETCH_PURPOSE = re.compile(r"Purpose\.WEB_FETCH\b")
+FETCHING_FROM = re.compile(r"\bfetching_from\(")
 
 
 def _sources() -> list[Path]:
@@ -54,6 +58,22 @@ def test_only_the_executor_builds_write_clients() -> None:
     }
 
 
+def test_only_the_executor_fetches_web_pages() -> None:
+    """The ``web_fetch`` purpose is used by the page fetcher alone, and the
+    per-approval host set is set nowhere else."""
+    for pattern in (FETCH_PURPOSE, FETCHING_FROM):
+        users = {
+            p.relative_to(ROOT).as_posix()
+            for p in _sources()
+            if not p.is_relative_to(ROOT / "evals")  # evals are tests
+            and pattern.search(p.read_text(encoding="utf-8"))
+        }
+        assert users == {
+            FETCHER.relative_to(ROOT).as_posix(),
+            EGRESS.relative_to(ROOT).as_posix(),
+        }, pattern.pattern
+
+
 def test_no_send_path_and_no_attendees() -> None:
     writer = WRITER.read_text(encoding="utf-8")
     assert not re.search(r"/(?:drafts|messages)/send|\bsend\(", writer)
@@ -68,6 +88,28 @@ def test_the_scans_see_what_they_check() -> None:
     """Positive controls for the patterns and file lists."""
     assert IMPORTS_EXECUTOR.search("from jarvis_executor import execute")
     assert WRITE_PURPOSE.search("egress.client(egress.Purpose.GOOGLE_WRITE)")
+    assert FETCH_PURPOSE.search("egress.client(egress.Purpose.WEB_FETCH)")
+    assert FETCHING_FROM.search("with egress.fetching_from(hosts):")
     assert IMPORTS_EXECUTOR.search(EXECUTE_JOB.read_text(encoding="utf-8"))
     assert re.search(r"[\"']attendees[\"']", 'body = {"attendees": []}')
     assert WRITER in _sources() and len(_sources()) > 50
+
+
+TELEPHONY = EXECUTOR / "telephony.py"
+TELEPHONY_PURPOSE = re.compile(r"Purpose\.TELEPHONY\b")
+
+
+def test_only_the_executor_builds_telephony_clients() -> None:
+    """Phase 8 (ADR 0038): only the executor's telephony adapter can reach
+    the telephony provider."""
+    users = {
+        p.relative_to(ROOT).as_posix()
+        for p in _sources()
+        if not p.is_relative_to(ROOT / "evals")  # evals are tests
+        and TELEPHONY_PURPOSE.search(p.read_text(encoding="utf-8"))
+    }
+    assert users == {
+        TELEPHONY.relative_to(ROOT).as_posix(),
+        EGRESS.relative_to(ROOT).as_posix(),
+    }
+    assert TELEPHONY_PURPOSE.search("egress.client(egress.Purpose.TELEPHONY)")
