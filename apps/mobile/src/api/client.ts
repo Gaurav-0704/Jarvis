@@ -803,6 +803,21 @@ export interface SecurityReport {
   daily_limit_usd: string;
   spent_this_month_usd: string;
   monthly_limit_usd: string;
+  /** The last backup cycle (#150); only the account that set the server up sees it. */
+  backup: BackupSummary | null;
+}
+
+/** Times and fixed codes from the laptop's backup cycle (#150). */
+export interface BackupSummary {
+  readable: boolean;
+  last_attempt: string | null;
+  ok: boolean | null;
+  error: string | null;
+  last_success: string | null;
+  offsite: 'off' | 'ok' | 'failed' | string | null;
+  last_offsite_success: string | null;
+  kept: number | null;
+  stale: boolean;
 }
 
 /** Counts and fixed check names from the daily self-audit (#140). */

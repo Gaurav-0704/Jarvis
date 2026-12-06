@@ -33,6 +33,7 @@ const SECURITY_REPORT = {
   daily_limit_usd: '5',
   spent_this_month_usd: '3',
   monthly_limit_usd: '20',
+  backup: null,
 };
 
 async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {

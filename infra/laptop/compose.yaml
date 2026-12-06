@@ -78,6 +78,8 @@ services:
       JARVIS_CLIENT_IP_SOURCE: peer
       JARVIS_REQUIRE_APP_ROLE: "true"
       JARVIS_AUDIT_CHECKPOINT_PATH: /var/lib/jarvis/audit/checkpoints.jsonl
+      # backup-cycle.sh's status file (#150): read-only, times and codes only.
+      JARVIS_BACKUP_STATUS_PATH: /var/lib/jarvis/backups/status.json
       JARVIS_RP_ID: ${JARVIS_RP_ID:?set JARVIS_RP_ID in laptop.env}
       JARVIS_ALLOWED_ORIGINS: ${JARVIS_ALLOWED_ORIGINS:?set JARVIS_ALLOWED_ORIGINS in laptop.env}
       JARVIS_VAPID_SUBJECT: ${JARVIS_VAPID_SUBJECT:-}
@@ -100,6 +102,10 @@ services:
       # Signed audit checkpoints outside Postgres (ADR 0015). The image makes
       # /var/lib/jarvis/audit owned by 10001, mode 0700; a new volume keeps it.
       - audit-checkpoints:/var/lib/jarvis/audit
+      # The backup folder, read-only: the Guardian reads status.json there to
+      # alert on a failed or stale backup (ADR 0037). The core can't write,
+      # delete or decrypt backups (it has no age key).
+      - "${JARVIS_BACKUP_DIR:-${HOME}/.jarvis/backups}:/var/lib/jarvis/backups:ro"
     ports:
       - "127.0.0.1:${JARVIS_CORE_PORT:-8000}:8000"
     networks:

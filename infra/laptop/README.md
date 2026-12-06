@@ -71,8 +71,48 @@ bash infra/laptop/backup.sh
 ```
 It writes the encrypted database dump and the signed audit checkpoint file.
 No plaintext touches the disk. The keyrings are not in the backup; they are
-in your password manager. Scheduling, an off-site copy and alerts are
-Phase 6.
+in your password manager.
+
+## Scheduled backups, off-site copy, alerts (Phase 6, #150, ADR 0037)
+
+`backup-cycle.sh` runs `backup.sh`, copies the new backup to
+`JARVIS_BACKUP_OFFSITE_DIR` **only if you set it** (checksums verified in that
+folder; whether OneDrive then uploads it is not checked), prunes old backups,
+and writes `status.json` (times and fixed codes only).
+
+Retention, in both places, on every run: the last 7 days, the newest of each
+of the last 4 weeks and of the last 3 months, and always the newest backup.
+So a backup can be up to about 4 months old, or longer after gaps (ADR 0037).
+If a new dump is less than half the size of the last good one (was the
+database reset?), nothing is pruned and the app shows a "backup suspect"
+finding. After checking your data, accept the new size once (later nights
+then compare with it):
+```bash
+JARVIS_BACKUP_ACCEPT_SHRINK=1 bash infra/laptop/backup-cycle.sh
+```
+ The core reads that file (read-only) and the Guardian alerts on a
+failed or stale backup; Settings, Security shows the last good backup. The
+cycle's log is `~/.jarvis/backup-cycle.log` (inside WSL); one cycle runs at a
+time.
+
+**Where backups go:** if `JARVIS_BACKUP_DIR` is under `Documents` and Windows
+redirects Documents to OneDrive, the encrypted backups sync to the cloud even
+without an off-site setting. Choose a folder outside OneDrive to keep them
+local.
+
+Schedule it once, from your **main checkout** (not a temporary worktree), in
+your own PowerShell (no admin; one task for your user):
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-backup.ps1
+```
+It runs daily at 03:00, and as soon as it can after a missed start. Remove
+it with `Unregister-ScheduledTask -TaskName "Jarvis backup" -Confirm:$false`.
+
+Monthly restore drill (no plaintext written; key on a RAM disk, delete after):
+```bash
+bash infra/laptop/verify-backup.sh /mnt/c/.../jarvis-20261205T030000Z /dev/shm/jarvis-backup.key
+rm /dev/shm/jarvis-backup.key
+```
 
 ## Restore (into a fresh stack)
 

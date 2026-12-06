@@ -110,6 +110,9 @@ def test_default_rules_match_the_owner_decision() -> None:
         Kind.BUDGET_STOPPED,
         Kind.AUDIT_CHECK_FAILED,
         Kind.SELF_AUDIT_FAILED,
+        Kind.BACKUP_FAILED,  # ADR 0037, from the backup cycle's status
+        Kind.BACKUP_STALE,
+        Kind.BACKUP_SUSPECT,
     }
     assert by_kind[Kind.AUDIT_CHECK_FAILED].severity is Severity.CRITICAL
 
