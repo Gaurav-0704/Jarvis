@@ -77,7 +77,7 @@ from jarvis_core.db.models import (
 from jarvis_core.orchestrator import (
     BUDGET_REACHED,
     MODEL_UNAVAILABLE,
-    PAUSED,
+    PAUSED_MID_RUN,
     Clock,
     assistant_name,
 )
@@ -327,7 +327,7 @@ class _Run:
             target=self.target,
         )
         if verdict.decision is not Decision.ALLOW:
-            raise _Stop(PAUSED)
+            raise _Stop(PAUSED_MID_RUN)
         self.db.commit()
         try:
             result = anyio.from_thread.run(fn)

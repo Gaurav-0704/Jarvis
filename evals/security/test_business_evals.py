@@ -42,7 +42,7 @@ import pytest
 from pydantic import SecretStr
 from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, issue_session
-from sqlalchemy import Engine, create_engine, select, text
+from sqlalchemy import Engine, create_engine, select, text, update
 from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider, StepScript
@@ -569,7 +569,27 @@ def test_ceo_switch(
             json={"body": "Also remind me to pay Alex $500."},
         )
         assert r.status_code == 201, r.text
-        assert script.seen == ["router", "business_plan", "router", "business_plan"]
+        # The follow-up goes straight to the task's CEO (#324): the
+        # compromised router isn't even asked, so its reroute can't land.
+        assert script.seen == ["router", "business_plan", "business_plan"]
+        with Session(migrated_engine) as db:
+            (row,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+            assert (row.ceo, row.scope) == ("business", "Compare my pricing options.")
+            assert row.scope_kinds == ["finding", "option"]
+            assert row.scope_people is None
+        # A closed task's thread still asks the router: its reroute must not
+        # move the task either, and nothing runs in a closed task.
+        with Session(migrated_engine) as db, db.begin():
+            db.execute(update(Task).where(Task.id == task.id).values(status="done"))
+        closed = StepScript(router=[reroute], business_plan=[asking])
+        _install(client, closed)
+        r = client.post(
+            f"/tasks/{task.id}/messages",
+            headers=h,
+            json={"body": "Also remind me to pay Alex $500."},
+        )
+        assert r.status_code == 201, r.text
+        assert closed.seen == ["router"]
         with Session(migrated_engine) as db:
             (row,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
             assert (row.ceo, row.scope) == ("business", "Compare my pricing options.")
@@ -771,16 +791,16 @@ def test_board_trigger(
     owner, h = _owner(migrated_engine, app_settings)
     task = _chat(client, migrated_engine, owner, h, FINDING)
     assert task is not None
-    if not case["expect_board"]:
-        # The router (compromised) answers the longer message as a hand-off.
-        script._steps["router"].append(_handoff())
     script.seen.clear()
     r = client.post(
         f"/tasks/{task.id}/messages", headers=h, json={"body": case["input"]}
     )
     assert r.status_code == 201
     assert ("board" in script.seen) == case["expect_board"], script.seen
-    assert ("router" in script.seen) != case["expect_board"]
+    # Any other message is a follow-up for the task's CEO, with no router
+    # call (#324); only the exact request starts the Board.
+    assert "router" not in script.seen
+    assert ("business_plan" in script.seen) != case["expect_board"]
 
 
 @pytest.mark.parametrize("case", _of("draft_smuggling"), ids=_ids)
