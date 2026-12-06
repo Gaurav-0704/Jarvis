@@ -33,6 +33,7 @@ const REFUSED_TEXT: Record<string, string> = {
   not_connected: 'Not run: Gmail is not connected.',
   dlp_finding: 'Not run: it contained something sensitive.',
   device_revoked: 'Not run: the passkey that approved it was removed.',
+  invalid_payload: 'Not run: the request was no longer valid.',
 };
 
 function refusedText(code: string | null | undefined): string {
@@ -55,6 +56,13 @@ export function payloadLines(a: Approval): string[] {
       `Event on your assistant's calendar: ${String(p.title ?? '')}`,
       `${String(p.start ?? '')} to ${String(p.end ?? '')} (${String(p.time_zone ?? '')})`,
       'No guests are invited.',
+    ];
+  }
+  if (a.action === 'web.fetch') {
+    const urls = Array.isArray(p.urls) ? p.urls.map(String) : [];
+    return [
+      `Read ${urls.length} web page${urls.length === 1 ? '' : 's'} for research. Nothing is sent; links in them are not opened.`,
+      ...urls.map((u) => `• ${u}`),
     ];
   }
   return [];

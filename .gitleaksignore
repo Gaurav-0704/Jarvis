@@ -14,3 +14,5 @@ a11dbefa2091b5bd44dc4b6aa4815979eff277fa:services/core/tests/test_push.py:generi
 # Phase 7 slice 1 (#234): fake key shapes in engineering refusal tests (reviewed 2026-12-05; not real keys)
 9e2c2711c0dfa9629ec85720c1b1c0653424af72:packages/agents/tests/test_engineering_dept.py:aws-access-token:386
 c1e77c8a3df1a91fd2c4089181bf86580fb9b311:packages/agents/tests/test_engineering_dept.py:generic-api-key:292
+# Phase 8 slice 2 (#285): fake Twilio key shapes in the self-audit eval control (reviewed 2026-12-06; sequential test values, not real keys)
+d3cda07c5136bcb5a2090468f59e1557ae3f2a08:evals/security/cases/self_audit.json:twilio-api-key:59
