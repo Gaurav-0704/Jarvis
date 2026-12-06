@@ -95,10 +95,31 @@ _MINUS = chr(0x2212)  # the Unicode minus sign
 # An offset is never followed by am/pm, a colon or a dot: "9am UTC-10am UTC"
 # is a range, not 9am at UTC-10.
 _OFFSET = rf"[+\-{_MINUS}]\d{{1,2}}(?::?\d{{2}})?(?![\d:.]|\s*[ap]\.?m\b)"
+# US zone words written without "time" after a clock ("3 PM Eastern", #114).
+_BARE_NAMED = {
+    "eastern": "America/New_York",
+    "central": "America/Chicago",
+    "mountain": "America/Denver",
+    "pacific": "America/Los_Angeles",
+}
 _ZONE = (
     rf"(?:(?:utc|gmt)(?:\s*{_OFFSET})?(?![a-z])|z\b"
+    # #114: dotted "U.T.C." / "G.M.T.", and a four-digit offset after a time
+    # ("15:00 +0000"). It needs a space before it: "10:00-12:00" and
+    # "10:00-1200" stay ranges.
+    r"|(?:u\.t\.c|g\.m\.t)\.?(?![a-z])"
+    rf"|(?<=\s)[+\-{_MINUS}](?:[01]\d|2[0-3])[0-5]\d(?![\d:.])"
     rf"|(?:{_NAMED_RE})\s+time\b"
-    rf"|[A-Z][a-z]+/[A-Za-z_]+(?:/[A-Za-z_]+)?|(?:{_ABBR})\b)"
+    rf"|[A-Z][a-z]+/[A-Za-z_]+(?:/[A-Za-z_]+)?|(?:{_ABBR})\b"
+    rf"|(?:{'|'.join(_BARE_NAMED)})\b)"
+)
+# #114: an ISO 8601 timestamp with its zone: "2026-12-03T23:00:00Z",
+# "2026-12-03 23:00+00:00", "2026-12-03T23:00:00.000+0000". Its date is
+# its own.
+_ISO = (
+    r"(?P<isod>\d{4}-\d{2}-\d{2})[T ](?P<isoh>[01]\d|2[0-3]):(?P<isom>[0-5]\d)"
+    r"(?::[0-5]\d(?:\.\d{1,6})?)?\s*"
+    rf"(?P<isoz>z\b|[+\-{_MINUS}](?:[01]\d|2[0-3]):?[0-5]\d(?![\d:]))"
 )
 _MERIDIEM = r"(?:a\.?m\.?|p\.?m\.?)"
 # A clock time: "11pm", "11 p.m.", "9:30am", "11.30pm", "15:00", "23h00",
@@ -110,8 +131,10 @@ _CLOCK = (
 _HHMM = r"(?P<h4>[01]\d|2[0-3])(?P<m4>[0-5]\d)"
 _SEP = r"\s*(?:,\s*|\bin\s+|\(\s*)?"
 _ZONED = re.compile(
-    rf"(?<![\w:.]){_CLOCK}{_SEP}(?P<zone>{_ZONE})(?:\s*\))?"
-    rf"|(?<![\w:.]){_HHMM}\s+(?P<zone4>{_ZONE})",
+    rf"(?<![\w:.-]){_ISO}"
+    rf"|(?<![\w:.]){_CLOCK}{_SEP}(?P<zone>{_ZONE})(?:\s*\))?"
+    # "0900 UTC", and "0900Z" with no space (#114).
+    rf"|(?<![\w:.]){_HHMM}(?:\s+(?P<zone4>{_ZONE})|(?P<zone4z>z)\b)",
     re.IGNORECASE,
 )
 _ANY_TIME = re.compile(rf"(?<![\w:.]){_CLOCK}", re.IGNORECASE)
@@ -190,7 +213,9 @@ def _zone(token: str) -> tzinfo | None:
         return ZoneInfo(name) if name and name != "UTC" else (UTC if name else None)
     if low in _ABBREVIATIONS:
         return ZoneInfo(_ABBREVIATIONS[low])
-    if low == "z":
+    if low in _BARE_NAMED:
+        return ZoneInfo(_BARE_NAMED[low])
+    if low == "z" or low.replace(".", "") in ("utc", "gmt"):
         return UTC
     m = re.fullmatch(r"(?:utc|gmt)?\s*(?:([+-])(\d{1,2})(?::?(\d{2}))?)?", low)
     if m is not None:
@@ -213,6 +238,8 @@ def _clock(m: re.Match[str]) -> time | None:
     groups = m.groupdict()
     if groups.get("word"):
         return time(12) if groups["word"].lower() == "noon" else time(0)
+    if groups.get("isoh") is not None:
+        return time(int(groups["isoh"]), int(groups["isom"]))
     if groups.get("h4") is not None:
         return time(int(groups["h4"]), int(groups["m4"]))
     if groups.get("h24") is not None:
@@ -311,8 +338,24 @@ def find(text: str, today: date, owner_zone: tzinfo) -> list[ZonedTime]:
     out: list[ZonedTime] = []
     for m in _ZONED.finditer(text):
         said = _clock(m)
-        zone = _zone(m.group("zone") or m.group("zone4") or "")
+        zone = _zone(
+            m.group("isoz") or m.group("zone") or m.group("zone4") or m.group("zone4z")
+            or ""
+        )
         if said is None or zone is None:
+            continue
+        if m.group("isod"):
+            # An ISO timestamp carries its own date: never a nearby one.
+            try:
+                day = date.fromisoformat(m.group("isod"))
+            except ValueError:
+                continue
+            moment = datetime.combine(day, said, tzinfo=zone)
+            out.append(
+                ZonedTime(m.start(), m.end(), said, day, moment.astimezone(owner_zone))
+            )
+            if len(out) >= MAX_ZONED:
+                break
             continue
         r = _RANGE_START.search(text, max(0, m.start() - 24), m.start())
         if r is not None and r.end() == m.start():

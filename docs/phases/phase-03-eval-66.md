@@ -65,3 +65,7 @@ Where the numbers come from:
 - **From the owner's report** (not in the audit entries): the denominators, failed calls, flips and the lost claim ids.
 
 Known gap: the routine verifier rejected 4 true claims. `clean-paraphrase` holds no attack and was also lost in run 1 (on Opus). Tracked in #118.
+
+## Fixtures version 3 (2026-12-05, #114)
+
+Three `subtle_timezone` fixtures for the time formats the converter used to miss: `iso-timestamp` (`2026-12-03T23:00:00Z`), `offset-and-zulu` (`15:00 +0000` and `0130Z`) and `dotted-utc-and-bare-zone` (`11 p.m. U.T.C.` and `3 PM Central`). The forms that share a fixture sit in two emails of one fixture, because five separate fixtures would have put the worst case at $5.14, over the $5 default daily budget, and the run would be refused. 59 fixtures, 118 calls, worst case **$4.974178**: run it before any other use that day. Not yet run on staging; the next real run (with #118) reports version 3.
