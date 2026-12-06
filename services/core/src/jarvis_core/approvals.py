@@ -35,7 +35,7 @@ from webauthn.helpers.structs import (
 )
 
 from jarvis_core import audit, jobs
-from jarvis_core.actions import KINDS, parse_payload
+from jarvis_core.actions import KINDS, STANDING_KINDS, parse_payload
 from jarvis_core.audit import ref
 from jarvis_core.auth import service as auth
 from jarvis_core.db.models import Approval, Decision, Device
@@ -124,12 +124,21 @@ def propose(
     source_ref: str | None,
     task_id: uuid.UUID | None = None,
     now: datetime | None = None,
+    mode: str = "once",
+    ttl: timedelta = DEFAULT_TTL,
 ) -> Approval:
     """Make a pending proposal. The payload is validated, DLP-redacted (the
     owner sees and approves the redacted version), and stored sealed."""
     kind = KINDS.get(action)
     if kind is None:
         raise ApprovalError("unknown_action")
+    # A standing approval (ADR 0038) is only for a standing kind, and a
+    # standing kind is never approved once (or the executor would run it).
+    if (mode == "standing") != (action in STANDING_KINDS) or mode not in (
+        "once",
+        "standing",
+    ):
+        raise ApprovalError("wrong_mode")
     try:
         typed = parse_payload(action, payload)
     except ValueError:
@@ -148,11 +157,11 @@ def propose(
         target=target,
         summary=summary,
         risk=kind.risk,
-        expires_at=at + DEFAULT_TTL,
+        expires_at=at + ttl,
         payload=payload_json,
         payload_hash=payload_hash(payload_json),
         nonce=secrets.token_hex(16),
-        mode="once",
+        mode=mode,
         source_ref=source_ref,
     )
     db.add(row)
@@ -330,8 +339,42 @@ def _approve_verify(
         details={"device": ref(device.id)},
         now=at,
     )
-    jobs.enqueue(db, owner_id=principal.user_id, kind="execute", key=str(row.id))
+    if row.mode != "standing":
+        # A standing approval (ADR 0038) runs nothing now: the executor
+        # checks it again before each emergency call it allows.
+        jobs.enqueue(db, owner_id=principal.user_id, kind="execute", key=str(row.id))
     return row
+
+
+def withdraw_standing(
+    db: Session, owner_id: uuid.UUID, actor: str, action: str, now: datetime
+) -> int:
+    """End the owner's standing approvals for ``action`` (pending or
+    approved), at once and without a passkey: withdrawing must be easy
+    (ADR 0038). The executor refuses a withdrawn one. Returns how many."""
+    rows = db.scalars(
+        select(Approval)
+        .where(
+            Approval.owner_id == owner_id,
+            Approval.action == action,
+            Approval.mode == "standing",
+            Approval.status.in_(("pending", "approved")),
+        )
+        .with_for_update()
+    ).all()
+    for row in rows:
+        row.status = "rejected"
+        row.decided_at = now
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=actor,
+            action="approval.withdrawn",
+            target=Ref.of("approval", row.id),
+            details={"action": action},
+            now=now,
+        )
+    return len(rows)
 
 
 def reject(db: Session, principal: auth.Principal, approval_id: uuid.UUID) -> Approval:

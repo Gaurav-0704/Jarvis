@@ -34,15 +34,29 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit
-from jarvis_core.actions import KINDS, CalendarEventDraft, EmailDraft, parse_payload
+from jarvis_core.actions import (
+    KINDS,
+    CalendarEventDraft,
+    EmailDraft,
+    OwnerVerifyCall,
+    parse_payload,
+)
 from jarvis_core.approvals import canonical_payload, payload_hash
-from jarvis_core.db.models import Approval, Device, GoogleConnection, UserSettings
+from jarvis_core.db.models import (
+    Approval,
+    Device,
+    EmergencyNumber,
+    GoogleConnection,
+    UserSettings,
+)
+from jarvis_core.emergency.numbers import new_code, spoken_code
 from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import access_token, lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
 from jarvis_executor import limits
 from jarvis_executor.google_write import GoogleWriter, WriteError
+from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
 from jarvis_executor.verify import SignatureError, verify_approval
 from jarvis_guardian import egress
 from jarvis_guardian.dlp import Ref, redact
@@ -157,13 +171,18 @@ def prepare(
         return _refuse(db, row, "invalid_payload", at)
     if _dlp_findings(payload):
         return _refuse(db, row, "dlp_finding", at)
-    conn = db.scalar(
-        select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)
-    )
-    if conn is None or conn.status != "active":
-        return _refuse(db, row, "not_connected", at)
-    if kind.scope not in conn.scope.split():
-        return _refuse(db, row, "scope_missing", at)
+    if kind.scope is not None:  # a Google write: the grant must allow it
+        conn = db.scalar(
+            select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)
+        )
+        if conn is None or conn.status != "active":
+            return _refuse(db, row, "not_connected", at)
+        if kind.scope not in conn.scope.split():
+            return _refuse(db, row, "scope_missing", at)
+    if row.mode == "standing":
+        # A standing approval runs nothing by itself; each emergency call is
+        # checked against it by alarm.execute_alarm (ADR 0038).
+        return _refuse(db, row, "standing", at)
     limits.lock_owner(db, row.owner_id)
     code = limits.check_and_record(
         db,
@@ -217,16 +236,48 @@ def _calendar_id(
         return conn.calendar_id
 
 
+def _verify_call(
+    factory: sessionmaker[Session],
+    plan: Plan,
+    typed: OwnerVerifyCall,
+    telephony: Telephony,
+) -> str:
+    """Phase 8 (ADR 0038): call the owner's new number and speak a fresh
+    code. The code is made here, at call time, and only its hash is kept:
+    it never sits in the approved payload or the audit log."""
+    with factory() as db, db.begin():
+        number = db.get(EmergencyNumber, typed.number_id, with_for_update=True)
+        if (
+            number is None
+            or number.owner_id != plan.owner_id
+            or number.revoked_at is not None
+        ):
+            raise WriteError("number_gone")
+        code = new_code(db, number, datetime.now(UTC))
+        to = number.number
+    try:
+        return telephony.place_call(to, spoken_code(code))
+    except TelephonyError as exc:
+        raise WriteError(exc.code) from None
+
+
 def _perform(
     factory: sessionmaker[Session],
     settings: Settings,
     plan: Plan,
     writer: GoogleWriter,
     reader: GoogleClient,
+    telephony: Telephony | None = None,
 ) -> str:
-    """Step 2: the Google call. No transaction is open."""
-    access = access_token(factory, settings, plan.owner_id, reader)
+    """Step 2: the Google (or telephony) call. No transaction is open."""
     typed = parse_payload(plan.action, plan.payload)
+    if isinstance(typed, OwnerVerifyCall):
+        try:
+            provider = telephony or from_settings(settings)
+        except TelephonyError as exc:
+            raise WriteError(exc.code) from None
+        return _verify_call(factory, plan, typed, provider)
+    access = access_token(factory, settings, plan.owner_id, reader)
     if isinstance(typed, EmailDraft):
         return writer.create_draft(access.token, plan.approval_id, typed)
     if isinstance(typed, CalendarEventDraft):
@@ -242,6 +293,7 @@ def execute(
     *,
     writer: GoogleWriter | None = None,
     reader: GoogleClient | None = None,
+    telephony: Telephony | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
     """Run one approved action. Returns an outcome code for the job."""
@@ -257,6 +309,7 @@ def execute(
                 plan,
                 writer or GoogleWriter(),
                 reader or GoogleClient(),
+                telephony,
             )
     except Exception as exc:
         code = exc.code if isinstance(exc, WriteError) else type(exc).__name__

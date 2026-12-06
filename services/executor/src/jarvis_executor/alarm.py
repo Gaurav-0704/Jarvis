@@ -1,0 +1,262 @@
+"""Place one emergency call to the owner (Phase 8, ADR 0038). **Protected
+path.**
+
+The escalation job queues an ``emergency_calls`` row; this is the only code
+that turns it into a call. Like :mod:`jarvis_executor.run`:
+
+1. One locked transaction, no network. The standing approval must be:
+
+   * the owner's, ``approved``, mode ``standing``, ``call.owner_emergency``,
+     unexpired;
+   * signed by the owner's passkey over the rule exactly as stored now (a
+     revoked device, an edited rule or a forged signature fail).
+
+   The number must be the one the rule names (id and keyed hash), the
+   owner's, verified and not revoked. Stop-all outbound must be off. The
+   kill switch does **not** stop this kind (decision D8). The rule's caps
+   allow it (calls a day, the gap between calls), and the outbound rate
+   limits allow it (#70, recorded in the same step). Then ``calling`` and
+   ``execute.started`` are committed.
+2. The call, with no transaction open, saying the rule's fixed text.
+3. ``placed`` (with the provider's id) or ``failed``, and its audit entry.
+
+A refusal is recorded (``refused``, a reason code, ``execute.refused``) and
+never retried by itself. The executor writes its own audit entries (rule 5):
+ids and codes only, never the number.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_core import audit
+from jarvis_core.actions import SPOKEN_TEXT, StandingCallRule, parse_payload
+from jarvis_core.approvals import canonical_payload, payload_hash
+from jarvis_core.db.models import (
+    Approval,
+    Device,
+    EmergencyCall,
+    EmergencyNumber,
+    UserSettings,
+)
+from jarvis_core.emergency.numbers import number_hash
+from jarvis_core.settings import Settings
+from jarvis_executor import limits
+from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
+from jarvis_executor.verify import SignatureError, verify_approval
+from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref
+
+ACTOR = "executor"
+ACTION = "call.owner_emergency"
+DAY = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class CallPlan:
+    """What step 1 cleared: who, which number, which words."""
+
+    call_id: uuid.UUID
+    owner_id: uuid.UUID
+    approval_id: uuid.UUID
+    to: str
+    text: str
+
+
+def _audit(
+    db: Session, call: EmergencyCall, action: str, at: datetime, **details: object
+) -> None:
+    audit.append(
+        db,
+        owner_id=call.owner_id,
+        actor=ACTOR,
+        action=action,
+        target=Ref.of("approval", call.approval_id),
+        details={
+            "kind": ACTION,
+            "call": Ref.of("emergency_call", call.id),
+            **details,
+        },
+        now=at,
+    )
+
+
+def _refuse(db: Session, call: EmergencyCall, code: str, at: datetime) -> str:
+    call.status = "refused"
+    call.reason = code
+    _audit(db, call, "execute.refused", at, reason=code)
+    return f"refused:{code}"
+
+
+def _caps(
+    db: Session, call: EmergencyCall, rule: StandingCallRule, at: datetime
+) -> str | None:
+    placed = db.scalars(
+        select(EmergencyCall.placed_at).where(
+            EmergencyCall.owner_id == call.owner_id,
+            EmergencyCall.status == "placed",
+            EmergencyCall.placed_at > at - DAY,
+        )
+    ).all()
+    if len(placed) >= rule.max_per_day:
+        return "cap_per_day"
+    newest = max((t for t in placed if t is not None), default=None)
+    if newest is not None and at - newest < timedelta(minutes=rule.min_gap_minutes):
+        return "cap_gap"
+    return None
+
+
+def prepare(
+    db: Session, settings: Settings, call_id: uuid.UUID, at: datetime
+) -> CallPlan | str:
+    """Step 1 (see the module docstring)."""
+    call = db.scalar(
+        select(EmergencyCall).where(EmergencyCall.id == call_id).with_for_update()
+    )
+    if call is None:
+        return "missing"
+    if call.status != "queued":
+        return f"already:{call.status}"
+    row = db.scalar(
+        select(Approval).where(Approval.id == call.approval_id).with_for_update()
+    )
+    if (
+        row is None
+        or row.owner_id != call.owner_id
+        or row.mode != "standing"
+        or row.action != ACTION
+    ):
+        return _refuse(db, call, "not_standing", at)
+    if row.status != "approved":
+        return _refuse(db, call, "not_approved", at)
+    if row.expires_at is not None and row.expires_at <= at:
+        return _refuse(db, call, "expired", at)
+    flags = db.scalar(
+        select(UserSettings).where(UserSettings.owner_id == call.owner_id)
+    )
+    if flags is None or flags.outbound_stopped:
+        return _refuse(db, call, "outbound_stopped", at)
+    # The kill switch is deliberately not checked here (decision D8).
+    device = db.get(Device, row.device_id) if row.device_id else None
+    try:
+        verify_approval(
+            row, device, rp_id=settings.rp_id, origins=settings.allowed_origins
+        )
+    except SignatureError as exc:
+        return _refuse(db, call, exc.code, at)
+    if row.payload is None or payload_hash(row.payload) != row.payload_hash:
+        return _refuse(db, call, "payload_changed", at)
+    try:
+        rule = parse_payload(ACTION, json.loads(row.payload))
+    except ValueError:
+        return _refuse(db, call, "invalid_payload", at)
+    if (
+        not isinstance(rule, StandingCallRule)
+        or canonical_payload(rule.model_dump(mode="json")) != row.payload
+    ):
+        return _refuse(db, call, "invalid_payload", at)
+    number = db.get(EmergencyNumber, rule.number_id)
+    if (
+        number is None
+        or number.owner_id != call.owner_id
+        or number.id != call.number_id
+        or number.revoked_at is not None
+    ):
+        return _refuse(db, call, "wrong_number", at)
+    if number.verified_at is None:
+        return _refuse(db, call, "unverified_number", at)
+    if not (
+        number.number_hash == rule.number_hash
+        and number_hash(call.owner_id, number.number) == rule.number_hash
+    ):
+        return _refuse(db, call, "wrong_number", at)
+    capped = _caps(db, call, rule, at)
+    if capped is not None:
+        return _refuse(db, call, capped, at)
+    limits.lock_owner(db, call.owner_id)
+    code = limits.check_and_record(
+        db,
+        owner_id=call.owner_id,
+        kind=ACTION,
+        recipients=[f"number:{number.id}"],
+        approval_id=row.id,
+        now=at,
+    )
+    if code is not None:
+        return _refuse(db, call, code, at)
+    call.status = "calling"
+    _audit(db, call, "execute.started", at)
+    return CallPlan(
+        call.id, call.owner_id, row.id, number.number, SPOKEN_TEXT[rule.text_id]
+    )
+
+
+def execute_alarm(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    call_id: uuid.UUID,
+    *,
+    telephony: Telephony | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> str:
+    """Place one queued emergency call. Returns an outcome code for the job."""
+    with factory() as db, db.begin():
+        plan = prepare(db, settings, call_id, now())
+    if not isinstance(plan, CallPlan):
+        return plan
+    failed: str | None = None
+    ref = ""
+    try:
+        provider = telephony or from_settings(settings)
+        with egress.acting_for(plan.owner_id):
+            ref = provider.place_call(plan.to, plan.text)
+    except TelephonyError as exc:
+        failed = exc.code
+    except Exception as exc:  # unexpected: recorded as a failure, never retried
+        failed = type(exc).__name__
+    with factory() as db, db.begin():
+        call = db.get(EmergencyCall, plan.call_id, with_for_update=True)
+        if call is None:
+            return "missing"
+        at = now()
+        if failed is not None:
+            call.status = "failed"
+            call.reason = failed[:64]
+            _audit(db, call, "execute.failed", at, error=failed[:64])
+            return f"failed:{failed[:40]}"
+        call.status = "placed"
+        call.placed_at = at
+        call.provider_ref = ref[:64]
+        _audit(db, call, "execute.done", at)
+    return "placed"
+
+
+def sweep_calls(
+    factory: sessionmaker[Session], *, older_than: timedelta, now: datetime
+) -> int:
+    """A call stuck in ``calling`` (its job's lease lapsed) becomes ``failed``
+    (``interrupted``), audited, and is never placed again by itself: whether
+    the provider dialled is unknown. Returns how many."""
+    swept = 0
+    with factory() as db, db.begin():
+        rows = db.scalars(
+            select(EmergencyCall)
+            .where(
+                EmergencyCall.status == "calling",
+                EmergencyCall.created_at < now - older_than,
+            )
+            .with_for_update(skip_locked=True)
+        ).all()
+        for call in rows:
+            call.status = "failed"
+            call.reason = "interrupted"
+            _audit(db, call, "execute.failed", now, error="interrupted", swept=True)
+            swept += 1
+    return swept

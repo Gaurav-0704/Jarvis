@@ -138,6 +138,20 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # --- Emergency calls (Phase 8, ADR 0038; owner decisions D4, D6) ---
+    # "fake" records calls in memory (CI, evals, smoke); "twilio" places real
+    # calls through the telephony egress purpose. Unset: no calls are placed
+    # (the executor records "not_configured").
+    telephony_provider: Literal["fake", "twilio"] | None = None
+    twilio_account_sid: str | None = None  # AC + 32 hex
+    twilio_api_key_sid: str | None = None  # SK + 32 hex (an API key, D6)
+    twilio_api_key_secret: SecretStr | None = None
+    twilio_from_number: str | None = None  # E.164
+    # Defaults written into a new standing approval (the owner signs them).
+    emergency_wait_minutes: int = Field(default=10, ge=1, le=24 * 60)
+    emergency_max_per_day: int = Field(default=3, ge=1, le=10)
+    emergency_min_gap_minutes: int = Field(default=15, ge=1, le=24 * 60)
+
     # --- Guardian monitor (#143, ADR 0036; owner decision D3, 2026-12-05) ---
     guardian_monitor_minutes: int = Field(default=5, ge=1, le=60)
     # How far back each pass looks (a rescan finds the same findings).
@@ -171,6 +185,10 @@ class Settings(BaseSettings):
         "app_role_password",
         "audit_keys",
         "audit_checkpoint_path",
+        "twilio_account_sid",
+        "twilio_api_key_sid",
+        "twilio_api_key_secret",
+        "twilio_from_number",
         "encryption_keys",
         "name_hash_keys",
         "bootstrap_token",

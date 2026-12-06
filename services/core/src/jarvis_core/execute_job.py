@@ -19,10 +19,11 @@ STALE_AFTER = JOB_DEADLINE + timedelta(minutes=5)
 
 def sweep(factory: sessionmaker[Session], now: datetime | None = None) -> int:
     """Mark stuck executions failed (ADR 0022 D4). Run by the app's sweeper."""
-    from jarvis_executor import sweep_interrupted
+    from jarvis_executor import sweep_calls, sweep_interrupted
 
-    return sweep_interrupted(
-        factory, older_than=STALE_AFTER, now=now or datetime.now(UTC)
+    at = now or datetime.now(UTC)
+    return sweep_interrupted(factory, older_than=STALE_AFTER, now=at) + sweep_calls(
+        factory, older_than=STALE_AFTER, now=at
     )
 
 
@@ -36,4 +37,12 @@ def handlers(settings: Settings | None) -> dict[str, Handler]:
 
         return run(factory, settings, uuid.UUID(job.key))[:32]
 
-    return {"execute": execute}
+    def emergency_call(factory: sessionmaker[Session], job: Claimed) -> str | None:
+        """Phase 8 (ADR 0038): one queued call to the owner."""
+        if settings is None:
+            return "not_configured"
+        from jarvis_executor import execute_alarm
+
+        return execute_alarm(factory, settings, uuid.UUID(job.key))[:32]
+
+    return {"execute": execute, "emergency_call": emergency_call}
