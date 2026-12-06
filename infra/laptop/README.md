@@ -21,11 +21,40 @@ The core connects to Postgres as `jarvis_app` (it can't rewrite the audit
 log, ADR 0015) and refuses to start as anything stronger. Only `migrate`
 holds the owner's database URL.
 
+## Install in one command (Phase 11, #274)
+In WSL, with Docker Desktop running, install **from a signed release tag**, not from `main`:
+```bash
+git clone https://github.com/Gaurav-0704/Jarvis.git && cd Jarvis
+git checkout v0.11.0      # the latest release
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=infra/release/allowed_signers verify-tag v0.11.0
+bash infra/laptop/install.sh
+```
+`verify-tag` should print `Good "git" signature for release@…`. On a first install the key list comes from the same download, so also compare the key's fingerprint (`ssh-keygen -lf` on the key in `infra/release/allowed_signers`) with the one published in the release notes. Later updates are checked against the key you installed.
+
+Why a tag: `update.sh` refuses any release that isn't newer than the commit you run. An install from `main`'s tip is usually *ahead* of the latest release, so every later release up to that point is refused as a downgrade until a newer one is out. Installed from a tag, the next release applies normally.
+It asks for two things:
+- your tailnet name (Tailscale admin console > DNS, for example `tail1234.ts.net`);
+- your own Anthropic key (hidden; Enter leaves model calls off).
+
+It then writes `~/.jarvis/laptop.env`, builds the image locally, makes the secrets, starts the stack, runs the self-audit and prints the next steps. Running it again changes nothing. The manual steps below are what it does.
+
+## Updating to a release
+```bash
+bash infra/laptop/update.sh v0.11.0              # or --check-only first
+```
+It applies a release only if all of these hold:
+- the tag is signed by a key in `infra/release/allowed_signers` (read from the version you run now);
+- its commit is on `main`;
+- it is newer than what runs now.
+
+Then it backs up first (backups must be set up), checks out the tag, builds locally, adds any new secret files, restarts and runs the self-audit. Run it from a checkout used only for the laptop host, not one you edit: it checks out the tag there and refuses local changes.
+
 ## Upgrading an existing install
 After pulling a new version, run `bash infra/laptop/init-secrets.sh` once
 before `up`. It only adds secret files a new version needs (for example the
 empty `twilio_api_key_secret`, Phase 8) and never replaces an existing one.
 Without it, `docker compose up` stops with "secret file not found".
+`update.sh` does this itself; it is needed only when you update by hand.
 
 ## First start
 

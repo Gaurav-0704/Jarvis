@@ -104,6 +104,16 @@ services:
       JARVIS_AUDIT_KEYS_FILE: /run/secrets/audit_keys
       JARVIS_VAPID_PRIVATE_KEY_FILE: /run/secrets/vapid_private_key
       JARVIS_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      # Model spend caps in USD (#49, ADR 0010) and per-role models (ADR
+      # 0007), from laptop.env; empty means the core's default (#291).
+      JARVIS_LLM_DAILY_BUDGET_USD: ${JARVIS_LLM_DAILY_BUDGET_USD:-}
+      JARVIS_LLM_MONTHLY_BUDGET_USD: ${JARVIS_LLM_MONTHLY_BUDGET_USD:-}
+      JARVIS_MODEL_ROUTER: ${JARVIS_MODEL_ROUTER:-}
+      JARVIS_MODEL_CEO: ${JARVIS_MODEL_CEO:-}
+      JARVIS_MODEL_DEPARTMENT: ${JARVIS_MODEL_DEPARTMENT:-}
+      JARVIS_MODEL_VERIFIER: ${JARVIS_MODEL_VERIFIER:-}
+      JARVIS_MODEL_VERIFIER_HIGH_STAKES: ${JARVIS_MODEL_VERIFIER_HIGH_STAKES:-}
+      JARVIS_MODEL_BOARD: ${JARVIS_MODEL_BOARD:-}
       # Emergency calls (Phase 8, ADR 0038): off unless the provider is set.
       # Names and steps: docs/emergency-calls.md.
       JARVIS_TELEPHONY_PROVIDER: ${JARVIS_TELEPHONY_PROVIDER:-}

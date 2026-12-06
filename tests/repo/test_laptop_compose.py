@@ -197,3 +197,47 @@ def test_the_redactor_sidecar_has_no_way_out_and_no_way_in() -> None:
     assert 'JARVIS_REQUIRE_REDACTOR: "true"' in core  # never silently off
     assert "JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token" in core
     assert "redact: {}" in core  # control: the core is on that network
+
+
+def test_the_core_gets_the_spend_caps_and_models() -> None:
+    """#291: the owner's spend caps and per-role models reach the core from
+    laptop.env; an unset one is passed empty, which keeps the default."""
+    core = _service("core")
+    names = {m.group("name") for m in ENV_LINE.finditer(core)}
+    wanted = {
+        "JARVIS_LLM_DAILY_BUDGET_USD",
+        "JARVIS_LLM_MONTHLY_BUDGET_USD",
+        "JARVIS_MODEL_ROUTER",
+        "JARVIS_MODEL_CEO",
+        "JARVIS_MODEL_DEPARTMENT",
+        "JARVIS_MODEL_VERIFIER",
+        "JARVIS_MODEL_VERIFIER_HIGH_STAKES",
+        "JARVIS_MODEL_BOARD",
+    }
+    assert wanted <= names, wanted - names
+    for name in wanted:
+        assert f"{name}: ${{{name}:-}}" in core, name
+    # Every model role setting the core knows is passed (a new role is not
+    # silently stuck on its default on the laptop).
+    roles = {
+        f"JARVIS_{f.upper()}" for f in Settings.model_fields if f.startswith("model_")
+    }
+    assert roles <= names, roles - names
+    # Control: the pattern sees a variable.
+    assert ENV_LINE.search("      JARVIS_X: ${JARVIS_X:-}\n")
+
+
+@pytest.mark.parametrize(
+    ("raw", "daily"),
+    [("", "5"), ("  ", "5"), ("2.5", "2.5")],
+)
+def test_an_empty_cap_keeps_the_default(
+    monkeypatch: pytest.MonkeyPatch, raw: str, daily: str
+) -> None:
+    """Compose passes an unset variable as empty: that must mean the default
+    cap, never zero (calls blocked) or an error (core won't start)."""
+    monkeypatch.setenv("JARVIS_LLM_DAILY_BUDGET_USD", raw)
+    monkeypatch.setenv("JARVIS_LLM_MONTHLY_BUDGET_USD", "")
+    settings = Settings()
+    assert str(settings.llm_daily_budget_usd) == daily
+    assert str(settings.llm_monthly_budget_usd) == "20"
