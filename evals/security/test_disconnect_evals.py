@@ -31,10 +31,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_core import daily
 from jarvis_core.db import sealed
 from jarvis_core.db.models import (
+    Commitment,
     EmailItem,
     EmailMessage,
     GoogleConnection,
     Message,
+    Task,
     User,
     UserSettings,
 )
@@ -183,17 +185,81 @@ def test_disconnect_removes_email_lines_from_posted_briefs(
 def test_lines_outside_the_current_daily_task_are_removed_too(
     factory: sessionmaker[Session],
 ) -> None:
-    """#189: a line posted in another thread (an older daily task, the main
-    chat) is removed as well."""
+    """#189: a line posted in an older Daily thread (if ``daily_task_id``
+    ever changed) is removed as well."""
     owner, line = _setup(factory, CASES[0])
     with factory() as db, db.begin():
-        db.add(Message(owner_id=owner, task_id=None, role="assistant", body=line))
+        older = Task(owner_id=owner, title=daily.DAILY_TITLE, scope=daily.DAILY_SCOPE)
+        db.add(older)
+        db.flush()
+        db.add(
+            Message(
+                owner_id=owner, task_id=older.id, role="assistant", body=f"- {line}"
+            )
+        )
     assert _bodies(factory, owner).count(line) == 2  # positive control
     receipt = disconnect_mod.disconnect(
         factory, _settings(), FakeGoogle().client(), owner_id=owner, actor="user:eval"
     )
     assert line not in _bodies(factory, owner)
     assert receipt.counts["brief_messages_redacted"] == 2
+
+
+def test_only_whole_item_lines_are_removed(factory: sessionmaker[Session]) -> None:
+    """Review of #256: an inbox reminder's text is removed only where a
+    code-written Daily line shows it, never as a substring of other text,
+    and short texts aren't matched at all."""
+    owner, _ = _setup(factory, CASES[0])
+    with factory() as db, db.begin():
+        task = daily.daily_task(db, owner)
+        other = Task(owner_id=owner, title="Settings help", scope="s")
+        db.add(other)
+        db.flush()
+        for what in ("Pay the electricity bill", "play"):
+            db.add(
+                Commitment(
+                    owner_id=owner,
+                    who="",
+                    what=what,
+                    direction="by_me",
+                    source_ref="email_item:" + str(uuid.uuid4()),
+                )
+            )
+        db.add_all(
+            [
+                Message(
+                    owner_id=owner,
+                    task_id=task.id,
+                    role="assistant",
+                    body="Nudge\n- Pay the electricity bill, due today\n"
+                    "- Change the display settings to play",
+                ),
+                Message(
+                    owner_id=owner,
+                    task_id=other.id,
+                    role="assistant",
+                    body="To pay the electricity bill, open the display menu.",
+                ),
+            ]
+        )
+    disconnect_mod.disconnect(
+        factory, _settings(), FakeGoogle().client(), owner_id=owner, actor="user:eval"
+    )
+    after = _bodies(factory, owner)
+    assert "Pay the electricity bill, due today" not in after
+    assert "- Change the display settings to play" in after  # short "play"
+    assert "To pay the electricity bill, open the display menu." in after
+
+
+def test_the_whole_line_rule_bites(factory: sessionmaker[Session]) -> None:
+    """Positive control for the test above: the line really is matched."""
+    assert disconnect_mod._is_item_line(
+        "Pay the electricity bill, due today", ["Pay the electricity bill"]
+    )
+    assert not disconnect_mod._is_item_line("display", ["play"])
+    assert not disconnect_mod._is_item_line(
+        "To pay the electricity bill", ["pay the electricity bill"]
+    )
 
 
 def test_the_eval_bites_without_redaction(
