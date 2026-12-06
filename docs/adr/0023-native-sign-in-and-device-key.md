@@ -62,5 +62,6 @@ Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), 
   - the owner then types the attacker's match number on their signed-in device.
 
   The typed match number (ADR 0032) is the last check. Showing a short fingerprint of the app's key on both the page and the app is a follow-up (#301).
+- **A caught code can end a hand-off.** An app that catches the redirect can send a bad claim, which ends the hand-off (a refused claim is final). That is a denial of service only: the owner starts the step, approval or link again. A replayed claim proof ends it the same way.
 - **Browser history.** The page removes the fragment from the address bar after reading it. A Custom Tab shares the browser profile's history, so the first entry may still hold the token. It is single use and dies in 5 minutes.
 - **The page signs only what it showed.** If the payload `options` returns differs from the one `view` displayed, the page refuses before the passkey prompt.

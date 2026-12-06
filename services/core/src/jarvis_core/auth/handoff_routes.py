@@ -281,9 +281,12 @@ def claim(
     except handoff.HandoffError:
         db.commit()  # a refused claim ends the hand-off; keep that and its entry
         raise _gone() from None
-    # The proof is spent like any other (no replay of this request).
+    # The proof is spent like any other (no replay of this request). A
+    # replayed proof ends the hand-off like any other refused claim.
     if not record_proof(db, result.owner_id, proof, datetime.now(UTC)):
         db.rollback()
+        handoff.end_claimed(db, result_code=body.result_code, reason="replay")
+        db.commit()
         raise _gone()
     return ClaimOut(
         kind=result.kind,

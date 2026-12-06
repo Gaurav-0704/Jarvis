@@ -210,6 +210,40 @@ def test_a_caught_result_code_is_useless_and_ends_the_hand_off(
     assert "auth.handoff.refused" in _actions(migrated_engine, owner.user_id)
 
 
+def test_a_replayed_claim_proof_ends_the_hand_off(
+    client: TestClient, owner: Owner, migrated_engine: Engine
+) -> None:
+    """A proof already spent can't be used to claim; the hand-off ends rather
+    than staying open for another try."""
+    first, first_verifier = _start(client, owner, "step_up")
+    first_code = _page_ceremony(client, owner, first).json()["result_code"]
+    second, second_verifier = _start(client, owner, "step_up")
+    second_code = _page_ceremony(client, owner, second).json()["result_code"]
+    proof = owner.key.proof("POST", CLAIM)
+
+    def claim_with(code: str, verifier: str, dpop: str) -> Any:
+        return client.post(
+            "/auth/handoff/claim",
+            json={"result_code": code, "verifier": verifier},
+            headers={"DPoP": dpop},
+        )
+
+    assert claim_with(first_code, first_verifier, proof).status_code == 200
+    r = claim_with(second_code, second_verifier, proof)  # the same proof again
+    assert r.status_code == 410
+    # Ended: even a fresh proof from the real app can't claim it now.
+    assert _claim(client, second_code, second_verifier, owner.key).status_code == 410
+    with Session(migrated_engine) as db:
+        status = db.scalar(
+            select(NativeHandoff.status).where(
+                NativeHandoff.result_hash
+                == hashlib.sha256(second_code.encode()).digest()
+            )
+        )
+    assert status == "failed"
+    assert "auth.handoff.refused" in _actions(migrated_engine, owner.user_id)
+
+
 def test_an_expired_hand_off_is_refused(
     client: TestClient, owner: Owner, migrated_engine: Engine
 ) -> None:
@@ -410,6 +444,40 @@ def test_linking_a_native_app_binds_the_apps_key(
             )
         )
         assert bound == app_key.jkt
+
+
+@pytest.mark.parametrize("wrong", ["key", "verifier"])
+def test_a_caught_link_result_code_gives_no_link_and_ends_the_hand_off(
+    client: TestClient, owner: Owner, migrated_engine: Engine, wrong: str
+) -> None:
+    """For a link the claim hands over the link id and match number, so a
+    caught code without the app's verifier and key must get neither."""
+    started = client.post("/auth/links", headers=_bearer(owner.token)).json()
+    app_key = ClientKey()
+    verifier, verifier_hash = _pkce()
+    ceremony = client.post(
+        "/auth/link/options", json={"code": started["code"], "device_name": "iPhone"}
+    ).json()
+    r = client.post(
+        "/auth/handoff/link/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": SoftAuthenticator().register(ceremony["options"]),
+            "jkt": app_key.jkt,
+            "verifier_hash": verifier_hash,
+        },
+    )
+    assert r.status_code == 200, r.text
+    code = r.json()["result_code"]
+    if wrong == "key":
+        caught = _claim(client, code, verifier, ClientKey())
+    else:
+        caught = _claim(client, code, _pkce()[0], app_key)
+    assert caught.status_code == 410
+    assert set(caught.json()) == {"detail"}  # no link id, no match number
+    # Ended: the real app can't claim it now (it could before, see above).
+    assert _claim(client, code, verifier, app_key).status_code == 410
+    assert "auth.handoff.refused" in _actions(migrated_engine, owner.user_id)
 
 
 def test_a_link_hand_off_needs_a_real_key_thumbprint(

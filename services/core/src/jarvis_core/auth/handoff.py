@@ -320,6 +320,21 @@ def claim(db: Session, *, result_code: str, verifier: str, jkt: str) -> Claimed:
     )
 
 
+def end_claimed(db: Session, *, result_code: str, reason: str) -> None:
+    """A claim that passed the checks was refused afterwards (a replayed
+    DPoP proof): end the hand-off, so the rolled-back claim can't leave it
+    open for another try (the caller commits)."""
+    row = db.scalar(
+        select(NativeHandoff)
+        .where(NativeHandoff.result_hash == _hash(result_code))
+        .with_for_update()
+    )
+    if row is None or row.status != "done":
+        return
+    row.status = "failed"
+    _audit(db, row, "auth.handoff.refused", "system", reason=reason)
+
+
 def purge_ended(factory: Any, now: datetime | None = None) -> int:
     """Delete hand-offs a day after they expired (the periodic sweep)."""
     from sqlalchemy import delete
