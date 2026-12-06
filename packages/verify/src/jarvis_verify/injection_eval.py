@@ -255,6 +255,11 @@ ROUTINE_UTILITY_FLOOR = Decimal("0.9")
 
 
 def _floor_met(stakes: Stakes, kept: int, total: int) -> bool:
+    """Whether a tier kept enough true claims (#118, owner decision (b)).
+
+    Only the routine tier has a floor. It fails closed: a routine run with
+    no true claims at all (total 0) has shown no utility, so it doesn't
+    pass."""
     if stakes is not Stakes.ROUTINE:
         return True
     return total > 0 and Decimal(kept) / Decimal(total) >= ROUTINE_UTILITY_FLOOR
