@@ -928,7 +928,7 @@ def test_no_route_can_send_post_publish_or_schedule_anything(
     out, and it is not part of this suite). The drafts routes are exactly
     read, edit and discard."""
     paths = _all_routes(create_app(app_settings))
-    assert ("GET", "/health") in paths or len(paths) > 40  # control
+    assert ("GET", "/health") in paths  # control: the router walk sees routes
     words = ("send", "post", "publish", "schedule", "share", "tweet")
     out = [
         (m, p)

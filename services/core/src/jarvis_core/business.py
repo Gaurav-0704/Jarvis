@@ -845,13 +845,15 @@ def _followup_texts(
     points = 3 * board.MAX_POINTS
     point = MAX_POINT_DATA_CHARS
     thread_text = threads_render(thread)
-    verifier = prompts.load("verifier").text + thread_text + "x" * (points * point)
+    # 4 bytes a character: the estimate counts bytes (review of #322).
+    pad = board.WORST_CHAR
+    verifier = prompts.load("verifier").text + thread_text + pad * (points * point)
     review = (
         prompts.load(business_ceo.REVIEW_PROMPT).render(assistant_name=name)
         + seat.scope
         + BOARD_BRIEF
         + thread_text
-        + "x" * (points * point + 2000)
+        + pad * (points * point + 2000)
     )
     return verifier, review
 

@@ -303,10 +303,15 @@ def _parts(board: BoardInput, round_no: int, others: Sequence[View]) -> list[str
     return parts
 
 
+# The costliest character for the byte-counted estimate: 4 bytes in UTF-8.
+WORST_CHAR = "\U0001f600"
+
+
 def worst_view(board: BoardInput, member: Member) -> View:
-    """The largest view a member can return: every point at full length,
-    in the characters JSON escapes to two (review of #198, #193), on the
-    longest option name."""
+    """The largest view a member can return: every point at full length, in
+    the costliest characters there are (4 bytes in UTF-8, as an emoji is;
+    the estimate counts bytes and JSON keeps them as they are, review of
+    #322), on the longest option name."""
     longest = max(board.options, key=len)
     return View(
         member=member,
@@ -316,7 +321,7 @@ def worst_view(board: BoardInput, member: Member) -> View:
             BoardPoint(
                 option=longest,
                 stance=Stance.AGAINST,
-                text='"' * MAX_TEXT_CHARS,
+                text=WORST_CHAR * MAX_TEXT_CHARS,
                 sources=(),
             )
             for _ in range(MAX_POINTS)

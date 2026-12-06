@@ -372,3 +372,32 @@ async def test_review_193_the_budget_estimate_covers_a_real_round_2_call() -> No
         call = provider.calls[-1]
         sent = call.system + "".join(m.content for m in call.messages)
         assert estimate_input_tokens(sent) <= estimate, member
+
+
+@pytest.mark.anyio
+async def test_review_322_the_envelope_hold_survives_a_cancellation() -> None:
+    """A cancellation that lands while the Board's envelope is being written
+    waits for it, so the hold is never written but lost (review of #322)."""
+    from decimal import Decimal
+
+    import anyio
+
+    from jarvis_agents.roles import Role
+
+    class SlowGuard(FakeSpendGuard):
+        finished = False
+
+        async def reserve(self, *args: Any, **kwargs: Any) -> Any:
+            await anyio.sleep(0.05)  # the database write
+            held = await super().reserve(*args, **kwargs)
+            SlowGuard.finished = True
+            return held
+
+    gateway = Gateway(
+        RoleModels(models=DEFAULT_MODELS), FakeProvider(script=[]), SlowGuard()
+    )
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(gateway.hold_budget, OWNER, Role.BOARD, Decimal("1"))
+        await anyio.sleep(0.01)
+        tg.cancel_scope.cancel()
+    assert SlowGuard.finished  # without the shield the write would be cut off

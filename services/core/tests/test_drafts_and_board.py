@@ -290,7 +290,7 @@ def test_no_route_in_the_app_sends_posts_publishes_or_schedules(
     from jarvis_core.app import create_app
 
     routes = _all_routes(create_app(app_settings))
-    assert ("GET", "/health") in routes or len(routes) > 40  # control
+    assert ("GET", "/health") in routes  # control: the router walk sees routes
     assert len(routes) > 40  # control: the whole app was walked
     words = ("send", "post", "publish", "schedule", "share", "tweet")
     outbound = [
