@@ -1,0 +1,6 @@
+# Release-signing keys (Phase 11, ADR 0039, owner decision D3). update.sh
+# applies a release tag only if it is signed by a key listed here, read from
+# the version already installed. One line per key, in git's allowed-signers
+# format:
+#   <principal> namespaces="git" ssh-ed25519 AAAA...
+# Public keys only. A change here is a protected change: the owner reviews it.
