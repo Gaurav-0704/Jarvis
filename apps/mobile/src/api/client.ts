@@ -165,6 +165,15 @@ export interface LinkVerified {
   match: string;
 }
 
+/** What a native hand-off is for (#263): the page says it before the prompt. */
+export interface HandoffView {
+  kind: 'step_up' | 'approve' | 'link';
+  action: string | null;
+  summary: string | null;
+  risk: string | null;
+  payload: Json | null;
+}
+
 export interface IssuedSession {
   token: string;
   expires_at: string;
@@ -534,6 +543,37 @@ export class ApiClient {
     return this.request<LinkVerified>('POST', '/auth/link/verify', {
       challenge_id: challengeId,
       credential,
+    });
+  }
+
+  // Native passkey hand-offs (#263, ADR 0023): the page in the browser sheet,
+  // authorised only by the one-time token from the URL fragment.
+  handoffView(token: string) {
+    return this.request<HandoffView>('POST', '/auth/handoff/view', { token });
+  }
+
+  handoffOptions(token: string) {
+    return this.request<Ceremony & { payload?: Json | null }>('POST', '/auth/handoff/options', {
+      token,
+    });
+  }
+
+  handoffVerify(token: string, challengeId: string, credential: Json) {
+    return this.request<{ result_code: string }>('POST', '/auth/handoff/verify', {
+      token,
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  /** The link's passkey step for a native app: binds the pending link to the
+   * app's key (``jkt``); returns only the result code. */
+  handoffLinkVerify(challengeId: string, credential: Json, jkt: string, verifierHash: string) {
+    return this.request<{ result_code: string }>('POST', '/auth/handoff/link/verify', {
+      challenge_id: challengeId,
+      credential,
+      jkt,
+      verifier_hash: verifierHash,
     });
   }
 

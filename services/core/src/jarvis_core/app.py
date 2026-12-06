@@ -50,7 +50,7 @@ from jarvis_core.api import suggestions as suggestions_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
 from jarvis_core.api import web as web_api
-from jarvis_core.auth import link
+from jarvis_core.auth import handoff, handoff_routes, link
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.auth.deps import purge_expired_proofs
@@ -92,6 +92,15 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/link/options"),
         ("POST", "/auth/link/verify"),
         ("POST", "/auth/link/claim"),
+        # Native passkey ceremonies in the browser sheet (#263, ADR 0023): the
+        # page has no session (a one-time token in the URL fragment); the app
+        # claims with its verifier and a proof from its key. Starting one
+        # (/auth/handoff/start) needs the app's session.
+        ("POST", "/auth/handoff/view"),
+        ("POST", "/auth/handoff/options"),
+        ("POST", "/auth/handoff/verify"),
+        ("POST", "/auth/handoff/link/verify"),
+        ("POST", "/auth/handoff/claim"),
         # The federation agent card (ADR 0034): fixed public metadata, 404
         # unless JARVIS_FEDERATION_ORIGIN is set, rate-limited.
         ("GET", "/.well-known/agent-card.json"),
@@ -153,6 +162,7 @@ def _sweeps() -> tuple[tuple[str, Callable[[Any], object]], ...]:
         ("stale_runs", personal.fail_stale_runs),
         ("orphaned_holds", settle_orphaned_holds),
         ("expired_proofs", purge_expired_proofs),
+        ("ended_handoffs", handoff.purge_ended),  # #263
         ("ended_links", link.purge_ended),
         ("stuck_executions", execute_job.sweep),  # → failed (ADR 0022 D4)
         ("unbound_sessions", revoke_unbound_sessions),  # #117
@@ -310,6 +320,8 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(auth_routes.public_router)
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)
+    app.include_router(handoff_routes.public_router)  # native ceremonies (#263)
+    app.include_router(handoff_routes.protected_router)
     app.include_router(settings_routes.router)
     app.include_router(tasks_api.router)
     app.include_router(chat_api.router)

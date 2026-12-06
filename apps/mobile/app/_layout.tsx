@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { ActivityIndicator, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { HandoffPage, isHandoffPath } from '@/auth/HandoffPage';
 import { SignInScreen } from '@/auth/SignInScreen';
 import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
@@ -65,6 +66,9 @@ export default function RootLayout() {
   useEffect(() => watchForNewVersion(), []);
   // Web: cache the app shell so it opens while the laptop is away (#145).
   useEffect(() => void registerShell(), []);
+  // The page a native app opens in the browser sheet (#263): no session, no
+  // sign-in screen; only the one-time hand-off from the URL fragment.
+  if (isHandoffPath()) return <HandoffPage />;
   return (
     <AuthProvider>
       <Gate />
