@@ -1,6 +1,6 @@
 # Phase 8: Emergency calls
 
-Status: **built; at the gate (owner checks pending).** Step A #223, slice 1 #257, slice 2 #285, no-telephony change #321 (all merged); #258 test gaps open. Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
+Status: **built; at the gate (owner checks pending).** Step A #223, slice 1 #257, slice 2 #285, no-telephony change #321 (all merged); #258 closed by #343. Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The executor (ADR 0022) and the owner's decisions came first, as planned; both are in.
 Milestone: `Phase 8 - Emergency Calls` (#9). Step A issue: #217.
 Base: `main` at `7eb0df3`.
 Release tag at completion: `v0.8.0` (proposed at the gate; the owner tags)
@@ -107,7 +107,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ## Owner actions
 1. Decisions D1-D9 above, before slice 1.
 2. Agree ADR 0038's standing-approval extension to ADR 0022 (with Track A).
-3. At the gate: create a Twilio account (trial first, if its limits suit), an API key and a voice-capable number, and put the variables in the environment (names in `docs/emergency-calls.md`; never in chat). Then make one test call. Cost stated before you buy.
+3. **Only if the owner later turns calling on** (calls are off by default, owner decision 2026-12-06): create a Twilio account (trial first, if its limits suit), an API key and a voice-capable number. Put the variables in the environment (names in `docs/emergency-calls.md`; never in chat), then make one test call. The cost is stated before you buy. Nothing to do at the gate.
 4. Review and merge each slice PR (protected paths: executor, guardian egress).
 
 ## Owner decisions (2026-12-05)
@@ -206,9 +206,9 @@ Relayed by the coordinator, 2026-12-06.
 | 8 | CI green, tests and evals with counts, smoke, a fresh review per PR, no attribution | **Pass** | Each PR |
 
 ### Known gaps
-- **#258 (open):**
-  - the masked-number test covers only the verify-call card;
-  - no eval yet checks that the `emergency_call_blocked` finding sends a real push (Track D, next).
+- **#258, closed by #343:**
+  - a masked-number test now covers the standing-approval card too;
+  - an eval checks that the `emergency_call_blocked` finding sends a real push.
 - **The alarm works only while the laptop is on and awake** (ADR 0017). There is no outside watchdog.
 - **iPhone delivery:** a repeated push still needs the app allowed in each Focus mode. There is no Time Sensitive option for web apps.
 - **Phone calls are untested against real Twilio:** they were built and tested against the fake provider only, and are off by default.

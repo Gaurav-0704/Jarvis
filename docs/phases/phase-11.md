@@ -159,17 +159,9 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Owner actions
 1. Decisions D1-D12 above. Before slice 1: create a release-signing key (SSH or GPG) and give Claude its public fingerprint only (D3).
-2. At the gate:
-   - review the scan result;
-   - choose D10 (a) or (b);
-   - set the commit email (D11);
-   - make the repository public;
-   - apply branch protection (`OWNER_ACTIONS.md` #1);
-   - turn on private vulnerability reporting, secret scanning, push protection and Dependabot alerts;
-   - enable GitHub Pages for the privacy policy (D9).
-
-   The steps are in `docs/self-hosting/going-public.md` (slice 3).
-3. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
+2. At the gate: **ready to publish later, nothing public now.** Review the scan result, choose D10 (a) or (b) and set the commit email (D11) (`going-public.md` steps 1-8).
+3. Only when you decide to go public, later: make the repository public, apply branch protection (`OWNER_ACTIONS.md` #1), turn on the security features and GitHub Pages for the privacy policy (D9) (`going-public.md` steps 9-16).
+4. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
 
 ## Owner decisions (2026-12-06)
 **D1-D12: all recommendations accepted** (the owner, relayed by the coordinator, 2026-12-06). ADR 0039 is accepted.
@@ -271,7 +263,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ### Definition of done
 | # | Item | Status | Evidence |
 |---|---|---|---|
-| 1 | `install.sh` works on a fresh runner with no secret leaked; a rerun changes nothing; `update.sh` backs up first and refuses a downgrade | **Pass, with one owner step** | `test-install-update.sh` in CI covers the install, the update's checks and the update flow with stub Docker (#288). The self-audit has no failure except the first backup. A real update of a running stack waits for the first signed release (gate step 4) |
+| 1 | `install.sh` works on a fresh runner with no secret leaked; a rerun changes nothing; `update.sh` backs up first and refuses a downgrade | **Pass** (the self-audit's first-backup failure is expected on a new install, see Results, slice 1), **with one owner step** | `test-install-update.sh` in CI covers the install, the update's checks and the update flow with stub Docker (#288). The self-audit has no failure except the first backup. A real update of a running stack waits for the first signed release (gate step 4) |
 | 2 | A non-owner could install from the README and `docs/self-hosting/` alone | **Partial** | A fresh-context reviewer fact-checked every page against the code and its 6 findings were fixed (#292). Nobody has yet installed on a clean machine by following only the docs (gate step 5) |
 | 3 | Privacy policy, `SECURITY.md` with D4's figures, licence list with a check in CI | **Pass** | #292; #294 (a repo test in CI) |
 | 4 | Variables named, never given; no hard-coded assistant name in user-facing text | **Pass** | Docs review (#292) |
