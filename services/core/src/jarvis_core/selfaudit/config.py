@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import stat
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -326,6 +327,49 @@ def check_push(settings: Settings, env: Mapping[str, str]) -> Result:
     return passed(name, "Push is configured (or not needed here).")
 
 
+_TWILIO = {
+    "JARVIS_TWILIO_ACCOUNT_SID": re.compile(r"^AC[0-9a-f]{32}$"),
+    "JARVIS_TWILIO_API_KEY_SID": re.compile(r"^SK[0-9a-f]{32}$"),
+    "JARVIS_TWILIO_API_KEY_SECRET": re.compile(r"^[A-Za-z0-9]{32}$"),
+    "JARVIS_TWILIO_FROM_NUMBER": re.compile(r"^\+[1-9][0-9]{7,14}$"),
+}
+
+
+def check_telephony(settings: Settings, env: Mapping[str, str]) -> Result:
+    """Emergency calls (Phase 8, ADR 0038): the provider's variables are
+    well formed. Values are never shown, only which name is wrong."""
+    name = "config.telephony"
+    provider = settings.telephony_provider
+    if provider is None:
+        return passed(name, "Emergency calls are off (no phone provider set).")
+    if provider == "fake":
+        if _deployed(settings, env):
+            return warn(
+                name,
+                "The fake phone provider is set: no real emergency call is placed.",
+                "Set JARVIS_TELEPHONY_PROVIDER=twilio and its variables "
+                "(docs/emergency-calls.md), or unset it.",
+            )
+        return passed(name, "The fake phone provider is set (tests only).")
+    secret = settings.twilio_api_key_secret
+    values = {
+        "JARVIS_TWILIO_ACCOUNT_SID": settings.twilio_account_sid,
+        "JARVIS_TWILIO_API_KEY_SID": settings.twilio_api_key_sid,
+        "JARVIS_TWILIO_API_KEY_SECRET": secret.get_secret_value() if secret else None,
+        "JARVIS_TWILIO_FROM_NUMBER": settings.twilio_from_number,
+    }
+    bad = [k for k, v in values.items() if v is None or not _TWILIO[k].match(v)]
+    if bad:
+        return fail(
+            name,
+            "Emergency calls can't be placed: missing or malformed: "
+            + ", ".join(bad)
+            + ".",
+            "Fix them as in docs/emergency-calls.md (the secret via set-secret.sh).",
+        )
+    return passed(name, "The phone provider (Twilio) is configured.")
+
+
 def check_budget(settings: Settings, env: Mapping[str, str]) -> Result:
     """The daily cap can't exceed the monthly one (ADR 0010)."""
     name = "config.budget"
@@ -409,4 +453,5 @@ CHECKS: tuple[Callable[[Settings, Mapping[str, str]], Result], ...] = (
     check_push,
     check_budget,
     check_backups,
+    check_telephony,
 )

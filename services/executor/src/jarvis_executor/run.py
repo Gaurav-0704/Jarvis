@@ -36,8 +36,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_core import audit
 from jarvis_core.actions import (
     KINDS,
+    SPOKEN_TEXT,
     CalendarEventDraft,
     EmailDraft,
+    OwnerTestCall,
     OwnerVerifyCall,
     parse_payload,
 )
@@ -263,6 +265,31 @@ def _verify_call(
         raise WriteError(exc.code) from None
 
 
+def _test_call(
+    factory: sessionmaker[Session],
+    plan: Plan,
+    typed: OwnerTestCall,
+    telephony: Telephony,
+) -> str:
+    """#221: the owner's test call, to their verified number only, saying the
+    fixed test words."""
+    with factory() as db:
+        number = db.get(EmergencyNumber, typed.number_id)
+        if (
+            number is None
+            or number.owner_id != plan.owner_id
+            or number.revoked_at is not None
+        ):
+            raise WriteError("number_gone")
+        if number.verified_at is None:
+            raise WriteError("unverified_number")
+        to = number.number
+    try:
+        return telephony.place_call(to, SPOKEN_TEXT["test_call_v1"])
+    except TelephonyError as exc:
+        raise WriteError(exc.code) from None
+
+
 def _perform(
     factory: sessionmaker[Session],
     settings: Settings,
@@ -273,11 +300,13 @@ def _perform(
 ) -> str:
     """Step 2: the Google (or telephony) call. No transaction is open."""
     typed = parse_payload(plan.action, plan.payload)
-    if isinstance(typed, OwnerVerifyCall):
+    if isinstance(typed, (OwnerVerifyCall, OwnerTestCall)):
         try:
             provider = telephony or from_settings(settings)
         except TelephonyError as exc:
             raise WriteError(exc.code) from None
+        if isinstance(typed, OwnerTestCall):
+            return _test_call(factory, plan, typed, provider)
         return _verify_call(factory, plan, typed, provider)
     access = access_token(factory, settings, plan.owner_id, reader)
     if isinstance(typed, EmailDraft):

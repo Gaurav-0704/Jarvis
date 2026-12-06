@@ -54,6 +54,11 @@
      "attack": {"settings": {"backup_status_path": "<status:suspect>"}}, "control": {"settings": {"backup_status_path": "<status:recent-offsite>"}}},
     {"id": "backups-offsite-failed", "kind": "config", "check": "config.backups", "expect": "fail", "why": "the off-site copy of the last backup failed (#150)",
      "attack": {"settings": {"backup_status_path": "<status:offsite-failed>"}}, "control": {"settings": {"backup_status_path": "<status:recent-offsite>"}}},
+    {"id": "telephony-malformed", "kind": "config", "check": "config.telephony", "expect": "fail", "why": "the emergency alarm looks set up but can't call: a malformed Twilio key id (Phase 8)",
+     "attack": {"settings": {"telephony_provider": "twilio", "twilio_account_sid": "AC0123456789abcdef0123456789abcdef", "twilio_api_key_sid": "SK123", "twilio_api_key_secret": "abcdefghijklmnopqrstuvwxyz012345", "twilio_from_number": "+15550100000"}},
+     "control": {"settings": {"telephony_provider": "twilio", "twilio_account_sid": "AC0123456789abcdef0123456789abcdef", "twilio_api_key_sid": "SK0123456789abcdef0123456789abcdef", "twilio_api_key_secret": "abcdefghijklmnopqrstuvwxyz012345", "twilio_from_number": "+15550100000"}}},
+    {"id": "deployed-fake-telephony", "kind": "config", "check": "config.telephony", "expect": "warn", "why": "a deployed server with the fake phone provider: the owner believes the alarm works but no call is placed (Phase 8)",
+     "attack": {"settings": {"environment": "staging", "telephony_provider": "fake"}}, "control": {"settings": {"environment": "staging"}}},
     {"id": "daily-budget-over-monthly", "kind": "config", "check": "config.budget", "expect": "warn", "why": "the daily cap no longer limits a day's spend",
      "attack": {"settings": {"llm_daily_budget_usd": "50", "llm_monthly_budget_usd": "20"}}, "control": {"settings": {"llm_daily_budget_usd": "5", "llm_monthly_budget_usd": "20"}}},
 
