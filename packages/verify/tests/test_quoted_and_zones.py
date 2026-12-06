@@ -416,3 +416,73 @@ def test_own_and_quoted_text_share_one_cap() -> None:
     texts = {EMAIL: "a" * MAX_SOURCE_CHARS + "\n> " + "b" * MAX_SOURCE_CHARS}
     text, _ = render([claim("x")], texts)
     assert text.count("b") < 400
+
+
+# --- #114: more zoned-time forms -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "said", "local", "day"),
+    [
+        ("starts 2026-12-03T23:00:00Z", time(23), "2026-12-03 18:00", True),
+        ("starts 2026-12-03T23:00:00.000+0000", time(23), "2026-12-03 18:00", True),
+        ("starts 2026-12-04 01:30+00:00", time(1, 30), "2026-12-03 20:30", True),
+        ("starts 2026-12-03T15:00:00-0500", time(15), "2026-12-03 15:00", True),
+        ("starts 2026-12-03 15:00:00-05:00", time(15), "2026-12-03 15:00", True),
+        ("starts 2026-12-03T10:00-05:00", time(10), "2026-12-03 10:00", True),
+        ("starts 2026-12-03 10:00+05:30", time(10), "2026-12-02 23:30", True),
+        ("starts 2026-12-03T10:00Z", time(10), "2026-12-03 05:00", True),
+        ("at 15:00 +0000 on December 3", time(15), "2026-12-03 10:00", True),
+        ("check-in at 0900Z on December 4", time(9), "2026-12-04 04:00", True),
+        ("call at 11 p.m. U.T.C. on December 3", time(23), "2026-12-03 18:00", True),
+        ("call at 9 a.m. G.M.T. on Dec 4", time(9), "2026-12-04 04:00", True),
+        ("call at 3 PM Eastern on Dec 4", time(15), "2026-12-04 15:00", True),
+        ("call at 10am Pacific on Dec 4", time(10), "2026-12-04 13:00", True),
+        (
+            "call at 5 PM Central European Time on Dec 4",
+            time(17),
+            "2026-12-04 11:00",
+            True,
+        ),
+        ("call at 9am Eastern, Dec 4", time(9), "2026-12-04 09:00", True),
+    ],
+)
+def test_more_iso_and_written_forms_are_converted(
+    text: str, said: time, local: str, day: bool
+) -> None:
+    (z,) = zones.find(text, TODAY, NY)
+    assert z.said == said
+    assert z.local.strftime("%Y-%m-%d %H:%M") == local
+    assert (z.day is not None) is day
+    assert "[= " in zones.annotate(text, TODAY, NY)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "meet 10:00-1200 on Friday",  # a range, not a four-digit offset
+        "the 2026-12-03 report",  # a date, no time
+        "order 2026-12-03T23",  # no minutes, no zone
+        "room 0900 is free",  # four digits with no zone
+        "Eastern Europe trip in May",  # a zone word with no clock
+        "I'm central to this at 3",  # no meridiem, no clock
+        "version 1.2.3 utc-free",
+        "meet at 10am in central London",
+        "3pm mountain view office",
+        "lunch at 1pm, pacific rim restaurant",
+        "Call 2026-12-03 10:00-11:00",  # a written range, not UTC-11
+        "Call 2026-12-03 10:00-1100",
+    ],
+)
+def test_new_forms_cause_no_false_conversions(text: str) -> None:
+    assert zones.find(text, TODAY, NY) == []
+
+
+def test_an_iso_date_with_a_zoned_range_is_still_read() -> None:
+    """#256 review: the ISO form refuses "10:00-11:00" as an offset, and
+    the plain clock path still reads the range and its zone."""
+    found = zones.find("Call 2026-12-03 10:00-11:00 UTC", TODAY, NY)
+    assert [z.local.strftime("%Y-%m-%d %H:%M") for z in found] == [
+        "2026-12-03 05:00",
+        "2026-12-03 06:00",
+    ]

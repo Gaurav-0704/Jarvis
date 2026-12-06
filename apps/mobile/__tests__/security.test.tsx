@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 import type { ApiClient, Me, SecurityReport as Report } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { FINDING_TEXT, SecurityReport, findingText } from '@/security/SecurityReport';
+import { FINDING_TEXT, SecurityReport, backupText, findingText } from '@/security/SecurityReport';
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd1' };
 
@@ -22,6 +22,7 @@ function report(overrides: Partial<Report> = {}): Report {
     daily_limit_usd: '5',
     spent_this_month_usd: '3',
     monthly_limit_usd: '20',
+    backup: null,
     ...overrides,
   };
 }
@@ -49,7 +50,8 @@ describe('security report (#146)', () => {
     for (const kind of [
       'login_failures', 'step_up_failures', 'scope_blocks', 'recovery_used', 'recovery_failed',
       'passkey_added', 'device_revoked', 'kill_switch_off', 'budget_stopped',
-      'audit_check_failed', 'self_audit_failed', 'emergency_call_blocked',
+      'audit_check_failed', 'self_audit_failed', 'backup_failed', 'backup_stale',
+      'backup_suspect', 'emergency_call_blocked',
     ]) {
       expect(FINDING_TEXT[kind]).toBeTruthy();
     }
@@ -118,5 +120,23 @@ describe('security report (#146)', () => {
     await mount({ securityReport: jest.fn(async () => report()) });
     await waitFor(() => expect(screen.getByText('No open findings.')).toBeTruthy());
     expect(screen.queryByLabelText('Server self-audit')).toBeNull();
+  });
+
+  it('shows the backup state, and warns when it is old or off-site failed', () => {
+    const base = {
+      readable: true, last_attempt: '2026-12-05T03:00:00Z', ok: true, error: null,
+      last_success: '2026-12-05T03:00:00Z', offsite: 'off', last_offsite_success: null,
+      kept: 7, stale: false,
+    };
+    expect(backupText(base).text).toContain('kept on this laptop only');
+    expect(backupText(base).bad).toBe(false);
+    expect(backupText({ ...base, offsite: 'ok' }).text).toContain(
+      'copied to the off-site folder (upload not checked)',
+    );
+    expect(backupText({ ...base, error: 'backup_suspect' }).bad).toBe(true);
+    expect(backupText({ ...base, offsite: 'failed' }).bad).toBe(true);
+    expect(backupText({ ...base, stale: true }).text).toContain('too old');
+    expect(backupText({ ...base, last_success: null }).text).toBe('Backups: no good backup yet.');
+    expect(backupText({ ...base, readable: false }).bad).toBe(true);
   });
 });

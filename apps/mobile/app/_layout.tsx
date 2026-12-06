@@ -5,6 +5,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { SignInScreen } from '@/auth/SignInScreen';
+import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
 import { FALLBACK_ASSISTANT_NAME } from '@/config';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
@@ -12,8 +13,18 @@ import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
 import { watchForNewVersion } from '@/refresh/appVersion';
 
+/** A link code (#45) in the address bar, if a signed-in browser opened a
+ * link QR code: the sign-in screen never reads it, so drop it here. */
+function useDropLinkCodeWhenSignedIn(signedIn: boolean) {
+  useEffect(() => {
+    if (!signedIn || typeof window === 'undefined' || !window.location?.hash.startsWith('#link=')) return;
+    window.history?.replaceState?.(null, '', window.location.pathname + window.location.search);
+  }, [signedIn]);
+}
+
 function Gate() {
   const { state, refresh } = useAuth();
+  useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
   if (state.status === 'loading') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
@@ -22,6 +33,14 @@ function Gate() {
     );
   }
   if (state.status === 'signedOut') return <SignInScreen />;
+  if (state.status === 'clockWrong') {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 16 }}>
+        <Text accessibilityRole="alert">{CLOCK_MESSAGE}</Text>
+        <Button label="Retry" onPress={() => void refresh().catch(() => undefined)} />
+      </View>
+    );
+  }
   if (state.status === 'unreachable') {
     // The core runs on the owner's laptop, which may be asleep (#145).
     return (

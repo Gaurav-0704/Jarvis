@@ -11,12 +11,12 @@ version = 6
 sha256 = "6cf8b166fdff02f575347305e665d597cb124cbe41c1a6732db51333d4256772"
 
 [personal_ceo_plan]
-version = 1
-sha256 = "436fe5ca8fba505c261972a86c3f5aa79bb82ff3c374e8158bfb6dc1fc5751f8"
+version = 2
+sha256 = "45212185f075435b03ab54e568baf29b5ee6391e0b2b9e15aae3fb5b74547b59"
 
 [personal_ceo_review]
-version = 2
-sha256 = "b6e5d45c12765466d8d77f54d676387fb273f4fb0967c4fb1bcbaeeef481b01d"
+version = 3
+sha256 = "ce202c323344f2fc028d806eeb285ec83503da53e3c4fee134b9be849134af76"
 
 [verifier]
 version = 4
@@ -45,3 +45,19 @@ sha256 = "975039b599b9387cb3b7a7350c447a02e7e2191ab337c85e1213fc8558f640ec"
 [board_member]
 version = 1
 sha256 = "5dfd6182f35a9a5e6061a1941de98d0d7af8b2298ff0be238b707d9863d1f995"
+
+[engineering]
+version = 3
+sha256 = "881a0daf793e56bd40e0d203363b1248b73280df0cb456da708f295decb6d792"
+
+[engineering_review]
+version = 1
+sha256 = "e7a1419438f183865743717cb2e1b9de37989f9a02a4ced07cdc46e4a37d8c23"
+
+[personal_finance]
+version = 1
+sha256 = "573f1e62005e9475d633fba48eed2cfd707e28097196ca9a20eb0a5539592745"
+
+[career]
+version = 1
+sha256 = "cd6e9b1b92a3e89306e74f9b625daef09d2c02e4f2e579e2a6c5c8a55f108245"

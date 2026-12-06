@@ -48,7 +48,7 @@ from jarvis_core.google.connection import (
     mark_needs_reconnect,
     requested_scope,
 )
-from jarvis_core.google.disconnect import disconnect
+from jarvis_core.google.disconnect import DisconnectBusyError, disconnect
 from jarvis_guardian import egress
 
 router = APIRouter(
@@ -295,6 +295,13 @@ def google_disconnect(
         )
     except NotConnectedError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_connected") from None
+    except DisconnectBusyError:
+        # Reconnects kept racing in; nothing was deleted (#189).
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "disconnect_busy",
+            headers={"Retry-After": "5"},
+        ) from None
     return ReceiptOut.of(receipt)
 
 
@@ -459,7 +466,9 @@ def propose_event(
     try:
         zone = ZoneInfo(zone_name)
     except (ZoneInfoNotFoundError, ValueError):
-        zone_name, zone = "UTC", ZoneInfo("UTC")
+        # Refuse rather than quietly propose the event in UTC (#242): the
+        # owner fixes the zone in settings and proposes again.
+        raise HTTPException(status.HTTP_409_CONFLICT, "unknown_time_zone") from None
     start = datetime.combine(item.on_date, time(hours, minutes), zone)
     source = short_domain(email.sender_domain) if email is not None else "email"
     title = f"Meeting ({source})"

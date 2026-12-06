@@ -302,9 +302,9 @@ async def test_steps_use_their_roles_prompts_and_schemas() -> None:
     )
     assert review.verdict is Verdict.ACCEPT
     assert (plan.prompt_ref, result.prompt_ref, review.prompt_ref) == (
-        "personal_ceo_plan@1",
+        "personal_ceo_plan@2",
         "life_admin@6",
-        "personal_ceo_review@2",
+        "personal_ceo_review@3",
     )
     plan_call, work_call, review_call = provider.calls
     assert plan_call.model == review_call.model == DEFAULT_MODELS[Role.CEO]

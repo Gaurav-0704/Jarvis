@@ -25,6 +25,29 @@ UNAUTHORIZED = HTTPException(
     detail="unauthorized",
     headers={"WWW-Authenticate": 'DPoP algs="ES256"'},
 )
+# A proof right in every way but its time (#113): the device clock is off.
+# The app reads the server's time from this header, corrects its proofs and
+# retries once, or tells the owner their clock is wrong. The window itself
+# is not widened.
+PROOF_CLOCK = "proof_clock"
+SERVER_TIME_HEADER = "Server-Time"
+
+
+def proof_clock_error(now: datetime) -> HTTPException:
+    """The 401 for a proof whose only fault is its time."""
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=PROOF_CLOCK,
+        headers={
+            "WWW-Authenticate": (
+                'DPoP algs="ES256", error="invalid_dpop_proof", '
+                'error_description="clock"'
+            ),
+            SERVER_TIME_HEADER: str(int(now.timestamp())),
+        },
+    )
+
+
 # Touch last_seen_at at most this often (idle timeout, #17).
 _SEEN_EVERY = timedelta(seconds=60)
 
@@ -54,9 +77,18 @@ def request_urls(request: Request, settings: Settings) -> tuple[str, ...]:
 
 
 def check_proof(
-    request: Request, settings: Settings, *, access_token: str | None, now: datetime
+    request: Request,
+    settings: Settings,
+    *,
+    access_token: str | None,
+    now: datetime,
+    bound_jkt: str | None = None,
 ) -> dpop.Proof:
-    """Verify this request's ``DPoP`` header or raise 401."""
+    """Verify this request's ``DPoP`` header or raise 401.
+
+    A proof whose only fault is its time gets the distinct clock 401, and
+    with ``bound_jkt`` only if it is signed by that key (the session's);
+    every other failure gets the plain 401."""
     try:
         return dpop.verify(
             request.headers.get(dpop.HEADER),
@@ -65,6 +97,11 @@ def check_proof(
             now=now,
             access_token=access_token,
         )
+    except dpop.ProofClockError as exc:
+        logger.info("dpop proof refused", extra={"reason": "clock"})
+        if bound_jkt is None or exc.proof.jkt == bound_jkt:
+            raise proof_clock_error(now) from None
+        raise UNAUTHORIZED from None
     except dpop.ProofError as exc:
         logger.info("dpop proof refused", extra={"reason": str(exc)})
         raise UNAUTHORIZED from None
@@ -123,7 +160,9 @@ def require_principal(
         )
     except AuthError:
         raise UNAUTHORIZED from None
-    proof = check_proof(request, settings, access_token=token, now=now)
+    proof = check_proof(
+        request, settings, access_token=token, now=now, bound_jkt=principal.jkt
+    )
     if proof.jkt != principal.jkt:
         logger.info("dpop proof refused", extra={"reason": "key not bound"})
         raise UNAUTHORIZED

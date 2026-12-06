@@ -18,14 +18,20 @@ class Ceo(StrEnum):
 
     PERSONAL = "personal"
     BUSINESS = "business"
+    # Not a CEO: the Engineering department reports to Jarvis (master brief
+    # section 7). Its tasks are owned by it directly (Phase 7, #209).
+    ENGINEERING = "engineering"
 
 
 class Department(StrEnum):
     """Departments that exist in this phase."""
 
     LIFE_ADMIN = "life_admin"
+    PERSONAL_FINANCE = "personal_finance"  # Phase 3 slice 5: bills, orders
+    CAREER = "career"  # Phase 3 slice 5: job search, applications
     STRATEGY_RESEARCH = "strategy_research"
     MARKETING_CONTENT = "marketing_content"
+    ENGINEERING = "engineering"
 
 
 @dataclass(frozen=True)
@@ -41,12 +47,25 @@ class DepartmentSpec:
 
 PERSONAL_CEO_ACTOR = "agent:personal_ceo"
 BUSINESS_CEO_ACTOR = "agent:business_ceo"
+ENGINEERING_REVIEW_ACTOR = "agent:engineering_review"
 
 DEPARTMENTS: dict[Department, DepartmentSpec] = {
     Department.LIFE_ADMIN: DepartmentSpec(
         department=Department.LIFE_ADMIN,
         actor="agent:life_admin",
         prompt="life_admin",
+        ceo_actor=PERSONAL_CEO_ACTOR,
+    ),
+    Department.PERSONAL_FINANCE: DepartmentSpec(
+        department=Department.PERSONAL_FINANCE,
+        actor="agent:personal_finance",
+        prompt="personal_finance",
+        ceo_actor=PERSONAL_CEO_ACTOR,
+    ),
+    Department.CAREER: DepartmentSpec(
+        department=Department.CAREER,
+        actor="agent:career",
+        prompt="career",
         ceo_actor=PERSONAL_CEO_ACTOR,
     ),
     Department.STRATEGY_RESEARCH: DepartmentSpec(
@@ -62,6 +81,13 @@ DEPARTMENTS: dict[Department, DepartmentSpec] = {
         prompt="marketing_content",
         ceo_actor=BUSINESS_CEO_ACTOR,
         ceo=Ceo.BUSINESS,
+    ),
+    Department.ENGINEERING: DepartmentSpec(
+        department=Department.ENGINEERING,
+        actor="agent:engineering",
+        prompt="engineering",
+        ceo_actor=ENGINEERING_REVIEW_ACTOR,
+        ceo=Ceo.ENGINEERING,
     ),
 }
 

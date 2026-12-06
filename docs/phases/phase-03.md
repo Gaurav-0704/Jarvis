@@ -142,8 +142,36 @@ Acceptance criteria (to be checked row by row in the slice 4 PR):
 | S4-10 | Approval card (risk, verifier result, diff) and the two Settings switches are checked in the web build under `/app`, and on the iPhone at the gate |
 | S4-11 | No transaction is open during any Google call (probe test with a control); exactly-once across a crash (draft marker adoption, calendar id) |
 
-### Slice 5: Departments (not started)
+### Slice 5: Departments (`phase-03/slice-5-departments`)
 - Personal Finance (from email) and Career.
+
+#### Slice 5 Step A (2026-12-05)
+Design: two more Personal CEO departments that reuse the Life Admin runner, result schema, scope guard, verification desk (L0-L3) and suggestion storage. Each has its own pinned prompt and its own actor (`agent:personal_finance`, `agent:career`). **No migration, no new outbound path, no new model role.**
+- **Personal Finance (from email):** it also gets a `facts` block of lines **rendered by code** from the inbox reader's open `bill` and `order` items (kind, amount and currency, date, short sender domain; `daily.email_item_line`). These are the same lines the checklist shows: never email text (ADR 0014). Each line is tagged `[F1]`... and maps to `email_item:<id>`. Items it suggests cite those refs (provenance, rule 6), and verification checks them against the same lines. It may suggest only reminders, checklist entries and notes. Anything else (a promise, a person fact) refuses the whole answer.
+- **Career:** works from the owner's own messages in the thread (the brief says "from email" for Personal Finance only). It may suggest reminders, checklist entries, notes and promises.
+
+Coverage (master brief, word by word):
+
+| Brief text | Where |
+|---|---|
+| Section 10, Phase 3: "Personal Finance (from email)" | Slice 5: the department, with facts from the reader's bill and order items |
+| Section 10, Phase 3: "+ Career" | Slice 5: the department, from the owner's messages |
+| Section 7: Personal CEO (Life Admin, **Personal Finance, Career**, Health & Routine, Learning) | Slice 5 adds the two in bold; Health & Routine and Learning are not in Phase 3 |
+| Section 5: "Inbox scan (read-only): bills/due dates ... orders" | Slice 3 (reader, checklist); slice 5 lets Personal Finance answer about them |
+
+Rules check: 1 complies (suggestions only; nothing leaves; no executor use). 2 complies: no payment path. The prompt forbids paying, transferring, buying or cancelling, and the item kinds can't express an action. 3 n/a (no new scope). 4 complies (scope guard as for Life Admin). 5 complies (`agent.work` audited with the department's actor). 6 complies (items cite `email_item:` or `message:` refs). 7 complies: the department sees code-rendered typed fields only. 8 n/a. 9 complies (gateway DLP; amounts are not account numbers). 10 complies (facts are owner-scoped). 11: no protected path. 12 complies. 13 n/a (no new route).
+
+Acceptance criteria:
+
+| # | Criterion |
+|---|---|
+| S5-1 | The Personal CEO can hand a task to Personal Finance or Career, and only its own departments (plan schema; a Business CEO department is refused) |
+| S5-2 | Personal Finance sees `[F#]` lines rendered by code from open bill and order items, and no email body, subject or sender text beyond the short domain (test with a hostile subject and body, and a control) |
+| S5-3 | Its suggestions cite `email_item:<id>` and are stored with that source; an unknown `F#` ref is refused |
+| S5-4 | Personal Finance can't suggest a promise or a person fact (refused whole; control: a reminder is accepted). Career can't suggest a person fact |
+| S5-5 | Career uses its own pinned prompt and actor and gets no inbox facts |
+| S5-6 | A fact line can't close its data block |
+| S5-7 | Prompt pins bumped (`personal_ceo_plan@2`, `personal_ceo_review@3`, `personal_finance@1`, `career@1`); CI green, fresh-context review |
 
 ### Fix slice before the gate (owner decision 2026-12-04; not started)
 - #113 device clock skew, #114 time formats, #116 entrypoint root path in CI, #117 pre-#112 sessions, #118 routine verifier lost claims, #120 DLP v0 gaps for email.

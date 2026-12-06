@@ -31,6 +31,11 @@ NOT_SENSITIVE: dict[str, str] = {
     "audit_log.hash_kid": "the id of the audit key that made the hash (#18)",
     "audit_checkpoints.head": "a chain hash (hex) written to the checkpoint file",
     "dpop_proofs.jkt": "the thumbprint of a client public key (#17)",
+    "device_links.jkt": "the thumbprint of the new device's public key (#45), "
+    "a hash, not a secret: only the holder of the private key can use it",
+    "device_links.match_code": "six random digits the owner compares on two "
+    "screens (#45); worthless after the link ends and gives no access",
+    "device_links.status": "a fixed state of the link flow (open, verified, ...)",
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,
@@ -76,6 +81,9 @@ NOT_SENSITIVE: dict[str, str] = {
     "tasks.status": CODE,
     "tasks.scope_kinds": "item kind codes",
     "tasks.ceo": CODE,
+    "engineering_items.kind": CODE,
+    "engineering_items.status": CODE,
+    "engineering_items.labels": "label codes from a fixed set",
     "content_drafts.kind": CODE,
     "content_drafts.status": CODE,
     "business_results.kind": CODE,

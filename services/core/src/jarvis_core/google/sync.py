@@ -36,6 +36,7 @@ from jarvis_core.google.client import (
     GoogleClient,
     GoogleError,
     HistoryExpiredError,
+    MessageGoneError,
 )
 from jarvis_core.google.connection import Notify, access_token, lock_connection
 from jarvis_core.settings import Settings
@@ -112,6 +113,7 @@ def sync(
         parsed: list[mail.ParsedEmail] = []
         skipped = 0  # messages Google sent but that can't be parsed: dropped
         unfetched = 0  # fetches that failed (rate limit, 5xx): retried later
+        gone = 0  # deleted since they showed in history (404): skipped for good
         for gmail_id in ids:
             if gmail_id in known:
                 continue
@@ -119,6 +121,11 @@ def sync(
                 raw = client.message(access.token, gmail_id)
             except GoogleAuthError:
                 raise
+            except MessageGoneError:
+                # A 404 stays a 404: counting it as unfetched would freeze
+                # the history id and rescan from there forever (#189).
+                gone += 1
+                continue
             except GoogleError:
                 unfetched += 1  # one failed fetch must not stop the sync
                 continue
@@ -172,7 +179,7 @@ def sync(
             row.last_sync_at = at
         row.last_sync_outcome = "ok" if unfetched == 0 else "partial"
         db.flush()
-        if stored or skipped or unfetched or mode != "incremental":  # else quiet
+        if stored or skipped or unfetched or gone or mode != "incremental":
             audit.append(
                 db,
                 owner_id=owner_id,
@@ -184,6 +191,7 @@ def sync(
                     "stored": stored,
                     "skipped": skipped,
                     "unfetched": unfetched,
+                    "gone": gone,
                 },
                 now=at,
             )

@@ -10,6 +10,7 @@ import { inBar, MORE, MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../app/(tabs)/activity';
 import DraftsScreen from '../app/(tabs)/drafts';
+import EngineeringScreen from '../app/(tabs)/engineering';
 import ApprovalsScreen from '../app/(tabs)/approvals';
 import CalendarScreen from '../app/(tabs)/calendar';
 import CommitmentsScreen from '../app/(tabs)/commitments';
@@ -42,6 +43,7 @@ function signedInProvider() {
     decisions: jest.fn(async () => EMPTY),
     activity: jest.fn(async () => EMPTY),
     drafts: jest.fn(async () => EMPTY),
+    engineeringItems: jest.fn(async () => EMPTY),
     calendarEvents: jest.fn(async () => []),
     settings: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' })),
     devices: jest.fn(async () => []),
@@ -69,6 +71,7 @@ async function renderShell(initialUrl = '/') {
       '(tabs)/approvals': ApprovalsScreen,
       '(tabs)/decisions': DecisionsScreen,
       '(tabs)/drafts': DraftsScreen,
+      '(tabs)/engineering': EngineeringScreen,
       '(tabs)/activity': ActivityScreen,
       '(tabs)/calendar': CalendarScreen,
       '(tabs)/settings': SettingsScreen,
@@ -89,6 +92,7 @@ describe('tab shell', () => {
       'Approvals',
       'Decision Log',
       'Drafts',
+      'Engineering',
       'Activity',
       'Calendar',
       'Settings',
@@ -125,6 +129,7 @@ const SHOWN: Record<string, string> = {
   approvals: 'Nothing waiting for approval',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  engineering: 'No engineering items yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
   settings: 'Assistant name',

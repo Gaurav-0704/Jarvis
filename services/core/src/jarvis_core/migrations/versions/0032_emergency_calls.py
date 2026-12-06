@@ -8,7 +8,7 @@
 ``approvals.mode = 'standing'`` already exists (0029).
 
 Revision ID: 0032
-Revises: 0029
+Revises: 0031
 Create Date: 2026-12-06
 """
 
@@ -21,7 +21,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision: str = "0032"
-down_revision: str | None = "0029"
+down_revision: str | None = "0031"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

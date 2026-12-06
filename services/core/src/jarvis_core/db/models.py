@@ -204,6 +204,43 @@ class RecoveryCode(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class DeviceLink(Base):
+    """A link-device flow (#45, ADR 0032): a signed-in device issues a short
+    one-time code; a new device redeems it, registers a passkey (kept here,
+    pending) and waits; the owner confirms on a signed-in device, which adds
+    the device; the new device then claims a session with the key it proved.
+    Never stores the code: ``lookup_hash`` is a SHA-256 of its lookup part,
+    ``code_hash`` a salt plus the scrypt hash of its secret part."""
+
+    __tablename__ = "device_links"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    created_by_device_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    lookup_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, index=True)
+    code_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # open, redeemed, verified, confirmed, claimed, rejected, cancelled, failed
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    device_name: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Six digits shown on both screens for the owner to compare.
+    match_code: Mapped[str | None] = mapped_column(String(8))
+    # The new device's DPoP key thumbprint (RFC 7638), proved at verify.
+    jkt: Mapped[str | None] = mapped_column(String(64))
+    credential_id: Mapped[bytes | None] = mapped_column(LargeBinary)
+    public_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    sign_count: Mapped[int | None] = mapped_column(BigInteger)
+    new_device_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("devices.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
 class UserSettings(Base):
     """Per-owner settings. One row per owner."""
 
@@ -313,7 +350,7 @@ class AuditCheckpoint(Base):
 
 TASK_STATUSES = ("open", "done", "cancelled")
 # Which CEO owns a task (#132); fixed when the task starts.
-TASK_CEOS = ("personal", "business")
+TASK_CEOS = ("personal", "business", "engineering")
 MESSAGE_ROLES = ("user", "assistant", "system")
 RISK_LEVELS = ("low", "medium", "high")
 APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
@@ -1299,6 +1336,64 @@ class BusinessResult(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+ENGINEERING_KINDS = ("fix", "feature")
+ENGINEERING_STATUSES = ("draft", "filed", "discarded")
+
+
+class EngineeringItem(Base):
+    """An Engineering department item (Phase 7, #212): a GitHub issue draft
+    and, unless it is owner-only, the ready-to-run Claude Code prompt.
+
+    Stored after L3. ``owner_only`` is decided by code (protected paths,
+    CLAUDE.md rule 11): such an item has no prompt. Nothing in slice 1
+    files or sends it; ``filed`` is set by the executor in slice 2. Written
+    by service code only.
+    """
+
+    __tablename__ = "engineering_items"
+    __table_args__ = (
+        CheckConstraint(_in("kind", ENGINEERING_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", ENGINEERING_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "NOT owner_only OR prompt IS NULL", name="owner_only_has_no_prompt"
+        ),
+        Index(
+            "ix_engineering_items_owner_status_created",
+            "owner_id",
+            "status",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    issue_body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    prompt: Mapped[str | None] = mapped_column(Text)  # sealed; none if owner-only
+    owner_only: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Label codes from a fixed set (fix, feature, owner-only-review).
+    labels: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="draft", server_default="draft"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
 EMERGENCY_CALL_STATUSES = ("queued", "calling", "placed", "refused", "failed")
@@ -1390,12 +1485,14 @@ sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")
 sealed.register(Device, "name")
+sealed.register(DeviceLink, "device_name")
 sealed.register(AuthChallenge, "payload")
 sealed.register(HeldItem, "item")
 sealed.register(Decision, "title", "reasoning")
 sealed.register(CalendarEvent, "title", "location")
 sealed.register(Message, "body")
 sealed.register(Capture, "body")
+sealed.register(EngineeringItem, "title", "issue_body", "prompt")
 sealed.register(ContentDraft, "title", "audience", "channel", "body")
 sealed.register(BusinessResult, "body")
 sealed.register(Commitment, "who", "what")

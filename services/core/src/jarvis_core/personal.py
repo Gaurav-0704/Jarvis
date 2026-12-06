@@ -50,7 +50,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import departments, life_admin, personal_ceo
-from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo
+from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
@@ -59,6 +59,7 @@ from jarvis_agents.thread import ThreadMessage
 from jarvis_core import (
     audit,
     commitments,
+    finance,
     gate,
     people,
     scope_guard,
@@ -80,6 +81,7 @@ from jarvis_core.orchestrator import (
     Clock,
     assistant_name,
 )
+from jarvis_core.personal_marks import FACTS_USED
 from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
@@ -323,9 +325,40 @@ class _Run:
             logger.warning(
                 "agent output refused", extra={"actor": actor, "reason": str(exc)}
             )
+            # Kept even though the run stops: the refusal is part of the record.
+            self.record(actor, "agent.output_refused", {"reason": str(exc)[:80]})
+            self.db.commit()
             raise _Stop(NO_USABLE_RESULT) from None
         self.alive()  # the deadline may have passed during the call
         return result
+
+
+def inbox_first(result: DepartmentResult) -> DepartmentResult:
+    """Put an item's ``email_item:`` source first, so the stored suggestion's
+    ``source_ref`` says it came from the inbox (disconnect finds it)."""
+    items = tuple(
+        replace(
+            i,
+            sources=tuple(
+                sorted(i.sources, key=lambda s: not s.startswith("email_item:"))
+            ),
+        )
+        for i in result.items
+    )
+    return replace(result, items=items)
+
+
+# What each Personal CEO department may suggest (slice 5). Personal Finance
+# only reminds the owner (no promises or people facts from inbox data);
+# Career may also record a promise; Life Admin keeps every kind.
+ALLOWED_KINDS: dict[Department, frozenset[ItemKind]] = {
+    Department.PERSONAL_FINANCE: frozenset(
+        {ItemKind.REMINDER, ItemKind.CHECKLIST, ItemKind.NOTE}
+    ),
+    Department.CAREER: frozenset(
+        {ItemKind.REMINDER, ItemKind.CHECKLIST, ItemKind.NOTE, ItemKind.COMMITMENT}
+    ),
+}
 
 
 def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
@@ -361,6 +394,20 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         return
 
     spec = departments.spec(plan.department)
+    # Personal Finance sees code-rendered bill and order lines from the
+    # inbox reader (never email text); Career and Life Admin see the thread
+    # only (Phase 3 slice 5).
+    facts = (
+        finance.email_facts(run.db, run.owner_id, today)
+        if plan.department is Department.PERSONAL_FINANCE
+        else []
+    )
+    allowed = ALLOWED_KINDS.get(plan.department)
+    if facts:
+        # A code-written marker: this task saw inbox-derived facts, so a
+        # Google disconnect redacts it whole (replies, items, held items).
+        run.record(spec.actor, FACTS_USED, {"facts": len(facts)})
+        run.db.commit()
     notes = ""
     for round_no in range(MAX_REVISIONS + 1):
         result = run.call(
@@ -376,6 +423,10 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 today=today,
                 time_zone=time_zone,
                 notes=notes,
+                prompt_name=spec.prompt,
+                facts=facts,
+                allowed_kinds=allowed,
+                who_allowed=plan.department is not Department.PERSONAL_FINANCE,
             ),
         )
         run.record(
@@ -420,7 +471,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             result = replace(result, items=tuple(kept))
         # Verification desk (#56): L0 and L1 in code, then the independent
         # L2 verifier; any failure goes back to the department as notes.
-        checks = _verify(run, name, today, ZoneInfo(time_zone), thread, result)
+        checks = _verify(run, name, today, ZoneInfo(time_zone), thread, result, facts)
         claims = verification.claims_from_items(result.items)
         desk = report(STAKES, *checks)
         run.record(
@@ -447,6 +498,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 brief=plan.brief,
                 thread=thread,
                 result=result,
+                facts=facts,
             ),
         )
         run.record(
@@ -461,6 +513,8 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             },
         )
         if review.verdict is Verdict.ACCEPT:
+            if facts:
+                result = inbox_first(result)
             # Commitment items become suggestions for the owner to accept
             # (#52); same transaction as the message that shows them.
             # Wants and dates become suggested facts on people cards (#53).
@@ -539,10 +593,12 @@ def _verify(
     zone: ZoneInfo,
     thread: list[ThreadMessage],
     result: DepartmentResult,
+    facts: Sequence[tuple[str, str]] = (),
 ) -> list[Check]:
-    """L0, L1 and, if they pass, L2 for one department result."""
+    """L0, L1 and, if they pass, L2 for one department result. ``facts``
+    (source id, code-rendered line) are sources too (Personal Finance)."""
     claims = verification.claims_from_items(result.items)
-    texts = verification.source_text(thread)
+    texts = {**verification.source_text(thread), **dict(facts)}
     grounding = l1(claims, texts, today=today, owner_zone=zone)
     checks = [
         l0(claims, owns=verification.owner_sources(run.db, run.owner_id), today=today),
@@ -708,6 +764,11 @@ def _one_pass(
             from jarvis_core import business  # imports this module
 
             business.work(run, task, today, zone)
+        elif task.ceo == Ceo.ENGINEERING.value:
+            # The Engineering department's steps (Phase 7, #210).
+            from jarvis_core import engineering  # imports this module
+
+            engineering.work(run, task, today, zone)
         else:
             _work(run, task, today, zone)
     except _Abandon:

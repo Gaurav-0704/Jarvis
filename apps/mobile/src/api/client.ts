@@ -6,7 +6,9 @@
  * the token goes in a `DPoP` authorization header; the core refuses a token
  * without its key. Error responses map to typed errors so screens can
  * react: 401 means sign in again; 403 `step_up_required` means a passkey
- * step-up, then one retry.
+ * step-up, then one retry. A 401 `proof_clock` means only this device's
+ * clock is off (#113): the proof is re-signed on the server's time and the
+ * request retried once; if that fails too, ClockSkewError (not a sign-out).
  */
 import { apiBaseUrl } from '@/config';
 import { markReachable, markUnreachable } from '@/offline/status';
@@ -100,11 +102,67 @@ export class ApiError extends Error {
 }
 
 export class UnauthorizedError extends ApiError {}
+
+/** The core's detail for a proof whose only fault is its time (#113). */
+export const PROOF_CLOCK = 'proof_clock';
+
+/** This device's clock is too far off for the core to accept its proofs. */
+export class ClockSkewError extends ApiError {
+  constructor() {
+    super(401, PROOF_CLOCK);
+    this.name = 'ClockSkewError';
+    this.message = CLOCK_MESSAGE;
+  }
+}
+
+/** What the owner is told when the device clock is wrong (#113). */
+export const CLOCK_MESSAGE =
+  "This device's clock is wrong, so the server can't check that requests come from it. " +
+  'Set the date and time to update automatically, then try again.';
 export class StepUpRequiredError extends ApiError {}
+
+/** A clock 401 with the server's time, before the one retry. */
+class SkewWithTime extends ClockSkewError {
+  constructor(readonly serverSeconds: number) {
+    super();
+  }
+}
 
 export interface Ceremony {
   challenge_id: string;
   options: Json;
+}
+
+export interface LinkStart {
+  link_id: string;
+  /** Shown once; never stored by the core. */
+  code: string;
+  expires_at: string;
+}
+
+export type LinkState =
+  | 'open'
+  | 'redeemed'
+  | 'verified'
+  | 'confirmed'
+  | 'claimed'
+  | 'rejected'
+  | 'cancelled'
+  | 'failed'
+  | 'expired';
+
+export interface LinkStatus {
+  link_id: string;
+  status: LinkState;
+  /** The new device's name: untrusted text, shown as a name only. */
+  device_name: string | null;
+  match: string | null;
+  expires_at: string;
+}
+
+export interface LinkVerified {
+  link_id: string;
+  match: string;
 }
 
 export interface IssuedSession {
@@ -196,6 +254,30 @@ export class ApiClient {
     body?: unknown,
     headers: Record<string, string> = {},
   ): Promise<T> {
+    try {
+      return await this.send<T>(method, path, body, headers);
+    } catch (err) {
+      // The core refuses a proof before it does anything else, so a request
+      // refused for the clock alone is safe to send again (#113).
+      if (!(err instanceof ClockSkewError) || !this.prover?.syncClock) throw err;
+      const serverSeconds = err instanceof SkewWithTime ? err.serverSeconds : NaN;
+      if (!Number.isFinite(serverSeconds)) throw new ClockSkewError();
+      this.prover.syncClock(serverSeconds);
+      try {
+        return await this.send<T>(method, path, body, headers);
+      } catch (again) {
+        if (again instanceof ClockSkewError) throw new ClockSkewError();
+        throw again;
+      }
+    }
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    headers: Record<string, string>,
+  ): Promise<T> {
     const h: Record<string, string> = { Accept: 'application/json', ...headers };
     const url = this.baseUrl + path;
     if (this.prover) {
@@ -219,6 +301,9 @@ export class ApiClient {
     markReachable();
     if (!res.ok) {
       const detail = await detailOf(res);
+      if (res.status === 401 && detail === PROOF_CLOCK) {
+        throw new SkewWithTime(Number(res.headers.get('Server-Time') ?? NaN));
+      }
       if (res.status === 401) throw new UnauthorizedError(401, detail);
       if (res.status === 403 && detail === 'step_up_required') {
         throw new StepUpRequiredError(403, detail);
@@ -404,6 +489,45 @@ export class ApiClient {
     return this.request<void>('DELETE', `/auth/devices/${encodeURIComponent(id)}`);
   }
 
+  // Link a new device (#45). A signed-in device starts a link and confirms
+  // or refuses it; the new device redeems the code, registers, and claims.
+  linkStart() {
+    return this.request<LinkStart>('POST', '/auth/links');
+  }
+
+  linkStatus(linkId: string) {
+    return this.request<LinkStatus>('GET', `/auth/links/${encodeURIComponent(linkId)}`);
+  }
+
+  /** Confirm with the number the new device shows, typed by the owner (the
+   * signed-in device is never sent it). A wrong number is a 400. */
+  linkConfirm(linkId: string, match: string) {
+    return this.request<void>('POST', `/auth/links/${encodeURIComponent(linkId)}/confirm`, { match });
+  }
+
+  linkRefuse(linkId: string) {
+    return this.request<void>('DELETE', `/auth/links/${encodeURIComponent(linkId)}`);
+  }
+
+  linkOptions(code: string, deviceName: string) {
+    return this.request<Ceremony>('POST', '/auth/link/options', { code, device_name: deviceName });
+  }
+
+  linkVerify(challengeId: string, credential: Json) {
+    return this.request<LinkVerified>('POST', '/auth/link/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  /** The new device asks whether the owner confirmed it: a session (200),
+   * still waiting (202) or ended (410, thrown as an ApiError). */
+  linkClaim(linkId: string) {
+    return this.request<IssuedSession | { status: 'waiting' }>('POST', '/auth/link/claim', {
+      link_id: linkId,
+    });
+  }
+
   addDeviceOptions(deviceName: string) {
     return this.request<Ceremony>('POST', '/auth/devices/options', { device_name: deviceName });
   }
@@ -531,6 +655,19 @@ export class ApiClient {
     return this.request<Draft>('POST', `/drafts/${encodeURIComponent(id)}/discard`);
   }
 
+  // Engineering items (Phase 7, #212): read and discard. Nothing files,
+  // sends or runs an item from the app.
+  engineeringItems(cursor?: string | null) {
+    return this.request<Page<EngineeringItem>>('GET', `/engineering${qs({ cursor })}`);
+  }
+
+  discardEngineeringItem(id: string) {
+    return this.request<EngineeringItem>(
+      'POST',
+      `/engineering/${encodeURIComponent(id)}/discard`,
+    );
+  }
+
   // People cards (#53)
   people(cursor?: string | null) {
     return this.request<Page<Person>>('GET', `/people${qs({ cursor })}`);
@@ -633,12 +770,31 @@ export interface Page<T> {
 export type TaskStatus = 'open' | 'done' | 'cancelled';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 
+/** An Engineering department item (Phase 7, #212): a GitHub issue draft and,
+ * unless it touches a protected part of the assistant, a Claude Code prompt
+ * the owner copies and runs themselves. */
+export interface EngineeringItem {
+  id: string;
+  task_id: string | null;
+  message_id: string | null;
+  kind: 'fix' | 'feature';
+  title: string;
+  issue_body: string;
+  /** Null when owner_only: no ready-to-run prompt is made for those. */
+  prompt: string | null;
+  owner_only: boolean;
+  labels: string[];
+  status: 'draft' | 'filed' | 'discarded';
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Task {
   id: string;
   title: string;
   status: TaskStatus;
   /** Which CEO works the task (#132). Older servers leave it out. */
-  ceo?: 'personal' | 'business';
+  ceo?: 'personal' | 'business' | 'engineering';
   created_at: string;
   updated_at: string;
 }
@@ -803,6 +959,21 @@ export interface SecurityReport {
   daily_limit_usd: string;
   spent_this_month_usd: string;
   monthly_limit_usd: string;
+  /** The last backup cycle (#150); only the account that set the server up sees it. */
+  backup: BackupSummary | null;
+}
+
+/** Times and fixed codes from the laptop's backup cycle (#150). */
+export interface BackupSummary {
+  readable: boolean;
+  last_attempt: string | null;
+  ok: boolean | null;
+  error: string | null;
+  last_success: string | null;
+  offsite: 'off' | 'ok' | 'failed' | string | null;
+  last_offsite_success: string | null;
+  kept: number | null;
+  stale: boolean;
 }
 
 /** Counts and fixed check names from the daily self-audit (#140). */

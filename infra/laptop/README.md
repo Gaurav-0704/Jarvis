@@ -1,9 +1,9 @@
 # The laptop host
 
 v1.0 runs on the owner's laptop (ADR 0017). This folder holds the stack and
-its scripts (Phase 4 slice 1: #136, #139, #142, #145, #148). Phones reach it
-in slice 2, through a private Tailscale tailnet (ADR 0030). Until then the
-stack is reachable from the laptop only.
+its scripts (Phase 4 slices 1 and 2). Phones and the laptop's own browser
+reach it through the owner's private Tailscale tailnet (ADR 0030, ADR 0032):
+nothing is reachable from the internet or the local network.
 
 Everything runs **in a WSL shell (Ubuntu)**, from the repo checkout. Docker
 Desktop with the WSL backend must be running.
@@ -14,7 +14,8 @@ Desktop with the WSL backend must be running.
 |---|---|---|
 | `db` | Postgres 17 + pgvector, data in the Docker volume `db-data` (inside WSL's disk) | the core only (internal network, no published port) |
 | `migrate` | Runs once per start: migrations as the database owner, grants, the app role's login | nothing |
-| `core` | API, agents, scheduler, the web app | `127.0.0.1:8000` on the laptop only |
+| `core` | API, agents, scheduler, the web app | the tailnet sidecar; `127.0.0.1:8000` on the laptop for checks |
+| `tailscale` | A node on your private tailnet that serves the core over HTTPS on its tailnet name (`tailscale serve`) | your own devices on your tailnet, nothing else |
 
 The core connects to Postgres as `jarvis_app` (it can't rewrite the audit
 log, ADR 0015) and refuses to start as anything stronger. Only `migrate`
@@ -43,8 +44,8 @@ holds the owner's database URL.
    ```bash
    cp infra/laptop/laptop.env.example ~/.jarvis/laptop.env
    ```
-   Set `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS` to the laptop's tailnet name
-   (slice 2 gives the exact value).
+   Set `JARVIS_RP_ID` and `JARVIS_ALLOWED_ORIGINS` to the sidecar's tailnet name
+   (see "The tailnet" below for how to read it).
 5. Start:
    ```bash
    docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d
@@ -71,8 +72,48 @@ bash infra/laptop/backup.sh
 ```
 It writes the encrypted database dump and the signed audit checkpoint file.
 No plaintext touches the disk. The keyrings are not in the backup; they are
-in your password manager. Scheduling, an off-site copy and alerts are
-Phase 6.
+in your password manager.
+
+## Scheduled backups, off-site copy, alerts (Phase 6, #150, ADR 0037)
+
+`backup-cycle.sh` runs `backup.sh`, copies the new backup to
+`JARVIS_BACKUP_OFFSITE_DIR` **only if you set it** (checksums verified in that
+folder; whether OneDrive then uploads it is not checked), prunes old backups,
+and writes `status.json` (times and fixed codes only).
+
+Retention, in both places, on every run: the last 7 days, the newest of each
+of the last 4 weeks and of the last 3 months, and always the newest backup.
+So a backup can be up to about 4 months old, or longer after gaps (ADR 0037).
+If a new dump is less than half the size of the last good one (was the
+database reset?), nothing is pruned and the app shows a "backup suspect"
+finding. After checking your data, accept the new size once (later nights
+then compare with it):
+```bash
+JARVIS_BACKUP_ACCEPT_SHRINK=1 bash infra/laptop/backup-cycle.sh
+```
+ The core reads that file (read-only) and the Guardian alerts on a
+failed or stale backup; Settings, Security shows the last good backup. The
+cycle's log is `~/.jarvis/backup-cycle.log` (inside WSL); one cycle runs at a
+time.
+
+**Where backups go:** if `JARVIS_BACKUP_DIR` is under `Documents` and Windows
+redirects Documents to OneDrive, the encrypted backups sync to the cloud even
+without an off-site setting. Choose a folder outside OneDrive to keep them
+local.
+
+Schedule it once, from your **main checkout** (not a temporary worktree), in
+your own PowerShell (no admin; one task for your user):
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-backup.ps1
+```
+It runs daily at 03:00, and as soon as it can after a missed start. Remove
+it with `Unregister-ScheduledTask -TaskName "Jarvis backup" -Confirm:$false`.
+
+Monthly restore drill (no plaintext written; key on a RAM disk, delete after):
+```bash
+bash infra/laptop/verify-backup.sh /mnt/c/.../jarvis-20261205T030000Z /dev/shm/jarvis-backup.key
+rm /dev/shm/jarvis-backup.key
+```
 
 ## Restore (into a fresh stack)
 
@@ -112,3 +153,61 @@ secrets in its own Compose project:
 - backup, wipe and restore;
 - the audit check and sealed data after restore;
 - controls: wrong key, restore over data, the core as the owner role.
+
+## The tailnet (phones, ADR 0030 Design B)
+
+One-time, in the Tailscale admin console (https://login.tailscale.com/admin):
+- **Settings > Device management > Device approval**: on. New devices wait
+  for you to approve them.
+- **Settings > Device management > Tailnet Lock**: on (follow its steps on
+  the laptop and phone apps). Tailscale's servers then can't add a device on
+  their own.
+- **DNS > MagicDNS** and **DNS > HTTPS Certificates**: both on (the sidecar
+  needs them to serve HTTPS on its name).
+
+Then:
+1. Start the stack (above). The sidecar prints a login link once:
+   ```bash
+   docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env logs tailscale | grep -m1 https://login.tailscale.com
+   ```
+   Open it, sign in, then approve the machine `jarvis` in the admin console.
+2. Read its name: Admin console > Machines > `jarvis` > the domain under its
+   name, for example `jarvis.tail1234.ts.net`. Put it in `~/.jarvis/laptop.env`:
+   `JARVIS_RP_ID=jarvis.tail1234.ts.net`,
+   `JARVIS_ALLOWED_ORIGINS=["https://jarvis.tail1234.ts.net"]`, then restart
+   with `up -d`.
+3. Install the Tailscale app on the phone (and on the laptop, for its
+   browser), sign in with the same account, approve each in the admin console.
+4. Open `https://jarvis.tail1234.ts.net/app/` on the laptop and create the
+   first passkey (first-time setup with the bootstrap token).
+5. Check per-device rate limits are on:
+   ```bash
+   docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env logs core | grep "trusted proxy client address"
+   ```
+   It should show `"x_forwarded_for_present": true`.
+
+## Linking the phone (#45)
+
+1. On the laptop: Settings > Devices > **Link a new device** (a passkey check).
+   It shows a QR code and a code like `ABCD-EFGH-JKMN` (10 minutes, once).
+2. On the phone, with Tailscale on: scan the QR code (or open the app and
+   choose **I have a link code**). Name the phone, create its passkey.
+3. The phone shows a six-digit number. The laptop shows the phone's name and
+   asks for that number: type it and **Confirm new device** (a passkey check).
+   The laptop is never sent the number, so only the device you hold can be
+   confirmed. If the phone shows no number, or says the code was already
+   used, **Refuse** and start again.
+4. The phone signs in by itself.
+
+## Secrets you type later
+
+```bash
+bash infra/laptop/set-secret.sh anthropic_api_key
+bash infra/laptop/set-secret.sh google_client_secret
+bash infra/laptop/set-secret.sh bootstrap_token   # Enter alone empties it after setup
+```
+Only these three can be set this way; keyrings and database passwords are
+never replaced. Google also needs, in `~/.jarvis/laptop.env`,
+`JARVIS_GOOGLE_CLIENT_ID=...` and
+`JARVIS_GOOGLE_REDIRECT_URI=https://jarvis.tail1234.ts.net/app/google-callback`
+(the same URI in the Google Cloud OAuth client).

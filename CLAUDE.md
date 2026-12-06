@@ -18,7 +18,7 @@ Owner: Gaurav (GitHub `Gaurav-0704`). Repo: `Gaurav-0704/Jarvis` (private for no
 8. **Secrets.** Never commit secrets. Never print secrets in logs. Tokens are encrypted at rest. `.env` files are git-ignored. Do not read `.env` files.
 9. **Data-loss filter** redacts card/account numbers, SSNs, passwords, and OTPs before any LLM call, log, or outbound message.
 10. **Multi-user ready.** Every table has `owner_id`. No logic assumes a single user.
-11. **Protected paths** (`packages/guardian/`, `services/executor/`, approval and permission code, `.github/`, `.claude/`, `CLAUDE.md`, `docs/BUILD_PROMPT.md`, `evals/security/`, and the Engineering department's own checks and prompts in `packages/agents`) change only in PRs that Gaurav reviews. The Engineering department (self-upgrade) may never modify them.
+11. **Protected paths** (`packages/guardian/`, `services/executor/`, approval and permission code, `.github/`, `.claude/`, `CLAUDE.md`, `docs/BUILD_PROMPT.md`, `evals/security/`, the laptop backup and restore scripts in `infra/laptop/`, and the Engineering department's own checks and prompts in `packages/agents`) change only in PRs that Gaurav reviews. The Engineering department (self-upgrade) may never modify them.
 12. **No third-party plugin/skill marketplaces.** Integrations are first-party code in this repo.
 13. **No public ports for the laptop worker.** It connects outbound only. Every server endpoint requires auth, including on localhost; WebSocket endpoints validate Origin.
 

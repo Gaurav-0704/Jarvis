@@ -24,7 +24,7 @@ from jarvis_agents import prompts
 from jarvis_agents import thread as threads
 from jarvis_agents.departments import Ceo, Department, of
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
-from jarvis_agents.life_admin import DepartmentResult
+from jarvis_agents.life_admin import MAX_FACTS, DepartmentResult
 from jarvis_agents.output import (
     AgentOutputError,
     clean_name,
@@ -214,20 +214,29 @@ async def review_result[R: Reservation](
     brief: str,
     thread: Sequence[threads.ThreadMessage],
     result: DepartmentResult,
+    facts: Sequence[tuple[str, str]] = (),
 ) -> CeoReview:
-    """L3: check the department's result before the owner sees it."""
+    """L3: check the department's result before the owner sees it.
+    ``facts`` are the code-rendered lines the department was shown (Personal
+    Finance); the reviewer sees the same ``[F#]`` block, and sources that
+    cite them are shown by those refs."""
     prompt = prompts.load(REVIEW_PROMPT)
+    shown = list(facts[:MAX_FACTS])
+    refs = {
+        **threads.refs_of(thread),
+        **{source: f"F{i + 1}" for i, (source, _) in enumerate(shown)},
+    }
+    blocks = [quote("scope", scope), quote("brief", brief), threads.render(thread)]
+    if shown:
+        lines = [f"[F{i + 1}] {t}" for i, (_, t) in enumerate(shown)]
+        blocks.append(quote("facts", "\n".join(lines)))
+    blocks.append(quote("department_result", result.as_data(refs)))
     text, request_id = await ask_ceo(
         gateway,
         owner_id,
         prompt,
         assistant_name,
-        [
-            quote("scope", scope),
-            quote("brief", brief),
-            threads.render(thread),
-            quote("department_result", result.as_data(threads.refs_of(thread))),
-        ],
+        blocks,
         REVIEW_SCHEMA,
     )
     review = parse_review(text)

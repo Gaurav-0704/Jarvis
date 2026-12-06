@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -41,6 +42,7 @@ from jarvis_core import audit
 from jarvis_core.db.models import AuditLogEntry, User
 from jarvis_core.owner_time import owner_zone
 from jarvis_core.push import service as push
+from jarvis_core.security import backups
 from jarvis_core.selfaudit import run_all
 from jarvis_core.selfaudit.results import Status, counts
 from jarvis_core.settings import Settings
@@ -55,6 +57,14 @@ REPORT_SENT = "guardian.report.sent"
 SELF_AUDIT = "guardian.self_audit"
 SELF_AUDIT_FAILED = "guardian.self_audit.failed"
 SELF_AUDIT_EVERY = timedelta(hours=24)
+BACKUP_OK = "guardian.backup.ok"
+BACKUP_FAILED = "guardian.backup.failed"
+BACKUP_STALE = "guardian.backup.stale"
+BACKUP_SUSPECT = "guardian.backup.suspect"
+# The monitor's own entries that are signals for its rules (all others aren't).
+OWN_SIGNALS = frozenset(
+    {"guardian.self_audit.failed", BACKUP_FAILED, BACKUP_STALE, BACKUP_SUSPECT}
+)
 COULD_NOT_RUN = "self_audit.could_not_run"  # a fixed id in place of check ids
 ACK = "guardian.finding.ack"
 ALERT_EVERY = timedelta(hours=24)
@@ -84,6 +94,9 @@ class Kind(StrEnum):
     AUDIT_CHECK_FAILED = "audit_check_failed"
     SELF_AUDIT_FAILED = "self_audit_failed"
     EMERGENCY_CALL_BLOCKED = "emergency_call_blocked"
+    BACKUP_FAILED = "backup_failed"
+    BACKUP_STALE = "backup_stale"
+    BACKUP_SUSPECT = "backup_suspect"
 
 
 class Severity(StrEnum):
@@ -160,6 +173,12 @@ def rules(settings: Settings) -> tuple[Rule, ...]:
             frozenset({"emergency.call.blocked"}),
             Severity.WARNING,
         ),
+        # Backups (#150, ADR 0037), from the backup cycle's status file.
+        Rule(Kind.BACKUP_FAILED, frozenset({BACKUP_FAILED}), Severity.WARNING),
+        Rule(Kind.BACKUP_STALE, frozenset({BACKUP_STALE}), Severity.WARNING),
+        # A new dump much smaller than the backups kept: maybe the database
+        # was reset; the cycle stopped pruning (ADR 0037).
+        Rule(Kind.BACKUP_SUSPECT, frozenset({BACKUP_SUSPECT}), Severity.WARNING),
     )
 
 
@@ -229,7 +248,7 @@ def detect(
             e
             for e in events
             if e.action in rule.actions
-            and (e.actor != ACTOR or e.action == SELF_AUDIT_FAILED)
+            and (e.actor != ACTOR or e.action in OWN_SIGNALS)
         ]
         if rule.threshold <= 1:
             found += [
@@ -506,9 +525,14 @@ def _advance_cursor(
     cursor: int | None,
     now: datetime,
 ) -> None:
-    """Record how far this pass scanned, only when there was new activity
-    besides the monitor's own entries (so the log doesn't grow when quiet)."""
-    activity = [e.seq for e in events if e.actor != ACTOR]
+    """Record how far this pass scanned: every entry it read except earlier
+    scan markers. Covering the monitor's own entries too (self-audit, backup
+    and finding entries) keeps the "after the cursor" part of each read small;
+    before, it grew with every own entry (no duplicates came of it: the
+    finding entries were read along with their signals). Written only when
+    something new was read, so a quiet log doesn't grow (the marker itself
+    is excluded, so the next pass writes nothing)."""
+    activity = [e.seq for e in events if e.action != SCAN]
     if not activity or (cursor is not None and max(activity) <= cursor):
         return
     with factory() as db, db.begin():
@@ -652,6 +676,88 @@ def _daily_self_audit(
     return True
 
 
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _backup_check(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    settings: Settings,
+    now: datetime,
+) -> None:
+    """Turn the backup cycle's status file into keyed entries on the first
+    owner's log (D2): one per new cycle (``guardian.backup.ok`` or
+    ``.failed``), and ``guardian.backup.stale`` at most once a day while no
+    good backup is recent enough. The failed and stale entries are signals
+    for the rules, so they become findings with the usual push."""
+    if settings.backup_status_path is None:
+        return
+    unreadable = False
+    try:
+        status = backups.read_status(Path(settings.backup_status_path))
+    except backups.UnreadableStatusError:
+        status, unreadable = None, True
+    with factory() as db:
+        last = _latest_trusted(db, owner_id, (BACKUP_OK, BACKUP_FAILED, BACKUP_SUSPECT))
+        last_stale = _latest_trusted(db, owner_id, (BACKUP_STALE,))
+    entries: list[tuple[str, dict[str, Any]]] = []
+    if status is not None:
+        attempt = _iso(status.last_attempt)
+        seen = (
+            last is not None
+            and isinstance(last.details, dict)
+            and (last.details.get("attempt") == attempt)
+        )
+        if not seen:
+            failed = not status.ok or status.offsite == "failed"
+            suspect = status.error == "backup_suspect"
+            entries.append(
+                (
+                    BACKUP_SUSPECT
+                    if suspect
+                    else (BACKUP_FAILED if failed else BACKUP_OK),
+                    {
+                        "attempt": attempt,
+                        "error": status.error
+                        or ("offsite_failed" if status.offsite == "failed" else None),
+                        "offsite": status.offsite,
+                        "kept": status.backups_kept,
+                    },
+                )
+            )
+    max_age = timedelta(hours=settings.backup_max_age_hours)
+    if unreadable or backups.stale(status, now, max_age):
+        quiet = (
+            last_stale is not None
+            and last_stale.ts <= now < last_stale.ts + ALERT_EVERY
+        )
+        if not quiet:
+            reason = (
+                "unreadable" if unreadable else ("none" if status is None else "old")
+            )
+            entries.append(
+                (
+                    BACKUP_STALE,
+                    {
+                        "reason": reason,
+                        "last_success": _iso(status.last_success) if status else None,
+                    },
+                )
+            )
+    for action, details in entries:
+        with factory() as db, db.begin():
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action=action,
+                target=Ref.of("user", owner_id),
+                details=details,
+                now=now,
+            )
+
+
 def run(
     factory: sessionmaker[Session],
     settings: Settings,
@@ -670,6 +776,12 @@ def run(
         except Exception as exc:
             logger.error(
                 "guardian self-audit error", extra={"error": type(exc).__name__}
+            )
+        try:
+            _backup_check(factory, first, settings, at)
+        except Exception as exc:
+            logger.error(
+                "guardian backup check error", extra={"error": type(exc).__name__}
             )
     results: list[OwnerResult] = []
     for owner_id in owners:
