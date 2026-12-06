@@ -70,6 +70,7 @@ from jarvis_federation.pairing import (
     new_code,
     new_nonce,
     parse_invite,
+    shown_fingerprint,
     verification_number,
 )
 
@@ -183,14 +184,15 @@ def _check_mac(
     """The invite's key if ``mac`` is right. A missing invite still does the
     HMAC work (on a throwaway key), so timing doesn't say it was missing. A
     wrong MAC counts against the invite; the fifth ends it."""
-    key = base64.b64decode(invite.key) if invite is not None else new_nonce()
+    sealed = invite.key if invite is not None else None
+    key = base64.b64decode(sealed) if sealed is not None else new_nonce()
     ok = mac_matches(key, raw, mac)
-    if invite is None:
+    if invite is None or sealed is None:  # missing, or ended (key cleared)
         raise _Refuse("no_invite")
     if not ok:
         invite.attempts += 1
         if invite.attempts >= MAX_ATTEMPTS:
-            invite.status = "ended"
+            invite.end()
         db.commit()
         raise _Refuse("bad_mac")
     if invite.expires_at <= now:
@@ -432,7 +434,10 @@ def redeem_route(
             principal.user_id,
             "federation.pair",
             {"invite": invite.to_string(), "level": body.level, "name": body.name},
-            f"Pair with the assistant at {invite.host}",
+            # Review of #352: who the owner is pairing with, as the invite
+            # names it, so they don't approve a send to an origin unseen.
+            f"Pair with the assistant at {invite.host}, "
+            f"key {shown_fingerprint(invite.fingerprint)}",
         )
     )
 
@@ -486,7 +491,7 @@ def confirm_route(
         raise HTTPException(status.HTTP_409_CONFLICT, "not_waiting")
     invite = db.get(FederationInvite, peer.invite_id)
     me = identity_for(db, principal.user_id)
-    if invite is None or me is None:
+    if invite is None or invite.key is None or me is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "not_waiting")
     expected = verification_number(
         base64.b64decode(invite.key),
@@ -498,6 +503,7 @@ def confirm_route(
     if not hmac.compare_digest(expected, body.number):
         peer.number_attempts += 1
         if peer.number_attempts >= MAX_NUMBER_ATTEMPTS:
+            invite.end()  # its key goes too (review of #352)
             db.delete(peer)
             db.commit()
             raise HTTPException(status.HTTP_409_CONFLICT, "pairing_ended")
@@ -511,7 +517,8 @@ def confirm_route(
             principal.user_id,
             "federation.accept",
             {"peer_id": str(peer.id), "level": body.level, "name": body.name},
-            "Accept a pairing with another assistant",
+            f"Accept a pairing with the assistant at "
+            f"{urlsplit(peer.origin).hostname}, key {peer.fingerprint}",
         )
     )
 

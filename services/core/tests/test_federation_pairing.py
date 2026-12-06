@@ -29,9 +29,11 @@ from jarvis_core.app import create_app
 from jarvis_core.auth.ratelimit import FEDERATION_PATHS
 from jarvis_core.db.models import (
     Approval,
+    AuditLogEntry,
     Device,
     FederationInvite,
     FederationPeer,
+    OutboundEvent,
     PeerMessage,
     User,
     UserSettings,
@@ -284,6 +286,29 @@ def _texts(side: Side) -> list[str]:
 # --- the whole pairing ------------------------------------------------------
 
 
+def _invite_row(side: Side) -> FederationInvite:
+    with side.factory() as db:
+        row: FederationInvite | None = db.scalar(select(FederationInvite))
+        assert row is not None
+        return row
+
+
+def test_the_invite_key_is_cleared_when_the_pairing_is_accepted(two: Two) -> None:
+    """Review of #352: the sealed key is needed until the inviter accepts
+    (the MACs, the number), and not a moment after."""
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed", redeemed.exec_error
+    assert _invite_row(two.alice).key is not None  # control: still needed
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    assert r.status_code == 200, r.text
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    assert _run(two, two.alice, approval_id).exec_status == "executed"
+    row = _invite_row(two.alice)
+    assert row.status == "ended" and row.key is None
+
+
 def test_two_owners_pair_and_then_talk(two: Two) -> None:
     _pair(two)
     a, b = _peer(two.alice), _peer(two.bob)
@@ -296,6 +321,32 @@ def test_two_owners_pair_and_then_talk(two: Two) -> None:
     assert _texts(two.alice) == ["Hello Alice"]
     assert _message(two, two.alice, "Hi Bob").exec_status == "executed"
     assert _texts(two.bob) == ["Hi Bob"]
+
+
+def test_both_approval_cards_name_the_other_assistant(two: Two) -> None:
+    """Review of #352: each owner approves knowing whom they pair with: the
+    redeemer sees the inviter's host and key fingerprint from the invite,
+    and the inviter sees the redeemer's origin and key fingerprint."""
+    from jarvis_core.federation import identity_for
+
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed", redeemed.exec_error
+    with two.alice.factory() as db:
+        alice_keys = identity_for(db, two.alice.owner)
+    with two.bob.factory() as db:
+        bob_keys = identity_for(db, two.bob.owner)
+    assert alice_keys is not None and bob_keys is not None
+    assert ALICE_HOST in redeemed.summary
+    assert alice_keys.public.fingerprint in redeemed.summary
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    assert r.status_code == 200, r.text
+    with two.alice.factory() as db:
+        card = db.get(Approval, uuid.UUID(r.json()["approval_id"]))
+        assert card is not None
+        assert BOB_HOST in card.summary
+        assert bob_keys.public.fingerprint in card.summary
+        assert alice_keys.public.fingerprint not in card.summary
 
 
 def test_the_number_is_the_same_on_both_sides_only_with_the_real_keys(
@@ -319,6 +370,9 @@ def test_three_wrong_numbers_end_the_pairing(two: Two) -> None:
     assert _confirm(two, wrong).status_code == 422
     assert _confirm(two, wrong).status_code == 409  # ended
     assert _pending(two.alice) == []
+    with two.alice.factory() as db:
+        row = db.scalar(select(FederationInvite))
+        assert row is not None and row.status == "ended" and row.key is None
 
 
 def test_an_invite_works_once(two: Two) -> None:
@@ -406,6 +460,63 @@ def test_a_pending_peer_can_never_get_a_message_before_acceptance(two: Two) -> N
     assert _texts(two.alice) == ["Now"]
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        "federation.message",
+        "federation.pair",
+        "federation.accept",
+        "federation.unpair_notice",
+        "federation.key_rotation",
+    ],
+)
+def test_no_federation_send_starts_without_an_origin(two: Two, action: str) -> None:
+    """Review of #323 and #352: every federation kind is refused in
+    prepare() when JARVIS_FEDERATION_ORIGIN is unset, before
+    execute.started and before any outbound limit is charged."""
+    from jarvis_core import approvals
+
+    peer_id = str(uuid.uuid4())
+    payloads: dict[str, dict[str, Any]] = {
+        "federation.message": {"peer_id": peer_id, "text": "hi"},
+        "federation.pair": {"invite": _invite(two), "level": "friend"},
+        "federation.accept": {"peer_id": peer_id, "level": "friend"},
+        "federation.unpair_notice": {"peer_id": peer_id},
+        "federation.key_rotation": {"rotate": True},
+    }
+    payload = payloads[action]
+    with two.bob.factory() as db, db.begin():
+        card = approvals.propose(
+            db,
+            owner_id=two.bob.owner,
+            actor=f"user:{two.bob.owner}",
+            action=action,
+            payload=payload,
+            summary="test",
+            target=f"user:{two.bob.owner}",
+            source_ref=None,
+        )
+        approval_id = card.id
+    _approve(two.bob, approval_id)
+    off = two.bob.app.state.settings.model_copy(update={"federation_origin": None})
+    execute(two.bob.factory, off, approval_id, sender=two.bridge.sender())
+    with two.bob.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None
+        assert (row.exec_status, row.exec_error) == ("refused", "federation_off")
+        started = db.scalar(
+            select(func.count()).where(
+                AuditLogEntry.target.contains(str(approval_id)),
+                AuditLogEntry.action == "execute.started",
+            )
+        )
+        charged = db.scalar(
+            select(func.count()).where(OutboundEvent.approval_id == approval_id)
+        )
+        assert started == 0 and charged == 0
+    assert two.bridge.seen == []
+
+
 # --- the pairing route: one answer, one timing ------------------------------
 
 
@@ -459,6 +570,7 @@ def test_five_wrong_macs_end_the_invite(two: Two) -> None:
     with two.alice.factory() as db:
         row = db.scalar(select(FederationInvite))
         assert row is not None and row.status == "ended"
+        assert row.key is None  # cleared now, not at the sweep (#352 review)
     # The right code no longer works.
     assert _redeem(two, invite.to_string()).exec_status == "failed"
 
@@ -567,6 +679,32 @@ def test_a_key_rotation_reaches_the_peer_and_is_not_replayable(two: Two) -> None
     statement, sig = handover(current, Identity.generate().public, later)
     assert _send_rotation(two, statement, sig) == 200
     assert _peer(two.bob).fingerprint != after.fingerprint
+
+
+def test_a_far_future_hand_over_is_refused(two: Two) -> None:
+    """Review of #352: a hand-over must be dated within the envelope's time
+    window. Otherwise a stolen old key could sign one far in the future and
+    every genuine rotation after it would be refused as older."""
+    from datetime import UTC, datetime, timedelta
+
+    from jarvis_core.federation import identity_for
+    from jarvis_federation.keys import handover
+
+    _pair(two)
+    with two.alice.factory() as db:
+        current = identity_for(db, two.alice.owner)
+        assert current is not None
+    before = _peer(two.bob)
+    now = datetime.now(UTC)
+    for when in (now + timedelta(days=365), now - timedelta(hours=1)):
+        statement, sig = handover(current, Identity.generate().public, when)
+        assert _send_rotation(two, statement, sig) == 400
+    after = _peer(two.bob)
+    assert after.fingerprint == before.fingerprint and after.handover_at is None
+    # Control: a hand-over dated now is accepted.
+    statement, sig = handover(current, Identity.generate().public, now)
+    assert _send_rotation(two, statement, sig) == 200
+    assert _peer(two.bob).fingerprint != before.fingerprint
 
 
 def test_ids_and_invites_are_not_mangled_by_the_dlp_filter() -> None:

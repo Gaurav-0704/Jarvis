@@ -372,7 +372,7 @@ def accept(
             raise WriteError("no_pairing")
         invite = db.get(FederationInvite, row.invite_id) if row.invite_id else None
         if invite is not None:
-            invite.status = "ended"
+            invite.end()  # and its sealed key with it (review of #352)
         row.status = "active"
         row.level = typed.level
         row.n_a = row.b_commit = row.n_b = None

@@ -75,6 +75,12 @@ def compact_fingerprint(fingerprint: str) -> str:
     return fingerprint.replace(" ", "")
 
 
+def shown_fingerprint(compact: str) -> str:
+    """An invite's fingerprint in the shown form, groups of four (the form
+    :func:`jarvis_federation.keys.fingerprint` returns)."""
+    return " ".join(compact[i : i + 4] for i in range(0, len(compact), 4))
+
+
 def parse_invite(text: str) -> Invite:
     """An invite from its string form (spaces, dashes and case forgiven in
     the code), or :class:`InviteError`."""

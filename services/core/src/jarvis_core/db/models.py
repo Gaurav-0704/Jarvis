@@ -1724,13 +1724,21 @@ class FederationInvite(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
     lookup_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, unique=True)
-    key: Mapped[str] = mapped_column(Text, nullable=False)  # sealed, base64
+    # Sealed, base64. Cleared the moment the invite ends or its pairing is
+    # accepted (review of #352), not left for the sweep.
+    key: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+
+    def end(self) -> None:
+        """End the invite and drop its sealed key: nothing more is checked
+        or derived with it."""
+        self.status = "ended"
+        self.key = None
 
 
 class FederationRevokedKey(Base):

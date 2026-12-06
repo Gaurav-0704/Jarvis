@@ -50,6 +50,7 @@ from jarvis_federation.card import INBOX_PATH
 from jarvis_federation.envelope import (
     KINDS,
     MAX_ENVELOPE_BYTES,
+    WINDOW_SECONDS,
     Opened,
     Peer,
     Recipient,
@@ -190,7 +191,7 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
         elif kind == "unpaired":
             done = _unpaired(db, row, opened.payload)
         else:  # key_rotation
-            done = _rotated(db, row, opened.payload)
+            done = _rotated(db, row, opened.payload, opened.header.sent_at)
         db.commit()
         return done
 
@@ -276,9 +277,12 @@ def _unpaired(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid
     return peer_id
 
 
-def _rotated(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.UUID:
-    """A key hand-over (#302): signed by the key we know, newer than the last
-    one accepted, and never back to a key the peer rotated away from."""
+def _rotated(
+    db: Session, row: FederationPeer, payload: dict[str, Any], sent_at: int
+) -> uuid.UUID:
+    """A key hand-over (#302): signed by the key we know, dated within the
+    envelope's time window, newer than the last one accepted, and never back
+    to a key the peer rotated away from."""
     if set(payload) != {"statement", "signature"}:
         raise Refused("bad_payload")
     try:
@@ -291,6 +295,10 @@ def _rotated(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.
         ).replace(tzinfo=UTC)
     except (ValueError, TypeError, KeyError, IdentityError):
         raise Refused("bad_handover") from None
+    if abs(at.timestamp() - sent_at) > WINDOW_SECONDS:
+        # Review of #352: a stolen old key could otherwise sign a far-future
+        # hand-over, and every genuine rotation after it would be "old".
+        raise Refused("bad_handover")
     if row.handover_at is not None and at <= row.handover_at:
         raise Refused("old_handover")
     revoked = db.scalar(
