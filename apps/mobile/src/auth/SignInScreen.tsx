@@ -194,25 +194,25 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
       )}
       {busy && <ActivityIndicator accessibilityLabel="Working" />}
       {error && (
-        <Text accessibilityRole="alert" style={styles.error}>
+        <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
           {error}
         </Text>
       )}
       {mode === 'signIn' ? (
         <>
           <Pressable accessibilityRole="link" onPress={() => switchTo('link')}>
-            <Text style={styles.link}>I have a link code</Text>
+            <Text style={[styles.link, { color: t.primary }]}>I have a link code</Text>
           </Pressable>
           <Pressable accessibilityRole="link" onPress={() => switchTo('recover')}>
-            <Text style={styles.link}>Use a recovery code</Text>
+            <Text style={[styles.link, { color: t.primary }]}>Use a recovery code</Text>
           </Pressable>
           <Pressable accessibilityRole="link" onPress={() => switchTo('setup')}>
-            <Text style={styles.link}>First-time setup</Text>
+            <Text style={[styles.link, { color: t.primary }]}>First-time setup</Text>
           </Pressable>
         </>
       ) : (
         <Pressable accessibilityRole="link" onPress={() => switchTo('signIn')}>
-          <Text style={styles.link}>Back to sign in</Text>
+          <Text style={[styles.link, { color: t.primary }]}>Back to sign in</Text>
         </Pressable>
       )}
     </View>

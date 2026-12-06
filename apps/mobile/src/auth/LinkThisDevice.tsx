@@ -26,7 +26,8 @@ export function linkCodeFromInput(text: string): string {
   const trimmed = text.trim();
   const at = trimmed.indexOf('#');
   if (at >= 0) return linkCodeFromHash(trimmed.slice(at)) ?? '';
-  return trimmed;
+  // Only something shaped like a code is sent, as from a link.
+  return /^[A-Za-z0-9 -]{1,40}$/.test(trimmed) ? trimmed : '';
 }
 
 /** Shown in Safari on an iPhone: linking here signs in Safari only (#270). */
@@ -191,7 +192,7 @@ export function LinkThisDevice({
       </Pressable>
       {busy && <ActivityIndicator accessibilityLabel="Working" />}
       {error && (
-        <Text accessibilityRole="alert" style={styles.error}>
+        <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
           {error}
         </Text>
       )}

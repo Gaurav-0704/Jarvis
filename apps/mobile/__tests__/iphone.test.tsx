@@ -32,10 +32,15 @@ function env(userAgent: string, standalone = false, maxTouchPoints = 5): Env {
 
 describe('which phone browser this is', () => {
   it('tells the Home Screen app from Safari on an iPhone', () => {
-    expect(phoneKind(env(IPHONE, true))).toBe('ios-home-screen');
-    expect(phoneKind(env(IPHONE, false))).toBe('ios-safari');
-    expect(phoneKind(env(ANDROID))).toBe('android');
-    expect(phoneKind(env(DESKTOP, false, 0))).toBe('other');
+    expect(phoneKind(env(IPHONE, true), 'web')).toBe('ios-home-screen');
+    expect(phoneKind(env(IPHONE, false), 'web')).toBe('ios-safari');
+    expect(phoneKind(env(ANDROID), 'web')).toBe('android');
+    expect(phoneKind(env(DESKTOP, false, 0), 'web')).toBe('other');
+  });
+
+  it('native builds go by the platform, not the (missing) user agent', () => {
+    expect(phoneKind(env(undefined as unknown as string), 'ios')).toBe('ios-home-screen');
+    expect(phoneKind(env(undefined as unknown as string), 'android')).toBe('android');
   });
 });
 
@@ -58,6 +63,9 @@ describe('linking inside the Home Screen app', () => {
     // A link with no valid code gives nothing, never the URL itself.
     expect(linkCodeFromInput('https://laptop.tail1234.ts.net/app/#link=<script>')).toBe('');
     expect(linkCodeFromInput('https://evil.example/#other=1')).toBe('');
+    // Typed text that isn't shaped like a code is never sent.
+    expect(linkCodeFromInput('https://laptop.tail1234.ts.net/app/?link=ABCD')).toBe('');
+    expect(linkCodeFromInput('x'.repeat(41))).toBe('');
   });
 
   const store: TokenStore = { load: async () => null, save: async () => {}, clear: async () => {} };

@@ -5,8 +5,13 @@
  * with icon.svg: background #2f5cd6, a white ring (r 300, width 72) and a
  * white dot (r 96) on a 1024 canvas. The maskable icon keeps the art inside
  * the central 80% (the safe zone).
+ * Uses `jimp-compact`, which Expo's own tooling installs (no extra
+ * dependency); paths are relative to apps/mobile whatever the working folder.
  */
+const path = require('node:path');
 const Jimp = require('jimp-compact');
+
+const ROOT = path.join(__dirname, '..');
 
 const BG = 0x2f5cd6ff;
 const WHITE = 0xffffffff;
@@ -34,7 +39,7 @@ function draw(size, scale) {
     ['public/icon-512.png', 512, 1],
     ['public/icon-maskable-512.png', 512, 0.8],
   ];
-  for (const [file, size, scale] of out) await draw(size, scale).writeAsync(file);
+  for (const [file, size, scale] of out) await draw(size, scale).writeAsync(path.join(ROOT, file));
   console.log('icons written:', out.map((o) => o[0]).join(', '));
 })().catch((e) => {
   console.error(e);

@@ -12,8 +12,11 @@ import { currentEnv, isIos, type Env } from '@/push/webPush';
 export type PhoneKind = 'ios-home-screen' | 'ios-safari' | 'android' | 'other';
 
 /** The phone kind for a browser environment (null: not a browser). */
-export function phoneKind(env: Env | null): PhoneKind {
-  if (!env) return Platform.OS === 'ios' ? 'ios-home-screen' : Platform.OS === 'android' ? 'android' : 'other';
+export function phoneKind(env: Env | null, os: string = Platform.OS): PhoneKind {
+  // Native builds: React Native has a `navigator` but no user agent.
+  if (os === 'ios') return 'ios-home-screen';
+  if (os === 'android') return 'android';
+  if (!env) return 'other';
   if (isIos(env.userAgent, env.maxTouchPoints)) return env.standalone ? 'ios-home-screen' : 'ios-safari';
   if (/Android/.test(env.userAgent)) return 'android';
   return 'other';
