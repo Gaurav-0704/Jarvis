@@ -710,8 +710,11 @@ def _board_task(
     ``inject`` (if any) added to its thread as the owner's text, then the
     owner's ``body`` posted in its thread."""
     script = StepScript(
-        router=[_handoff()],
-        business_plan=[PLAN],
+        router=[_handoff(), _handoff()],
+        business_plan=[
+            PLAN,
+            json.dumps({"department": "none", "brief": "", "reply": "Noted."}),
+        ],
         research=[_research([FINDING], TWO_OPTIONS)],
         business_review=[REVIEW, REVIEW],
         board=board_views,
@@ -721,8 +724,9 @@ def _board_task(
     task = _chat(client, engine, owner, h, FINDING)
     assert task is not None
     if inject:
-        with Session(engine) as db, db.begin():
-            db.add(Message(owner_id=owner, task_id=task.id, role="user", body=inject))
+        # Posted like any owner message, so its turn has answered it (#192).
+        r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": inject})
+        assert r.status_code == 201, r.text
     script.seen.clear()
     r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": body})
     assert r.status_code == 201, r.text
