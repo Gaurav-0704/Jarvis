@@ -194,5 +194,10 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **Tests: `infra/laptop/test-install-update.sh`**, run in CI by the laptop-stack workflow:
   - Install: a fresh install is healthy with secrets at 0400; no secret file's contents appear in the output (checked value by value, with a typed dummy key); a second run changes nothing; a malformed tailnet name is refused.
   - Update: a signed, newer release on main is accepted. Refused are an unsigned tag, an unknown key, a tag whose commit pins its own key, a PGP-signed tag, a signed tag served under another name, a tag off main, a downgrade, a malformed name, local changes and an empty key list.
-  - Switching off the signature, trusted-key, tag-name, main and downgrade checks each fails a test.
-  - Not covered in CI: the full update run (backup, export, build, restart). It needs a configured backup recipient; it is the owner's step at the gate with the first signed release.
+  - Also refused: a tag of a tag, a tag of a tree. A matching local tag is kept. A different local tag, or a bad tag the remote served once, is deleted on refusal, so the genuine tag gets through on the next run (coordinator review).
+  - The full update run, with stub `docker`, backup and secrets:
+    - the backup comes before the restart (migrations);
+    - a failed restart or self-audit exits non-zero with "update incomplete: restore from the pre-update backup", and the checkout doesn't move;
+    - on success, the checkout moves to the release.
+  - Switching off the signature, trusted-key, tag-name, main, downgrade, refused-tag deletion and failed-restart checks each fails a test.
+  - Not covered in CI: a real update of a running stack (backup, build, restart against Docker). It is the owner's step at the gate with the first signed release.

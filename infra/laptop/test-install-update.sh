@@ -98,6 +98,10 @@ git clone -q "$G/remote.git" "$G/dev" 2>/dev/null
 cd "$G/dev"
 mkdir -p infra/laptop infra/release
 cp "$HERE/update.sh" infra/laptop/update.sh
+# Stubs for the full update run (part 3): the steps log their order.
+printf '#!/bin/sh\necho backup >>"$UPDATE_LOG"\n' >infra/laptop/backup.sh
+printf '#!/bin/sh\necho init-secrets >>"$UPDATE_LOG"\n' >infra/laptop/init-secrets.sh
+echo "services: {}" >infra/laptop/compose.yaml
 signer "$G/release" >infra/release/allowed_signers
 echo 1 >version && git add -A && git commit -qm one && tag v0.0.1 release
 echo 2 >version && git commit -qam two && tag v0.0.2 release
@@ -110,6 +114,12 @@ export GNUPGHOME=$G/gnupg && mkdir -m 700 "$GNUPGHOME"
 gpg --batch --quiet --passphrase '' --quick-gen-key pgp@example.test ed25519 sign never 2>/dev/null
 echo 7 >version && git commit -qam seven
 git -c gpg.format=openpgp -c user.signingkey=pgp@example.test tag -s v0.0.7 -m v0.0.7
+echo 9 >version && git commit -qam nine && tag v0.0.9 release
+# Signed by the release key but not at a commit: a tag of a tag, and a tree.
+git -c advice.nestedTag=false -c gpg.format=ssh -c user.signingkey="$G/release" tag -s v0.0.10 -m v0.0.10 v0.0.2
+git -c gpg.format=ssh -c user.signingkey="$G/release" tag -s v0.0.11 -m v0.0.11 "$(git rev-parse 'HEAD^{tree}')"
+# First served signed by the attacker; the genuine tag comes later.
+tag v0.0.12 attacker
 git push -q origin main --tags
 git checkout -q -b side v0.0.2 && echo side >version && git commit -qam side && tag v0.0.6 release
 git push -q origin side --tags
@@ -136,13 +146,63 @@ refused v0.0.7 "no SSH signature"
 refused v0.0.8 "names another tag"
 refused main "is not a release tag"
 ok "update refuses unsigned, unknown-key, self-pinning, PGP-signed, renamed, off-main and malformed tags"
+refused v0.0.10 "doesn't point at a commit"
+refused v0.0.11 "doesn't point at a commit"
+ok "update refuses a tag of a tag and a tag of a tree"
+# A tag already here and the same as the remote's is fine.
+git fetch -q --no-tags origin refs/tags/v0.0.2:refs/tags/v0.0.2
+check v0.0.2 || fail "a matching local tag was refused"
+# A different local tag of that name: refused and removed; the next run works.
+git tag v0.0.9 HEAD  # a lightweight local tag, not the remote's object
+refused v0.0.9 "removed now, run again"
+git rev-parse -q --verify refs/tags/v0.0.9 >/dev/null && fail "the refused local tag was kept"
+check v0.0.9 || fail "the genuine tag was blocked after a refused local one"
+# A bad tag served once is removed, so the genuine one gets through later.
+refused v0.0.12 "not signed by a pinned release key"
+git rev-parse -q --verify refs/tags/v0.0.12 >/dev/null && fail "a refused tag was kept"
+(cd "$G/dev" && git tag -d v0.0.12 >/dev/null && git -c gpg.format=ssh -c user.signingkey="$G/release" tag -s v0.0.12 -m v0.0.12 main && git push -q -f origin refs/tags/v0.0.12)
+check v0.0.12 || fail "the genuine tag was blocked by a bad one served earlier"
+ok "update keeps a matching local tag, and drops refused ones so the genuine tag gets through"
+
+# --- Part 3: the full update run, with stub docker, backup and secrets --------
+mkdir -p "$G/bin"
+cat >"$G/bin/docker" <<'STUB'
+#!/bin/sh
+echo "docker $*" >>"$UPDATE_LOG"
+case " $* " in
+  *" up "*) [ "${FAKE_UP_FAIL:-}" = 1 ] && exit 1 ;;
+  *" exec "*) [ "${FAKE_AUDIT_FAIL:-}" = 1 ] && exit 1 ;;
+esac
+exit 0
+STUB
+chmod +x "$G/bin/docker"
+export UPDATE_LOG=$G/update.log JARVIS_ENV_FILE=$G/laptop.env
+: >"$JARVIS_ENV_FILE"
+old=$(git rev-parse HEAD)
+for failing in FAKE_UP_FAIL FAKE_AUDIT_FAIL; do
+  : >"$UPDATE_LOG"
+  out=$(env "$failing=1" PATH="$G/bin:$PATH" bash infra/laptop/update.sh v0.0.2 2>&1) \
+    && fail "$failing: a failed update reported success"
+  echo "$out" | grep -q "update incomplete" || fail "$failing: no 'update incomplete': $out"
+  echo "$out" | grep -q "updated to" && fail "$failing: said 'updated'"
+  [ "$(git rev-parse HEAD)" = "$old" ] || fail "$failing: the checkout moved after a failed update"
+done
+backup_at=$(grep -n '^backup$' "$UPDATE_LOG" | cut -d: -f1)
+up_at=$(grep -n ' up ' "$UPDATE_LOG" | cut -d: -f1)
+[ -n "$backup_at" ] && [ -n "$up_at" ] && [ "$backup_at" -lt "$up_at" ] \
+  || fail "the backup didn't come before the restart (migrations)"
+: >"$UPDATE_LOG"
+out=$(PATH="$G/bin:$PATH" bash infra/laptop/update.sh v0.0.2 2>&1) || fail "the update failed: $out"
+echo "$out" | grep -q "updated to v0.0.2" || fail "no 'updated to': $out"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse 'v0.0.2^{commit}')" ] || fail "the checkout didn't move to the release"
+ok "update backs up before migrating, reports a failed restart or self-audit as incomplete, moves the checkout only on success"
 git checkout -q --detach v0.0.2
 refused v0.0.1 "downgrades are refused"
 ok "update refuses a downgrade"
 echo x >>version
 refused v0.0.2 "local changes"
 git checkout -q -- version
-git checkout -q --detach v0.0.1
+git checkout -q --detach "$old"  # v0.0.1 (its refused tag was dropped)
 : >infra/release/allowed_signers
 git -c user.name=x commit -qam "no keys"
 refused v0.0.2 "no release key is pinned"

@@ -44,14 +44,28 @@ step "Checking $TAG"
 git diff --quiet && git diff --cached --quiet || die "this checkout has local changes: commit or remove them first"
 # The trusted keys come from the installed version, copied before checkout.
 SIGNERS=$(mktemp)
-trap 'rm -f "$SIGNERS"' EXIT
+EXPORT=
+VERIFIED=0
+DROP_TAG=0
+# A tag that was fetched but refused is deleted again, so a bad tag once
+# served can't block the genuine one on the next run.
+cleanup() {
+  rm -f "$SIGNERS"
+  [ -z "$EXPORT" ] || rm -rf "$EXPORT"
+  if [ "$DROP_TAG" = 1 ] && [ "$VERIFIED" != 1 ]; then
+    git tag -d "$TAG" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
 cp infra/release/allowed_signers "$SIGNERS" 2>/dev/null || die "infra/release/allowed_signers is missing"
 grep -qv '^\s*\(#\|$\)' "$SIGNERS" || die "no release key is pinned yet (infra/release/allowed_signers is empty): releases can't be verified"
 
 git fetch --quiet --no-tags "$REMOTE" "+refs/heads/main:refs/remotes/$REMOTE/main"
-# A tag already here that differs from the remote's is refused, never replaced.
+# A tag already here that differs from the remote's is refused, never
+# replaced in place; it is deleted on the way out (above), so run again.
+DROP_TAG=1
 git fetch --quiet --no-tags "$REMOTE" "refs/tags/$TAG:refs/tags/$TAG" \
-  || die "can't fetch $TAG (missing, or a different $TAG is already here)"
+  || die "can't fetch $TAG (missing on $REMOTE, or a different local $TAG was here: it is removed now, run again)"
 REF=refs/tags/$TAG
 [ "$(git cat-file -t "$REF")" = tag ] || die "$TAG is not an annotated, signed tag"
 body=$(git cat-file tag "$REF")
@@ -69,11 +83,13 @@ git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$SIGNERS" \
   || die "$TAG is not signed by a pinned release key"
 current=$(git rev-parse HEAD)
 if [ "$current" = "$target" ]; then
+  VERIFIED=1
   echo "already on $TAG: nothing to do"
   exit 0
 fi
 git merge-base --is-ancestor "$current" "$target" \
   || die "$TAG is older than (or not after) what runs now: downgrades are refused"
+VERIFIED=1
 echo "ok: $TAG is signed, on main, and newer than $(git rev-parse --short HEAD)"
 [ "$CHECK_ONLY" = 1 ] && exit 0
 
@@ -82,8 +98,14 @@ ENV_FILE=$(realpath -m "${JARVIS_ENV_FILE:-$HOME/.jarvis/laptop.env}")
 export JARVIS_IMAGE=${JARVIS_IMAGE:-jarvis-core:laptop}
 export JARVIS_SECRETS_DIR=${JARVIS_SECRETS_DIR:-$HOME/.jarvis/secrets}
 
-step "Backup before updating"
+step "Backup before updating (before any migration runs)"
 bash infra/laptop/backup.sh || die "the backup failed, so nothing was changed (set up backups: infra/laptop/README.md)"
+# From here on a failure may leave the database migrated forward: say so.
+incomplete() {
+  echo "update: update incomplete ($*). This checkout still names the old version." >&2
+  echo "update: restore from the pre-update backup just made (infra/laptop/README.md, \"Restore\"), or fix the cause and run this again." >&2
+  exit 1
+}
 
 step "Exporting the verified commit"
 # Everything from here runs from an export of the verified commit, so a
@@ -91,23 +113,21 @@ step "Exporting the verified commit"
 # export's compose file sits in a folder named "laptop", like the checkout's,
 # so Compose keeps the running stack's project name.
 EXPORT=$(mktemp -d)
-trap 'rm -f "$SIGNERS"; rm -rf "$EXPORT"' EXIT
 git archive "$target" | tar -x -C "$EXPORT"
 # shellcheck disable=SC2206  # extra compose flags, split on spaces on purpose
 COMPOSE=(docker compose -f "$EXPORT/infra/laptop/compose.yaml" --env-file "$ENV_FILE" ${JARVIS_COMPOSE_ARGS:-})
-echo "To go back after a failed update: restore the backup just made (README: \"Restore\")."
 
 step "Building the image"
-"${COMPOSE[@]}" build core
+"${COMPOSE[@]}" build core || die "the build failed; nothing running was changed"
 
 step "New secret files, if this release needs any"
-bash "$EXPORT/infra/laptop/init-secrets.sh" </dev/null
+bash "$EXPORT/infra/laptop/init-secrets.sh" </dev/null || die "init-secrets failed; nothing running was changed"
 
 step "Restarting (migrations run first)"
-"${COMPOSE[@]}" up -d --wait --wait-timeout 300 core
+"${COMPOSE[@]}" up -d --wait --wait-timeout 300 core || incomplete "the stack didn't come up healthy"
 
 step "Security self-audit"
 "${COMPOSE[@]}" exec -T core python -m jarvis_core.selfaudit --no-probe \
-  || echo "Some checks failed: read them above."
+  || incomplete "the self-audit failed: read it above"
 git checkout --quiet --detach "$target"
 echo "updated to $TAG"

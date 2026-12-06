@@ -22,10 +22,16 @@ log, ADR 0015) and refuses to start as anything stronger. Only `migrate`
 holds the owner's database URL.
 
 ## Install in one command (Phase 11, #274)
-In WSL, from a checkout of a release tag, with Docker Desktop running:
+In WSL, with Docker Desktop running, install **from a signed release tag**, not from `main`:
 ```bash
+git clone https://github.com/Gaurav-0704/Jarvis.git && cd Jarvis
+git checkout v0.11.0      # the latest release
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=infra/release/allowed_signers verify-tag v0.11.0
 bash infra/laptop/install.sh
 ```
+`verify-tag` should print `Good "git" signature for release@…`. On a first install the key list comes from the same download, so also compare the key's fingerprint (`ssh-keygen -lf` on the key in `infra/release/allowed_signers`) with the one published in the release notes. Later updates are checked against the key you installed.
+
+Why a tag: `update.sh` refuses any release that isn't newer than the commit you run. An install from `main`'s tip is usually *ahead* of the latest release, so every later release up to that point is refused as a downgrade until a newer one is out. Installed from a tag, the next release applies normally.
 It asks for two things:
 - your tailnet name (Tailscale admin console > DNS, for example `tail1234.ts.net`);
 - your own Anthropic key (hidden; Enter leaves model calls off).
