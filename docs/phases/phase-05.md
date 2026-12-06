@@ -80,7 +80,7 @@ No web access, no new outbound path. Research works only from what the owner giv
 Starts only after decision 2, Track A slice 3's egress allowlist (#69) and, if the owner picks the executor path, Track A slice 4's executor.
 
 **Built in two PRs (ADR 0028):**
-- **3a, the fetch path** (item 8 and #99, `phase-05/slice-3a-web-fetch`): the `web.fetch` action kind (up to 5 URLs, one passkey); URL rules (https, no query string, fragment, credentials, IP literal or internationalised host, short plain path); a `web_fetch` egress purpose whose hosts are exactly the signed card's for that run; the executor's page fetcher (200, HTML or plain text, 2 MB, 15 s); `web_pages` storage (visible text, links as data, DLP, sealed; migration 0033); the Business task's "Web pages" panel and the card. No model reads page text in 3a. Known gap: no retention limit or owner delete for `web_pages` yet (#269).
+- **3a, the fetch path** (item 8 and #99, `phase-05/slice-3a-web-fetch`): the `web.fetch` action kind (up to 5 URLs, one passkey); URL rules (https, no query string, fragment, credentials, IP literal or internationalised host, short plain path); a `web_fetch` egress purpose whose hosts are exactly the signed card's for that run; the executor's page fetcher (200, HTML or plain text, 2 MB, 15 s); `web_pages` storage (visible text, links as data, DLP, sealed; migration 0033); the Business task's "Web pages" panel and the card. No model reads page text in 3a. Retention: page text and readings are deleted 30 days after the fetch (`JARVIS_WEB_PAGE_RETENTION_DAYS`) or when the owner deletes them from the Web pages panel; the encrypted record of the address, status and size stays (#269, migration 0039).
 - **3b, the reader and research** (items 9-10, `phase-05/slice-3b-web-reader`, ADR 0029):
   - the quarantined web reader: no tools, at most 6 claims, each with an exact quote that code checks against the page, no web addresses;
   - the `web_read` job after an executed card, with readings stored sealed (migration 0034);
@@ -241,8 +241,8 @@ Evidence is in each slice PR. Test and eval counts are the last full local runs 
 
 ### Known gaps at the gate
 - **Follow-up issues, queued for Track B, highest value first:**
-  - #299: web reader pages stuck in `pending` after a crash or with no model; sweep index.
-  - #269: retention and owner delete for fetched pages.
+  - #299: web reader pages stuck in `pending` after a crash or with no model; sweep index. Fixed (migration 0039).
+  - #269: retention and owner delete for fetched pages. Fixed: 30 days by default, and an owner delete.
   - #193 and #208: the Board budget is a check, not a hold; envelope sweep and rollover.
   - #192: the Board pass keys on the last owner message.
   - #167: personal hand-offs can pick business kinds.

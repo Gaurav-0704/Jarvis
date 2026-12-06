@@ -4,6 +4,8 @@
   a ``web.fetch`` approval, nothing more. Nothing is fetched until the owner
   signs the card with a passkey; then only the executor fetches, through the
   ``web_fetch`` egress purpose, and only the hosts in that signed card.
+* ``POST /web/pages/purge`` deletes the text of one card's or one task's
+  pages (#269); the scheduler does the same after the retention period.
 * ``GET /web/pages`` lists what was fetched for one approval: URL, status,
   size and flags. **Never the page text**: it is untrusted, and only the
   quarantined web reader reads it (ADR 0014).
@@ -15,17 +17,18 @@ sees only the caller's rows; another owner's task or approval is a 404.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 
-from jarvis_core import approvals
+from jarvis_core import approvals, audit, web_research
 from jarvis_core.actions import MAX_WEB_PAGES, WebFetch
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.db.models import Approval, Task, WebPage
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
     prefix="/web",
@@ -140,3 +143,51 @@ def list_pages(
         )
     rows = db.scalars(stmt.limit(50)).all()
     return PagesOut(items=[PageOut.model_validate(r) for r in rows])
+
+
+class PurgeIn(BaseModel):
+    """Which pages to delete: one card's, or one task's (exactly one)."""
+
+    approval_id: uuid.UUID | None = None
+    task_id: uuid.UUID | None = None
+
+
+class PurgeOut(BaseModel):
+    """How many pages' text was deleted."""
+
+    purged: int
+
+
+@router.post("/pages/purge")
+def purge_pages(body: PurgeIn, principal: CurrentPrincipal, db: DbSession) -> PurgeOut:
+    """Delete the text and reading of the caller's fetched pages for one card
+    or one task (#269). The row stays as the record: the sealed address,
+    status and size. Audited by code, ids and counts only."""
+    if (body.approval_id is None) == (body.task_id is None):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "one_filter")
+    stmt = select(WebPage).where(
+        WebPage.owner_id == principal.user_id, WebPage.status == "fetched"
+    )
+    if body.approval_id is not None:
+        approval = db.get(Approval, body.approval_id)
+        if approval is None or approval.owner_id != principal.user_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+        stmt = stmt.where(WebPage.approval_id == body.approval_id)
+        target = Ref.of("approval", body.approval_id)
+    else:
+        task = db.get(Task, body.task_id)
+        if task is None or task.owner_id != principal.user_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+        stmt = stmt.where(WebPage.task_id == body.task_id)
+        target = Ref.of("task", task.id)
+    rows = db.scalars(stmt.with_for_update()).all()
+    count = web_research.purge(db, rows, datetime.now(UTC))
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="web.pages_purged",
+        target=target,
+        details={"pages": count, "reason": "owner"},
+    )
+    return PurgeOut(purged=count)

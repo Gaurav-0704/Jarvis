@@ -560,3 +560,144 @@ def test_the_sweep_queues_a_lost_read_once(
             select(Job).where(Job.owner_id == owner, Job.kind == "web_read")
         ).all()
         assert job.key == str(card.id)
+
+
+# --- #299: nothing waits forever ---------------------------------------------------
+
+
+def _card_with_page(
+    client: TestClient, engine: Engine, settings: Settings, **steps: Any
+) -> tuple[uuid.UUID, dict[str, str], Task, Approval, uuid.UUID]:
+    script = StepScript(
+        router=[HANDOFF],
+        business_plan=[PLAN],
+        research=[research(["https://vendor.example/pricing"])],
+        business_review=[ACCEPT],
+        **steps,
+    )
+    owner, h, task, _, card = _with_card(client, engine, settings, script)
+    (page_id,) = _fetched(engine, card.id, [("https://vendor.example/pricing", PAGE)])
+    return owner, h, task, card, page_id
+
+
+def _page(engine: Engine, page_id: uuid.UUID) -> WebPage:
+    with Session(engine) as db:
+        page = db.get(WebPage, page_id)
+        assert page is not None
+        return page
+
+
+def test_with_no_model_the_pages_fail_and_the_owner_is_told(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _h, task, card, page_id = _card_with_page(
+        client, migrated_engine, app_settings
+    )
+    handler = web_research.handlers(None)[web_research.JOB_KIND]
+    job = Claimed(uuid.uuid4(), owner, web_research.JOB_KIND, str(card.id), 1, 3)
+    assert handler(_factory(client), job) == "failed:no_model"
+    page = _page(migrated_engine, page_id)
+    assert (page.read_status, page.read_error) == ("failed", "no_model")
+    assert "no model is set up" in _thread(migrated_engine, task.id)[-1]
+
+
+def test_an_unexpected_error_retries_then_fails_the_pages(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _h, task, card, page_id = _card_with_page(
+        client, migrated_engine, app_settings
+    )
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(web_research, "_pending", boom)
+    app: Any = client.app
+    handler = web_research.handlers(app.state.gateway)[web_research.JOB_KIND]
+    factory = _factory(client)
+    first = Claimed(uuid.uuid4(), owner, web_research.JOB_KIND, str(card.id), 1, 3)
+    with pytest.raises(RuntimeError):
+        handler(factory, first)  # retried by the job runner
+    assert _page(migrated_engine, page_id).read_status == "pending"
+    last = Claimed(uuid.uuid4(), owner, web_research.JOB_KIND, str(card.id), 3, 3)
+    assert handler(factory, last) == "failed:error"
+    page = _page(migrated_engine, page_id)
+    assert (page.read_status, page.read_error) == ("failed", "error")
+    assert _thread(migrated_engine, task.id)[-1].startswith(
+        "I couldn't read the pages you approved"
+    )
+
+
+# --- #269: retention and owner delete ----------------------------------------------
+
+
+def test_the_owner_deletes_a_tasks_page_text(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, h, task, card, page_id = _card_with_page(
+        client,
+        migrated_engine,
+        app_settings,
+        web_reader=[reader([{"text": "Basic costs 10 a month.", "quote": QUOTE}])],
+    )
+    assert _read(client, owner, card.id) == "read:1"
+    assert client.post("/web/pages/purge", headers=h, json={}).status_code == 422
+    other = client.post(
+        "/web/pages/purge", headers=h, json={"task_id": str(uuid.uuid4())}
+    )
+    assert other.status_code == 404
+    r = client.post("/web/pages/purge", headers=h, json={"task_id": str(task.id)})
+    assert r.json() == {"purged": 1}
+    page = _page(migrated_engine, page_id)
+    assert (page.status, page.read_status, page.text, page.reading) == (
+        "purged",
+        "purged",
+        None,
+        None,
+    )
+    with Session(migrated_engine) as db:
+        assert web_research.web_sources(db, owner, task.id) == []  # out of research
+        # Web text was in the task: still no page proposals from it (#68).
+        assert web_research.has_web_text(db, owner, task.id)
+        (entry,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "web.pages_purged",
+            )
+        ).all()
+    assert entry.details == {"pages": 1, "reason": "owner"}
+    listed = client.get(f"/web/pages?task_id={task.id}", headers=h).json()["items"]
+    assert listed[0]["status"] == "purged"
+
+
+def test_pages_older_than_the_retention_period_are_purged(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    *_, page_id = _card_with_page(client, migrated_engine, app_settings)
+    now = datetime.now(UTC)
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            text("UPDATE web_pages SET fetched_at = :t WHERE id = :i"),
+            {"t": now - timedelta(days=29), "i": page_id},
+        )
+    with Session(migrated_engine) as db, db.begin():
+        assert web_research.purge_expired(db, 30, now) == 0  # control
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            text("UPDATE web_pages SET fetched_at = :t WHERE id = :i"),
+            {"t": now - timedelta(days=31), "i": page_id},
+        )
+    with Session(migrated_engine) as db, db.begin():
+        assert web_research.purge_expired(db, 30, now) == 1
+    assert _page(migrated_engine, page_id).text is None
+    raw = None
+    with Session(migrated_engine) as db:
+        raw = db.execute(
+            text("SELECT url FROM web_pages WHERE id = :i"), {"i": page_id}
+        ).scalar_one()
+    assert raw  # the record (sealed address) stays

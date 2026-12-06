@@ -98,6 +98,27 @@ describe('Web pages on a Business task (ADR 0028)', () => {
   });
 });
 
+describe('deleting page text (#269)', () => {
+  it('deletes the page text of a task and shows it as deleted', async () => {
+    let purged = false;
+    const webPages = jest.fn(async () => ({
+      items: [page(purged ? { status: 'purged', chars: 1200 } : {})],
+    }));
+    const purgeWebPages = jest.fn(async () => {
+      purged = true;
+      return { purged: 1 };
+    });
+    await mount(<WebPages taskId="t1" />, { webPages, purgeWebPages });
+    await act(async () => {
+      fireEvent.press(await screen.findByLabelText('Delete page text'));
+    });
+    expect(purgeWebPages).toHaveBeenCalledWith('t1');
+    expect(await screen.findByText('Deleted the text of 1 page.')).toBeTruthy();
+    expect(await screen.findByText('text deleted')).toBeTruthy();
+    expect(screen.queryByLabelText('Delete page text')).toBeNull();
+  });
+});
+
 describe('the web.fetch approval card', () => {
   it('lists every URL the passkey signs', () => {
     const a = {

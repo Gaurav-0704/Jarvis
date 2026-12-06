@@ -1396,10 +1396,10 @@ class EngineeringItem(Base):
     )
 
 
-WEB_PAGE_STATUSES = ("fetched", "failed")
+WEB_PAGE_STATUSES = ("fetched", "failed", "purged")
 WEB_PAGE_TYPES = ("html", "text")
 # The quarantined reader's pass over a fetched page (slice 3b, ADR 0029).
-WEB_READ_STATUSES = ("pending", "read", "refused", "skipped", "failed")
+WEB_READ_STATUSES = ("pending", "read", "refused", "skipped", "failed", "purged")
 
 
 class WebPage(Base):
@@ -1428,6 +1428,12 @@ class WebPage(Base):
             "(read_status = 'read') = (reading IS NOT NULL)", name="reading_iff_read"
         ),
         Index("ix_web_pages_owner_fetched", "owner_id", "fetched_at"),
+        # The reader sweep's query (#299): only unread fetched pages.
+        Index(
+            "ix_web_pages_unread",
+            "approval_id",
+            postgresql_where=text("status = 'fetched' AND read_status = 'pending'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

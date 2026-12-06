@@ -429,6 +429,11 @@ export class ApiClient {
     });
   }
 
+  /** Delete the text of a task's fetched pages (#269); the record stays. */
+  purgeWebPages(taskId: string) {
+    return this.request<{ purged: number }>('POST', '/web/pages/purge', { task_id: taskId });
+  }
+
   /** Pages fetched for a task: metadata only, never page text. */
   webPages(taskId: string) {
     return this.request<{ items: WebPage[] }>(
@@ -1112,7 +1117,7 @@ export interface WebPage {
   id: string;
   position: number;
   url: string;
-  status: 'fetched' | 'failed';
+  status: 'fetched' | 'failed' | 'purged';
   error: string | null;
   content_type: 'html' | 'text' | null;
   chars: number;
