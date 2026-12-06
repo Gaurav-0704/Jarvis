@@ -764,6 +764,11 @@ def _one_pass(
             from jarvis_core import business  # imports this module
 
             business.work(run, task, today, zone)
+        elif task.ceo == Ceo.ENGINEERING.value:
+            # The Engineering department's steps (Phase 7, #210).
+            from jarvis_core import engineering  # imports this module
+
+            engineering.work(run, task, today, zone)
         else:
             _work(run, task, today, zone)
     except _Abandon:

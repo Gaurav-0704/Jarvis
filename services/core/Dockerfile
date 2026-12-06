@@ -49,7 +49,11 @@ RUN set -eu; \
 COPY --from=web /web/dist /app/web
 ENV JARVIS_WEB_DIR=/app/web
 
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarvis \
+# Group 10001 too, so both start paths run as 10001:10001 (#116): the
+# default path takes USER's group, the root path setpriv's --regid=10001.
+RUN groupadd --system --gid 10001 jarvis \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home \
+       --shell /usr/sbin/nologin jarvis \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/jarvis/audit
 # /var/lib/jarvis/audit: the laptop host's checkpoint volume (#136). A new
 # Docker named volume takes this owner and mode, so no root start is needed.
@@ -57,7 +61,7 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin jarv
 # for the audit checkpoints, #18); otherwise runs the command as is.
 COPY services/core/entrypoint.sh /usr/local/bin/jarvis-entrypoint
 RUN chmod 0755 /usr/local/bin/jarvis-entrypoint
-USER 10001
+USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/jarvis-entrypoint"]
 
 EXPOSE 8000

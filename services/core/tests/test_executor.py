@@ -759,6 +759,27 @@ def test_an_unknown_challenge_is_a_refusal_and_audited(
         assert entry.details == {"reason": "invalid_challenge"}
 
 
+def test_a_refused_approve_options_is_audited(owner: Owner, fake: FakeGoogle) -> None:
+    """#242: options refusals are audited like verify refusals."""
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    assert owner.client.post(
+        f"/approvals/{approval_id}/reject", headers=owner.auth
+    ).is_success
+    r = owner.client.post(
+        f"/approvals/{approval_id}/approve/options", headers=owner.auth
+    )
+    assert r.status_code == 409 and r.json()["detail"] == "not_pending"
+    with owner.factory() as db:
+        entry = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner.owner,
+                AuditLogEntry.action == "approval.refused",
+            )
+        ).one()
+        assert entry.details == {"reason": "not_pending", "step": "options"}
+
+
 def test_the_signed_expiry_is_utc_whatever_the_session_zone(
     owner: Owner, fake: FakeGoogle
 ) -> None:
@@ -882,3 +903,26 @@ def test_a_bad_stored_meeting_time_is_422(owner: Owner, fake: FakeGoogle) -> Non
         f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
     )
     assert r.status_code == 422 and r.json()["detail"] == "bad_time"
+
+
+def test_an_unknown_stored_zone_is_refused_not_utc(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#242: no quiet fallback to UTC on a calendar proposal."""
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner.owner)
+            .values(time_zone="Mars/Olympus_Mons")
+        )
+    r = owner.client.post(
+        f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+    )
+    assert r.status_code == 409 and r.json()["detail"] == "unknown_time_zone"
+    with owner.factory() as db:
+        assert (
+            db.scalars(select(Approval).where(Approval.owner_id == owner.owner)).all()
+            == []
+        )
