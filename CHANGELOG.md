@@ -5,6 +5,14 @@ All notable changes are recorded here, one section per phase release.
 ## [Unreleased] (Phase 3: Google integration; proposed tag `v0.3.0` when the phase closes)
 
 ### Added
+- **Executor, signed approvals, Gmail drafts and the Jarvis calendar** (Phase 3 slice 4, #232, ADR 0022): passkey-signed approvals re-verified at execution, a host+method+path egress allowlist that makes sending impossible, no attendees, stop-all outbound and rate limits.
+- **Personal Finance and Career from email** (Phase 3 slice 5, #247); disconnect removes every inbox-derived trace.
+- **Laptop host, phone path and device linking** (Phase 4, #196, #233): Compose stack, encrypted backup and restore, Tailscale sidecar, link codes confirmed by a typed match number.
+- **Scheduled encrypted backups with an off-site folder** (Phase 6 slice 3, #241) and a backup-and-restore test in CI (#272).
+- **Marketing & Content drafts and the Board; web fetch through the executor** (Phase 5, #198, #267).
+- **Engineering department** (Phase 7 slice 1, #234): issue drafts and ready-to-run prompts confined to declared areas.
+- **Emergency calls to the owner** (Phase 8 slice 1, #257, ADR 0038) with a fake telephony provider.
+- **iPhone Home Screen app** (Phase 9 slice 1, #283).
 - **Recovery codes** (#16, ADR 0013): ten one-time codes per set, issued behind a passkey step-up, shown once, stored as hashes only (SHA-256 lookup, salted scrypt secret), never logged. "Use a recovery code" on sign-in spends a code, registers a new passkey and revokes every other session. Settings shows how many codes are left. Audit entries for issue, redeem, failure and recovery.
 - **Rate limits on the public auth routes** (#15, ADR 0013): per client IP (Railway's `X-Real-IP` when deployed) and global, 429 with `Retry-After`; strict limits on recovery-code redemption.
 - **Security evals:** `auth_recovery` (17 cases: guessing, brute force, replay, a replaced set, challenge replay, cross-purpose use, step-up), each with a control.
