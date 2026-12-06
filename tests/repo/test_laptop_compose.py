@@ -67,7 +67,9 @@ def test_database_is_unpublished_and_on_an_internal_network() -> None:
 
 def test_images_are_pinned_by_digest() -> None:
     images = re.findall(r"^\s+image:\s+(\S+)", TEXT, re.MULTILINE)
-    external = [i for i in images if not i.startswith("${JARVIS_IMAGE")]
+    # Built here from this repo (core, redactor); everything else pinned.
+    local = ("${JARVIS_IMAGE", "${JARVIS_REDACTOR_IMAGE")
+    external = [i for i in images if not i.startswith(local)]
     assert external, "control: the database image is listed"
     assert all("@sha256:" in i for i in external), external
 
@@ -177,6 +179,24 @@ def test_the_sidecar_refuses_a_prefix_that_disagrees_with_serve_json(
         assert out.returncode == 1 and "three dotted numbers" in out.stderr, bad
     # The compose file runs the check as the sidecar's entrypoint.
     assert 'entrypoint: ["/bin/sh", "/config/check-serve.sh"]' in _service("tailscale")
+
+
+def test_the_redactor_sidecar_has_no_way_out_and_no_way_in() -> None:
+    """#155, ADR 0033: no published port, only the internal "redact" network,
+    a read-only file system and model mount, the token as a secret file."""
+    redactor = _service("redactor")
+    assert "ports:" not in redactor
+    assert re.search(r"networks:\n      - redact\n", redactor)
+    assert "egress" not in redactor and "backend" not in redactor
+    assert re.search(r"^  redact:\n    internal: true$", TEXT, re.MULTILINE)
+    assert "read_only: true" in redactor
+    assert re.search(r"gliner-pii-edge:/model:ro\"", redactor)
+    assert "REDACTOR_TOKEN_FILE: /run/secrets/redactor_token" in redactor
+    core = _service("core")
+    assert "JARVIS_REDACTOR_URL: http://redactor:8080" in core
+    assert 'JARVIS_REQUIRE_REDACTOR: "true"' in core  # never silently off
+    assert "JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token" in core
+    assert "redact: {}" in core  # control: the core is on that network
 
 
 def test_the_core_gets_the_spend_caps_and_models() -> None:

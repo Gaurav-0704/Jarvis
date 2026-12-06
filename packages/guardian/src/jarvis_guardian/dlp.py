@@ -30,6 +30,7 @@ free text, no digit runs outside UUIDs and dates).
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -155,6 +156,196 @@ def _digits(m: re.Match[str], group: int = 0) -> str:
 
 _KW_SEP = r"[\s:#=.-]{0,4}"
 
+# #155: ordinary words that follow a password or PIN keyword without being
+# a value ("password reset email", "password manager", "PIN pad").
+_NOT_A_SECRET = frozenset(
+    {
+        "reset",
+        "resets",
+        "manager",
+        "managers",
+        "reminder",
+        "reminders",
+        "change",
+        "changes",
+        "changed",
+        "expired",
+        "expires",
+        "expiry",
+        "strength",
+        "policy",
+        "policies",
+        "hint",
+        "hints",
+        "field",
+        "fields",
+        "protected",
+        "protection",
+        "recovery",
+        "pad",
+        "pads",
+        "prompt",
+        "screen",
+        "page",
+        "form",
+        "request",
+        "requests",
+        "email",
+        "emails",
+        "rules",
+        "requirements",
+        "update",
+        "updated",
+        "again",
+        "later",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "your",
+        "you",
+        "numbers",
+    }
+)
+
+# Ours, "[REDACTED:KIND]", or the log redactor's bare "[REDACTED]".
+_MARKER = re.compile(r"\[REDACTED(?::[A-Z_]+)?\]")
+# Code words after which a year-shaped value may still be a code.
+_CODE_WORD = re.compile(r"(?i)(?:code|otp|pin|passcode)\b")
+_CODE_NOUN = re.compile(r"(?i)\b(?:code|pin|combination)\b")
+_CODE_NOUN_ANY = re.compile(r"(?i)\b(?:code|otp|pin|passcode|password)\b")
+
+
+def _is_marker(value: str) -> bool:
+    """Whether ``value`` is exactly one marker (trailing punctuation aside).
+    A value that only starts with one ("[REDACTED:X]hunter2") is not."""
+    return _MARKER.fullmatch(value.rstrip(".,;:!?)'\"")) is not None
+
+
+# Versions, quarters and years: "v2.1", "v2.0-beta", "Q3-2026", "2026",
+# "2026-redesign". Ordinary words in logs and drafts, not secrets.
+_NOT_SECRET_SHAPE = re.compile(
+    # Only release words after a version, so "1.0-Tr0ub4dor-3" is still a
+    # value. Accepted trade-off: a password that *is* a quarter or a year
+    # plus a lower-case word ("Q3-2026", "2026-hunter") is not caught here.
+    r"(?i:v?\d+(?:\.\d+)+(?:[-+.]?(?:alpha|beta|rc|dev|pre|final|lts)\d*)?"
+    r"|v\d+(?:[-+.]?(?:alpha|beta|rc|dev|pre|final|lts)\d*)?"
+    r"|q[1-4][-/ ]?(?:19|20)?\d\d)"
+    r"|(?:19|20)\d\d(?:[-/][a-z]+)?"
+)
+_YEAR = re.compile(r"(?:19|20)\d\d")
+
+
+def _not_year(value: str) -> bool:
+    """A four-digit value that is not a year ("Enter 2026 in the field")."""
+    return _YEAR.fullmatch(value) is None
+
+
+# Not an account number, in a sentence about a bank: dates ("25 12 2026",
+# "2026-12-24", "20261224"), phone numbers ("020 7946 0958") and numbers
+# introduced as a reference, order, invoice, phone or case number.
+_DATE_RUN = re.compile(
+    r"(?:0?[1-9]|[12]\d|3[01])[ -](?:0?[1-9]|1[0-2])[ -](?:19|20)\d\d"
+    r"|(?:19|20)\d\d[ -]?(?:0[1-9]|1[0-2])[ -]?(?:0[1-9]|[12]\d|3[01])"
+)
+_PHONE_RUN = re.compile(r"0\d{2,4}[ -]\d{3,4}[ -]\d{3,4}|\d{3}[ -]\d{3}[ -]\d{4}")
+# Only right before the number ("ref 98765432", "order: 87654321"), so
+# "Bank call: 12345678901" is still an account.
+_NOT_ACCOUNT_CONTEXT = re.compile(
+    r"(?i)\b(?:ref(?:erence)?|order|invoice|ticket|case|tracking|phone|tel"
+    r"|telephone|mobile|fax|date)\b(?:\s*(?:no\.?|number|#|id))?\s*[:#]?\s*$"
+)
+_INTL_PREFIX = re.compile(r"\+\d{1,3}[ -]?$")
+
+
+# Amounts and quantities, not account numbers: "transfer 25000000 shares",
+# "a deposit of $25000000", "wire 15000000 USD".
+_QUANTITY_AFTER = re.compile(
+    r"(?i)\s*(?:shares?|units?|stocks?|options?|dollars?|usd|eur|euros?|gbp"
+    r"|pounds?|inr|rupees?|rs\.?|yen|jpy|aud|cad|chf|cents?|items?|people"
+    r"|steps?|words?|points?|miles?|km|kg|tons?|times|users?|records?|rows?"
+    r"|bytes?|transactions?|payments?|customers?|invoices?|orders?|tickets?"
+    r"|calories|minutes?|hours?|days?)\b"
+)
+_AMOUNT_BEFORE = re.compile(r"(?i)(?:[$€£₹¥]|\b(?:of|amount|total|sum|worth))\s*$")
+_CODE_VERB = re.compile(r"(?i)(?:verification|verify|enter|type|disarm|keypad)\b")
+_GROUPED = re.compile(r"\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}")
+
+
+def _grouped_code(m: re.Match[str]) -> bool:
+    """The grouped-code rule's check. After a code noun (code, OTP, PIN,
+    passcode) any 4-8 digits; after a verb (enter, verify, type, disarm,
+    keypad) only a code-shaped group ("Enter 381-204 on the page") or a code
+    noun in between, so "verify the 15000 invoice" and "enter 5000 steps"
+    stay. A year only after a code noun (birth years are common PINs)."""
+    value = m.group(1)
+    if len(_digits(m, 1)) < 4 or _code_of_another_kind(m):
+        return False
+    between = m.string[m.start() : m.start(1)]
+    if _CODE_VERB.match(between) and not (
+        _GROUPED.fullmatch(value)
+        or _CODE_NOUN_ANY.search(between)
+        # A bare 6-8 digit number after "enter" or "verify" is a code
+        # ("Enter 552913"), unless it is an amount or a quantity.
+        or (
+            len(value) >= 6
+            and value.isdigit()
+            and not _QUANTITY_AFTER.match(m.string, m.end(1))
+            and not _AMOUNT_BEFORE.search(between)
+        )
+    ):
+        return False
+    return _not_year(value) or _CODE_WORD.match(between) is not None
+
+
+def _bank_run_is_account(m: re.Match[str]) -> bool:
+    """Whether the digit run in a banking sentence is an account number."""
+    value = m.group(1)
+    if _DATE_RUN.fullmatch(value) or _PHONE_RUN.fullmatch(value):
+        return False
+    if _QUANTITY_AFTER.match(m.string, m.end(1)):
+        return False
+    before = m.string[max(m.start(), m.start(1) - 40) : m.start(1)]
+    return not (
+        _NOT_ACCOUNT_CONTEXT.search(before)
+        or _INTL_PREFIX.search(before)
+        or _AMOUNT_BEFORE.search(before)
+    )
+
+
+# Codes that are not secrets: "postal code 10115", "error code 404".
+_OTHER_CODES = re.compile(
+    r"(?i)\b(?:postal|zip|post|area|country|dial|promo|promotional|discount"
+    r"|coupon|voucher|error|status|http|exit|return|tax|product|item|sku"
+    r"|reference|ref)\s+$"
+)
+
+
+def _code_of_another_kind(m: re.Match[str]) -> bool:
+    """Whether the code word in ``m`` is a postal, error, promo... code."""
+    return bool(_OTHER_CODES.search(m.string[max(0, m.start() - 16) : m.start()]))
+
+
+def _alnum(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", value)
+
+
+def _secret_like(value: str) -> bool:
+    """A value that looks like a secret rather than a word: it has a digit
+    or a symbol inside it, and isn't already a marker or a plain word."""
+    core = value.strip(".,;:!?)(]['\"")
+    if (
+        len(core) < 4
+        or _is_marker(core)
+        or core.lower() in _NOT_A_SECRET
+        or _NOT_SECRET_SHAPE.fullmatch(core)
+    ):
+        return False
+    return any(ch.isdigit() for ch in core) or any(not ch.isalnum() for ch in core)
+
+
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
     (
         "IBAN",
@@ -249,7 +440,10 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"(?im)(?:\b(?:code|sign[- ]?in|log[- ]?in|enter|verif\w*|otp|pin"
             r"|passcode|confirm\w*|c[óo]digo|codice|код)\b"
             r"|コード|码|碼|번호)"
-            r"[^\n]*\n(?:[ \t]*\r?\n)?[ \t]*(\d{3}[ -]\d{3}|\d{6,8})[ \t]*\r?$"
+            # At most 300 characters from the code word to the line end:
+            # unbounded, every code word on one very long line scanned to its
+            # end (quadratic: 1.6 s for 160 KB of "PIN PIN ...", #155).
+            r"[^\n]{0,300}\n(?:[ \t]*\r?\n)?[ \t]*(\d{3}[ -]\d{3}|\d{6,8})[ \t]*\r?$"
         ),
         1,
         None,
@@ -270,10 +464,227 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             # #120: common non-English password words.
             r"|contrase[ñn]a|mot de passe|passwort|kennwort|senha|wachtwoord"
             r"|пароль)\b"
-            r"[\"']?(?:\s+is)?\s*[:=]?\s*[\"']?([^\s\"',;]{3,})"
+            # #155: filler between the keyword and the value ("PIN number
+            # 1234", "password was changed to X", "password for the bank
+            # is X"), then the value. An ordinary word right after the
+            # keyword ("password reset", "PIN pad") is not a value.
+            # "for the bank" counts only when "is", "was", ":" or "=" follows,
+            # so "passphrase for the vault." doesn't take "vault." as a value.
+            r"(?:\s+(?:for|of)\s+(?:the\s+|my\s+)?\w+\b(?=\s+(?:is|was)\b|\s*[:=]))?"
+            r"[\"']?(?:\s+(?:number|no\.?|code|is|was|now|set to|changed to|to))*"
+            # Possessive (*+): a long run of spaces after a keyword with no
+            # value can't backtrack (it was quadratic, #155 review).
+            r"\s*+[:=]?\s*+[\"']?([^\s\"',;]{3,})"
         ),
         1,
-        lambda m: not m.group(1).startswith("[REDACTED"),
+        lambda m: (
+            not _is_marker(m.group(1))
+            and m.group(1).lower().rstrip(".!?:") not in _NOT_A_SECRET
+        ),
+    ),
+    (
+        # #155: "pass", "pw", "key" and "combination" are ordinary words, so
+        # the value must look like a secret (a digit or a symbol in it).
+        "PASSWORD",
+        re.compile(
+            r"(?i)\b(?:pass|pw|pwd|key|combination|combo|security answer"
+            r"|answer)\b(?:\s+(?:for\s+\w+(?:\s+\w+)?|is|was|now|changed to|set to"
+            # No "[" in the value: "pass x[REDACTED:CARD]" keeps its kind.
+            # Not starting with "@": "key@team.example" and "owner:pw@shop"
+            # are an address and a host, not a value after a keyword.
+            r"|to|=|:))*\s*+[:=]?\s*+[\"']?([^\s\"',;\[@][^\s\"',;\[]{3,})"
+        ),
+        1,
+        lambda m: _secret_like(m.group(1)),
+    ),
+    (
+        # #155: a credential pair, "user deploy / Tr0ub4dor&3", "login is
+        # admin / X": the part after the slash, when it looks like a secret.
+        "PASSWORD",
+        re.compile(
+            r"(?i)\b(?:login|creds?|credentials|user(?:name)?|sign[- ]?in)\b"
+            r"[^\n/]{0,40}/\s*([^\s\"',;]{4,})"
+        ),
+        1,
+        lambda m: _secret_like(m.group(1)),
+    ),
+    (
+        # #155: "unlocks with X" ("opens with" is too common: "the app opens
+        # with v2.1").
+        "PASSWORD",
+        re.compile(r"(?i)\bunlocks?\s+with\s+([^\s\"',;]{4,})"),
+        1,
+        lambda m: _secret_like(m.group(1)),
+    ),
+    (
+        # #155: a quoted phrase called a password or passphrase, in either
+        # order: "use 'correct horse battery staple' as the passphrase".
+        "PASSWORD",
+        re.compile(
+            r"(?i)[\"']([^\"'\n]{6,64})[\"']\s+(?:as|is)\s+(?:the\s+|my\s+)?"
+            r"(?:password|passphrase|passcode|pass\b)"
+        ),
+        1,
+        None,
+    ),
+    (
+        # #155: a security-question answer: "security answer for the bank
+        # is Rexie", "maiden name answer is Fernandes".
+        "PASSWORD",
+        re.compile(
+            # Only security or secret answers, and the value capitalised (a
+            # name), so "the answer is yes" stays.
+            r"(?i:\b(?:security (?:answer|question)|secret answer)\b)"
+            r"[^\n.]{0,40}?(?i:\bis)\s+([A-Z][\w'-]{1,40})"
+        ),
+        1,
+        None,
+    ),
+    (
+        # #155: codes written in groups, near a code word in the same
+        # sentence: "Your code: 552 913", "Enter 381-204 on the sign-in page",
+        # "verification number 77 41 09", "disarm code: 4-4-1-9".
+        "OTP",
+        re.compile(
+            r"(?i)\b(?:code|otp|pin|passcode|verification|verify|enter|type"
+            r"|disarm|keypad)\b[^\n.\d]{0,25}?"
+            r"(?<![\d-])(\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}|\d{4,8})"
+            # Not the start of a longer grouped number: "code 555 123 4567"
+            # is a phone number, not "555 123".
+            r"(?![\d-]|[ ]\d)"
+        ),
+        1,
+        lambda m: _grouped_code(m),
+    ),
+    (
+        # #155: "use 908172 to approve", "type 7719 in the app": only with
+        # what a code is for after it, so "Enter 2026 in the year field" and
+        # "use 1000 to 2000 words" stay.
+        "OTP",
+        re.compile(
+            r"(?i)\b(?:use|enter|type)\s+(\d{4,8})\s+(?:to\s+(?:approve|verify"
+            r"|confirm|sign\s?in|log\s?in|unlock|continue|authori[sz]e|complete)"
+            r"|(?:in|on|at)\s+the\s+(?:app|sign[- ]?in|log[- ]?in|login"
+            r"|verification|keypad|prompt))\b"
+        ),
+        1,
+        # The phrase after it already says it is a code, so a year-shaped
+        # value counts too ("Use 1990 to unlock the door").
+        None,
+    ),
+    (
+        # #155: door, gate, garage, alarm, safe, voicemail, SIM and PUK codes.
+        # A code word, "is" or ":" must come between ("the alarm 0700",
+        # "Lock 2026 budget" stay).
+        "OTP",
+        re.compile(
+            r"(?i)\b(?:door|gate|garage|alarm|safe|lock|voicemail|sim|puk"
+            r"|building|entry|lockbox)\b"
+            r"(?:\s+(?:code|pin|combination|number)(?:\s+for\s+the\s+\w+)?"
+            r"(?:\s+is)?\s*+[:=]?|(?:\s+for\s+the\s+\w+)?(?:\s+is|\s*+[:=]))"
+            r"\s*+(\d{4,8})(?!\d)"
+        ),
+        1,
+        # A year only with a code word: "alarm code 1984" is a code, "the
+        # alarm is 2026 model" isn't.
+        lambda m: _not_year(m.group(1)) or _CODE_NOUN.search(m.group(0)) is not None,
+    ),
+    (
+        # #155: card security codes ("CID" also names conferences and ids).
+        "CVV",
+        re.compile(r"(?i)\b(?:cvv2?|cvc2?|csc|card security code)\b\W{0,3}(\d{3,4})\b"),
+        1,
+        None,
+    ),
+    (
+        # #155: checking/savings/BSB/full-number forms of an account number.
+        "ACCOUNT",
+        re.compile(
+            r"(?i)\b(?:checking|savings|current account|bsb|full number(?: is)?"
+            r"|account ending)\b\W{0,4}(\d[\d -]{2,22}\d)\b"
+        ),
+        1,
+        lambda m: len(_digits(m, 1)) >= 4,
+    ),
+    (
+        # #155: a long digit run in a sentence about banking or payment
+        # ("Send the deposit to 3301 4422 9917 at First National", "Wire
+        # details: ... number 9876543210"). A bare run with no such word
+        # stays (order and tracking numbers, #120).
+        "ACCOUNT",
+        re.compile(
+            r"(?i)\b(?:bank|wire|deposit|transfer|neft|imps|rtgs|ifsc|swift|ach"
+            r"|payee|beneficiary)\b[^\n.]{0,60}?"
+            r"(?<![\w+-])(\d(?:[ -]?\d){7,16})(?![\w-])"
+        ),
+        1,
+        lambda m: _bank_run_is_account(m),
+    ),
+    (
+        # #155: IBANs written in lower case (mod-97 still checked).
+        "IBAN",
+        re.compile(r"\b[a-z]{2}\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,4})?\b"),
+        0,
+        lambda m: iban_valid(m.group(0)),
+    ),
+    (
+        # #155: government ids after their keyword: passport, driver's
+        # licence, SSN/ITIN/EIN/TIN, Aadhaar, NI, Medicare, national id.
+        "GOV_ID",
+        re.compile(
+            # Keywords in any case; the value itself upper case and digits
+            # only, so it never runs on into the words after it.
+            r"(?:(?i:\b(?:passport|driver'?s?\s+licen[cs]e|licen[cs]e\s+(?:no\.?|number)"
+            # Not bare "id number", "DL", "PAN", "EIN" or "TIN": order ids,
+            # flight numbers. EIN and TIN have their own rule, with the shape.
+            r"|ssn|social(?:\s+security)?|itin|aadhaar|aadhar"
+            r"|ni number|national insurance(?: number)?|nino|medicare"
+            r"|national id(?:\s+number)?|national identity number)))\b"
+            r"(?i:\s+(?:no\.?|number|num|#|card|is))*\s*+[:#]?\s*+"
+            r"([A-Z0-9](?:[A-Z0-9]|[ -](?=[A-Z0-9])){5,20})"
+        ),
+        1,
+        lambda m: (
+            any(ch.isdigit() for ch in m.group(1)) and len(_alnum(m.group(1))) >= 6
+        ),
+    ),
+    (
+        # #155: "DL" and "PAN" in capitals, with a value of letters and
+        # digits ("DL Y1234567", "PAN card ABCDE1234F"); "DL 1234567" is a
+        # flight.
+        "GOV_ID",
+        re.compile(
+            r"\b(?:DL|PAN)\b(?i:\s+(?:no\.?|number|num|#|card|is))*\s*+[:#]?\s*+"
+            # Capitals and digits, or a PAN in any case (abcde1234f).
+            r"((?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{6,20}"
+            r"|(?i:[a-z]{5}\d{4}[a-z]))\b"
+        ),
+        1,
+        None,
+    ),
+    (
+        # #155: US EIN and TIN, only in their official shapes (12-3456789,
+        # or a TIN written like an SSN).
+        "GOV_ID",
+        re.compile(
+            r"(?i:\b(?:ein|tin|employer identification number"
+            r"|taxpayer identification number)\b)"
+            r"(?i:\s+(?:no\.?|number|num|#|is))*\s*+[:#]?\s*+"
+            r"(\d{2}-\d{7}|\d{3}-\d{2}-\d{4}|\d{9})(?![\d-])"
+        ),
+        1,
+        None,
+    ),
+    (
+        # #155: distinctive id shapes without a keyword: UK National
+        # Insurance (QQ 12 34 56 C) and Indian PAN (ABCDE1234F).
+        "GOV_ID",
+        re.compile(
+            r"\b[A-CEGHJ-PR-TW-Z]{2} ?\d{2} ?\d{2} ?\d{2} ?[A-D]\b"
+            r"|\b[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]\b"
+        ),
+        0,
+        None,
     ),
     (
         # CJK and Korean password words (no word boundary there).
@@ -284,7 +695,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"([^\s\"',;\uff0c\u3002]{3,})"
         ),
         1,
-        lambda m: not m.group(1).startswith("[REDACTED"),
+        lambda m: not _is_marker(m.group(1)),
     ),
     (
         # A one-time recovery code (#16): five groups of four from the
@@ -329,7 +740,6 @@ _TOKEN_PATH = re.compile(
 )
 _TOKEN_SEGMENT = re.compile(r"^[A-Za-z0-9_\-.~=%+]{12,}$")
 _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
-_MARKER = re.compile(r"\[REDACTED:[A-Z_]+\]")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
@@ -386,13 +796,21 @@ def redact(text: str) -> RedactionResult:
     # so positions in findings refer to the input. URL tokens first: a token
     # that also looks like a card or code is one secret with one marker.
     spans: list[tuple[int, int, str]] = _url_token_spans(text)
+    # Kept spans never overlap, so sorted by start they are also sorted by
+    # end: an overlap check needs only the neighbours (#155: a text with
+    # thousands of findings stays linear-ish, not quadratic).
+    covered = sorted((s, e) for s, e, _ in spans)
     for kind, pattern, group, validate in _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):
                 continue
             start, end = m.span(group)
-            if any(start < e and s < end for s, e, _ in spans):
+            i = bisect.bisect_left(covered, (start, end))
+            if (i > 0 and covered[i - 1][1] > start) or (
+                i < len(covered) and covered[i][0] < end
+            ):
                 continue  # already covered by an earlier (stronger) rule
+            covered.insert(i, (start, end))
             spans.append((start, end, kind))
     if not spans:
         return RedactionResult(text=text, findings=())

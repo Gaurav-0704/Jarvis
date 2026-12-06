@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from decimal import Decimal
 
 import anyio
@@ -364,3 +365,113 @@ async def test_provider_request_id_is_logged_as_a_typed_id(
     assert (
         isinstance(value, Ref) and value == "provider_request:req_011CUVt8fGq2LbyF9pKz3"
     )
+
+
+# --- the second redaction layer (#155, ADR 0033) -----------------------------------
+
+
+class FakeSecondLayer:
+    """Replaces "Baker Street" with a model marker; records what it saw."""
+
+    def __init__(self, fail: Exception | None = None, answer: object = None) -> None:
+        self.seen: list[list[str]] = []
+        self.fail = fail
+        self.answer = answer
+
+    async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+        self.seen.append(list(texts))
+        if self.fail is not None:
+            raise self.fail
+        if self.answer is not None:
+            return self.answer  # type: ignore[return-value]
+        out = []
+        for t in texts:
+            hit = "Baker Street" in t
+            out.append(
+                (
+                    t.replace("Baker Street", "[REDACTED:MODEL_STREET_ADDRESS]"),
+                    ["MODEL_STREET_ADDRESS"] if hit else [],
+                )
+            )
+        return out
+
+
+def _layered(
+    provider: FakeProvider, guard: FakeSpendGuard, layer: FakeSecondLayer
+) -> Gateway[FakeHold]:
+    return Gateway(
+        RoleModels(models=DEFAULT_MODELS), provider, guard, second_layer=layer
+    )
+
+
+async def test_second_layer_runs_after_the_regex_and_before_the_provider(
+    guard: FakeSpendGuard,
+) -> None:
+    provider = FakeProvider()
+    layer = FakeSecondLayer()
+    resp = await _layered(provider, guard, layer).complete(
+        _request(text=f"I live at 1 Baker Street, card {CARD}", system="Be kind.")
+    )
+    # The layer sees regex-redacted text only: the card is already gone.
+    assert CARD not in "".join(layer.seen[0])
+    # The system prompt is code-written and trusted: never sent to the layer.
+    assert layer.seen[0] == [layer.seen[0][0]] and "Be kind." not in layer.seen[0]
+    assert "[REDACTED:CARD]" in layer.seen[0][0]
+    call = provider.calls[0]
+    assert "Baker Street" not in call.messages[0].content
+    assert "[REDACTED:MODEL_STREET_ADDRESS]" in call.messages[0].content
+    assert call.system == "Be kind."
+    assert (
+        "MODEL_STREET_ADDRESS" in resp.redacted_kinds and "CARD" in resp.redacted_kinds
+    )
+
+
+@pytest.mark.parametrize(
+    "layer",
+    [
+        FakeSecondLayer(fail=ConnectionError("sidecar down")),
+        FakeSecondLayer(fail=TimeoutError()),
+        FakeSecondLayer(answer=[("one", []), ("two", [])]),  # wrong count
+        FakeSecondLayer(answer=[(1, [])]),  # wrong types
+        FakeSecondLayer(answer=[("a", [1])]),  # kinds not strings
+        FakeSecondLayer(answer=[("a",)]),  # not pairs
+    ],
+)
+async def test_a_failing_second_layer_refuses_the_call(
+    guard: FakeSpendGuard, layer: FakeSecondLayer
+) -> None:
+    from jarvis_agents.gateway import RedactionUnavailableError
+
+    provider = FakeProvider()
+    with pytest.raises(RedactionUnavailableError) as err:
+        await _layered(provider, guard, layer).complete(_request(text="hello"))
+    assert provider.calls == []  # nothing was sent
+    assert not guard.held and guard.spent == 0  # nothing reserved or charged
+    assert isinstance(err.value, ProviderError) and not err.value.may_be_billed
+    # Control: the same gateway without the layer calls the provider.
+    await _gateway(provider, guard).complete(_request(text="hello"))
+    assert len(provider.calls) == 1
+
+
+async def test_a_second_layer_that_drops_a_regex_marker_refuses_the_call(
+    guard: FakeSpendGuard,
+) -> None:
+    """Defence in depth: whatever the sidecar returns, a regex marker that
+    went missing (a secret put back, or text swapped) stops the call."""
+    from jarvis_agents.gateway import RedactionUnavailableError
+
+    class PutsItBack(FakeSecondLayer):
+        async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+            return [(t.replace("[REDACTED:CARD]", CARD), []) for t in texts]
+
+    provider = FakeProvider()
+    with pytest.raises(RedactionUnavailableError, match="marker"):
+        await _layered(provider, guard, PutsItBack()).complete(
+            _request(text=f"card {CARD}")
+        )
+    assert provider.calls == []
+    # Control: adding markers is fine.
+    await _layered(provider, guard, FakeSecondLayer()).complete(
+        _request(text=f"card {CARD} at 1 Baker Street")
+    )
+    assert len(provider.calls) == 1

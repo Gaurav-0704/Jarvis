@@ -1,0 +1,11 @@
+# The local redaction model (#155, ADR 0033), kept OUTSIDE git. Fetched by
+# infra/redactor/fetch-model.sh from Hugging Face at a pinned commit and
+# checked against these SHA-256 values; the sidecar checks them again at
+# every start (jarvis_redactor.__main__.PINNED).
+# knowledgator/gliner-pii-edge-v1.0 @ 9b7f39b0a2da971a5beea78d35f1539d4009c891 (Apache-2.0)
+988acb03456b26e2d9f2521016d820310c2ed64deb4a846297d3289f0c2eb7e4  gliner-pii-edge/onnx/model_quint8.onnx
+84b3a9b18f04a0ccd03b72d9f871b7e0bec40fd7021ef50bc30a7c3693c11205  gliner-pii-edge/tokenizer.json
+77e6b57335c4bfd461e9041682196dd6c373a0b09bbd9269ef9e95b807915340  gliner-pii-edge/gliner_config.json
+# Evaluated, not shipped (ADR 0033): openai/privacy-filter @ 7ffa9a043d54d1be65afb281eddf0ffbe629385b
+# 8f7dee8b46d096f052b359375dfba5d983cc4d18c44a783bf548615c472f8dea  privacy-filter/onnx/model_q4.onnx
+# f30998e28c71c5374cc7e8b7de8f0f83e981592c0c2d652d2ad4928454dbb496  privacy-filter/onnx/model_q4.onnx_data

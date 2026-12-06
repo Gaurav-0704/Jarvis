@@ -92,6 +92,12 @@ services:
       JARVIS_GOOGLE_CLIENT_ID: ${JARVIS_GOOGLE_CLIENT_ID:-}
       JARVIS_GOOGLE_REDIRECT_URI: ${JARVIS_GOOGLE_REDIRECT_URI:-}
       JARVIS_GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
+      # The local redaction model (#155, ADR 0033): every model call's text
+      # goes through it after the regex filter; if it can't, the call is
+      # refused (fail closed).
+      JARVIS_REQUIRE_REDACTOR: "true"
+      JARVIS_REDACTOR_URL: http://redactor:8080
+      JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token
       JARVIS_DATABASE_URL_FILE: /run/secrets/database_url
       JARVIS_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
       JARVIS_NAME_HASH_KEYS_FILE: /run/secrets/name_hash_keys
@@ -125,6 +131,7 @@ services:
       - anthropic_api_key
       - bootstrap_token
       - google_client_secret
+      - redactor_token
       - twilio_api_key_secret
     volumes:
       # Signed audit checkpoints outside Postgres (ADR 0015). The image makes
@@ -141,11 +148,41 @@ services:
     networks:
       backend: {}
       egress: {}
+      redact: {}
       tailnet:
         ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.3
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  redactor:
+    # The local redaction model sidecar (#155, ADR 0033). No published port,
+    # no route out (the "redact" network is internal), a read-only file
+    # system, the model mounted read-only from outside git and checked
+    # against pinned SHA-256 values at start. Every route needs the token.
+    image: ${JARVIS_REDACTOR_IMAGE:-jarvis-redactor:laptop}
+    build:
+      context: ../..
+      dockerfile: services/redactor/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    environment:
+      REDACTOR_TOKEN_FILE: /run/secrets/redactor_token
+    secrets:
+      - redactor_token
+    volumes:
+      - "${JARVIS_MODELS_DIR:-${HOME}/.jarvis/models}/gliner-pii-edge:/model:ro"
+    networks:
+      - redact
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import http.client,pathlib;t=pathlib.Path('/run/secrets/redactor_token').read_text().strip();c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3);c.request('GET','/health',headers={'Authorization':'Bearer '+t});assert c.getresponse().status==200"
+      interval: 10s
+      timeout: 5s
+      retries: 30
 
   tailscale:
     # The phone path (ADR 0030 Design B, owner decision D1): a node on the
@@ -184,6 +221,9 @@ networks:
     internal: true
   # The core's way out: the model provider and the push services.
   egress: {}
+  # Core to the redactor sidecar only. No route out (#155).
+  redact:
+    internal: true
   # Sidecar to core only, fixed addresses: the core believes X-Forwarded-For
   # only from 172.30.47.2 (#201). No route out.
   # JARVIS_TAILNET_PREFIX exists for the stack test only (its own subnet
@@ -223,5 +263,7 @@ secrets:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/bootstrap_token
   google_client_secret:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/google_client_secret
+  redactor_token:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/redactor_token
   twilio_api_key_secret:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/twilio_api_key_secret
