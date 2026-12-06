@@ -1625,6 +1625,72 @@ class FederationPeer(Base):
     level: Mapped[str] = mapped_column(String(16), nullable=False, default="friend")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     created_at: Mapped[datetime] = _created_at()
+    # --- pairing (slice 3, ADR 0034 decision 4) ---
+    # Inviter side: the invite this pending pairing came from.
+    invite_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("federation_invites.id", ondelete="SET NULL")
+    )
+    n_a: Mapped[bytes | None] = mapped_column(LargeBinary)  # the inviter's nonce
+    b_commit: Mapped[bytes | None] = mapped_column(LargeBinary)  # H(nB)
+    n_b: Mapped[bytes | None] = mapped_column(LargeBinary)  # revealed nB
+    # Redeemer side: the 6-digit number its owner reads to the inviter.
+    verification_number: Mapped[str | None] = mapped_column(String(6))
+    # Inviter side: wrong numbers typed (3 end the pairing).
+    number_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # A pending pairing ends at this time if not confirmed.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # --- rotation (#302) ---
+    # The time of the last hand-over accepted from this peer: a hand-over
+    # that isn't newer is refused.
+    handover_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+FEDERATION_INVITE_STATUSES = ("open", "used", "ended")
+
+
+class FederationInvite(Base):
+    """A one-time pairing invite (Phase 10 slice 3, ADR 0034 decision 4).
+
+    The lookup part is stored hashed. The secret is a key, not only a
+    password: the inviter needs it to check each pairing request's HMAC and
+    to compute the verification number. So what is stored is the key derived
+    from it, sealed (ADR 0009), never the secret in plain. Ten minutes, used
+    once, five wrong tries."""
+
+    __tablename__ = "federation_invites"
+    __table_args__ = (
+        CheckConstraint(_in("status", FEDERATION_INVITE_STATUSES), name="status_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    lookup_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, unique=True)
+    key: Mapped[str] = mapped_column(Text, nullable=False)  # sealed, base64
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
+class FederationRevokedKey(Base):
+    """Keys a peer rotated away from (#302): an envelope signed by one is
+    refused, and a hand-over can't rotate back to one. Public keys only."""
+
+    __tablename__ = "federation_revoked_keys"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    peer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("federation_peers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    signing_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    encryption_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    revoked_at: Mapped[datetime] = _created_at()
 
 
 class PeerMessage(Base):
@@ -1659,6 +1725,7 @@ sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(FederationIdentity, "signing_private", "encryption_private")
 sealed.register(FederationPeer, "origin", "display_name")
 sealed.register(PeerMessage, "body")
+sealed.register(FederationInvite, "key")
 sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")

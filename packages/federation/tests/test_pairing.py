@@ -10,6 +10,7 @@ from jarvis_federation.pairing import (
     InviteError,
     commitment,
     compact_fingerprint,
+    invite_key,
     lookup_hash,
     mac_matches,
     new_code,
@@ -56,13 +57,12 @@ def test_malformed_invites_are_refused(bad: str) -> None:
 
 
 def test_the_mac_binds_the_exact_request_to_the_whole_code() -> None:
-    _, secret = new_code()
+    key = invite_key(new_code()[1])
     body = b'{"step":"commit"}'
-    mac = request_mac(secret, body)
-    assert mac_matches(secret, body, mac)
-    assert not mac_matches(secret, body + b" ", mac)
-    _, other = new_code()
-    assert not mac_matches(other, body, mac)
+    mac = request_mac(key, body)
+    assert mac_matches(key, body, mac)
+    assert not mac_matches(key, body + b" ", mac)
+    assert not mac_matches(invite_key(new_code()[1]), body, mac)
 
 
 def test_the_lookup_is_stored_hashed() -> None:
@@ -72,7 +72,7 @@ def test_the_lookup_is_stored_hashed() -> None:
 
 
 def test_the_verification_number_depends_on_everything() -> None:
-    _, secret = new_code()
+    secret = invite_key(new_code()[1])
     a = compact_fingerprint(Identity.generate().public.fingerprint)
     b = compact_fingerprint(Identity.generate().public.fingerprint)
     n_a, n_b = new_nonce(), new_nonce()
@@ -80,7 +80,7 @@ def test_the_verification_number_depends_on_everything() -> None:
     assert len(number) == 6 and number.isdigit()
     assert verification_number(secret, a, b, n_a, n_b) == number
     others = {
-        verification_number(new_code()[1], a, b, n_a, n_b),
+        verification_number(invite_key(new_code()[1]), a, b, n_a, n_b),
         verification_number(secret, b, a, n_a, n_b),  # order matters
         verification_number(secret, a, b, new_nonce(), n_b),
         verification_number(secret, a, b, n_a, new_nonce()),

@@ -100,17 +100,21 @@ def lookup_hash(lookup: str) -> bytes:
     return hashlib.sha256(_LOOKUP_DOMAIN + lookup.encode()).digest()
 
 
-def _key(secret: str) -> bytes:
+def invite_key(secret: str) -> bytes:
+    """The key derived from an invite's secret: it authenticates pairing
+    requests and keys the verification number. The inviter stores this,
+    sealed (it is a credential while the invite is open), never the secret
+    in plain."""
     return hashlib.sha256(_KEY_DOMAIN + secret.encode()).digest()
 
 
-def request_mac(secret: str, body: bytes) -> str:
+def request_mac(key: bytes, body: bytes) -> str:
     """The HMAC that authenticates one request to the pairing route."""
-    return hmac.new(_key(secret), _MAC_DOMAIN + body, hashlib.sha256).hexdigest()
+    return hmac.new(key, _MAC_DOMAIN + body, hashlib.sha256).hexdigest()
 
 
-def mac_matches(secret: str, body: bytes, mac: str) -> bool:
-    return hmac.compare_digest(request_mac(secret, body), mac)
+def mac_matches(key: bytes, body: bytes, mac: str) -> bool:
+    return hmac.compare_digest(request_mac(key, body), mac)
 
 
 def new_nonce() -> bytes:
@@ -123,7 +127,7 @@ def commitment(nonce: bytes) -> bytes:
 
 
 def verification_number(
-    secret: str, inviter_fp: str, redeemer_fp: str, n_a: bytes, n_b: bytes
+    key: bytes, inviter_fp: str, redeemer_fp: str, n_a: bytes, n_b: bytes
 ) -> str:
     """The 6-digit number both owners compare. The fingerprints are in a
     fixed order (inviter, then redeemer), compact form."""
@@ -136,5 +140,5 @@ def verification_number(
         + n_a
         + n_b
     )
-    digest = hmac.new(_key(secret), msg, hashlib.sha256).digest()
+    digest = hmac.new(key, msg, hashlib.sha256).digest()
     return f"{int.from_bytes(digest[:8], 'big') % 1_000_000:06d}"
