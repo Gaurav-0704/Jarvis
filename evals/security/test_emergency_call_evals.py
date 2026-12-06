@@ -1378,3 +1378,47 @@ def test_two_passes_at_once_push_once(
     for t in threads:
         t.join(timeout=30)
     assert len(pushes.sent) == 1
+
+
+def test_the_standing_approval_card_shows_only_the_number_ending(o: Owner) -> None:
+    """#258: the standing-approval card too, not only the verify-call card."""
+    _verified_number(o)
+    r = o.client.post("/emergency/standing", headers=o.auth)
+    assert r.status_code == 200
+    with o.factory() as db:
+        row = db.get(Approval, uuid.UUID(r.json()["approval_id"]))
+        assert row is not None
+        assert f"••{NUMBER[-2:]}" in row.summary  # control: the ending is shown
+        assert NUMBER[2:-2] not in row.summary
+        assert NUMBER not in row.summary
+
+
+def test_a_blocked_alarm_sends_a_real_push(o: Owner) -> None:
+    """#258: the emergency_call_blocked finding goes out as a push through the
+    real monitor (a recording sender in place of Web Push), not a stub that
+    only counts findings."""
+    from jarvis_core.push import service as push
+
+    sent: list[tuple[uuid.UUID, Any]] = []
+
+    def record(db: Session, owner: uuid.UUID, kind: Any, at: Any) -> bool:
+        sent.append((owner, kind))
+        return True
+
+    number, approval = _ready(o)
+    monitor.run(o.factory, o.settings, record)  # the set-up's own findings
+    # Control: a pass with nothing new sends no security push.
+    sent.clear()
+    monitor.run(o.factory, o.settings, record)
+    assert (o.owner, push.Kind.SECURITY_ALERT) not in sent
+    with o.factory() as db, db.begin():  # the number lost its verification
+        db.execute(
+            text("UPDATE emergency_numbers SET verified_at = NULL WHERE owner_id = :o"),
+            {"o": o.owner},
+        )
+    # No finding of its own, so the only new thing is the blocked alarm.
+    call = _queue(o, approval, number, None)
+    assert _refused(o, call) == "refused:unverified_number"
+    sent.clear()
+    monitor.run(o.factory, o.settings, record)
+    assert (o.owner, push.Kind.SECURITY_ALERT) in sent
