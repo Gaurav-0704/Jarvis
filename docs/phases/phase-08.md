@@ -1,6 +1,6 @@
 # Phase 8: Emergency calls
 
-Status: **Step A done; decisions answered (2026-12-05).** Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
+Status: **slice 1 in its PR** (`phase-08/slice-1-call-path`); Step A merged (#223); decisions answered (2026-12-05). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
 Milestone: `Phase 8 - Emergency Calls` (#9). Step A issue: #217.
 Base: `main` at `7eb0df3`.
 Release tag at completion: `v0.8.0` (proposed at the gate; the owner tags)
@@ -46,7 +46,7 @@ Other brief text that names this work:
    - the kill-switch rule decided in D8.
    Then it places the call with no transaction open, and records `execute.*` audit entries (ids and codes only).
 4. **#219 Telephony adapter and egress.** One provider behind a `Telephony` interface (`place_call(to, text) -> call_id`, `status(call_id)`), with a **fake provider** used by CI, evals and smoke. The Twilio adapter (D6) goes through a new egress purpose, `telephony`: host `api.twilio.com`, `POST` and `GET` on the account's `Calls` path only. The spoken text is sent inline (fixed TwiML `<Say>`, no `<Gather>`, no URL to fetch). **No inbound webhook:** call status is polled (rule 13: no public endpoint; D5).
-5. **#220 Escalation (D2, D4).** A job, one process at a time, reads the Guardian's trusted findings (ADR 0036). It calls when a finding of a calling kind stays unacknowledged in the app for `wait_minutes`. "Acknowledged" means marked as seen (`guardian.finding.ack`, ADR 0036). Each call is an audit entry written by code. A forged row can neither trigger nor suppress a call: only entries keyed with the audit key count, as in ADR 0036.
+5. **#220 Escalation (D2, D4).** A job, one process at a time, reads the Guardian's trusted findings (ADR 0036). It calls when a finding of a calling kind stays unacknowledged in the app for `wait_minutes`. "Acknowledged" means marked as seen (`guardian.finding.ack`, ADR 0036). Each call is an audit entry written by code. A forged finding can't trigger a call and a forged acknowledgement can't silence one: only entries keyed with the audit key count, as in ADR 0036. (Anyone who can write the database can always stop calls, as stop-all does; the guarantee is that they can't start one.)
 6. Migration (emergency numbers, verification codes, standing approvals, call records; `owner_id` everywhere, text columns sealed); security evals `evals/security/cases/emergency_calls.json`; ADR 0038 accepted; Phase 8 rows in `docs/security/`; this file's Results.
 
 ### Slice 2: the app and the gate (`phase-08/slice-2-settings`)
@@ -96,7 +96,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | # | Item | Slice |
 |---|---|---|
 | 1 | A call needs a verified number and a valid standing approval. Each of these is refused by the executor, with an eval and a positive control: a forged or edited approval (payload changed after signing), a revoked or expired approval, a different number, an unverified number, a cap exceeded, stop-all on | 1 |
-| 2 | Only the decided kinds call, and only after the wait unacknowledged; acknowledging in time prevents the call; a forged finding or acknowledgement row can neither trigger nor suppress a call | 1 |
+| 2 | Only the decided kinds call, and only after the wait unacknowledged; acknowledging in time prevents the call; a forged finding row can't trigger a call and a forged acknowledgement row can't silence one; the executor re-checks the finding at dial time (a call row with no trusted finding, or one acknowledged or over a day old since queueing, doesn't dial) | 1 |
 | 3 | No agent path: no route, job or model output can create a call or an approval for one (eval scans code and state) | 1 |
 | 4 | The number, the verification code and provider credentials never appear in logs, audit details, push payloads or the provider request beyond the `To` field; the spoken text is the fixed text | 1 |
 | 5 | The provider is reached only through the egress purpose (method and path allowlisted); no inbound route exists | 1 |
@@ -125,4 +125,13 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **Aligned with ADR 0022 (accepted the same day, Track A slice 4):** the kill switch stops every executor action **except** the owner's own emergency call (D8), and stop-all outbound stops that too. The standing approval (D3) uses ADR 0022's signed-approval format (canonical hashing, WebAuthn assertion, re-verified by the executor). Track A has been told (coordinator).
 
 ## Results
-Written by slice 1 and slice 2.
+
+### Slice 1: the call path (gate evidence, Definition of done tables and the review are in its PR)
+- **#218:** the number is sealed with a keyed hash and set with step-up. It is verified by a call (a one-off passkey approval) whose six-digit code the executor makes at call time and keeps only hashed (five tries, ten minutes).
+- **#219:**
+  - the standing approval (`mode = 'standing'`, `StandingCallRule`) is signed once in Approvals and re-verified by the executor before every call;
+  - the `call.owner_emergency` and `call.owner_verify` action kinds;
+  - `jarvis_executor.alarm` and `jarvis_executor.telephony` (fake and Twilio adapters);
+  - the `telephony` egress purpose (create and read a call only).
+- **#220:** escalation queues one call per trusted, unacknowledged finding of a calling kind past the wait (10 minutes), under a day old. The executor re-checks the finding when it dials and enforces 3 dial attempts a day (failed and in-flight ones count) and 15 minutes apart, stop-all, and the #70 rate limits. A withdrawal is final (signature cleared, keyed entry). The kill switch doesn't stop it (D8), through the real job runner too. A call stuck in `queued` is swept and reported, and a refusal only the owner can fix raises an `emergency_call_blocked` finding and a push.
+- Migration 0032 (`emergency_numbers`, `emergency_codes`, `emergency_calls`, job kind `emergency_call`). Evals `emergency_calls.json`: 26 cases, each with a control, plus 9 edge tests; switch-off runs (signature, caps, trusted rows, stop-all, the finding re-check, the withdrawal entry, attempt counting, the late result, the job runner gate, the queued sweep, the blocked-alarm finding, rotation-tolerant hashes) each fail a test. The live call stays an owner step at the gate.

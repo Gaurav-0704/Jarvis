@@ -399,6 +399,7 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
 
     from jarvis_core import app as app_module
     from jarvis_core import daily as daily_module
+    from jarvis_core.emergency import escalation as escalation_module
 
     calls: list[str] = []
 
@@ -417,7 +418,12 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         def beat(self) -> None:
             calls.append("beat")
 
+    def escalation(*_: object, **__: object) -> list[object]:
+        calls.append("calls")  # Phase 8 escalation runs on its own too
+        return []
+
     monkeypatch.setattr(daily_module, "tick", broken_daily)
+    monkeypatch.setattr(escalation_module, "tick", escalation)
     fake = SimpleNamespace(
         state=SimpleNamespace(
             session_factory=None,
@@ -429,11 +435,11 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         )
     )
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor"]  # ran, but no heartbeat for a failed tick
+    assert calls == ["audit", "monitor", "calls"]  # ran, but no heartbeat
     monkeypatch.setattr(daily_module, "tick", lambda *_: None)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "beat"]  # control
+    assert calls == ["audit", "monitor", "calls", "beat"]  # control
 
 
 def test_the_sweep_purges_expired_proofs_of_every_key(

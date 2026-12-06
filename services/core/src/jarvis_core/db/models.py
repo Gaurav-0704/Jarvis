@@ -671,6 +671,7 @@ JOB_KINDS = (
     "gmail_sync",
     "email_read",
     "execute",
+    "emergency_call",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -1395,7 +1396,92 @@ class EngineeringItem(Base):
 
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
+EMERGENCY_CALL_STATUSES = ("queued", "calling", "placed", "refused", "failed")
+
+
+class EmergencyNumber(Base):
+    """The owner's own phone number for emergency calls (Phase 8, ADR 0038).
+    Sealed; ``number_hash`` is the keyed name hash, so the standing approval
+    can name the number without holding it. Only a verified, unrevoked
+    number can be called."""
+
+    __tablename__ = "emergency_numbers"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    number: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    number_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmergencyCode(Base):
+    """A verification code spoken by a call. Only its keyed hash is kept (it
+    is an OTP: rule 9); a few tries, a short life, used once."""
+
+    __tablename__ = "emergency_codes"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    number_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("emergency_numbers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    code_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    tries: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class EmergencyCall(Base):
+    """One emergency call (ADR 0038): queued by the escalation job for one
+    Guardian finding, placed (or refused) by the executor under the standing
+    approval. Ids and codes only."""
+
+    __tablename__ = "emergency_calls"
+    __table_args__ = (
+        CheckConstraint(_in("status", EMERGENCY_CALL_STATUSES), name="status_valid"),
+        Index("ix_emergency_calls_owner_created", "owner_id", "created_at"),
+        Index(
+            "uq_emergency_calls_owner_finding",
+            "owner_id",
+            "finding_seq",
+            unique=True,
+            postgresql_where=text("finding_seq IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("approvals.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    number_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("emergency_numbers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    finding_seq: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    reason: Mapped[str | None] = mapped_column(String(64))
+    provider_ref: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    # When the executor cleared it to dial: caps and the sweep count from here.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    placed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 sealed.register(Task, "title", "scope", "scope_people")
+sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")
 sealed.register(Device, "name")

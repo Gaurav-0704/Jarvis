@@ -50,7 +50,10 @@ RENEW_SECONDS = 60.0
 JOB_DEADLINE = timedelta(minutes=20)
 BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
 SYSTEM_ACTOR = "system"
-SELF_GATED_KINDS = frozenset({"execute"})
+# Kinds whose handler checks the kill switch itself: the executor (ADR 0022
+# D3) and the owner's emergency call, which the kill switch must not stop
+# (ADR 0038 D8; stop-all does, checked in the executor).
+SELF_GATED_KINDS = frozenset({"execute", "emergency_call"})
 
 
 @dataclass(frozen=True)
