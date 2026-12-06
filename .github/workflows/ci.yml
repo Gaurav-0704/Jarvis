@@ -2,10 +2,12 @@
 # Third-party actions are pinned to full commit SHAs; the tag is in the comment.
 name: CI
 
+# Pull requests run CI on pull_request only; pushes run it on main only, so a
+# push to a branch with an open PR doesn't start two identical runs (#243).
 on:
   pull_request:
   push:
-    branches: [main, "phase-*/**"]
+    branches: [main]
 
 permissions:
   contents: read
