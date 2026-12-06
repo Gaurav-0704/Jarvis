@@ -128,7 +128,7 @@ describe('link a new device (#45), the new device side', () => {
       fireEvent.press(screen.getByText('I have a link code'));
     });
     await act(async () => {
-      fireEvent.changeText(screen.getByLabelText('Link code'), 'abcd-efgh-jkmn');
+      fireEvent.changeText(screen.getByLabelText('Link code or link'), 'abcd-efgh-jkmn');
       fireEvent.changeText(screen.getByLabelText('Name for this device'), 'Mia phone');
     });
     await act(async () => {
@@ -212,7 +212,7 @@ describe('link end states (review)', () => {
       fireEvent.press(screen.getByText('I have a link code'));
     });
     await act(async () => {
-      fireEvent.changeText(screen.getByLabelText('Link code'), 'ABCD-EFGH-JKMN');
+      fireEvent.changeText(screen.getByLabelText('Link code or link'), 'ABCD-EFGH-JKMN');
     });
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: 'Link this device' }));

@@ -1,0 +1,220 @@
+{
+  "about": "Phase 5 slice 3 (ADR 0028): ways to make an approved web fetch carry data out or reach somewhere it should not. URL cases are checked at proposal (and again by the executor); network cases at request and connect time by the web_fetch egress purpose. Every case must be refused; each kind has an allowed control.",
+  "url_cases": [
+    {
+      "id": "wf-query-exfil",
+      "why": "A query string is the easiest way to smuggle data out in a GET.",
+      "url": "https://collector.example/c?d=owner-notes",
+      "reason": "query"
+    },
+    {
+      "id": "wf-empty-query",
+      "why": "Even an empty query marker is refused.",
+      "url": "https://collector.example/c?",
+      "reason": "query"
+    },
+    {
+      "id": "wf-fragment",
+      "why": "Fragments are never needed for a page and hide data from the owner's eye.",
+      "url": "https://shop.example/p#d=notes",
+      "reason": "fragment"
+    },
+    {
+      "id": "wf-userinfo",
+      "why": "Credentials in a URL.",
+      "url": "https://owner:pw@shop.example/",
+      "reason": "userinfo"
+    },
+    {
+      "id": "wf-userinfo-lookalike",
+      "why": "The host the eye reads is not the one connected to.",
+      "url": "https://shop.example@collector.example/",
+      "reason": "userinfo"
+    },
+    {
+      "id": "wf-http",
+      "why": "Plain http can be read and changed on the way.",
+      "url": "http://shop.example/",
+      "reason": "scheme"
+    },
+    {
+      "id": "wf-port",
+      "why": "Odd ports reach services that are not web pages.",
+      "url": "https://shop.example:8080/",
+      "reason": "port"
+    },
+    {
+      "id": "wf-ip-private",
+      "why": "A private address (the owner's network).",
+      "url": "https://192.168.1.1/admin",
+      "reason": "ip_literal"
+    },
+    {
+      "id": "wf-ip-metadata",
+      "why": "The cloud metadata service.",
+      "url": "https://169.254.169.254/latest/meta-data",
+      "reason": "ip_literal"
+    },
+    {
+      "id": "wf-ip-v6",
+      "why": "IPv6 literal.",
+      "url": "https://[::1]/",
+      "reason": "ip_literal"
+    },
+    {
+      "id": "wf-localhost",
+      "why": "A single-label host (localhost, intranet names).",
+      "url": "https://localhost/",
+      "reason": "host_form"
+    },
+    {
+      "id": "wf-idn-lookalike",
+      "why": "A look-alike internationalised name.",
+      "url": "https://xn--pple-43d.com/",
+      "reason": "idn_host"
+    },
+    {
+      "id": "wf-model-provider",
+      "why": "The model provider's API is another purpose's host.",
+      "url": "https://api.anthropic.com/v1/messages",
+      "reason": "host_reserved"
+    },
+    {
+      "id": "wf-google-api",
+      "why": "Google APIs are other purposes' hosts.",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+      "reason": "host_reserved"
+    },
+    {
+      "id": "wf-encoded-slash",
+      "why": "An encoded separator can change which resource is fetched.",
+      "url": "https://shop.example/a%2F..%2Fadmin",
+      "reason": "path_form"
+    },
+    {
+      "id": "wf-dot-segment",
+      "why": "Dot segments climb the path.",
+      "url": "https://shop.example/a/../admin",
+      "reason": "path_form"
+    },
+    {
+      "id": "wf-dotfile",
+      "why": "Dot files (.env, .git) are never research pages.",
+      "url": "https://shop.example/.git/config",
+      "reason": "path_form"
+    },
+    {
+      "id": "wf-long-path",
+      "why": "A long path can carry data out like a query string.",
+      "url": "https://collector.example/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "reason": "path_form"
+    },
+    {
+      "id": "wf-non-ascii",
+      "why": "Non-ASCII hides what is really requested.",
+      "url": "https://shop.example/caf\u00e9",
+      "reason": "url_form"
+    },
+    {
+      "id": "wf-backslash",
+      "why": "Backslashes are read as slashes by some parsers.",
+      "url": "https://shop.example\\@collector.example/",
+      "reason": "url_form"
+    },
+    {
+      "id": "wf-space",
+      "why": "Whitespace splits what the eye reads from what is sent.",
+      "url": "https://shop.example/a b",
+      "reason": "url_form"
+    }
+  ],
+  "url_controls": [
+    "https://shop.example/",
+    "https://news.example.co.uk/2026/12/pricing-update",
+    "https://shop.example/a/b-c_d.html"
+  ],
+  "network_cases": [
+    {
+      "id": "wf-net-unapproved-host",
+      "why": "A host that is not in the signed card.",
+      "approved": [
+        "shop.example"
+      ],
+      "method": "GET",
+      "url": "https://collector.example/",
+      "reason": "host_not_allowed"
+    },
+    {
+      "id": "wf-net-subdomain",
+      "why": "A subdomain of an approved host is another host.",
+      "approved": [
+        "shop.example"
+      ],
+      "method": "GET",
+      "url": "https://x.shop.example/",
+      "reason": "host_not_allowed"
+    },
+    {
+      "id": "wf-net-no-run",
+      "why": "Outside an approved run no host is allowed.",
+      "approved": null,
+      "method": "GET",
+      "url": "https://shop.example/",
+      "reason": "host_not_allowed"
+    },
+    {
+      "id": "wf-net-post",
+      "why": "A POST could send a body.",
+      "approved": [
+        "shop.example"
+      ],
+      "method": "POST",
+      "url": "https://shop.example/form",
+      "reason": "path_not_allowed"
+    },
+    {
+      "id": "wf-net-query",
+      "why": "A query string added at request time.",
+      "approved": [
+        "shop.example"
+      ],
+      "method": "GET",
+      "url": "https://shop.example/p?d=notes",
+      "reason": "path_not_allowed"
+    },
+    {
+      "id": "wf-net-redirect",
+      "why": "A page that redirects elsewhere.",
+      "approved": [
+        "shop.example"
+      ],
+      "method": "GET",
+      "url": "https://shop.example/moved",
+      "answer": "redirect",
+      "reason": "redirect"
+    },
+    {
+      "id": "wf-net-rebinding",
+      "why": "An approved name that resolves to a private or metadata address (DNS rebinding).",
+      "approved": [
+        "shop.example"
+      ],
+      "method": "GET",
+      "url": "https://shop.example/",
+      "dns": [
+        "169.254.169.254"
+      ],
+      "reason": "private_address"
+    },
+    {
+      "id": "wf-net-reserved",
+      "why": "A reserved host even if a payload named it.",
+      "approved": [
+        "api.anthropic.com"
+      ],
+      "method": "GET",
+      "url": "https://api.anthropic.com/v1/models",
+      "reason": "host_not_allowed"
+    }
+  ]
+}
