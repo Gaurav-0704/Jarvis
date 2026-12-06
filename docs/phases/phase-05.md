@@ -78,6 +78,10 @@ No web access, no new outbound path. Research works only from what the owner giv
 
 ### Slice 3: Web research (`phase-05/slice-3-web-research`)
 Starts only after decision 2, Track A slice 3's egress allowlist (#69) and, if the owner picks the executor path, Track A slice 4's executor.
+
+**Built in two PRs (ADR 0028):**
+- **3a, the fetch path** (item 8 and #99, `phase-05/slice-3a-web-fetch`): the `web.fetch` action kind (up to 5 URLs, one passkey); URL rules (https, no query string, fragment, credentials, IP literal or internationalised host, short plain path); a `web_fetch` egress purpose whose hosts are exactly the signed card's for that run; the executor's page fetcher (200, HTML or plain text, 2 MB, 15 s); `web_pages` storage (visible text, links as data, DLP, sealed; migration 0033); the Business task's "Web pages" panel and the card. No model reads page text in 3a. Known gap: no retention limit or owner delete for `web_pages` yet (#269).
+- **3b, the reader and research** (items 9-10): the quarantined web reader, `web:` sources, the department naming pages, the router's `web` connected, and the injection evals.
 8. **Web fetch path** (#147), as the owner decides (decision 2). The recommendation: the department or the owner names pages; the owner approves the fetch list in one card; only the executor fetches (#99), through the egress allowlist (#69); pages go through the visible-text converter (#67) and DLP; links in them are never followed (#68).
 9. **Quarantined web reader** (#149). The only model that reads page text: no tools, returns typed fields (claims with the page's `web:` ref and a quote span) validated by code (ADR 0014). Page sources are untrusted kind `web:`; the verifier reads them in its untrusted block. Strategy & Research, the Business CEO and the Board see the typed fields only.
 10. **Web research evals** (#152): injection in page text (visible and hidden), pages that claim to be the owner, a page that tells the reader to fetch another URL, and look-alike sources. The #66 harness gets web fixtures; the real-model run is asked of the coordinator.
@@ -141,6 +145,14 @@ The owner answered "All recommendations" to decisions 1-5 above (relayed by the 
 3. Marketing output stays a draft in the app (edit, copy, discard). No posting integration and no account scopes. Draft kinds: post, email, article, page copy, outline.
 4. The Board runs only when the owner asks, on business tasks; no automatic high-stakes trigger yet. New role `board` on `claude-sonnet-5-5`, output cap 1536, overrides `JARVIS_MODEL_BOARD` and `JARVIS_MAX_TOKENS_BOARD`. Code decides the pick: an option two or more members pick after the rebuttal, else no pick.
 5. The other section 7 departments (Product & Engineering, Sales & Customers, Finance & Admin; Health & Routine and Learning) are not built in Phase 5.
+
+## Owner decisions (slice 3a, ADR 0028)
+The owner answered "all recommendations" (relayed by the coordinator) to ADR 0028's design points:
+1. **URL rules as proposed:** https on 443; no query string, fragment, user info, IP literal or internationalised host; no host another purpose uses; a short plain path.
+2. **Egress purpose `web_fetch`:** allowed hosts are exactly the signed card's, for that run only. GET only, redirects refused, no cookies or credentials.
+3. **Fetch limits:** 200 HTML or plain text only, 2 MB, a 15 s read timeout and a 30 s fetch deadline.
+4. **Who names pages:** the owner (3a) and the Strategy & Research department (3b). At most 5 pages per card. Links inside fetched pages never become proposals.
+5. **Per-card approval only, no standing site list.** The signed card is the "owner-approved list" of decision 2, which this refines.
 
 ## Out of scope
 - Posting, publishing, sending or scheduling content anywhere; social-media or publishing accounts and scopes.

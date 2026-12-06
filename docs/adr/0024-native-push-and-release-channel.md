@@ -1,6 +1,6 @@
 # ADR 0024: Native push direct to FCM and APNs; releases only as reviewed builds
 
-Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), from the Phase 9 Step A PR (D5, D9, D11 and D13 in `docs/phases/phase-09.md`). Issues #261 and #265. Extends ADR 0006 (Web Push) and ADR 0020 (egress allowlist).
+Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), from the Phase 9 Step A PR (D5, D9, D11 and D13 in `docs/phases/phase-09.md`). Issues #261 and #265. Extends ADR 0006 (Web Push) and ADR 0020 (egress allowlist). **Amended 2026-12-06:** the owner enrolled in the Apple Developer Program, so the APNs adapter (`push_apns`, `api.push.apple.com`) is switched on in slice 3 rather than at a later enrollment; everything else stands.
 
 ## Context
 - Phase 1 shipped Web Push only. Native push moved to Phase 9 (ADR 0006).
