@@ -141,6 +141,14 @@ def _fill(value: Any, tmp: Path) -> Any:
         return "sk-ant-api03-" + "x" * 40
     if value == "<vapid>":
         return "vapid-placeholder"
+    # Twilio-shaped values are built here, never written out in the cases
+    # file (the secret scanner flags the shapes, ADR 0038).
+    if value == "<twilio:account>":
+        return "AC" + "0123456789abcdef" * 2
+    if value == "<twilio:key>":
+        return "SK" + "0123456789abcdef" * 2
+    if value == "<twilio:secret>":
+        return "abcdefghijklmnop" * 2
     if value.startswith("<status:"):
         return str(_status_file(tmp, value[len("<status:") : -1]))
     if value.startswith("<dir:"):
