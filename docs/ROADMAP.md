@@ -31,7 +31,11 @@ This approval is the owner's word to start each phase below in this order. Scope
 - Phase 9 (native apps) and Phase 11 (public release readiness) still build everything needed to publish: EAS build profiles for iOS and Android, app icons, splash, bundle ids, permissions text, store listing text and screenshots, privacy policy, data-safety and privacy-label answers, and a written submission checklist. The Phase 9 gate is "ready to submit", not "submitted".
 - Until enrollment: the owner uses the web app on the iPhone (Add to Home Screen, Web Push); Android is tested with a directly installed build (APK), which needs no Play account. An iOS native build can't be installed on the owner's iPhone without the Apple account, so iOS native checks wait for enrollment and are listed as such at the gate.
 
-## Rules for every track
+## Owner decisions (2026-12-06)
+- **No publishing and no store enrollment now** (no Apple Developer Program, no Google Play, no public release). This replaces the 2026-12-06 Apple enrollment "yes". The priority is a fully working app for the owner's daily use: the iPhone Home Screen web app and the laptop host. Phases 9 and 11 stop at "ready to publish later" (store-ready files and a checklist), with no paid accounts. Native iOS checks wait for enrollment.
+- **Phase 8: no telephony for now** (no Twilio, no Google Voice). Emergency alerts are repeated push notifications, plus a Settings note on letting them through iPhone Focus modes. Twilio calling stays built but switched off until the owner asks.
+- **New Phase 12: UI redesign**, after every other phase: change the whole look to a modern style (for example 3D or animated, or the latest design practice) and make the app easier to use. Its Step A offers the owner options before any build.
+
 1. **Own session, own worktree, own branches.** Branch `phase-NN/slice-N-<slug>` from the latest `main`; every PR targets `main`; never stacked, never force-pushed, never merged by a session.
 2. Read `CLAUDE.md`, `docs/OPERATING_MODEL.md`, `docs/BUILD_PROMPT.md`, `docs/master-brief.md`, this file and the phase doc before each slice. Step A per phase: coverage table and rules check, then the phase doc `docs/phases/phase-NN.md`.
 3. **File ownership.** A track owns its phase docs and its code. Only the coordinator edits `BUILD_STATE.md`, `CHANGELOG.md`, `OWNER_ACTIONS.md`, `ROADMAP.md` and the master brief. A track that needs one of them asks the coordinator.

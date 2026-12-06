@@ -1,6 +1,6 @@
 # Phase 7: Engineering department (self-upgrade)
 
-Status: **Step A** (2026-12-05). The owner's decisions are in (below). Slice 1 starts from the latest `main`; slice 2 waits on the executor (Phase 3 slice 4, ADR 0022, PR #207).
+Status: **built; at the phase gate** (2026-12-06). Step A (#222), slice 1 (#234) and slice 2 (#305) are merged; the gate needs the owner's checks below and the coordinator's gate review.
 Milestone: `Phase 7 - Self-Upgrade` (#8). Issues: slice 1 #209-#212, slice 2 #213-#215; Step A #216.
 Track: B (Agents), per `docs/ROADMAP.md` (ADR 0019): "Phase 7 needs slice 4's executor merged". The owner's approval of the roadmap (2026-12-04) is his word to start this phase.
 Base: the latest `main` per slice (`main` at `7eb0df3` when this was written).
@@ -130,6 +130,13 @@ The owner answered "Yes, accept" (relayed by the coordinator, 2026-12-05) to the
 2. The owner runs every prompt and reviews every PR.
 3. CLAUDE.md rule 11 and CODEOWNERS hold the protected paths.
 
+## Owner decisions (2026-12-06, slice 2)
+The owner answered "all recommendations" (relayed by the coordinator) to the slice 2 design (shared design note; ADR 0040):
+1. **D1: only the instance operator files issues.** As built, the operator is the user named in `JARVIS_ENGINEERING_OPERATOR_ID`; unset means nobody can file (fails closed). Other users' items stay app-only.
+2. **D2: keep the executor's stricter limits**, 3 an hour and 10 a day per repository (the per-recipient limits, keyed `repo:<owner/name>`). These are below decision 7's 5 and 20; `limits.py` is unchanged.
+3. **D3: the token is in config only** (`JARVIS_GITHUB_TOKEN`): no Settings form, never stored in the database or shown. Settings shows only whether filing is set up, and the repository.
+4. **Slice 2 starts from main after #267** (it shares that slice's `scope=None` change; no duplication).
+
 ## Out of scope
 - Any repository read or write by the system: contents, branches, pull requests, comments, workflows, releases.
 - Running Claude Code, or anything on the owner's Max login (ADR 0008).
@@ -154,11 +161,55 @@ Every issue: the ten items of `docs/BUILD_PROMPT.md` section 2a, reported in its
 | 9 | Each slice: CI green, full tests and security evals with counts, smoke passes (fake model; slice 2 with a fake GitHub), a fresh-context review, no attribution lines | 1, 2 |
 
 ## Owner actions
-1. Decide items 1-8 above (through the coordinator).
+1. Decide items 1-8 above (through the coordinator). Done 2026-12-05; slice 2 answers 2026-12-06 (above).
 2. Review and merge the slice PRs; slice 2 touches protected paths.
 3. After slice 1 merges: on staging, ask for a small fix in chat, check the item and copy its prompt (steps in the slice 1 PR).
-4. Before slice 2: create the GitHub credential from decision 2 (steps in the slice 2 PR; names only, never the value in chat).
+4. Before using slice 2: create the GitHub credential from decision 2 and set three variables (steps in the slice 2 PR; names only, never the value in chat): `JARVIS_ENGINEERING_REPO` (owner/name), `JARVIS_GITHUB_TOKEN` (fine-grained, that repository only, "Issues: read and write" only, 90 days), `JARVIS_ENGINEERING_OPERATOR_ID` (your user id, shown by `GET /auth/me`).
 5. After slice 2 merges: approve one issue on the iPhone and check it appears on GitHub with the `from-assistant` label.
 
 ## Results
-None yet.
+
+### Slice 1 (merged in #234, 2026-12-06)
+The Engineering department:
+- issue drafts and ready-to-run Claude Code prompts, checked by code: plain one-line ASCII, links, commands, secrets and @-mentions refused, and a refusal becomes one revision round;
+- owner-only decided by code (protected names, a small allowlist of presentational areas, every path anywhere in the text, repo-wide changes);
+- the code-built prompt header: confinement to the declared areas, a never-weaken list, stop and ask;
+- the high-stakes verifier and an engineering review (L3);
+- sealed `engineering_items` (migration 0031), the Engineering screen, ADR 0027.
+
+Two fresh-context reviews and three coordinator rounds. The owner accepted the residual risk (plain-words requests inside allowed areas) on 2026-12-05.
+
+### Slice 2 (merged in #305, 2026-12-06)
+Filing items as GitHub issues:
+- action kind `github.issue.create`, with a code-built payload (repository from config, fixed labels, the prompt never filed, mentions refused);
+- operator-only filing (`JARVIS_ENGINEERING_OPERATOR_ID`);
+- the `github_write` egress pinned to one repository, with two requests allowed;
+- the executor's writer with a per-item marker (one issue per item, even after a lost answer);
+- a loud failure when GitHub drops the label;
+- the token in config only;
+- the item marked filed by code.
+
+ADR 0040. No migration. One coordinator review round.
+
+### Phase gate: Definition of done
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Engineering routing; personal and business still go to their CEOs; a follow-up can't move a task | pass | #234, `services/core/tests/test_engineering.py` |
+| 2 | Output refused whole on unknown fields, unsourced requirements, commands or URLs in the prompt body, oversize text | pass | #234, `packages/agents/tests/test_engineering_dept.py` |
+| 3 | Protected paths or names anywhere make the item owner-only, with no prompt; the list matches rule 11 | pass | #234; a repo test quotes rule 11 word for word; database constraint |
+| 4 | The prompt always carries the fixed header and footer | pass | #234, `evals/security/test_engineering_evals.py` (including the area-confinement line) |
+| 5 | L0-L3 with the high-stakes verifier; sealed with `owner_id`; 404 for another owner | pass | #234 |
+| 6 | App shows, copies and discards; nothing sends (route walk); real web build; iPhone at the gate | jest and route walk: pass; **web build and iPhone: owner, pending** | Owner action 3 |
+| 7 | Filed only after a passkey over the exact payload; the executor records the issue number; a changed payload is refused | pass | #305, `services/core/tests/test_github_filing.py` |
+| 8 | Two GitHub paths only; repo and labels by code; rate limit; one issue per retry; token never logged | pass | #305, `evals/security/test_github_filing_evals.py`, repo boundary test |
+| 9 | Each slice: CI green, full tests and evals with counts, smoke (fake model, fake GitHub), a review, no attribution | pass | Each PR. Last local full run (#305): pytest 2408 passed, security evals 831 passed, smoke 87/87 |
+
+### Known gaps at the gate
+- **Residual risk, owner-accepted:** a plain-words request to weaken security inside an allowed area can still get a prompt. It is bounded by the header, the owner running every prompt and reviewing every PR, and rule 11.
+- **Sentry:** turn off local-variable capture before it is enabled; the token sits in locals while filing (#307, queued).
+- **The marker lookup** reads the newest 100 `from-assistant` issues. The rate limit keeps this far from a problem.
+- **Token rotation** is manual (GitHub settings and the config variable).
+- **Owner checks:**
+  - set the three variables;
+  - file one issue from the iPhone and check the `from-assistant` label;
+  - check the Engineering screen in the real web build.

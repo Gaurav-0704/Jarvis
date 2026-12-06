@@ -1,6 +1,6 @@
 # Phase 9: Native apps
 
-Status: **Step A done; decisions D1-D13 accepted by the owner (2026-12-05); iPhone first, Android last.** Track A of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status: **Step A done; decisions D1-D13 accepted by the owner (2026-12-05); iPhone first, Android last. Re-planned 2026-12-06 (owner): no enrollment or publishing now; the phase ends at "ready to publish later" (see "Re-plan" below, #313).** Track A of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 9 - Native Apps` (#10). Step A issue: #260.
 Base: `main` at `23a8017`.
 Release tag at completion: `v0.9.0` (proposed at the gate; the owner tags).
@@ -24,12 +24,26 @@ Release tag at completion: `v0.9.0` (proposed at the gate; the owner tags).
     - auth code: push tokens are removed on sign-out, device revoke and the #117 sweep.
   - Each PR says so at the top; the owner reviews.
 - **No store submission.** Owner decision 2026-12-05 (#186): no App Store or Play submission now. The gate is "ready to submit".
-- **Apple Developer Program: enrolled (owner decision 2026-12-06).** Enrollment is not publishing. It lets EAS cloud builds install on the owner's registered iPhone through internal distribution (ad hoc) or TestFlight: no Mac, no App Store review, nothing public. It also lets native iOS push (APNs) work. The owner's enrollment and EAS steps are in the coordinator's "Your checks" (Apple Developer app, individual; Expo two-factor; internal builds require sign-in; iPhone registered with `eas device:create`; a team App Store Connect API key kept only in EAS and the owner's password manager).
-- **What "iPhone first" means:**
-  - **Now (slice 1):** the iPhone experience is the web app added to the Home Screen, reached over the tailnet, with Web Push. Slice 1 polishes it and checks it fully on the owner's iPhone. It stays the fallback and the way to use the app on any other device.
-  - **From slice 2:** native iOS builds go to the owner's iPhone by EAS internal distribution. The iOS native checks (Secure Enclave key, browser-sheet ceremonies, linking, approvals, APNs push) are part of the gate, on the real phone.
-  - **Android is tested last**, with a directly installed APK on the owner's Android phone, at the end of the gate.
-  - If enrollment isn't approved by the gate, the iOS native checks are listed as "waits for enrollment", never as passed.
+- **Apple Developer Program and Google Play: not now (owner decision 2026-12-06, later the same day; it replaces the enrollment "yes").** No paid accounts, no store records, no public release. See "Re-plan" below.
+- **What "iPhone first" means now:**
+  - The iPhone app is the web app added to the Home Screen, reached over the tailnet, with Web Push, together with the web app on the laptop. Making that solid for daily use is the priority.
+  - The iOS native checks (Secure Enclave key, browser-sheet ceremonies, linking, approvals, APNs push) **wait for enrollment**; they are never listed as passed.
+
+## Re-plan (owner decision 2026-12-06, #313)
+The owner wants a fully working app for daily use on the iPhone Home Screen web app and the laptop, and no publishing now. Phase 9 stops at **"ready to publish later"**: store-ready files, with no paid accounts.
+- **Done:** slice 1, the Home Screen web app (#283); slice 2a, the core and web half of the browser-sheet hand-offs (#263, PR #306). The core half stays: it is built and reviewed, and it is what the native app will use.
+- **Deferred until the owner decides to publish** (issues closed as deferred, reopened then):
+  - #262, the native device-key module (Android Keystore, Secure Enclave);
+  - the native client half of #263 (the claim client, its own deep-link route in the app, not `HandoffPage`);
+  - #264, native pairing and the server address;
+  - #265, native push (FCM and APNs), with its migration and egress purposes.
+- **Last Phase 9 slice: store-ready files** (#261, #266), with no accounts:
+  - EAS profiles and app config (bundle ids D2, no OTA D9), icons and splash (D3), permission texts;
+  - store listing text, privacy-label and data-safety answers (reusing `docs/privacy-policy.md`, #292), age rating, review notes;
+  - the submission checklist in the "Your checks" format, starting with enrollment.
+  - Screenshots are taken from the web app at phone sizes (D12, provisional).
+- **Before that, Track A works on daily use** (outside this phase's slices): the Phase 3 gate checks on the iPhone and laptop, Web Push reliability on iOS, Home Screen polish (#270, #282) and the fixes from the owner's checks.
+- **Definition of done at the gate:** items 1, 2, 4, 8 and 11 apply. Items 3, 5, 6 (except the no-OTA config), 7, 9 and 10 need the native build and are listed as "waits for publishing", not as passed.
 
 ## Goal
 The same app as the web app, as installable iOS and Android apps that keep every security property the web app has:
@@ -256,10 +270,10 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Owner actions
 1. Slice 1: run the iPhone check list on your iPhone (Home Screen app, Tailscale on).
-2. Before slice 3: create a Firebase project and a service-account key for FCM, and put it in the host's environment (variable name in `docs/native/push.md`; never in chat). Free.
-3. At the gate, last: install the Android APK on your Android phone and run its checks.
-4. Apple Developer Program enrollment and the EAS set-up (owner "Your checks", 2026-12-06). Before slice 3: an APNs key (`.p8`) from the Apple Developer portal, put in the host's environment (variable name only in `docs/native/push.md`).
-5. Later, at publishing (not this phase): the submission checklist in `docs/native/`.
+2. ~~Firebase project and FCM key~~: deferred with native push (re-plan 2026-12-06).
+3. ~~Android APK on your Android phone~~: deferred with the native build.
+4. ~~Apple Developer Program enrollment, EAS set-up, APNs key~~: not now (owner, 2026-12-06).
+5. Later, at publishing (not this phase): the submission checklist in `docs/native/`. It starts with these deferred steps.
 
 ## Owner decisions (2026-12-05)
 - No App Store or Play Store enrollment or publishing now. Phase 9 builds everything needed to publish; the gate is "ready to submit". Android is tested with a directly installed APK; iOS native checks wait for enrollment (`docs/ROADMAP.md`, #186).
@@ -280,6 +294,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **iPhone first, Android last** (the owner, 2026-12-05). The owner has an Android phone but wants it tested last: the iPhone is the daily phone. Until enrollment, the iPhone is served by the Home Screen web app over the tailnet (slice 1, fully checked); native iOS is built ready and installs on the first day of enrollment.
 
 - **Apple Developer Program: yes** (the owner, relayed by the coordinator, 2026-12-06). Individual enrollment. iOS native checks move from "waits for enrollment" into the gate, by EAS internal distribution (or TestFlight) to the owner's iPhone; native iOS push through APNs becomes possible and is checked first (iPhone first). No store submission (the 2026-12-05 decision stands). The App Store Connect API key is created by the owner and kept only in EAS and the owner's password manager. With a real iPhone build, D12's provisional iOS screenshots are replaced by screenshots from the internally distributed app.
+- **Replaced the same day: no enrollment, no publishing now** (the owner, relayed by the coordinator, 2026-12-06, #313). No Apple $99, no Google Play, no public release. Priority: a fully working app for daily use on the iPhone Home Screen web app and the laptop. Phase 9 stops at "ready to publish later": store-ready files with no paid accounts. The native module and native push are deferred; the iOS native checks wait for enrollment again. Slice 2a (#306) still merges. See "Re-plan".
 
 ## Results
 Written by slices 1-4.

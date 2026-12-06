@@ -1,6 +1,6 @@
 # ADR 0024: Native push direct to FCM and APNs; releases only as reviewed builds
 
-Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), from the Phase 9 Step A PR (D5, D9, D11 and D13 in `docs/phases/phase-09.md`). Issues #261 and #265. Extends ADR 0006 (Web Push) and ADR 0020 (egress allowlist). **Amended 2026-12-06:** the owner enrolled in the Apple Developer Program, so the APNs adapter (`push_apns`, `api.push.apple.com`) is switched on in slice 3 rather than at a later enrollment; everything else stands.
+Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), from the Phase 9 Step A PR (D5, D9, D11 and D13 in `docs/phases/phase-09.md`). Issues #261 and #265. Extends ADR 0006 (Web Push) and ADR 0020 (egress allowlist). **Amended 2026-12-06:** the owner enrolled in the Apple Developer Program, so the APNs adapter (`push_apns`, `api.push.apple.com`) is switched on in slice 3 rather than at a later enrollment; everything else stands. **Amended again 2026-12-06 (#313):** the owner withdrew enrollment; no paid accounts and no publishing now. Native push (FCM and APNs) is **not built in Phase 9**: it is deferred with the native app, and the decisions below apply when it is built. Until then the iPhone and the laptop use Web Push (ADR 0006). Decisions 6-8 (no OTA, CI without binaries, EAS-managed keystore) still shape the store-ready config in the last Phase 9 slice.
 
 ## Context
 - Phase 1 shipped Web Push only. Native push moved to Phase 9 (ADR 0006).

@@ -65,6 +65,11 @@ class Purpose(StrEnum):
     # GET only, no query string, no credentials, and never a host that
     # another purpose uses.
     WEB_FETCH = "web_fetch"
+    # Filing an Engineering issue (Phase 7 slice 2, ADR 0040): api.github.com
+    # only, and only two requests on the one repository the executor pins for
+    # the run (:func:`writing_to_repo`): create an issue, and the marker
+    # lookup. No contents, pulls, comments, workflows, releases or other repo.
+    GITHUB_WRITE = "github_write"
     # The owner's emergency calls (Phase 8, ADR 0038): create a call and read
     # its status at the telephony provider. Host, method and path allowlisted.
     TELEPHONY = "telephony"
@@ -83,6 +88,7 @@ ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
         ".notify.windows.com",  # legacy Edge / Windows
     ),
     Purpose.WEB_FETCH: (),  # per approval only (fetching_from)
+    Purpose.GITHUB_WRITE: ("api.github.com",),
 }
 
 # Cloud metadata services. Already non-public; named so the intent is explicit.
@@ -155,6 +161,37 @@ def fetching_from(hosts: Collection[str]) -> Iterator[None]:
         yield
     finally:
         _web_hosts.reset(token)
+
+
+_github_repo: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "egress_github_repo", default=None
+)
+# The exact query of the marker lookup (ADR 0040), in this order.
+GITHUB_LOOKUP_QUERY = "labels=from-assistant&state=all&per_page=100"
+
+
+@contextlib.contextmanager
+def writing_to_repo(repo: str) -> Iterator[None]:
+    """Inside this block, and only here, a ``github_write`` client may reach
+    ``repo``'s issues: the repository of the signed approval being run."""
+    token = _github_repo.set(repo)
+    try:
+        yield
+    finally:
+        _github_repo.reset(token)
+
+
+def _github_problem(url: httpx2.URL, method: str) -> str | None:
+    repo = _github_repo.get()
+    raw_path = url.raw_path.decode("ascii", "replace").split("?", 1)[0]
+    if repo is None or raw_path != f"/repos/{repo}/issues" or url.userinfo:
+        return "path_not_allowed"
+    query = url.query.decode("ascii", "replace")
+    if method.upper() == "POST" and not query:
+        return None
+    if method.upper() == "GET" and query == GITHUB_LOOKUP_QUERY:
+        return None
+    return "path_not_allowed"
 
 
 def reserved_host(host: str) -> bool:
@@ -330,6 +367,8 @@ def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str |
         return "path_not_allowed"
     if not request_allowed(purpose, method, url.host, raw_path):
         return "path_not_allowed"
+    if purpose is Purpose.GITHUB_WRITE:
+        return _github_problem(url, method)
     if purpose is Purpose.WEB_FETCH and (
         method.upper() != "GET"
         or url.query
