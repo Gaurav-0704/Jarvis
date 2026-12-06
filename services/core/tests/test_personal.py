@@ -338,7 +338,7 @@ def test_kill_switch_stops_the_run_at_the_next_step(
             db.execute(update(UserSettings).values(kill_switch=False))
     assert script.seen == ["router", "plan"]  # Life Admin never called
     last = _thread(migrated_engine, task)[-1]
-    assert (last.role, last.body) == ("system", orchestrator.PAUSED)
+    assert (last.role, last.body) == ("system", orchestrator.PAUSED_MID_RUN)
 
 
 def test_budget_stops_the_ceo_but_keeps_the_task(
@@ -730,7 +730,7 @@ def test_a_message_waiting_on_a_stopped_run_gets_a_note(
         run_id=row.id,
     )
     assert _notes(migrated_engine, task_id) == [
-        orchestrator.PAUSED,
+        orchestrator.PAUSED_MID_RUN,
         personal.UNANSWERED_STOPPED,
     ]
     assert _runs(migrated_engine, task_id)[0].status == "done"
@@ -1417,7 +1417,9 @@ def test_nothing_releases_held_items_on_its_own(
         review=[review()],
     )
     _install(client, FakeProvider(responder=script))
-    r = client.post(f"/tasks/{task.id}/messages", headers=h, json={"body": "thanks"})
+    r = client.post(
+        f"/tasks/{task.id}/messages", headers=h, json={"body": "Any update?"}
+    )
     assert r.status_code == 201
     assert script.seen[-1] == "review"  # control: the run happened
     after = client.get(f"/tasks/{task.id}/held", headers=h).json()
@@ -1897,7 +1899,7 @@ def _worked_task(engine: Engine, owner: uuid.UUID) -> uuid.UUID:
                 passed=True,
                 confidence="high",
                 levels=[],
-                subject="result",
+                subject="department_result",
                 l1_ran=True,
                 l1_reasons=[],
                 l1_flags=[],
@@ -1961,7 +1963,7 @@ def test_the_status_line_says_when_the_latest_run_did_not_pass(
                 passed=False,
                 confidence="low",
                 levels=[],
-                subject="result",
+                subject="department_result",
                 l1_ran=True,
                 l1_reasons=[],
                 l1_flags=[],
@@ -2015,3 +2017,175 @@ def test_a_message_sent_while_paused_says_to_resend_it() -> None:
     """#324: a message saved while the kill switch is on isn't answered
     later, and the note says so."""
     assert "send it again after you turn the kill switch off" in orchestrator.PAUSED
+
+
+def _add_verification(
+    engine: Engine, owner: uuid.UUID, task_id: uuid.UUID, **kw: Any
+) -> None:
+    from jarvis_core.db.models import Verification
+
+    base: dict[str, Any] = {
+        "stakes": "routine",
+        "passed": False,
+        "confidence": "low",
+        "levels": [],
+        "subject": "department_result",
+        "l1_ran": True,
+        "l1_reasons": [],
+        "l1_flags": [],
+    }
+    with Session(engine) as db, db.begin():
+        db.add(Verification(owner_id=owner, task_id=task_id, **{**base, **kw}))
+
+
+def _ack_body(
+    client: TestClient, task_id: uuid.UUID, h: dict[str, str], body: str
+) -> str:
+    r = client.post(f"/tasks/{task_id}/messages", headers=h, json={"body": body})
+    assert r.status_code == 201, r.text
+    return str(r.json()["messages"][-1]["body"])
+
+
+def test_the_status_line_counts_only_the_tasks_own_results(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#328 review: a Board review isn't the task's result, so a later
+    Board verification doesn't change "the last result"."""
+    from jarvis_core import business, engineering
+    from jarvis_core.thread_status import RESULT_SUBJECTS
+
+    assert set(RESULT_SUBJECTS) == {
+        personal.SUBJECT,
+        business.SUBJECT,
+        engineering.SUBJECT,
+    }
+    assert business.BOARD_SUBJECT not in RESULT_SUBJECTS
+    script = StepScript(plan=[plan(department="none", brief="", reply="Ok.")])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    _add_verification(migrated_engine, owner, task_id, subject="board_result")
+    assert "the last result was verified (high confidence)" in _ack_body(
+        client, task_id, h, "Check now"
+    )
+
+
+def test_the_status_line_says_when_the_latest_run_stopped(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#328 review: a run that stopped before verification (paused, budget,
+    model down) isn't described as the earlier run's verified result."""
+    script = StepScript(plan=[plan(department="none", brief="", reply="Ok.")])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            Message(
+                owner_id=owner,
+                task_id=task_id,
+                role="system",
+                body=orchestrator.BUDGET_REACHED,
+            )
+        )
+    body = _ack_body(client, task_id, h, "Thanks")
+    assert "the latest run stopped before its result was verified" in body
+    assert "verified (high" not in body
+    # Code's own acknowledgement isn't a run's word: still "stopped".
+    second = _ack_body(client, task_id, h, "ok")
+    assert "stopped before" in second
+
+
+@pytest.mark.parametrize(
+    "body", ["thanks", "Thank you!", "ok", "OK, got it.", "👍", "sounds good 🙏"]
+)
+def test_a_short_acknowledgement_gets_the_status_and_no_run(
+    body: str, client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#328 review: "thanks" shouldn't cost a CEO run. Code matches the
+    whole message and answers with the status line."""
+    script = StepScript()
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    reply = _ack_body(client, task_id, h, body)
+    assert reply.startswith("Noted. So far in this task: the last result was verified")
+    assert script.seen == []
+    assert _runs(migrated_engine, task_id) == []
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "agent.route",
+            )
+        ).all()
+    assert (row.actor, row.details["route"]) == (orchestrator.ROUTER_ACTOR, "task_ack")
+
+
+@pytest.mark.parametrize(
+    "body", ["thanks, now check my bills", "ok so what's due?", "Thanks for nothing"]
+)
+def test_an_acknowledgement_with_a_request_still_runs(
+    body: str, client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(plan=[plan(department="none", brief="", reply="Ok.")])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    assert _ack_body(client, task_id, h, body).startswith("Working on it")
+    assert script.seen == ["plan"]
+
+
+def test_a_follow_up_is_logged_with_the_router_actor(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(plan=[plan(department="none", brief="", reply="Ok.")])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    _ack_body(client, task_id, h, "Check now")
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "agent.route",
+            )
+        ).all()
+    assert (row.actor, row.details["route"]) == (
+        orchestrator.ROUTER_ACTOR,
+        "task_followup",
+    )
+
+
+def test_a_follow_up_with_the_kill_switch_on_gets_no_run(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript()
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(kill_switch=True)
+        )
+    assert _ack_body(client, task_id, h, "Check now") == orchestrator.PAUSED
+    assert script.seen == []
+    assert _runs(migrated_engine, task_id) == []
+
+
+def test_a_follow_up_to_another_owners_task_is_refused(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript()
+    _install(client, FakeProvider(responder=script))
+    owner, _ = _owner(migrated_engine, app_settings)
+    other, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    r = client.post(f"/tasks/{task_id}/messages", headers=h, json={"body": "Check now"})
+    assert r.status_code == 404
+    assert script.seen == []
+    assert _runs(migrated_engine, task_id) == []
+    with Session(migrated_engine) as db:
+        assert db.scalars(select(Message).where(Message.owner_id == other)).all() == []

@@ -460,7 +460,7 @@ def test_kill_switch_stops_a_business_run(
     script = StepScript(router=[handoff()], business_plan=[plan_then_pause])
     _, _, _, task = _start(client, migrated_engine, app_settings, script)
     assert script.seen == ["router", "business_plan"]  # no department call
-    assert _thread(migrated_engine, task)[-1].body == orchestrator.PAUSED
+    assert _thread(migrated_engine, task)[-1].body == orchestrator.PAUSED_MID_RUN
 
 
 def test_task_ceo_is_checked_by_the_database(migrated_engine: Engine) -> None:
