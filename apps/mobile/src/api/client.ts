@@ -420,6 +420,23 @@ export class ApiClient {
     );
   }
 
+  /** Propose reading up to five web pages for research (ADR 0028). Nothing
+   * is fetched until the owner signs the card; then only the executor fetches. */
+  proposeWebFetch(urls: string[], taskId?: string) {
+    return this.request<{ approval_id: string; urls: string[] }>('POST', '/web/fetch', {
+      urls,
+      ...(taskId ? { task_id: taskId } : {}),
+    });
+  }
+
+  /** Pages fetched for a task: metadata only, never page text. */
+  webPages(taskId: string) {
+    return this.request<{ items: WebPage[] }>(
+      'GET',
+      `/web/pages?task_id=${encodeURIComponent(taskId)}`,
+    );
+  }
+
   // Signed approvals (ADR 0022). Approving is a passkey ceremony over the
   // exact proposal; rejecting needs the session only.
   approveOptions(id: string) {
@@ -1065,6 +1082,20 @@ export interface Approval {
   exec_error?: string | null;
   /** False for record-only approvals made before signed approvals. */
   executable?: boolean;
+}
+
+/** A page the executor fetched (ADR 0028). Its text is untrusted and is
+ * never sent to the app. */
+export interface WebPage {
+  id: string;
+  position: number;
+  url: string;
+  status: 'fetched' | 'failed';
+  error: string | null;
+  content_type: 'html' | 'text' | null;
+  chars: number;
+  flags: string[];
+  fetched_at: string;
 }
 
 export interface Decision {

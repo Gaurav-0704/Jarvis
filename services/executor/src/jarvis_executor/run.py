@@ -9,7 +9,8 @@
    kind's scope; the rate limits allow it (#70; the action is recorded in the
    ledger in this same step, before any call). Then
    ``exec_status = executing`` and ``execute.started`` are committed.
-2. The Google call, with no transaction open.
+2. The outbound call, with no transaction open: Google, or the pages of a
+   ``web.fetch`` (ADR 0028), which needs no Google connection.
 3. ``executed`` (with Google's id) or ``failed`` and its audit entry.
 
 A refusal is recorded (``exec_status = refused``, a reason code, an
@@ -41,6 +42,7 @@ from jarvis_core.actions import (
     EmailDraft,
     OwnerTestCall,
     OwnerVerifyCall,
+    WebFetch,
     parse_payload,
 )
 from jarvis_core.approvals import canonical_payload, payload_hash
@@ -60,6 +62,7 @@ from jarvis_executor import limits
 from jarvis_executor.google_write import GoogleWriter, WriteError
 from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
 from jarvis_executor.verify import SignatureError, verify_approval
+from jarvis_executor.web_fetch import PageFetcher, fetch_pages
 from jarvis_guardian import egress
 from jarvis_guardian.dlp import Ref, redact
 
@@ -95,7 +98,7 @@ def _refuse(db: Session, row: Approval, code: str, at: datetime) -> str:
 def _dlp_findings(payload: dict[str, Any]) -> list[str]:
     found: list[str] = []
     for key, value in payload.items():
-        if isinstance(value, str) and key not in (
+        if key in (
             "to",
             "thread_id",
             "time_zone",
@@ -103,7 +106,11 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             "number_id",
             "number_hash",
         ):
-            found += [f.kind for f in redact(value).findings]
+            continue
+        values = value if isinstance(value, list) else [value]
+        for item in values:
+            if isinstance(item, str):
+                found += [f.kind for f in redact(item).findings]
     return found
 
 
@@ -308,10 +315,14 @@ def _perform(
     plan: Plan,
     writer: GoogleWriter,
     reader: GoogleClient,
+    fetcher: PageFetcher,
     telephony: Telephony | None = None,
 ) -> str:
-    """Step 2: the Google (or telephony) call. No transaction is open."""
+    """Step 2: the outbound call (Google, telephony, or the pages of a
+    ``web.fetch``). No transaction is open."""
     typed = parse_payload(plan.action, plan.payload)
+    if isinstance(typed, WebFetch):
+        return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)
     if isinstance(typed, (OwnerVerifyCall, OwnerTestCall)):
         try:
             provider = telephony or from_settings(settings)
@@ -336,6 +347,7 @@ def execute(
     *,
     writer: GoogleWriter | None = None,
     reader: GoogleClient | None = None,
+    fetcher: PageFetcher | None = None,
     telephony: Telephony | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
@@ -352,6 +364,7 @@ def execute(
                 plan,
                 writer or GoogleWriter(),
                 reader or GoogleClient(),
+                fetcher or PageFetcher(),
                 telephony,
             )
     except Exception as exc:
