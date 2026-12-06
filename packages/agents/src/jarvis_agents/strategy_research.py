@@ -172,6 +172,8 @@ class ResearchResult:
     # Pages the department asks to read (unchecked strings; the core checks
     # them with the fetch rules). Empty unless pages were allowed.
     pages: tuple[str, ...] = ()
+    # Questions dropped for carrying a figure the owner never gave (#174).
+    dropped_questions: int = 0
 
     def as_data(self, refs: Mapping[str, str] | None = None) -> str:
         """The result as JSON, for the CEO's review (code-serialised).
@@ -231,11 +233,9 @@ def sourced_questions(questions: Sequence[str], owner_text: str) -> tuple[str, .
     """Questions are shown unverified, so a figure in one could smuggle an
     unsourced fact (#174): keep a question only if every figure in it is in
     the owner's own messages. Others are dropped, not shown."""
-    said = set(_FIGURE.findall(owner_text))
+    said = {f.rstrip(".,") for f in _FIGURE.findall(owner_text)}
     return tuple(
-        q
-        for q in questions
-        if all(f.rstrip(".,") in said or f in said for f in _FIGURE.findall(q))
+        q for q in questions if all(f.rstrip(".,") in said for f in _FIGURE.findall(q))
     )
 
 
@@ -451,11 +451,13 @@ async def run[R: Reservation](
     known = {**threads.owner_refs(thread), **{w.label: w.source_id for w in web}}
     result = parse_result(response.text, known, pages_allowed=pages_allowed)
     owner_text = " ".join(m.text for m in thread if m.role == "user")
+    questions = sourced_questions(result.questions, owner_text)
     return ResearchResult(
         summary=result.summary,
         findings=result.findings,
         options=result.options,
-        questions=sourced_questions(result.questions, owner_text),
+        questions=questions,
+        dropped_questions=len(result.questions) - len(questions),
         request_id=response.request_id,
         prompt_ref=prompt.ref,
         pages=result.pages,

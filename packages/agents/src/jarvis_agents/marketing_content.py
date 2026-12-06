@@ -48,6 +48,7 @@ from jarvis_agents.strategy_research import (
     clean_questions,
     exact_fields,
     nonempty_text,
+    sourced_questions,
 )
 
 PROMPT = "marketing_content"
@@ -141,6 +142,8 @@ class ContentResult:
     questions: tuple[str, ...]
     request_id: uuid.UUID | None = None
     prompt_ref: str = ""
+    # Questions dropped for carrying a figure the owner never gave (#174).
+    dropped_questions: int = 0
 
     def as_data(self, refs: Mapping[str, str] | None = None) -> str:
         """The result as JSON, for the CEO's review (code-serialised)."""
@@ -259,10 +262,13 @@ async def run[R: Reservation](
         msg = f"marketing content stopped early ({response.stop_reason})"
         raise AgentOutputError(msg)
     result = parse_result(response.text, threads.owner_refs(thread))
+    owner_text = " ".join(m.text for m in thread if m.role == "user")
+    questions = sourced_questions(result.questions, owner_text)
     return ContentResult(
         summary=result.summary,
         drafts=result.drafts,
-        questions=result.questions,
+        questions=questions,
+        dropped_questions=len(result.questions) - len(questions),
         request_id=response.request_id,
         prompt_ref=prompt.ref,
     )

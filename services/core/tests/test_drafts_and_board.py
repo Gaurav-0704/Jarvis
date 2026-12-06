@@ -931,3 +931,62 @@ def test_review_192_a_pass_answers_both_requests_in_order(
     script.seen.clear()
     _messages_then_one_pass(client, migrated_engine, owner, task, [])
     assert script.seen == []
+
+
+def test_review_329_a_board_that_cant_start_doesnt_swallow_the_question(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """ "Ask the board" (no research yet: refused) then a question: the
+    refusal note is kept and the question is still answered in this pass."""
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan("none"), plan("none")],
+    )
+    _install(client, script)
+    owner, _h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, _h, NOTES)
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Ask the board", "What about a mid tier?"],
+    )
+    assert script.seen == ["business_plan"]  # the question's turn ran
+    bodies = _bodies(migrated_engine, task.id)
+    assert business.BOARD_NO_RESEARCH in bodies
+    (refused,) = _audit(migrated_engine, owner, "board.refused")
+    assert refused.details["reason"] == "no_research"
+
+
+def test_review_329_a_failed_question_still_runs_the_board_now_not_later(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """A question whose research isn't accepted, then "Ask the board": the
+    Board runs in this pass, and a later unrelated message doesn't start it."""
+    reject = json.dumps({"verdict": "reject", "notes": "No.", "reply": "Not good."})
+    owner, _h, script, _, task = _research_task(
+        client,
+        migrated_engine,
+        app_settings,
+        {
+            "board": [member("Raise prices")] * 6,
+            "business_review": [reject, ACCEPT],
+        },
+    )
+    script._steps["business_plan"].extend([plan("strategy_research"), plan("none")])
+    script._steps["research"].append(lambda c: research(c, 2))
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Compare a mid tier too.", "Ask the board"],
+    )
+    assert script.seen.count("board") == 6  # ran now, after the failed question
+    assert business.BUSINESS_NOT_ACCEPTED in _bodies(migrated_engine, task.id)
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, ["Thanks."])
+    assert "board" not in script.seen  # never fires on an unrelated message

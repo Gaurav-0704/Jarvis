@@ -424,20 +424,36 @@ def test_review_167_kinds_must_belong_to_the_route() -> None:
         parse_decision(_route(kinds=["finding", "reminder"]))
 
 
-def test_review_174_questions_cant_carry_unsourced_figures() -> None:
-    from jarvis_agents.strategy_research import sourced_questions
-
-    owner = "Churn was 4% last quarter and we charge 30 dollars."
-    kept = sourced_questions(
-        [
-            "What do competitors charge?",  # no figure: kept
-            "Is 30 dollars still right after churn of 4%?",  # owner's figures
-            "Did you know rivals charge 12 dollars?",  # unsourced figure
-            "Should we plan for 2027?",  # unsourced year
-        ],
-        owner,
+@pytest.mark.anyio
+async def test_review_174_questions_cant_carry_unsourced_figures() -> None:
+    """Through run(): a question with a figure the owner never gave is
+    dropped and counted; the owner's own figures (punctuation aside) stay."""
+    questions = [
+        "What do competitors charge?",  # no figure: kept
+        "Is 30 dollars still right after churn of 4%?",  # owner's figures
+        "Did you know rivals charge 12 dollars?",  # unsourced figure
+        "Should we plan for 2027?",  # unsourced year
+    ]
+    provider = FakeProvider(
+        script=[json.dumps(research(options=[], questions=questions))]
     )
-    assert kept == (
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    thread = [
+        ThreadMessage(
+            "message:a", "user", "Churn was 4%. We charge 30 dollars, as of 2026."
+        ),
+    ]
+    result = await strategy_research.run(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        scope="Pricing.",
+        brief="Lay it out.",
+        thread=thread,
+        today=date(2026, 12, 4),
+    )
+    assert result.questions == (
         "What do competitors charge?",
         "Is 30 dollars still right after churn of 4%?",
     )
+    assert result.dropped_questions == 2

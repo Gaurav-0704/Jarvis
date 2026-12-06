@@ -357,6 +357,7 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
         "findings": len(result.findings),
         "options": len(result.options),
         "points": sum(len(o.points) for o in result.options),
+        "questions_dropped": result.dropped_questions,
     }
 
 
@@ -445,6 +446,7 @@ def _content_details(result: ContentResult) -> dict[str, Any]:
     return {
         "drafts": len(result.drafts),
         "facts": sum(len(d.facts) for d in result.drafts),
+        "questions_dropped": result.dropped_questions,
     }
 
 
@@ -554,10 +556,18 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
         for _, step in sorted(steps):
-            if step == "work":
-                _work(run, task, today, time_zone, thread)
-            elif pending_board is not None:
-                _board(run, task, today, time_zone, thread, pending_board)
+            # Each step stops on its own: its note is kept and the other
+            # request is still answered in this pass, so a pending Board
+            # never fires later on an unrelated message (review of #329).
+            try:
+                if step == "work":
+                    _work(run, task, today, time_zone, thread)
+                elif pending_board is not None:
+                    _board(run, task, today, time_zone, thread, pending_board)
+            except _Stop as stop:
+                run.db.rollback()
+                run.add("system", _NOTES.get(stop.note, stop.note))
+                run.db.commit()
     except _Stop as stop:
         raise _Stop(_NOTES.get(stop.note, stop.note)) from None
 
