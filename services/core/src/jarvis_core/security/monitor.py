@@ -83,6 +83,7 @@ class Kind(StrEnum):
     BUDGET_STOPPED = "budget_stopped"
     AUDIT_CHECK_FAILED = "audit_check_failed"
     SELF_AUDIT_FAILED = "self_audit_failed"
+    EMERGENCY_CALL_BLOCKED = "emergency_call_blocked"
 
 
 class Severity(StrEnum):
@@ -151,6 +152,14 @@ def rules(settings: Settings) -> tuple[Rule, ...]:
         ),
         # The monitor's own daily self-audit run, on the first owner's log (D2).
         Rule(Kind.SELF_AUDIT_FAILED, frozenset({SELF_AUDIT_FAILED}), Severity.CRITICAL),
+        # The executor couldn't place an emergency call for a reason only the
+        # owner can fix (ADR 0038): sign the standing approval again, or
+        # re-verify the number. Never a calling kind itself.
+        Rule(
+            Kind.EMERGENCY_CALL_BLOCKED,
+            frozenset({"emergency.call.blocked"}),
+            Severity.WARNING,
+        ),
     )
 
 

@@ -150,7 +150,9 @@ class StandingCallRule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     number_id: uuid.UUID
-    number_hash: str = Field(min_length=8, max_length=80)
+    # Exactly a keyed name hash (``h1:<kid>:<64 hex>``, db.sealed): it is
+    # exempt from the DLP filter, so nothing else may ride in it.
+    number_hash: str = Field(pattern=r"^h1:[A-Za-z0-9_-]{1,32}:[0-9a-f]{64}$")
     triggers: tuple[str, ...] = Field(min_length=1, max_length=len(CALLING_KINDS))
     wait_minutes: int = Field(ge=1, le=24 * 60)
     max_per_day: int = Field(ge=1, le=10)

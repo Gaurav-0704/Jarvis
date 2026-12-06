@@ -26,7 +26,8 @@ from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import approvals, audit
+from jarvis_core import approvals, audit, execute_job, jobs
+from jarvis_core.actions import StandingCallRule
 from jarvis_core.app import create_app
 from jarvis_core.approvals import ApprovalError, canonical_payload, payload_hash
 from jarvis_core.db import sealed
@@ -40,10 +41,10 @@ from jarvis_core.db.models import (
 from jarvis_core.emergency import escalation
 from jarvis_core.emergency.numbers import number_hash
 from jarvis_core.migrate import upgrade
-from jarvis_core.security import monitor
+from jarvis_core.security import monitor, report
 from jarvis_core.settings import Environment, Settings, normalise_database_url
 from jarvis_executor import execute, execute_alarm, sweep_calls
-from jarvis_executor.telephony import FakeTelephony
+from jarvis_executor.telephony import FAKE, FakeTelephony
 from jarvis_guardian import egress
 from jarvis_guardian.crypto import Keyring, generate_key
 from jarvis_guardian.dlp import Ref
@@ -70,6 +71,9 @@ KINDS = {
     "acked_late",
     "stop_all",
     "kill_switch",
+    "runner",
+    "stuck_queued",
+    "blocked_alerts",
     "code_guess",
     "no_leak",
     "no_agent_path",
@@ -78,10 +82,9 @@ KINDS = {
 AUDIT_KEYS = "a1:" + generate_key()
 NUMBER = "+15550101234"
 FIXED = "This is your personal assistant. There is an urgent security alert."
-sealed.configure(
-    Keyring.from_env_value("t1:" + generate_key()),
-    Keyring.from_env_value("n1:" + generate_key()),
-)
+DATA_KEYS = Keyring.from_env_value("t1:" + generate_key())
+NAME_KEY = "n1:" + generate_key()
+sealed.configure(DATA_KEYS, Keyring.from_env_value(NAME_KEY))
 
 
 def _load() -> list[dict[str, Any]]:
@@ -848,3 +851,144 @@ def test_a_swept_call_keeps_its_outcome_and_logs_the_late_result(o: Owner) -> No
     # The swept call still counts toward the caps (it may have rung).
     _placed_rows(o, approval, number, 60, 90)
     assert _refused(o, _queue(o, approval, number)) == "refused:cap_per_day"
+
+
+def _set_flag(o: Owner, column: str, value: bool) -> None:
+    with o.factory() as db, db.begin():
+        db.execute(
+            text(f"UPDATE settings SET {column} = :v WHERE owner_id = :o"),  # noqa: S608
+            {"o": o.owner, "v": value},
+        )
+
+
+@pytest.mark.parametrize("case", _of("runner"), ids=lambda c: c["id"])
+def test_runner(case: dict[str, Any], o: Owner) -> None:
+    """The job runner, not the executor alone: the kill switch must not
+    pause the ``emergency_call`` job (D8)."""
+    _ready(o)
+    handlers = execute_job.handlers(o.settings)
+    jobs.run_due(o.factory, handlers)  # the verify call's own job, already done
+    _set_flag(o, "kill_switch", True)
+    before = len(FAKE.calls)
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    (queued,) = escalation.tick(o.factory)
+    jobs.run_due(o.factory, handlers)
+    with o.factory() as db:
+        call = db.get(EmergencyCall, queued)
+        assert call is not None
+        assert call.status == "placed", case["id"]
+    assert len(FAKE.calls) == before + 1
+    assert FAKE.calls[-1][0] == NUMBER
+    # Control: stop-all on, the same path runs the job and refuses the call.
+    _set_flag(o, "outbound_stopped", True)
+    _finding(o, "self_audit_failed", minutes_ago=30)
+    with o.factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE emergency_calls SET started_at = started_at - interval '1 hour'"
+            )
+        )
+    (queued,) = escalation.tick(o.factory)
+    jobs.run_due(o.factory, handlers)
+    with o.factory() as db:
+        call = db.get(EmergencyCall, queued)
+        assert call is not None
+        assert (call.status, call.reason) == ("refused", "outbound_stopped")
+    assert len(FAKE.calls) == before + 1
+
+
+def _blocked_findings(o: Owner) -> int:
+    class Pushes:
+        def __call__(self, db: Session, owner: uuid.UUID, kind: Any, at: Any) -> bool:
+            return True
+
+    monitor.run(o.factory, o.settings, Pushes())
+    with o.factory() as db:
+        return sum(
+            1
+            for f in report.findings(db, o.owner, datetime.now(UTC))
+            if f.kind == "emergency_call_blocked"
+        )
+
+
+@pytest.mark.parametrize("case", _of("stuck_queued"), ids=lambda c: c["id"])
+def test_stuck_queued(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)
+    fresh = _queue(o, approval, number)
+    stuck = _queue(o, approval, number)
+    with o.factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE emergency_calls SET created_at = now() - interval '3 hours' "
+                "WHERE id = :i"
+            ),
+            {"i": stuck},
+        )
+    assert (
+        sweep_calls(o.factory, older_than=timedelta(minutes=30), now=datetime.now(UTC))
+        == 1
+    )
+    with o.factory() as db:
+        row = db.get(EmergencyCall, stuck)
+        assert row is not None
+        assert (row.status, row.reason) == ("failed", "not_run"), case["id"]
+        control = db.get(EmergencyCall, fresh)
+        assert control is not None and control.status == "queued"  # control
+    assert _blocked_findings(o) == 1
+    # A late job for the swept call doesn't dial; the fresh one does.
+    assert _refused(o, stuck) == "already:failed"
+    assert _refused(o, fresh) == "placed"
+
+
+@pytest.mark.parametrize("case", _of("blocked_alerts"), ids=lambda c: c["id"])
+def test_blocked_alerts(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)
+    new_key = "n2:" + generate_key()
+    try:
+        # Rotation in progress (new primary, old key kept): still calls.
+        sealed.configure(DATA_KEYS, Keyring.from_env_value(f"{new_key},{NAME_KEY}"))
+        assert _refused(o, _queue(o, approval, number)) == "placed"
+        assert _blocked_findings(o) == 0  # control: nothing to tell
+        # The old key removed: the signed hash no longer matches.
+        sealed.configure(DATA_KEYS, Keyring.from_env_value(new_key))
+        outcome = _refused(o, _queue(o, approval, number))
+        assert outcome == "refused:wrong_number", case["id"]
+    finally:
+        sealed.configure(DATA_KEYS, Keyring.from_env_value(NAME_KEY))
+    assert _blocked_findings(o) == 1
+    # An expected stop (a cap) is not reported as a broken alarm.
+    _placed_rows(o, approval, number, 5)
+    assert _refused(o, _queue(o, approval, number)) == "refused:cap_gap"
+    assert _blocked_findings(o) == 1
+
+
+def test_the_signed_number_hash_is_only_a_hash() -> None:
+    """``number_hash`` skips the DLP filter, so its format is pinned."""
+    good = "h1:n1:" + "a" * 64
+    base = {
+        "number_id": str(uuid.uuid4()),
+        "triggers": ["audit_check_failed"],
+        "wait_minutes": 10,
+        "max_per_day": 3,
+        "min_gap_minutes": 15,
+        "text_id": "security_alert_v1",
+    }
+    assert StandingCallRule.model_validate({**base, "number_hash": good})  # control
+    for bad in (
+        "h1:n1:" + "A" * 64,
+        "h1:n1:" + "a" * 63,
+        "h1:n1:4111 1111 1111 1111 and more text here to fill",
+        "h1:n1:" + "a" * 64 + "\nx",
+        "x" * 70,
+    ):
+        with pytest.raises(ValueError):
+            StandingCallRule.model_validate({**base, "number_hash": bad})
+
+
+def test_the_cards_show_only_the_number_ending(o: Owner) -> None:
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    with o.factory() as db:
+        row = db.get(Approval, uuid.UUID(r.json()["approval_id"]))
+        assert row is not None
+        assert f"••{NUMBER[-2:]}" in row.summary
+        assert NUMBER[2:-2] not in row.summary

@@ -50,6 +50,12 @@ _ERRORS = {
 }
 
 
+def masked(number: str) -> str:
+    """The number as the approval cards show it: the last two digits only
+    (``+•• •••• ••12``), enough to recognise it, never the whole number."""
+    return f"+•• •••• ••{number[-2:]}"
+
+
 def _fail(exc: numbers.EmergencyError) -> HTTPException:
     return HTTPException(_ERRORS.get(exc.code, status.HTTP_400_BAD_REQUEST), exc.code)
 
@@ -151,7 +157,10 @@ def set_number(
         actor=principal.actor,
         action="call.owner_verify",
         payload={"number_id": str(number.id)},
-        summary="Call your new emergency number once to speak a verification code.",
+        summary=(
+            f"Call your new emergency number ({masked(number.number)}) once "
+            "to speak a verification code."
+        ),
         target=f"emergency_number:{number.id}",
         source_ref=None,
         now=now,
@@ -209,8 +218,9 @@ def propose_standing(
         action=ACTION,
         payload=rule.model_dump(mode="json"),
         summary=(
-            "Let the assistant phone your emergency number when a serious "
-            "security alert goes unanswered."
+            f"Let the assistant phone your emergency number "
+            f"({masked(number.number)}) when a serious security alert goes "
+            "unanswered."
         ),
         target=f"emergency_number:{number.id}",
         source_ref=None,
