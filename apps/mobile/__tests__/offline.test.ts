@@ -229,4 +229,18 @@ describe('service worker offline shell', () => {
     await expect(fire(handlers, url).respondWith.mock.calls[0][0]).resolves.toBe(file);
     expect(net).toHaveBeenCalledTimes(1);
   });
+  it('keeps the status-bar script the shell loads, so it opens when the laptop is away (#282)', async () => {
+    let up = true;
+    const file = { ok: true, type: 'basic', clone() { return this; } };
+    const { handlers } = loadWorker(async () => {
+      if (!up) throw new TypeError('offline');
+      return file;
+    });
+    const url = 'https://laptop.test/app/status-bar.js';
+    await fire(handlers, url).respondWith.mock.calls[0][0];
+    up = false;
+    await expect(fire(handlers, url).respondWith.mock.calls[0][0]).resolves.toBe(file);
+    // Other public files are not the worker's business.
+    expect(fire(handlers, 'https://laptop.test/app/icon.png').respondWith).not.toHaveBeenCalled();
+  });
 });

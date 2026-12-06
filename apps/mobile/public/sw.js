@@ -10,7 +10,8 @@
  *   deploy shows up at once, served from the cache only when the network
  *   fails;
  * - the hashed, immutable static files under /app/_expo/static/ of the
- *   current build (cleared as a set when a new shell arrives).
+ *   current build, and the status-bar script the shell loads (#282)
+ *   (cleared as a set when a new shell arrives).
  * It never handles API requests (they are outside its scope), non-GET
  * requests or other origins, so no data, token or response body from the
  * API is ever cached.
@@ -82,7 +83,12 @@ self.addEventListener('fetch', (event) => {
   if (!url.pathname.startsWith(base)) return; // the API: never touched
   if (request.mode === 'navigate') {
     event.respondWith(shell(request));
-  } else if (url.pathname.startsWith(`${base}_expo/static/`)) {
+  } else if (
+    url.pathname.startsWith(`${base}_expo/static/`) ||
+    // The shell loads it before the first paint (#282): kept with this
+    // build's files so the shell still opens when the server is asleep.
+    url.pathname === `${base}status-bar.js`
+  ) {
     event.respondWith(staticFile(request));
   }
 });
