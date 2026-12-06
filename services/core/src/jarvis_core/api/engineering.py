@@ -1,10 +1,13 @@
-"""Engineering items API (Phase 7, #212): list, read, discard.
+"""Engineering items API (Phase 7, #212, #214): list, read, discard, and
+propose filing.
 
 An item is a GitHub issue draft and, unless it is owner-only, a
-ready-to-run Claude Code prompt the owner copies. **No route files,
-sends or runs anything**: filing an issue is Phase 7 slice 2, through a
-signed approval and the executor. An owner-only item never has a prompt
-(protected paths, CLAUDE.md rule 11; enforced by a database constraint).
+ready-to-run Claude Code prompt the owner copies. **No route files, sends
+or runs anything**: ``POST /engineering/{id}/file`` only makes a
+``github.issue.create`` approval (instance operator only, owner decision
+D1); the owner signs it with a passkey and the executor files it (ADR
+0040). An owner-only item never has a prompt (protected paths, CLAUDE.md
+rule 11; enforced by a database constraint), and the prompt is never filed.
 
 Every route needs a session and sees only the caller's rows; another
 owner's item is a 404. Discards are audited by code with ids only.
@@ -20,9 +23,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
-from jarvis_core import audit
+from jarvis_core import audit, engineering_filing
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import EngineeringItem
 from jarvis_guardian.dlp import Ref
@@ -53,6 +61,17 @@ class EngineeringItemOut(BaseModel):
     status: Status
     created_at: datetime
     updated_at: datetime
+    # The filed issue, once its approval ran (ADR 0040).
+    issue_number: int | None = None
+    issue_url: str | None = None
+
+
+def _out(db: DbSession, row: EngineeringItem) -> EngineeringItemOut:
+    out = EngineeringItemOut.model_validate(row)
+    issue = engineering_filing.issue_of(db, row.owner_id, row.id)
+    if issue is None:
+        return out
+    return out.model_copy(update={"issue_number": issue[0], "issue_url": issue[1]})
 
 
 def _owned(
@@ -87,8 +106,11 @@ def list_items(
             )
         )
     )
-    return Page[EngineeringItemOut].model_validate(
+    page = Page[EngineeringItemOut].model_validate(
         page_of(rows, limit, EngineeringItemOut)
+    )
+    return page.model_copy(
+        update={"items": [_out(db, r) for r in rows[: len(page.items)]]}
     )
 
 
@@ -97,7 +119,7 @@ def get_item(
     item_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
 ) -> EngineeringItemOut:
     """One item."""
-    return EngineeringItemOut.model_validate(_owned(db, principal, item_id))
+    return _out(db, _owned(db, principal, item_id))
 
 
 @router.post("/{item_id}/discard")
@@ -119,4 +141,66 @@ def discard_item(
         details={},
     )
     db.refresh(row)
-    return EngineeringItemOut.model_validate(row)
+    return _out(db, row)
+
+
+class GitHubStatus(BaseModel):
+    """What Settings shows: never the token."""
+
+    configured: bool
+    repo: str | None
+    can_file: bool
+
+
+@router.get("/github/status")
+def github_status(principal: CurrentPrincipal, settings: SettingsDep) -> GitHubStatus:
+    """Whether filing is set up, the repository, and whether the caller is
+    the instance operator who may file."""
+    return GitHubStatus(
+        configured=settings.github_configured(),
+        repo=settings.engineering_repo,
+        can_file=engineering_filing.can_file(settings, principal.user_id),
+    )
+
+
+class FileOut(BaseModel):
+    """The pending approval the owner now signs or rejects."""
+
+    approval_id: uuid.UUID
+
+
+_FILE_STATUS = {
+    "not_found": status.HTTP_404_NOT_FOUND,
+    "not_operator": status.HTTP_403_FORBIDDEN,
+    "github_not_configured": status.HTTP_409_CONFLICT,
+    "already_proposed": status.HTTP_409_CONFLICT,
+}
+
+
+@router.post("/{item_id}/file")
+def propose_filing(
+    item_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> FileOut:
+    """Propose filing this draft as a GitHub issue. Nothing is filed until
+    the owner approves the card with a passkey."""
+    try:
+        card = engineering_filing.propose(
+            db,
+            settings,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            item_id=item_id,
+        )
+    except engineering_filing.FilingError as exc:
+        code = _FILE_STATUS.get(exc.code)
+        if code is None:
+            code = (
+                status.HTTP_409_CONFLICT
+                if exc.code.startswith("not_allowed_when_")
+                else status.HTTP_400_BAD_REQUEST
+            )
+        raise HTTPException(code, exc.code) from None
+    return FileOut(approval_id=card.id)

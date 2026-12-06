@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import uuid
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
@@ -150,6 +151,18 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # --- Filing Engineering issues on GitHub (Phase 7 slice 2, ADR 0040) ---
+    # Owner decisions (phase-07.md): the repository is set per instance and a
+    # model never chooses it (decision 8); a fine-grained token for that one
+    # repository with "Issues: read and write" only, in config only, never
+    # stored or shown (decision 2, D3); only the instance operator files (D1).
+    # Filing is off unless all three are set.
+    engineering_repo: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+    )
+    github_token: SecretStr | None = None
+    engineering_operator_id: uuid.UUID | None = None
+
     # --- Emergency calls (Phase 8, ADR 0038; owner decisions D4, D6) ---
     # "fake" records calls in memory (CI, evals, smoke); "twilio" places real
     # calls through the telephony egress purpose. Unset: no calls are placed
@@ -204,6 +217,9 @@ class Settings(BaseSettings):
         "audit_keys",
         "audit_checkpoint_path",
         "telephony_provider",
+        "engineering_repo",
+        "github_token",
+        "engineering_operator_id",
         "twilio_account_sid",
         "twilio_api_key_sid",
         "twilio_api_key_secret",
@@ -358,6 +374,14 @@ class Settings(BaseSettings):
             check_no_anthropic_env()
         self.role_models()  # raises ValueError for an unpriced or empty model
         self._check_google()
+
+    def github_configured(self) -> bool:
+        """Whether Engineering items can be filed (repo, token, operator)."""
+        return (
+            self.engineering_repo is not None
+            and self.github_token is not None
+            and self.engineering_operator_id is not None
+        )
 
     def google_configured(self) -> bool:
         """Whether the Gmail connection can be offered (all three set)."""
