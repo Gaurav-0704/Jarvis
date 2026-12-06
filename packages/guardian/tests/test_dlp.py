@@ -546,6 +546,9 @@ def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
         "enter 1500000 steps for the year",
         "verify the 2500000 invoice total",
         "enter $2500000 for the budget",
+        # Email addresses whose local part is a keyword are not values.
+        "Write to key@team.example or john.pw@company.example today",
+        "pass@shop.example handles returns",
         "The bank wired a deposit of $25000000 today",
         "Area code 555 123 4567 is the office line",
         "Enter 2026 in the year field and verify the date",

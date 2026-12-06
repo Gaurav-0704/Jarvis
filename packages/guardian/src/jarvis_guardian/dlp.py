@@ -490,7 +490,9 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"(?i)\b(?:pass|pw|pwd|key|combination|combo|security answer"
             r"|answer)\b(?:\s+(?:for\s+\w+(?:\s+\w+)?|is|was|now|changed to|set to"
             # No "[" in the value: "pass x[REDACTED:CARD]" keeps its kind.
-            r"|to|=|:))*\s*+[:=]?\s*+[\"']?([^\s\"',;\[]{4,})"
+            # Not starting with "@": "key@team.example" and "owner:pw@shop"
+            # are an address and a host, not a value after a keyword.
+            r"|to|=|:))*\s*+[:=]?\s*+[\"']?([^\s\"',;\[@][^\s\"',;\[]{3,})"
         ),
         1,
         lambda m: _secret_like(m.group(1)),
