@@ -1,0 +1,39 @@
+# The laptop host's end-to-end test (#148, owner decision D11, #271): init the
+# secrets, start the stack, back up, wipe every volume, restore, and check the
+# audit chain, counts, sealed data and the refusals. Runs only when the
+# laptop stack (or what it builds) changes. Actions pinned to commit SHAs.
+name: Laptop stack
+
+on:
+  pull_request:
+    paths:
+      - "infra/laptop/**"
+      - "services/core/Dockerfile"
+      - ".github/workflows/laptop-stack.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/laptop/**"
+      - "services/core/Dockerfile"
+      - ".github/workflows/laptop-stack.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laptop-stack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backup-restore:
+    name: Backup, wipe and restore (test-laptop-stack.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the core image
+        run: docker build -f services/core/Dockerfile -t jarvis-core:laptop .
+      - name: Run the end-to-end test (throwaway secrets, its own Compose project)
+        run: JARVIS_IMAGE=jarvis-core:laptop bash infra/laptop/test-laptop-stack.sh
