@@ -356,3 +356,19 @@ def test_a_peer_on_the_owners_own_tailnet_is_refused(pair: Pair) -> None:
         row.origin = f"https://{BOB_HOST}"
     _run(pair, _approved(pair, "Hi Bob"))
     assert _bob_messages(pair) == ["Hi Bob"]
+
+
+def test_nothing_is_sent_without_a_federation_origin(pair: Pair) -> None:
+    """Review of #323: the own-tailnet guard needs the instance's own origin;
+    without it, nothing leaves. Control: with it, the message goes."""
+    approval_id = _approved(pair, "No origin")
+    settings = pair.alice_app.state.settings.model_copy(
+        update={"federation_origin": None}
+    )
+    execute(pair.factory, settings, approval_id, sender=pair.bridge.sender())
+    with pair.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None and row.exec_error == "federation_off"
+    assert pair.bridge.seen == []
+    _run(pair, _approved(pair, "With origin"))
+    assert _bob_messages(pair) == ["With origin"]

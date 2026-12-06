@@ -37,6 +37,7 @@ from jarvis_core.auth.deps import (
 from jarvis_core.auth.service import require_recent_auth
 from jarvis_core.db.models import Approval, EmergencyCall, User
 from jarvis_core.emergency import numbers
+from jarvis_core.settings import Settings
 
 router = APIRouter(
     prefix="/emergency", tags=["emergency"], dependencies=[Depends(require_principal)]
@@ -54,7 +55,15 @@ _ERRORS = {
     "no_code": status.HTTP_409_CONFLICT,
     "wrong_code": status.HTTP_400_BAD_REQUEST,
     "too_soon": status.HTTP_429_TOO_MANY_REQUESTS,
+    "calls_disabled": status.HTTP_409_CONFLICT,
 }
+
+
+def _calls_on(settings: Settings) -> None:
+    """Phone calls are off unless the operator turned them on (owner
+    decision 2026-12-06): nothing that leads to a call is proposed."""
+    if not settings.emergency_calls_enabled:
+        raise _fail(numbers.EmergencyError("calls_disabled"))
 
 
 def masked(number: str) -> str:
@@ -87,6 +96,7 @@ class EmergencyOut(BaseModel):
     test_approval_id: uuid.UUID | None  # a test call waiting for approval
     test_available_at: datetime | None  # None: a test call may be asked for now
     provider_configured: bool
+    calls_enabled: bool  # phone calls turned on (off by default, 2026-12-06)
     calls: list[CallOut]
 
 
@@ -155,6 +165,7 @@ def get_state(
         test_approval_id=test.id if test is not None else None,
         test_available_at=available,
         provider_configured=settings.telephony_provider is not None,
+        calls_enabled=settings.emergency_calls_enabled,
         calls=[
             CallOut(created_at=c.created_at, status=c.status, reason=c.reason)
             for c in calls
@@ -183,6 +194,7 @@ def set_number(
 ) -> ProposedOut:
     """Set (or replace) the number: step-up, then the verification call is
     proposed for the owner's passkey approval."""
+    _calls_on(settings)
     require_recent_auth(settings, principal)
     now = datetime.now(UTC)
     # The old number's standing approval and any pending verification call.
@@ -239,6 +251,7 @@ def propose_standing(
     """Propose the standing approval for the verified number (decisions D2,
     D4: the calling kinds, the wait and the caps, from settings). The owner
     signs it with a passkey in Approvals."""
+    _calls_on(settings)
     number = numbers.active_number(db, principal.user_id)
     if number is None:
         raise _fail(numbers.EmergencyError("no_number"))
@@ -291,6 +304,7 @@ def propose_test_call(
     """Ask for one test call to the verified number (#221): step-up, at most
     one an hour. The owner then approves it with a passkey; the executor
     places it with the fixed test words."""
+    _calls_on(settings)
     require_recent_auth(settings, principal)
     number = numbers.active_number(db, principal.user_id)
     if number is None:

@@ -123,6 +123,10 @@ class FederationSender:
             msg_id=msg_id,
         )
         host = urlsplit(origin).hostname or ""
+        if own_origin is None:
+            # Without its own origin this instance can't tell which names are
+            # on its own tailnet, so it doesn't send at all (review of #323).
+            raise WriteError("federation_off")
         if _own_tailnet(host, own_origin):
             raise WriteError("own_tailnet")
         body = _rpc(wire, msg_id)

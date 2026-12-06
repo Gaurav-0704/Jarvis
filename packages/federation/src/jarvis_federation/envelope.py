@@ -76,6 +76,8 @@ KINDS: frozenset[str] = frozenset(
 _HANDLE = re.compile(r"[a-z2-7]{26}")  # 128 bits, base32 lower case
 _MSG_ID = re.compile(r"[0-9a-f]{32}")
 _SUITE = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_POLY1305)
+# A throwaway identity for the equal-work check above.
+_DUMMY_PEER = Identity.generate().public
 
 
 class Refused(Exception):  # noqa: N818  (a refusal, not an error)
@@ -321,16 +323,18 @@ def open_envelope(
     header = parse_header(raw_header)
     if header.kind not in KINDS:
         raise Refused("unknown_kind")
-    me = recipient(header.recipient)
-    if me is None:
-        raise Refused("not_for_me")
-    sender = peer(header.recipient, header.sender)
-    if sender is None:
-        raise Refused("unknown_peer")
-    if header.kind not in sender.kinds:
-        raise Refused("kind_not_allowed")
+    # The time first: it costs nothing and says nothing about pairings.
     if abs(now - header.sent_at) > WINDOW_SECONDS:
         raise Refused("bad_time")
+    me = recipient(header.recipient)
+    sender = peer(header.recipient, header.sender) if me is not None else None
+    if me is None or sender is None or header.kind not in sender.kinds:
+        # A signature check all the same (with a throwaway key), so a paired
+        # and an unknown handle cost the same work (ADR 0034 section 2).
+        _DUMMY_PEER.verify(signature, _signed(raw_header, ciphertext))
+        if me is None:
+            raise Refused("not_for_me")
+        raise Refused("unknown_peer" if sender is None else "kind_not_allowed")
     if len(signature) != SIGNATURE_BYTES or not sender.public.verify(
         signature, _signed(raw_header, ciphertext)
     ):

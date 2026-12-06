@@ -269,7 +269,22 @@ class DbSpendGuard:
                 and envelope.reserved_usd is not None
             ):
                 draw = min(amount_usd, envelope.reserved_usd)
-            over = [p for p in periods if p.spent_usd - draw + amount_usd > p.limit_usd]
+            # The envelope's money counts in the periods it was made in. A
+            # draw after midnight (or the month's turn) is new money for the
+            # new period, so it is not subtracted there (review of #198, #208).
+            made = (
+                envelope.created_at.astimezone(owner_zone(db, owner_id)).date()
+                if envelope is not None and draw
+                else None
+            )
+            over = [
+                p
+                for p in periods
+                if p.spent_usd
+                - (draw if made is not None and made >= p.start else 0)
+                + amount_usd
+                > p.limit_usd
+            ]
             if over:
                 self._on_stop(db, owner_id, over, now)
                 refused = True
@@ -323,10 +338,20 @@ class DbSpendGuard:
                     self._on_warn(db, reservation.owner_id, period, now)
 
     def release_sync(self, reservation: DbReservation) -> None:
-        """See :meth:`release`."""
+        """See :meth:`release`. Releasing a hold that is already closed (an
+        orphan sweep charged it, or it was released) does nothing: a release
+        runs in ``finally`` blocks and must never hide the real way out
+        (review of #198, #208)."""
         now = self._clock()
         with self._factory() as db, db.begin():
-            row = self._open_row(db, reservation)
+            row = db.get(LlmUsage, reservation.id, with_for_update=True)
+            if (
+                row is None
+                or row.owner_id != reservation.owner_id
+                or row.status != "reserved"
+            ):
+                logger.warning("release of a closed model hold ignored")
+                return
             row.status = "released"
             row.settled_at = now
             row.cost_usd = Decimal(0)
@@ -400,9 +425,11 @@ class DbSpendGuard:
         self._notify(db, owner_id, push.Kind.BUDGET_WARNING, now)
 
 
-# A hold older than this belongs to a process that died mid-call: calls time
-# out after 5 minutes with no retries, so no live call is this old.
-ORPHAN_AFTER = timedelta(minutes=15)
+# A hold older than this belongs to a process that died. The longest live
+# hold is the Board's envelope (#141): held for at most a run's 10-minute
+# deadline plus one 5-minute call. Twice that leaves room for clock skew
+# and a slow release (review of #198, #208).
+ORPHAN_AFTER = timedelta(minutes=30)
 
 
 def settle_orphaned_holds(factory: sessionmaker[Session]) -> int:

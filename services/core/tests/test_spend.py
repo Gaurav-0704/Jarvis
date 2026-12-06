@@ -459,3 +459,82 @@ def test_the_daily_cap_counts_the_owner_day(
     day, month = guard.summary(owner)
     assert (day.spent_usd == D("0.60")) is counted
     assert month.spent_usd == D("0.60")  # same local month either way
+
+
+# --- review of #198 (#208): the Board's envelope -------------------------------------
+
+
+def test_release_of_a_closed_hold_is_ignored(
+    factory: sessionmaker[Session], owner: uuid.UUID
+) -> None:
+    """A release runs in ``finally``: it must never hide the real way out."""
+    guard = _guard(factory)
+    hold = guard.reserve_sync(owner, Role.BOARD, "m", D("1"))
+    guard.release_sync(hold)
+    guard.release_sync(hold)  # no RuntimeError
+    assert _rows(factory, owner)[0].status == "released"
+
+
+def test_the_orphan_sweep_waits_for_the_longest_live_hold(
+    factory: sessionmaker[Session], owner: uuid.UUID
+) -> None:
+    from jarvis_core.llm.spend import ORPHAN_AFTER, settle_orphaned_holds
+
+    assert timedelta(minutes=15) < ORPHAN_AFTER  # a Board envelope's life
+    guard = _guard(factory)
+    hold = guard.reserve_sync(owner, Role.BOARD, "m", D("1"))
+    with factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE llm_usage SET created_at = now() - interval '20 minutes' "
+                "WHERE id = :i"
+            ),
+            {"i": hold.id},
+        )
+    assert settle_orphaned_holds(factory) == 0  # a live Board may still hold it
+    with factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE llm_usage SET created_at = now() - interval '31 minutes' "
+                "WHERE id = :i"
+            ),
+            {"i": hold.id},
+        )
+    assert settle_orphaned_holds(factory) == 1  # control
+    guard.release_sync(hold)  # and the Board's release then does nothing
+
+
+def test_an_envelope_made_yesterday_does_not_lift_todays_cap(
+    factory: sessionmaker[Session], owner: uuid.UUID
+) -> None:
+    """Midnight rollover: a draw from yesterday's envelope is new money
+    today, so today's cap still holds."""
+    clock = Clock(NOW)
+    guard = _guard(factory, daily="1", monthly="10", clock=clock)
+    envelope = guard.reserve_sync(owner, Role.BOARD, "m", D("1"))
+    with factory() as db, db.begin():
+        db.execute(
+            text("UPDATE llm_usage SET created_at = :t WHERE id = :i"),
+            {"t": NOW, "i": envelope.id},
+        )
+    # 01:00 the next day in the owner's zone (New York).
+    clock.now = datetime(2026, 11, 24, 6, 0, tzinfo=UTC)
+    guard.reserve_sync(owner, Role.BOARD, "m", D("0.6"), within=envelope)
+    with pytest.raises(BudgetExceededError):
+        # Today: 0.6 spent + 0.6 new > 1, whatever is left in the envelope.
+        guard.reserve_sync(owner, Role.BOARD, "m", D("0.6"), within=envelope)
+
+
+def test_a_same_day_envelope_still_covers_its_draws(
+    factory: sessionmaker[Session], owner: uuid.UUID
+) -> None:
+    """Control: within the day the envelope was made, draws are not new."""
+    guard = _guard(factory, daily="1", monthly="10", clock=Clock(NOW))
+    envelope = guard.reserve_sync(owner, Role.BOARD, "m", D("0.9"))
+    with factory() as db, db.begin():
+        db.execute(
+            text("UPDATE llm_usage SET created_at = :t WHERE id = :i"),
+            {"t": NOW, "i": envelope.id},
+        )
+    for _ in range(3):
+        guard.reserve_sync(owner, Role.BOARD, "m", D("0.3"), within=envelope)

@@ -352,3 +352,22 @@ def test_escaped_or_extra_entries_cant_slip_past_the_federation_check(
     path = tmp_path / "serve.json"
     path.write_text(text.replace("\n", "\n\n").replace("  ", "\t"))
     assert _check_fed("172.30.47", path).returncode == 0
+
+
+def test_the_core_gets_the_emergency_switches() -> None:
+    """Owner decision 2026-12-06: calls off unless turned on; push cap."""
+    core = _service("core")
+    for name in ("JARVIS_EMERGENCY_CALLS_ENABLED", "JARVIS_EMERGENCY_PUSH_MAX_PER_DAY"):
+        assert f"{name}: ${{{name}:-}}" in core, name
+
+
+def test_empty_emergency_switches_keep_the_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_EMERGENCY_CALLS_ENABLED", "")
+    monkeypatch.setenv("JARVIS_EMERGENCY_PUSH_MAX_PER_DAY", "")
+    settings = Settings()
+    assert settings.emergency_calls_enabled is False
+    assert settings.emergency_push_max_per_day == 24
+    monkeypatch.setenv("JARVIS_EMERGENCY_CALLS_ENABLED", "true")  # control
+    assert Settings().emergency_calls_enabled is True

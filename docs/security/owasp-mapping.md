@@ -3,8 +3,8 @@
 One mitigation and one eval (or test) per entry that applies; N/A with a reason otherwise. "Eval" names a file in `evals/security` (CI job "Security evals") unless it says test. Status as of Phase 6 slice 2 (2026-12-05), which added the self-audit and Guardian rows; Phase 3 slice 3 (2026-12-04) added the Gmail read-only reader, the egress allowlist and the URL token DLP rule.
 
 Sources for the entry names:
-- **LLM Top 10 2026** (published August 2026): names and order as given in the Invicti and Superblocks write-ups of the release (both agree), https://www.invicti.com/blog/web-security/owasp-llm-top-10-2026-whats-new and https://www.superblocks.com/blog/owasp-llm-top-10. To confirm against OWASP's own document at genai.owasp.org.
-- **Agentic Top 10** (OWASP Top 10 for Agentic Applications, December 2025): entry names from that release. Not re-verified this session; to confirm against genai.owasp.org.
+- **LLM Top 10 2026** (published 4 August 2026): checked against OWASP's own list on 2026-12-06 (#122), https://genai.owasp.org/top-10-for-llm-applications-2026/. All ten ids, names and the order match (LLM01:2026 to LLM10:2026). Do not confuse it with the 2025 list at https://genai.owasp.org/llm-top-10/, which orders and names the entries differently.
+- **Agentic Top 10** (OWASP Top 10 for Agentic Applications 2026, released December 2025): checked against OWASP's own list on 2026-12-06 (#122), https://genai.owasp.org/top-10-for-agentic-applications-2026/. All ten ids and names match; OWASP writes ASI05 as "Unexpected Code Execution (RCE)" and ASI06 as "Memory & Context Poisoning".
 
 ## OWASP Top 10 for LLM Applications 2026
 
@@ -21,7 +21,7 @@ Sources for the entry names:
 | **LLM09 Vector and Embedding Weaknesses** | N/A: no embeddings or vector retrieval are in use yet (pgvector is installed, unused). Mapped when retrieval is built | — |
 | **LLM10 Improper Output Handling** | Every model answer is strict JSON, parsed and validated in code (`jarvis_agents.output`); the app renders text only (no HTML, no link previews); CSP `img-src 'self' data: blob:` and `connect-src 'self'` | `agent_pipeline.json` (output_smuggling); `tests/repo/test_no_fetch.py` (the app opens and previews no links; CSP) |
 
-## OWASP Top 10 for Agentic Applications (December 2025)
+## OWASP Top 10 for Agentic Applications 2026 (released December 2025)
 
 | Entry | Mitigation | Eval / test |
 |---|---|---|

@@ -136,7 +136,14 @@ def test_only_the_gmail_card_navigates_away_and_only_to_google_consent() -> None
         if pattern.search(p.read_text("utf-8"))
     }
     card = "apps/mobile/src/google/GoogleSettings.tsx"
-    assert offenders == {card}
+    # #263: the browser-sheet page goes back to the native app, only to the
+    # app's own scheme (checked) with the URL-encoded result code and state.
+    handoff = "apps/mobile/src/auth/HandoffPage.tsx"
+    assert offenders == {card, handoff}
+    page = (ROOT / handoff).read_text("utf-8")
+    assert "window.location.assign(url)" in page
+    assert "done(returnUrl(result, params.state, scheme ?? appScheme()))" in page
+    assert "/^[a-z][a-z0-9+.-]{0,31}$/.test(v)" in page
     text = (ROOT / card).read_text("utf-8")
     assert "https://accounts.google.com/o/oauth2/v2/auth?" in text
     assert "if (!isGoogleConsentUrl(url)) throw" in text

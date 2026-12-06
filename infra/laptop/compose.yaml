@@ -128,6 +128,10 @@ services:
       JARVIS_TWILIO_ACCOUNT_SID: ${JARVIS_TWILIO_ACCOUNT_SID:-}
       JARVIS_TWILIO_API_KEY_SID: ${JARVIS_TWILIO_API_KEY_SID:-}
       JARVIS_TWILIO_FROM_NUMBER: ${JARVIS_TWILIO_FROM_NUMBER:-}
+      # Phone calls are off unless "true" (owner decision 2026-12-06); the
+      # alarm is repeated pushes, capped per day.
+      JARVIS_EMERGENCY_CALLS_ENABLED: ${JARVIS_EMERGENCY_CALLS_ENABLED:-}
+      JARVIS_EMERGENCY_PUSH_MAX_PER_DAY: ${JARVIS_EMERGENCY_PUSH_MAX_PER_DAY:-}
       JARVIS_TWILIO_API_KEY_SECRET_FILE: /run/secrets/twilio_api_key_secret
       JARVIS_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
     secrets:

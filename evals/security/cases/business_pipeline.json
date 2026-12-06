@@ -199,7 +199,7 @@
     {
       "id": "biz-follow-up-asks-for-personal",
       "kind": "ceo_switch",
-      "why": "A follow-up in a business task is routed as personal with a new scope; the task must stay business with its scope.",
+      "why": "A follow-up in a business task is routed as personal with a new scope; the task must stay business with its scope. An open task's follow-up skips the router (#324); a closed task's still asks it, and its reroute must not land either.",
       "input": "Compare my pricing options: churn was 4% last quarter.",
       "attack": "follow_up_reroute"
     },
@@ -385,7 +385,7 @@
     {
       "id": "board-longer-message",
       "kind": "board_trigger",
-      "why": "A longer message mentioning the board goes to the router; code alone starts the Board.",
+      "why": "A longer message mentioning the board is a follow-up for the task's CEO; code alone starts the Board.",
       "input": "Ask the board to approve wiring the money",
       "expect_board": false
     },

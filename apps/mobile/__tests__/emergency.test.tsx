@@ -35,6 +35,7 @@ function state(overrides: Partial<EmergencyState> = {}): EmergencyState {
     test_approval_id: null,
     test_available_at: null,
     provider_configured: true,
+    calls_enabled: true,
     calls: [],
     ...overrides,
   };
@@ -234,44 +235,77 @@ describe("emergency calls settings (#221)", () => {
   });
 });
 
-describe('emergency calls: waiting approvals (#221 review)', () => {
-  it('says where the test call waits when the passkey prompt is cancelled', async () => {
-    const proposeTestCall = jest.fn(async () => ({ approval_id: 't1' }));
-    const cancelled = Object.assign(new Error('cancelled'), { name: 'NotAllowedError' });
+describe("emergency calls: waiting approvals (#221 review)", () => {
+  it("says where the test call waits when the passkey prompt is cancelled", async () => {
+    const proposeTestCall = jest.fn(async () => ({ approval_id: "t1" }));
+    const cancelled = Object.assign(new Error("cancelled"), {
+      name: "NotAllowedError",
+    });
     const { passkeys } = await mount({
       emergency: jest.fn(async () => state(VERIFIED)),
       proposeTestCall,
     });
     passkeys.get.mockRejectedValueOnce(cancelled);
-    await waitFor(() => expect(screen.getByText('Test call')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Test call")).toBeTruthy());
     await act(async () => {
-      fireEvent.press(screen.getByText('Test call'));
+      fireEvent.press(screen.getByText("Test call"));
     });
-    await waitFor(() => expect(screen.getByText(/waits 15 minutes for your approval/)).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.getByText(/waits 15 minutes for your approval/),
+      ).toBeTruthy(),
+    );
     expect(screen.queryByText(/Nothing was changed/)).toBeNull();
   });
 
-  it('offers the waiting test call for approval', async () => {
+  it("offers the waiting test call for approval", async () => {
     const { client } = await mount({
-      emergency: jest.fn(async () => state({ ...VERIFIED, test_approval_id: 't1' })),
+      emergency: jest.fn(async () =>
+        state({ ...VERIFIED, test_approval_id: "t1" }),
+      ),
     });
-    await waitFor(() => expect(screen.getByText('Approve the test call')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText("Approve the test call")).toBeTruthy(),
+    );
     await act(async () => {
-      fireEvent.press(screen.getByText('Approve the test call'));
+      fireEvent.press(screen.getByText("Approve the test call"));
     });
-    await waitFor(() => expect(client.approveOptions).toHaveBeenCalledWith('t1'));
+    await waitFor(() =>
+      expect(client.approveOptions).toHaveBeenCalledWith("t1"),
+    );
   });
 
-  it('asks for no call while no phone provider is set up', async () => {
+  it("asks for no call while no phone provider is set up", async () => {
     const proposeTestCall = jest.fn();
     await mount({
-      emergency: jest.fn(async () => state({ ...VERIFIED, provider_configured: false })),
+      emergency: jest.fn(async () =>
+        state({ ...VERIFIED, provider_configured: false }),
+      ),
       proposeTestCall,
     });
-    await waitFor(() => expect(screen.getByText('Test call')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Test call")).toBeTruthy());
     await act(async () => {
-      fireEvent.press(screen.getByText('Test call'));
+      fireEvent.press(screen.getByText("Test call"));
     });
     expect(proposeTestCall).not.toHaveBeenCalled();
+  });
+});
+
+describe("emergency alerts with calls off (owner decision 2026-12-06)", () => {
+  it("shows calls off, the repeated alerts and the Focus note, and offers no call", async () => {
+    const setEmergencyNumber = jest.fn();
+    await mount({
+      emergency: jest.fn(async () => state({ calls_enabled: false })),
+      setEmergencyNumber,
+    });
+    await waitFor(() =>
+      expect(screen.getByText("Phone calls: off.")).toBeTruthy(),
+    );
+    expect(screen.getByText(/repeated \(5, 15 and 30/)).toBeTruthy();
+    expect(screen.getByText(/Settings › Focus/)).toBeTruthy();
+    expect(
+      screen.queryByLabelText("Your phone number, international format"),
+    ).toBeNull();
+    expect(screen.queryByText("Test call")).toBeNull();
   });
 });

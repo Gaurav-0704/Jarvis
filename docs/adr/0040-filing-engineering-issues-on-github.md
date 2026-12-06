@@ -36,7 +36,7 @@ Slice 1 makes Engineering items: a GitHub issue draft and, unless the item is ow
 - The app's Engineering screen gets "File on GitHub" (operator only), "Show filed" and "Filed as #N". The approval card shows the repository, title, labels and body.
 
 ## Known gaps
-- Sentry is not enabled yet; it needs locals capture off first (#307).
+- Sentry is not enabled yet. When it is, `tests/repo/test_sentry_config.py` fails CI on any init that captures local variables, request bodies or personal data, or has no `before_send` hook (#307).
 - An issue body is the item's text. It was verified and checked by the slice 1 content checks, but it is the assistant's writing in a public repository; the owner reads it on the card before signing.
 - The marker lookup reads the newest 100 `from-assistant` issues. A crash followed by more than 100 filings before the retry would file a duplicate; the rate limit makes that impossible in practice.
 - Revoking or rotating the token is manual (GitHub's settings and the config variable).

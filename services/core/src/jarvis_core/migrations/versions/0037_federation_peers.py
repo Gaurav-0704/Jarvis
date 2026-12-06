@@ -5,7 +5,7 @@ text is untrusted and stays sealed at rest). Unpairing deletes a peer and,
 by cascade, its messages (D10).
 
 Revision ID: 0037
-Revises: 0035 (re-parented on 0036 when Track A's native handoffs land)
+Revises: 0036
 Create Date: 2026-12-06
 """
 
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0037"
-down_revision: str | None = "0035"
+down_revision: str | None = "0036"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

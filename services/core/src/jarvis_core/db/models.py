@@ -241,6 +241,56 @@ class DeviceLink(Base):
     )
 
 
+HANDOFF_KINDS = ("link", "step_up", "approve")
+HANDOFF_STATUSES = ("open", "done", "claimed", "failed")
+
+
+class NativeHandoff(Base):
+    """A passkey ceremony run for a native app in the system browser sheet
+    (#263, ADR 0023). The result goes back to the app bound to its device key
+    (``jkt``) and a verifier only the app holds. Never stores a token, result
+    code or verifier: only their SHA-256 hashes."""
+
+    __tablename__ = "native_handoffs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('link', 'step_up', 'approve')", name="kind_valid"),
+        CheckConstraint(
+            "status IN ('open', 'done', 'claimed', 'failed')", name="status_valid"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    # The app's DPoP key thumbprint (RFC 7638): only it can claim.
+    jkt: Mapped[str] = mapped_column(String(64), nullable=False)
+    # step_up / approve: the app's session the page acts for.
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE")
+    )
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="CASCADE")
+    )
+    link_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("device_links.id", ondelete="CASCADE")
+    )
+    # SHA-256 of the ceremony URL's token (step_up / approve only).
+    token_hash: Mapped[bytes | None] = mapped_column(
+        LargeBinary, unique=True, index=True
+    )
+    # base64url SHA-256 of the app's verifier (PKCE S256).
+    verifier_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # SHA-256 of the one-time result code handed to the app.
+    result_hash: Mapped[bytes | None] = mapped_column(
+        LargeBinary, unique=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
 class UserSettings(Base):
     """Per-owner settings. One row per owner."""
 

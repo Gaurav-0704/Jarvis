@@ -1,6 +1,6 @@
 # Phase 5: Business CEO and the Board
 
-Status: **in progress**. Step A (#158) and slice 1 (#170) merged; the owner's decisions are in (2026-12-05, below). Slice 2 is in its PR. Slice 3 waits on Track A's egress allowlist (#69) and executor.
+Status: **built; at the phase gate** (2026-12-06). Step A (#158), slice 1 (#170), slice 2 (#198), slice 3a (#267) and slice 3b (#296) are merged; the gate needs the owner's checks below and the coordinator's gate review.
 Milestone: `Phase 5 - Business CEO` (#6). Issues: slice 1 #132-#135, slice 2 #138, #141, #144, slice 3 #147, #149, #152.
 Track: B (Agents), per `docs/ROADMAP.md` (ADR 0019). The owner's approval of the roadmap (2026-12-04) is his word to start this phase.
 Base: the latest `main` per slice (`main` at `f9cb5d3` when this was written).
@@ -211,5 +211,43 @@ Every issue: the ten items of `docs/BUILD_PROMPT.md` section 2a, reported pass /
 ### Slice 1 (merged in #170, 2026-12-05)
 Business CEO and Strategy & Research, the `business_ceo` route, `tasks.ceo` (migration 0026), business scope kinds, ADR 0025, 27 business evals, a business smoke turn. Gate evidence, the Definition of done tables and the review are in the PR. Follow-ups: #167, #168, #169; coordinator re-review #174 (items 1 and 2 folded into slice 2, item 3 answered in the slice 2 PR).
 
-### Slice 2 (in its PR)
-Marketing & Content (drafts kept in the app), the Board, the Drafts API and screen, the Business label and an "Ask the board" button, migration 0028, ADR 0026. Gate evidence and the Definition of done tables are in the slice 2 PR.
+### Slice 2 (merged in #198, 2026-12-05)
+Marketing & Content (drafts kept in the app), the Board, the Drafts API and screen, the Business label and an "Ask the board" button, migration 0028, ADR 0026. Gate evidence and the Definition of done tables are in the PR. Follow-ups: #192, #193, #194, #208.
+
+### Slice 3a (merged in #267, 2026-12-06)
+The owner-approved web fetch: action kind `web.fetch` (up to 5 URLs, one passkey), URL rules, the per-approval `web_fetch` egress purpose, the executor's page fetcher, sealed `web_pages` (migration 0033), the Web pages panel and the card. ADR 0028, accepted by the owner. Two coordinator review rounds (fetch deadline, charset fallback, streaming and gzip caps, NAT64 and IPv4-compatible addresses). Follow-up: #269.
+
+### Slice 3b (merged in #296, 2026-12-06)
+The quarantined web reader (claims with exact quotes, checked by code), the `web_read` job with failures marked and the owner told, research citing `web:` sources (untrusted, verifier sees the quotes), the department naming pages only before any web text, and a research-only `web` need on Business hand-offs. Migration 0034. ADR 0029, with the owner's option A (2026-12-06): quotes go only to the verifier. Follow-up: #299.
+
+### Phase gate: Definition of done
+Evidence is in each slice PR. Test and eval counts are the last full local runs before each merge, and CI was green on each merged head.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Business routing; personal stays personal; follow-ups stay | pass | #170, `services/core/tests/test_business.py` (both routes, follow-up, control) |
+| 2 | Tasks `personal` after migration 0026; not null; runs on `main`'s head | pass | #170, migration and schema tests |
+| 3 | Strategy & Research output refused whole on bad fields, missing or unknown sources, oversize text | pass | #170, `packages/agents/tests/test_business_ceo.py`, each with a control |
+| 4 | L0-L3 then code-rendered with badge and source links; an L0/L1/L2 failure goes back once | pass (L0 and L1 end-to-end tests owed) | #170; #168 adds the end-to-end L0/L1 failure tests |
+| 5 | Out-of-scope findings and options held back, audited `scope.blocked`, counted | pass | #170 |
+| 6 | Slice 1 evals with controls and a switch-it-off table | pass (controls to tighten) | #170, `evals/security/test_business_evals.py`; #169 tightens controls |
+| 7 | Smoke: one business turn end to end, no prompt or result text in logs | pass | `infra/scripts/smoke_core.py`, 87/87 at the last run |
+| 8 | Drafts: after L3, encrypted with `owner_id`, edit, copy, discard; 404 for another owner; nothing sends | pass | #198, route walk and evals |
+| 9 | Board: three fixed members, two rounds, six calls at most, pick and dissents by code, owned sources, budget for all six before starting | pass (budget is a check, not a hold) | #198; #193 and #208 make it a hold, with the orphan sweep |
+| 10 | Board only on the owner's ask | pass | #198, with a control; #192 fixes the pass keying on the last message |
+| 11 | App: Business label, Drafts list, board panel in the real web build; iPhone at the gate | web: pass in #198; **iPhone: owner, pending** | Owner action 4 |
+| 12 | Every fetch owner-approved, hosts per approval, page text read only by the quarantined reader; injection evals with controls; the real-model run if approved | pass, **real-model run not done** | #267, #296; `evals/security/test_web_fetch_evals.py`, `test_web_research_evals.py`; the real-model reader run waits for the coordinator's spend approval |
+| 13 | Each slice: CI green, full tests and evals with counts, smoke, a fresh-context review, no attribution | pass | Each PR. Last local full run (#296): pytest 2363 passed, security evals 797 passed, smoke 87/87 |
+
+### Known gaps at the gate
+- **Follow-up issues, queued for Track B, highest value first:**
+  - #299: web reader pages stuck in `pending` after a crash or with no model; sweep index.
+  - #269: retention and owner delete for fetched pages.
+  - #193 and #208: the Board budget is a check, not a hold; envelope sweep and rollover.
+  - #192: the Board pass keys on the last owner message.
+  - #167: personal hand-offs can pick business kinds.
+  - #174: unsourced business questions; L3 with zero claims.
+  - #168 and #169: L0 and L1 end-to-end tests; tighter eval controls.
+  - #194: question shape.
+- **Web research:** no pages that need a query string; no JavaScript rendering; the reader's claim sentence is a model paraphrase of untrusted text (owner-accepted residual risk, ADR 0029); no real-model reader run yet.
+- **Owner checks:** the iPhone checks (owner actions 3 and 4) and one approved web fetch on staging.
