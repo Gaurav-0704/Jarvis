@@ -452,6 +452,8 @@ def test_account_numbers_without_a_keyword_are_a_known_gap() -> None:
             "PASSWORD",
         ),
         ("Security answer for the bank is Rexie", "Rexie", "PASSWORD"),
+        ("password to the wifi: hunter2", "hunter2", "PASSWORD"),  # #279
+        ("the password to my router is Qx7-blue", "Qx7-blue", "PASSWORD"),  # #279
         ("Your code: 552 913.", "552 913", "OTP"),
         ("Alarm disarm code: 4-4-1-9", "4-4-1-9", "OTP"),
         ("use 908172 to approve", "908172", "OTP"),

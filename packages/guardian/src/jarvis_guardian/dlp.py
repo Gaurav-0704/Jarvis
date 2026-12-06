@@ -468,9 +468,10 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             # 1234", "password was changed to X", "password for the bank
             # is X"), then the value. An ordinary word right after the
             # keyword ("password reset", "PIN pad") is not a value.
-            # "for the bank" counts only when "is", "was", ":" or "=" follows,
-            # so "passphrase for the vault." doesn't take "vault." as a value.
-            r"(?:\s+(?:for|of)\s+(?:the\s+|my\s+)?\w+\b(?=\s+(?:is|was)\b|\s*[:=]))?"
+            # "for the bank" (also "of", and "to the wifi", #279) counts only
+            # when "is", "was", ":" or "=" follows, so "passphrase for the
+            # vault." doesn't take "vault." as a value.
+            r"(?:\s+(?:for|of|to)\s+(?:the\s+|my\s+)?\w+\b(?=\s+(?:is|was)\b|\s*[:=]))?"
             r"[\"']?(?:\s+(?:number|no\.?|code|is|was|now|set to|changed to|to))*"
             # Possessive (*+): a long run of spaces after a keyword with no
             # value can't backtrack (it was quadratic, #155 review).
