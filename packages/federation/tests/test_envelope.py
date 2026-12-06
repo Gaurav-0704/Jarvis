@@ -245,3 +245,26 @@ def test_a_deeply_nested_header_is_refused_not_raised() -> None:
         p.receive(_join(b"[" * 60000, b"", b""))
     with pytest.raises(Refused, match="malformed"):
         parse_header(b'{"' + b"[" * 600)  # over the header cap
+
+
+def test_an_unknown_handle_costs_a_signature_check_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coordinator's review of #323: a paired and an unknown handle do the
+    same work (ADR 0034 section 2)."""
+    calls: list[bytes] = []
+
+    class Counting:
+        def verify(self, signature: bytes, data: bytes) -> bool:
+            calls.append(data)
+            return False
+
+    monkeypatch.setattr(env, "_DUMMY_PEER", Counting())
+    p = Pair()
+    with pytest.raises(Refused, match="unknown_peer"):
+        p.receive(p.send(sender_handle=new_handle()))
+    with pytest.raises(Refused, match="not_for_me"):
+        p.receive(p.send(recipient_handle=new_handle()))
+    assert len(calls) == 2
+    p.receive(p.send())  # control: a paired sender uses its real key
+    assert len(calls) == 2

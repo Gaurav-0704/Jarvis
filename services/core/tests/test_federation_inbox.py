@@ -246,3 +246,34 @@ def test_an_internal_failure_answers_like_any_refusal(
     monkeypatch.setattr(federation_inbox, "identity_for", boom)
     r = _post(world, _send(world))
     assert r.status_code == 400 and r.json() == REFUSED
+
+
+def test_a_peer_of_another_owner_cant_use_this_owners_handle(world: World) -> None:
+    """Review of #323: Carol's peer (Dave) addresses Bob with Bob's handle in
+    his pairing with Alice. The handle names Bob's pairing with Alice, whose
+    sender handle and keys aren't Dave's: refused. Control: Alice's own
+    envelope is accepted."""
+    dave = Identity.generate()
+    with world.factory() as db, db.begin():  # type: ignore[operator]
+        carol = uuid.uuid4()
+        db.add(User(id=carol, owner_id=carol, display_name="Carol"))
+        db.flush()
+        ensure_identity(db, carol)
+        d_handle = new_handle()
+        db.add(
+            FederationPeer(
+                owner_id=carol,
+                my_handle=new_handle(),
+                their_handle=d_handle,
+                origin="https://dave-fed.tail7777.ts.net",
+                signing_public=dave.public.signing,
+                encryption_public=dave.public.encryption,
+                fingerprint=dave.public.fingerprint,
+                level="friend",
+                status="active",
+            )
+        )
+    wire = _send(world, sender=dave, sender_handle=d_handle)  # to Bob's handle
+    r = _post(world, wire)
+    assert r.status_code == 400 and r.json() == REFUSED
+    assert _post(world, _send(world)).status_code == 200
