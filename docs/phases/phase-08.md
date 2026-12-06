@@ -216,5 +216,9 @@ Relayed by the coordinator, 2026-12-06.
 ### Gate steps for the owner
 1. On the iPhone (the Home Screen app), open Settings › Emergency alerts and check it shows "Phone calls: off" and the Focus note.
 2. On the iPhone, allow the app in each Focus you use (Settings › Focus › mode › Apps), as the note says.
-3. Optional end-to-end check of the repeated push. Trigger a test finding the same way as at the Phase 6 gate, leave it unacknowledged for 5 minutes, and check that "Urgent security alert" arrives. Then mark the finding as seen and check no further repeats come.
+3. Optional end-to-end check of the repeated push. It costs one recovery code and signs out your other sessions:
+   - sign in once with a recovery code (this raises a `recovery_used` finding, one of the calling kinds);
+   - wait 5 minutes without marking it as seen, and check that "Urgent security alert" arrives;
+   - then mark it as seen in Settings › Security, and check no further repeats come;
+   - make new recovery codes afterwards.
 
