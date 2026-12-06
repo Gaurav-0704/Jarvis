@@ -74,8 +74,8 @@ modes=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE
   'for f in /s/*; do stat -c "%n %a %u" "$f"; done')
 echo "$modes" | grep -v " 400 " && fail "a secret file isn't 0400"
 echo "$modes" | grep -q "/s/postgres_password 400 999" || fail "postgres_password owner"
-[ "$(echo "$modes" | grep -c " 400 10001")" = 10 ] || fail "core secret owners"
-ok "11 secret files, 0400, owned by 10001 (postgres_password by 999)"
+[ "$(echo "$modes" | grep -c " 400 10001")" = 11 ] || fail "core secret owners"
+ok "12 secret files, 0400, owned by 10001 (postgres_password by 999)"
 sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c 'sha256sum /s/*'; }
 first=$(sums)
 bash init-secrets.sh </dev/null >/dev/null
@@ -89,6 +89,8 @@ g=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c
 [ "$g" = "$(printf '400 10001\n31')" ] || fail "set-secret wrote: $g"
 printf 'not a key\n' | bash set-secret.sh anthropic_api_key >/dev/null 2>&1 \
   && fail "set-secret accepted a malformed API key"
+printf 'too-short\n' | bash set-secret.sh twilio_api_key_secret >/dev/null 2>&1 \
+  && fail "set-secret accepted a malformed Twilio secret"
 printf 'k1:xxx\n' | bash set-secret.sh encryption_keys >/dev/null 2>&1 \
   && fail "set-secret replaced a keyring"
 [ "$(sums | grep encryption_keys)" = "$(echo "$first" | grep encryption_keys)" ] \

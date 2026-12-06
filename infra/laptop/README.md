@@ -21,6 +21,12 @@ The core connects to Postgres as `jarvis_app` (it can't rewrite the audit
 log, ADR 0015) and refuses to start as anything stronger. Only `migrate`
 holds the owner's database URL.
 
+## Upgrading an existing install
+After pulling a new version, run `bash infra/laptop/init-secrets.sh` once
+before `up`. It only adds secret files a new version needs (for example the
+empty `twilio_api_key_secret`, Phase 8) and never replaces an existing one.
+Without it, `docker compose up` stops with "secret file not found".
+
 ## First start
 
 1. Build the image (from the repo root):
@@ -204,9 +210,10 @@ Then:
 ```bash
 bash infra/laptop/set-secret.sh anthropic_api_key
 bash infra/laptop/set-secret.sh google_client_secret
+bash infra/laptop/set-secret.sh twilio_api_key_secret   # emergency calls, docs/emergency-calls.md
 bash infra/laptop/set-secret.sh bootstrap_token   # Enter alone empties it after setup
 ```
-Only these three can be set this way; keyrings and database passwords are
+Only these four can be set this way; keyrings and database passwords are
 never replaced. Google also needs, in `~/.jarvis/laptop.env`,
 `JARVIS_GOOGLE_CLIENT_ID=...` and
 `JARVIS_GOOGLE_REDIRECT_URI=https://jarvis.tail1234.ts.net/app/google-callback`
