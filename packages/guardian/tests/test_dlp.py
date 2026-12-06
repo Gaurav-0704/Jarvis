@@ -383,6 +383,11 @@ def test_only_the_exact_marker_is_skipped(value: str) -> None:
         ("My card is 4111111111111111.", "4111111111111111", "CARD"),
         ("Ref No.4111111111111111 here", "4111111111111111", "CARD"),
         ("card 4111 1111 1111 1111/", "4111 1111 1111 1111", "CARD"),
+        # Coordinator review: a card followed by an expiry or a decimal
+        # (main redacts these; the first review fix had stopped).
+        ("card 4111 1111 1111 1111/12", "4111 1111 1111 1111", "CARD"),
+        ("4111111111111111/12/27", "4111111111111111", "CARD"),
+        ("4111111111111111.5", "4111111111111111", "CARD"),
         ("Tu código es 482913", "482913", "OTP"),
         ("Ваш код: 482913", "482913", "OTP"),
         ("Your login code\n482913", "482913", "OTP"),

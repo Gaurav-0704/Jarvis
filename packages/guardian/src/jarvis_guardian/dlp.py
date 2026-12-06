@@ -167,10 +167,12 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         # Spaces or dashes between digits, or a line break (#120: a card
         # number split across lines); dots or slashes only between groups of
         # four ("4111.1111.1111.1111"), so dotted dates and times aren't
-        # cards. A trailing "." or "/" (end of a sentence) still matches.
+        # cards. The plain form ends at the last digit, whatever follows
+        # ("...1111.", "...1111/12/27" with an expiry, "...1111.5"); only
+        # the dotted form must not run on into more dotted digits.
         # Luhn-checked.
         re.compile(
-            r"(?<![\d-])\d(?:(?:[ -]|[ \t]*\r?\n[ \t]*)?\d){12,18}(?![\d-]|[./]\d)"
+            r"(?<![\d-])\d(?:(?:[ -]|[ \t]*\r?\n[ \t]*)?\d){12,18}(?![\d-])"
             r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
         ),
         0,
