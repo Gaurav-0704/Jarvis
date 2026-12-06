@@ -430,6 +430,8 @@ def test_own_and_quoted_text_share_one_cap() -> None:
         ("starts 2026-12-03T15:00:00-0500", time(15), "2026-12-03 15:00", True),
         ("starts 2026-12-03 15:00:00-05:00", time(15), "2026-12-03 15:00", True),
         ("starts 2026-12-03T10:00-05:00", time(10), "2026-12-03 10:00", True),
+        ("starts 2026-12-03 10:00+05:30", time(10), "2026-12-02 23:30", True),
+        ("starts 2026-12-03T10:00Z", time(10), "2026-12-03 05:00", True),
         ("at 15:00 +0000 on December 3", time(15), "2026-12-03 10:00", True),
         ("check-in at 0900Z on December 4", time(9), "2026-12-04 04:00", True),
         ("call at 11 p.m. U.T.C. on December 3", time(23), "2026-12-03 18:00", True),
@@ -474,3 +476,13 @@ def test_more_iso_and_written_forms_are_converted(
 )
 def test_new_forms_cause_no_false_conversions(text: str) -> None:
     assert zones.find(text, TODAY, NY) == []
+
+
+def test_an_iso_date_with_a_zoned_range_is_still_read() -> None:
+    """#256 review: the ISO form refuses "10:00-11:00" as an offset, and
+    the plain clock path still reads the range and its zone."""
+    found = zones.find("Call 2026-12-03 10:00-11:00 UTC", TODAY, NY)
+    assert [z.local.strftime("%Y-%m-%d %H:%M") for z in found] == [
+        "2026-12-03 05:00",
+        "2026-12-03 06:00",
+    ]

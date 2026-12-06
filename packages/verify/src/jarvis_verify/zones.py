@@ -126,11 +126,16 @@ _ZONE = (
 )
 # #114: an ISO 8601 timestamp with its zone: "2026-12-03T23:00:00Z",
 # "2026-12-03 23:00+00:00", "2026-12-03T23:00:00.000+0000". Its date is
-# its own.
+# its own. A minus offset counts only in real ISO form (a "T" or seconds):
+# "2026-12-03 10:00-11:00 UTC" is a written range, so the ISO form doesn't
+# match it and the plain clock path reads it (#256 review).
+_ISO_OFFSET = r"(?:[01]\d|2[0-3]):?[0-5]\d(?![\d:])"
 _ISO = (
-    r"(?P<isod>\d{4}-\d{2}-\d{2})(?P<isot>[T ])(?P<isoh>[01]\d|2[0-3])"
+    r"(?P<isod>\d{4}-\d{2}-\d{2})(?:(?P<isot>T)| )(?P<isoh>[01]\d|2[0-3])"
     r":(?P<isom>[0-5]\d)(?P<isos>:[0-5]\d(?:\.\d{1,6})?)?\s*"
-    rf"(?P<isoz>z\b|[+\-{_MINUS}](?:[01]\d|2[0-3]):?[0-5]\d(?![\d:]))"
+    rf"(?P<isoz>z\b|\+{_ISO_OFFSET}"
+    rf"|(?(isot)(?:[\-{_MINUS}]{_ISO_OFFSET})"
+    rf"|(?(isos)(?:[\-{_MINUS}]{_ISO_OFFSET})|(?!))))"
 )
 _MERIDIEM = r"(?:a\.?m\.?|p\.?m\.?)"
 # A clock time: "11pm", "11 p.m.", "9:30am", "11.30pm", "15:00", "23h00",
@@ -359,15 +364,6 @@ def find(text: str, today: date, owner_zone: tzinfo) -> list[ZonedTime]:
         if said is None or zone is None:
             continue
         if m.group("isod"):
-            if (
-                m.group("isot") == " "
-                and m.group("isos") is None
-                and m.group("isoz")[0] in ("-", _MINUS)
-            ):
-                # "2026-12-03 10:00-11:00" is a written range, not 10:00 at
-                # UTC-11: a minus offset counts only in real ISO form (a "T"
-                # or seconds), as in "2026-12-03T10:00-05:00".
-                continue
             # An ISO timestamp carries its own date: never a nearby one.
             try:
                 day = date.fromisoformat(m.group("isod"))
