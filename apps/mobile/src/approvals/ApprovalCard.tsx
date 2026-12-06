@@ -65,6 +65,19 @@ export function payloadLines(a: Approval): string[] {
       ...urls.map((u) => `• ${u}`),
     ];
   }
+  if (a.action === 'call.owner_verify') {
+    return ['One phone call to your emergency number. It speaks a six-digit code; nothing else.'];
+  }
+  if (a.action === 'call.owner_test') {
+    return ['One test call to your emergency number, with a fixed test message.'];
+  }
+  if (a.action === 'call.owner_emergency') {
+    return [
+      `Calls your emergency number when a serious security alert stays unanswered for ${String(p.wait_minutes ?? '')} minutes.`,
+      `At most ${String(p.max_per_day ?? '')} calls a day, at least ${String(p.min_gap_minutes ?? '')} minutes apart. The call says only that there is an alert.`,
+      'Lasts a year. Turn it off any time in Settings, without a passkey.',
+    ];
+  }
   return [];
 }
 

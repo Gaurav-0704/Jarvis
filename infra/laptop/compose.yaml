@@ -108,6 +108,13 @@ services:
       JARVIS_MODEL_VERIFIER: ${JARVIS_MODEL_VERIFIER:-}
       JARVIS_MODEL_VERIFIER_HIGH_STAKES: ${JARVIS_MODEL_VERIFIER_HIGH_STAKES:-}
       JARVIS_MODEL_BOARD: ${JARVIS_MODEL_BOARD:-}
+      # Emergency calls (Phase 8, ADR 0038): off unless the provider is set.
+      # Names and steps: docs/emergency-calls.md.
+      JARVIS_TELEPHONY_PROVIDER: ${JARVIS_TELEPHONY_PROVIDER:-}
+      JARVIS_TWILIO_ACCOUNT_SID: ${JARVIS_TWILIO_ACCOUNT_SID:-}
+      JARVIS_TWILIO_API_KEY_SID: ${JARVIS_TWILIO_API_KEY_SID:-}
+      JARVIS_TWILIO_FROM_NUMBER: ${JARVIS_TWILIO_FROM_NUMBER:-}
+      JARVIS_TWILIO_API_KEY_SECRET_FILE: /run/secrets/twilio_api_key_secret
       JARVIS_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
     secrets:
       - database_url
@@ -118,6 +125,7 @@ services:
       - anthropic_api_key
       - bootstrap_token
       - google_client_secret
+      - twilio_api_key_secret
     volumes:
       # Signed audit checkpoints outside Postgres (ADR 0015). The image makes
       # /var/lib/jarvis/audit owned by 10001, mode 0700; a new volume keeps it.
@@ -215,3 +223,5 @@ secrets:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/bootstrap_token
   google_client_secret:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/google_client_secret
+  twilio_api_key_secret:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/twilio_api_key_secret

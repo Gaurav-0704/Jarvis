@@ -11,6 +11,8 @@ passkey check (step-up).
 * ``POST /emergency/standing``: propose the standing approval for the
   verified number; the owner signs it with a passkey in Approvals.
 * ``DELETE /emergency/standing``: withdraw it at once (no passkey).
+* ``POST /emergency/test-call``: propose one test call (step-up; one an
+  hour), which the owner approves with a passkey like any call (#221).
 
 No route places a call: only the executor does (rule 1).
 """
@@ -33,20 +35,25 @@ from jarvis_core.auth.deps import (
     require_principal,
 )
 from jarvis_core.auth.service import require_recent_auth
-from jarvis_core.db.models import Approval, EmergencyCall
+from jarvis_core.db.models import Approval, EmergencyCall, User
 from jarvis_core.emergency import numbers
 
 router = APIRouter(
     prefix="/emergency", tags=["emergency"], dependencies=[Depends(require_principal)]
 )
 ACTION = "call.owner_emergency"
+VERIFY = "call.owner_verify"
+TEST = "call.owner_test"
 STANDING_TTL = timedelta(days=365)
+TEST_EVERY = timedelta(hours=1)
+TEST_TTL = timedelta(minutes=15)
 _ERRORS = {
     "bad_number": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "no_number": status.HTTP_409_CONFLICT,
     "not_verified": status.HTTP_409_CONFLICT,
     "no_code": status.HTTP_409_CONFLICT,
     "wrong_code": status.HTTP_400_BAD_REQUEST,
+    "too_soon": status.HTTP_429_TOO_MANY_REQUESTS,
 }
 
 
@@ -76,8 +83,39 @@ class EmergencyOut(BaseModel):
     number_ending: str | None  # the last two digits, to recognise it
     standing_status: str | None  # pending, approved, or None
     standing_approval_id: uuid.UUID | None
+    verify_approval_id: uuid.UUID | None  # a verification call waiting for approval
+    test_approval_id: uuid.UUID | None  # a test call waiting for approval
+    test_available_at: datetime | None  # None: a test call may be asked for now
     provider_configured: bool
     calls: list[CallOut]
+
+
+def _latest(db: DbSession, owner_id: uuid.UUID, action: str) -> Approval | None:
+    return db.scalar(
+        select(Approval)
+        .where(Approval.owner_id == owner_id, Approval.action == action)
+        .order_by(Approval.created_at.desc())
+        .limit(1)
+    )
+
+
+def _waiting(row: Approval | None, now: datetime) -> Approval | None:
+    """``row`` if it still waits for the owner's approval (pending and not
+    expired), else None."""
+    if row is None or row.status != "pending":
+        return None
+    if row.expires_at is not None and row.expires_at <= now:
+        return None
+    return row
+
+
+def _next_test(db: DbSession, owner_id: uuid.UUID, now: datetime) -> datetime | None:
+    """When the next test call may be asked for: an hour after the last one
+    was asked for (approved or not), or None if it may be now."""
+    last = _latest(db, owner_id, TEST)
+    if last is None or last.created_at + TEST_EVERY <= now:
+        return None
+    return last.created_at + TEST_EVERY
 
 
 @router.get("")
@@ -97,6 +135,10 @@ def get_state(
         .order_by(Approval.created_at.desc())
         .limit(1)
     )
+    now = datetime.now(UTC)
+    verify = _waiting(_latest(db, principal.user_id, VERIFY), now)
+    test = _waiting(_latest(db, principal.user_id, TEST), now)
+    available = _next_test(db, principal.user_id, now)
     calls = db.scalars(
         select(EmergencyCall)
         .where(EmergencyCall.owner_id == principal.user_id)
@@ -109,6 +151,9 @@ def get_state(
         number_ending=number.number[-2:] if number is not None else None,
         standing_status=standing.status if standing is not None else None,
         standing_approval_id=standing.id if standing is not None else None,
+        verify_approval_id=verify.id if verify is not None else None,
+        test_approval_id=test.id if test is not None else None,
+        test_available_at=available,
         provider_configured=settings.telephony_provider is not None,
         calls=[
             CallOut(created_at=c.created_at, status=c.status, reason=c.reason)
@@ -142,9 +187,8 @@ def set_number(
     now = datetime.now(UTC)
     # The old number's standing approval and any pending verification call.
     approvals.withdraw_open(db, principal.user_id, principal.actor, ACTION, now)
-    approvals.withdraw_open(
-        db, principal.user_id, principal.actor, "call.owner_verify", now
-    )
+    approvals.withdraw_open(db, principal.user_id, principal.actor, VERIFY, now)
+    approvals.withdraw_open(db, principal.user_id, principal.actor, TEST, now)
     try:
         number = numbers.add_number(
             db, principal.user_id, principal.actor, body.number, now
@@ -155,7 +199,7 @@ def set_number(
         db,
         owner_id=principal.user_id,
         actor=principal.actor,
-        action="call.owner_verify",
+        action=VERIFY,
         payload={"number_id": str(number.id)},
         summary=(
             f"Call your new emergency number ({masked(number.number)}) once "
@@ -238,3 +282,36 @@ def withdraw(principal: CurrentPrincipal, db: DbSession) -> Response:
         db, principal.user_id, principal.actor, ACTION, datetime.now(UTC)
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/test-call")
+def propose_test_call(
+    principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> ProposedOut:
+    """Ask for one test call to the verified number (#221): step-up, at most
+    one an hour. The owner then approves it with a passkey; the executor
+    places it with the fixed test words."""
+    require_recent_auth(settings, principal)
+    number = numbers.active_number(db, principal.user_id)
+    if number is None:
+        raise _fail(numbers.EmergencyError("no_number"))
+    if number.verified_at is None:
+        raise _fail(numbers.EmergencyError("not_verified"))
+    # One owner's requests one at a time, so two can't both pass the check.
+    db.execute(select(User.id).where(User.id == principal.user_id).with_for_update())
+    now = datetime.now(UTC)
+    if _next_test(db, principal.user_id, now) is not None:
+        raise _fail(numbers.EmergencyError("too_soon"))
+    row = approvals.propose(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action=TEST,
+        payload={"number_id": str(number.id)},
+        summary=f"One test call to your emergency number ({masked(number.number)}).",
+        target=f"emergency_number:{number.id}",
+        source_ref=None,
+        now=now,
+        ttl=TEST_TTL,
+    )
+    return ProposedOut(approval_id=row.id)
