@@ -38,6 +38,7 @@ def gmail_message(
     subject: str = "Your bill",
     ms: int = 1_764_806_400_000,  # 2025-12-04T00:00:00Z
     attachment: bool = False,
+    message_id: str | None = None,
 ) -> dict[str, Any]:
     """A ``format=full`` message as Gmail returns it."""
     parts: list[dict[str, Any]] = []
@@ -63,7 +64,7 @@ def gmail_message(
         )
     return {
         "id": gmail_id,
-        "threadId": "t" + gmail_id,
+        "threadId": "f" + gmail_id,
         "labelIds": ["INBOX"],
         "internalDate": str(ms),
         "payload": {
@@ -71,6 +72,7 @@ def gmail_message(
             "headers": [
                 {"name": "From", "value": sender},
                 {"name": "Subject", "value": subject},
+                *([{"name": "Message-ID", "value": message_id}] if message_id else []),
             ],
             "parts": parts,
         },
@@ -97,6 +99,11 @@ class FakeGoogle:
     revoked: list[str] = field(default_factory=list)
     on_request: Callable[[httpx2.Request], None] | None = None
     failing: set[str] = field(default_factory=set)  # message ids answering 503
+    # Writes (slice 4): what the executor created.
+    drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    calendars: list[dict[str, Any]] = field(default_factory=list)
+    events: dict[str, dict[str, Any]] = field(default_factory=dict)
+    event_params: list[dict[str, str]] = field(default_factory=list)
     issued: int = 0
 
     def add(self, message: dict[str, Any], *, new: bool = False) -> None:
@@ -105,6 +112,17 @@ class FakeGoogle:
         self.inbox.insert(0, message["id"])
         if new:
             self.added_since.append(message["id"])
+
+    def writer(self) -> Any:
+        """The executor's writer over the egress write checks, this fake below."""
+        from jarvis_executor.google_write import GoogleWriter
+
+        transport = httpx2.MockTransport(self.handle)
+        return GoogleWriter(
+            factory=lambda: egress.client(
+                egress.Purpose.GOOGLE_WRITE, transport=transport
+            )
+        )
 
     def client(self) -> GoogleClient:
         """A real client over the egress checks, with this fake below them."""
@@ -126,8 +144,52 @@ class FakeGoogle:
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
             self.revoked.append(form.get("token", ""))
             return httpx2.Response(200 if self.revoke_ok else 503)
+        if url.host == "gmail.googleapis.com" and "/drafts" in url.path:
+            return self._drafts(request)
         if url.host == "gmail.googleapis.com":
             return self._gmail(request)
+        if url.host == "www.googleapis.com" and url.path.startswith("/calendar/v3"):
+            return self._calendar(request)
+        return httpx2.Response(404)
+
+    def _drafts(self, request: httpx2.Request) -> httpx2.Response:
+        import base64 as b64mod
+        import email
+
+        if request.method == "GET":
+            wanted = dict(request.url.params).get("q", "").removeprefix("rfc822msgid:")
+            hits = [
+                {"id": i}
+                for i, d in self.drafts.items()
+                if d["mime"]["Message-ID"] == wanted
+            ]
+            return httpx2.Response(200, json={"drafts": hits} if hits else {})
+        body = json.loads(request.content)
+        raw = b64mod.urlsafe_b64decode(body["message"]["raw"])
+        draft_id = f"r{len(self.drafts) + 1}"
+        self.drafts[draft_id] = {
+            "mime": email.message_from_bytes(raw),
+            "thread": body["message"].get("threadId"),
+        }
+        return httpx2.Response(200, json={"id": draft_id})
+
+    def _calendar(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if request.method == "POST" and path == "/calendar/v3/calendars":
+            body = json.loads(request.content)
+            cal = {"id": f"cal{len(self.calendars) + 1}@group.calendar.google.com"}
+            self.calendars.append(body | cal)
+            return httpx2.Response(200, json=cal)
+        if request.method == "POST" and path.endswith("/events"):
+            self.event_params.append(dict(request.url.params))
+            body = json.loads(request.content)
+            if body["id"] in self.events:
+                return httpx2.Response(409)
+            self.events[body["id"]] = body
+            return httpx2.Response(200, json={"id": body["id"]})
+        if request.method == "GET" and "/events/" in path:
+            event = self.events.get(path.rsplit("/", 1)[1])
+            return httpx2.Response(200, json=event) if event else httpx2.Response(404)
         return httpx2.Response(404)
 
     def _token(self, request: httpx2.Request) -> httpx2.Response:
@@ -168,7 +230,7 @@ class FakeGoogle:
             limit = int(params.get("maxResults", 100))
             ids = self.inbox[:limit]
             return httpx2.Response(
-                200, json={"messages": [{"id": i, "threadId": "t" + i} for i in ids]}
+                200, json={"messages": [{"id": i, "threadId": "f" + i} for i in ids]}
             )
         if path == "/history":
             if self.history_expired:

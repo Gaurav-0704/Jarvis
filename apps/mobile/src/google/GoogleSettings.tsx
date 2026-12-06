@@ -8,7 +8,7 @@
  * synced from Google and shows the deletion receipt.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import type { DeletionReceipt, GoogleStatus } from '@/api/client';
@@ -85,11 +85,11 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
     };
   }, [fetchStatus]);
 
-  async function connect() {
+  async function connect(choice: { drafts?: boolean; calendar?: boolean } = {}) {
     setBusy(true);
     setError(null);
     try {
-      const { authorization_url: url } = await call((api) => api.googleConnect());
+      const { authorization_url: url } = await call((api) => api.googleConnect(choice));
       open(url);
     } catch (err) {
       setError(messageFor(err));
@@ -131,7 +131,7 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
             <Button
               label="Connect Gmail (read-only)"
               disabled={busy || !status.configured}
-              onPress={() => void connect()}
+              onPress={() => void connect({})}
             />
           ) : (
             <Text style={{ color: t.muted }}>Connect from the web app for now.</Text>
@@ -152,6 +152,38 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
               : `Read-only. ${status.emails} emails synced, ${status.open_items} open items.` +
                 (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '')}
           </CardMeta>
+          {status.status === 'active' && Platform.OS === 'web' && (
+            <View style={styles.wrap}>
+              <View style={styles.row}>
+                <Text style={{ color: t.text, flex: 1 }}>
+                  Let the assistant create Gmail drafts (never sent; each needs your approval)
+                </Text>
+                <Switch
+                  accessibilityLabel="Gmail drafts"
+                  value={Boolean(status.drafts_enabled)}
+                  disabled={busy}
+                  onValueChange={(on) =>
+                    void connect({ drafts: on, calendar: Boolean(status.calendar_enabled) })
+                  }
+                />
+              </View>
+              <View style={styles.row}>
+                <Text style={{ color: t.text, flex: 1 }}>
+                  Let the assistant add events to its own calendar (no guests; each needs your
+                  approval)
+                </Text>
+                <Switch
+                  accessibilityLabel="Assistant calendar"
+                  value={Boolean(status.calendar_enabled)}
+                  disabled={busy}
+                  onValueChange={(on) =>
+                    void connect({ drafts: Boolean(status.drafts_enabled), calendar: on })
+                  }
+                />
+              </View>
+              <CardMeta>Changing these asks Google again for exactly what you allow.</CardMeta>
+            </View>
+          )}
           {confirming ? (
             <View style={styles.wrap}>
               <Text accessibilityRole="alert" style={{ color: t.text }}>
@@ -198,4 +230,5 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
 
 const styles = StyleSheet.create({
   wrap: { gap: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

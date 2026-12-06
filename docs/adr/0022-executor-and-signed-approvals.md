@@ -53,6 +53,8 @@ The DLP filter runs **when the proposal is created**, so the owner approves the 
 ### D8. #70 rate limits and stop-all
 As specified in #70. The defaults (owner to confirm) are: per recipient 3/hour and 10/day; per action kind 10/hour and 30/day; total 20/hour. Raising a limit needs step-up. Stop-all is a Settings switch plus an authed route. Turning it on needs no step-up; turning it off needs step-up. Both are audited and shown in the app while on.
 
+**As built (slice 4, #232):** the #70 limits are the code defaults above, with **no way to raise them**: there is no owner setting yet, so "raising a limit needs step-up" has nothing to guard today. Owner overrides (lower freely, raise with step-up, audited) and the once-per-window notice are #227. Also as built: an interrupted run (crash, lost lease, failed final write) is never resumed. The executor's own check marks it `failed` (`interrupted`) when its job runs again, and a sweep in the app's background loop does the same for rows stuck in `executing` past the job deadline. Drafts carry the `X-Jarvis-Approval` marker and a Message-ID derived from the approval; the Message-ID is what a retry searches for.
+
 ## Consequences
 - The first executor touches four protected areas (executor, approval routes, guardian egress, CI tests). The slice 4 PR is marked for owner review.
 - Tracks B and D get a stable interface: an action kind registers a payload schema, a DLP field list, a rate-limit key function and an egress purpose with path rules. Adding a kind is a reviewed change to the protected package.
