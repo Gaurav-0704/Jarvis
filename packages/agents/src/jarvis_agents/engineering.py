@@ -71,7 +71,8 @@ OWNER_ONLY_LABEL = "owner-only-review"
 PROTECTED_RULE = (
     "`packages/guardian/`, `services/executor/`, approval and permission code, "
     "`.github/`, `.claude/`, `CLAUDE.md`, `docs/BUILD_PROMPT.md`, "
-    "`evals/security/`, and the Engineering department's own checks and "
+    "`evals/security/`, the laptop backup and restore scripts in "
+    "`infra/laptop/`, and the Engineering department's own checks and "
     "prompts in `packages/agents`"
 )
 # The repo layout, from CLAUDE.md "Repo layout (target)" (repo test).
@@ -114,6 +115,7 @@ PROTECTED_PATHS = (
     "CLAUDE.md",
     "docs/BUILD_PROMPT.md",
     "evals/security",
+    "infra/laptop",
 )
 PROTECTED: tuple[tuple[str, str], ...] = (
     ("guardian", r"guardian\w*|security package"),
