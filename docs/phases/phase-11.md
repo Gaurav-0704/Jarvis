@@ -173,3 +173,23 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Results
 Written by slices 1-3.
+
+### Slice 2: public docs (gate evidence and the review are in its PR)
+- **Repository front:**
+  - `README.md` for the public: what it is, what it never does, what you need and what it costs, install, links;
+  - `SECURITY.md` with the fast-patch policy (D4): acknowledge within 3 days, critical within 7, high within 30, latest release only, advisory plus a signed release;
+  - `CONTRIBUTING.md`: the rules a change must keep, protected paths, the checks.
+- **`docs/self-hosting/`:**
+  - install, phone and updates;
+  - the AI key and spend caps (D2);
+  - your own Google client step by step, with the 7-day Testing limit (D5, D6);
+  - Web Push by default and your own native app (D7, Phase 9 D13);
+  - backups and how long deleted data survives;
+  - safety switches and the self-audit.
+- **`docs/privacy-policy.md`:** the one policy (D9), written here because Phase 9 slice 4 (#266) hadn't written its draft yet. Phase 9 slice 4 reuses it.
+  - It covers what the software stores on the operator's computer and what leaves it, per recipient and only when turned on.
+  - It includes Google's Limited Use statement, and keeping and deleting data.
+  - Publishing it on GitHub Pages is the owner's step at going public (slice 3 checklist).
+- **Not in this PR (flagged):**
+  - the third-party licence list and its CI check (scope item 9) need a licence tool and a `.github/` change: a follow-up PR;
+  - the laptop stack doesn't pass the spend-cap variables to the core yet. The docs say the defaults apply there; follow-up #291.

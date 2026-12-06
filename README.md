@@ -1,25 +1,59 @@
 # Jarvis
 
-An open-source, self-hosted personal chief of staff. Jarvis coordinates a Personal CEO, a Business CEO, and a Guardian, verifies every result before it reaches you, and never acts outside the system without your approval.
+A self-hosted personal chief of staff. It keeps track of your promises and the people in your life, reads your inbox for bills and deadlines, drafts replies and calendar events for you to approve, and watches its own security. It runs on **your own computer**, uses **your own AI key**, and **never acts outside the system without your passkey approval**.
 
-> Status: Phase 0 (foundation). Private while in early development.
+The assistant's name is yours to choose (Settings). "Jarvis" is only the project's name.
 
-## Principles
-- You make every final decision. Agents propose; you approve.
-- Every result shows sources, confidence, and what was verified.
-- Security is enforced in code: approval-first executor, default-deny policy gate, hash-chained activity log, data-loss filter.
-- Your data is never used for training. Disconnect = delete.
-- Bring your own AI key. Rename your assistant.
+## What it never does
+- **Send anything on its own.** Agents propose; you approve each outbound action with your passkey, and only a separate executor runs it after checking that approval. Gmail access is read and drafts only: it can't send email.
+- **Touch money.** No banking, payments or purchases, by design.
+- **Phone home.** Your instance never contacts this project: no telemetry, no update checks. Updates are signed releases you apply yourself.
+- **Open a public port.** Your phone reaches your computer over your own private Tailscale network.
+
+Security is enforced in code, not in prompts:
+- a default-deny policy gate;
+- a data-loss filter before every model call, log or outbound message;
+- a hash-chained activity log written only by code;
+- a kill switch, and a "stop all outbound" switch;
+- a Guardian that watches and alerts;
+- a self-audit command.
+
+## What you need
+- **An always-on computer:** Windows 11 with WSL2, or Linux, with Docker. It is the server; calls and alerts happen only while it is on.
+- **[Tailscale](https://tailscale.com)** on that computer and your phone (free for personal use).
+- **An Anthropic Console API key**, with your own spend limit. The app adds its own daily and monthly caps.
+- **Optional:**
+  - a Google Cloud project for Gmail and calendar (your own OAuth client; step-by-step in the docs);
+  - a Twilio account for emergency phone calls.
+
+**What it costs:** your Anthropic usage, under the caps you set. Everything else above has a free tier for one person; Twilio is paid if you use calls.
+
+## Install
+In WSL (or a Linux shell), with Docker running:
+```bash
+git clone https://github.com/Gaurav-0704/Jarvis.git
+cd Jarvis
+git checkout <latest release tag>
+bash infra/laptop/install.sh
+```
+It asks for your tailnet name and your Anthropic key, starts everything, and runs the self-audit. It then lists the next steps:
+- join your tailnet;
+- create your passkey;
+- link your phone;
+- set up backups.
+
+The full guide is [docs/self-hosting/](docs/self-hosting/README.md).
 
 ## Docs
-- `docs/master-brief.md`: what we are building and why
-- `docs/phases/`: phase briefs and results
-- `docs/adr/`: architecture decisions
-- `docs/security/threat-model.md`
-- `docs/BUILD_PROMPT.md`: how the phased build runs
-- `docs/BUILD_STATE.md`: current build progress
+- [Self-hosting guide](docs/self-hosting/README.md): install, phone, updates, your AI key, Google, push, backups, safety switches
+- [Privacy policy](docs/privacy-policy.md)
+- [Security policy](SECURITY.md): reporting a vulnerability, how fixes ship
+- [Contributing](CONTRIBUTING.md)
+- [docs/master-brief.md](docs/master-brief.md): what this is and why
+- [docs/adr/](docs/adr/): architecture decisions
+- [docs/security/threat-model.md](docs/security/threat-model.md)
 
-AI tools are used in building this project.
+AI tools are used in building this project; every change is reviewed by the maintainer.
 
 ## License
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).
