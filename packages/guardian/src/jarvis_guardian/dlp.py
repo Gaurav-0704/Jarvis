@@ -263,13 +263,20 @@ _TOKEN_PATH = re.compile(
 )
 _TOKEN_SEGMENT = re.compile(r"^[A-Za-z0-9_\-.~=%+]{12,}$")
 _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
+_MARKER = re.compile(r"\[REDACTED:[A-Z_]+\]")
+_MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
 def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
     """Spans of one-time tokens inside URLs in ``text``."""
     spans: list[tuple[int, int, str]] = []
     for m in _URL.finditer(text):
-        url = m.group(0).rstrip(_URL_TRAILING)
+        url = m.group(0)
+        marker_end = _MARKER_END.search(url)
+        if marker_end is not None:
+            url = url[: marker_end.end()]  # keep a closing marker bracket
+        else:
+            url = url.rstrip(_URL_TRAILING)
         base = m.start()
         scheme_end = url.find("//")
         path_start = url.find("/", scheme_end + 2 if scheme_end >= 0 else 0)
@@ -299,6 +306,8 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
                 pos += len(segment) + 1
         for p in _PARAM.finditer(url, cut):
             name, value = p.group(2), p.group(3)
+            if _MARKER.fullmatch(value):
+                continue  # exactly a marker: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
     return spans

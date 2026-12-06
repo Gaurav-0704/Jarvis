@@ -31,6 +31,7 @@ import contextlib
 import contextvars
 import ipaddress
 import logging
+import re
 import socket
 import uuid
 from collections.abc import Callable, Iterable, Iterator
@@ -52,12 +53,18 @@ class Purpose(StrEnum):
     MODEL = "model"  # the model provider (ADR 0007)
     GOOGLE = "google"  # Google OAuth token endpoint and the Gmail API (ADR 0021)
     PUSH = "push"  # browser push services (#32)
+    # Writes the executor makes after a signed approval (ADR 0022): Gmail
+    # drafts and the assistant's own calendar. Host, method AND path are
+    # allowlisted, so sending mail is refused even though the compose
+    # scope would let Google accept it.
+    GOOGLE_WRITE = "google_write"
 
 
 # Exact hosts, or a leading dot for "this domain and its subdomains".
 ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
     Purpose.MODEL: ("api.anthropic.com",),
     Purpose.GOOGLE: ("oauth2.googleapis.com", "gmail.googleapis.com"),
+    Purpose.GOOGLE_WRITE: ("gmail.googleapis.com", "www.googleapis.com"),
     Purpose.PUSH: (
         "fcm.googleapis.com",  # Chrome, Edge (Chromium), Android
         "updates.push.services.mozilla.com",  # Firefox
@@ -169,9 +176,60 @@ def _block(purpose: Purpose, host: str, reason: str) -> EgressBlockedError:
     return EgressBlockedError(f"egress blocked: {purpose.value} {block.host} {reason}")
 
 
-def url_problem(purpose: Purpose, url: httpx2.URL) -> str | None:
-    """Why a request URL is refused (a reason code), or ``None`` if it is
-    https to an allowed host name on port 443."""
+# The assistant's own calendar: an app-created calendar id (percent-encoded @).
+_CALENDAR_ID = r"[A-Za-z0-9._-]{1,200}%40group\.calendar\.google\.com"
+_GMAIL_ID = r"[0-9a-f]{1,32}"
+_EVENT_ID = r"[a-v0-9]{5,1024}"
+# (host, method, path pattern) per purpose that has path rules. A purpose
+# without an entry is checked by host only.
+ALLOWED_REQUESTS: dict[Purpose, tuple[tuple[str, str, re.Pattern[str]], ...]] = {
+    # Reads only: the token and revoke endpoints, and GETs on the Gmail read
+    # paths. A grant that also holds compose can't mail anyone through it.
+    Purpose.GOOGLE: (
+        ("oauth2.googleapis.com", "POST", re.compile(r"/token")),
+        ("oauth2.googleapis.com", "POST", re.compile(r"/revoke")),
+        (
+            "gmail.googleapis.com",
+            "GET",
+            re.compile(
+                rf"/gmail/v1/users/me/(?:profile|messages|history|messages/{_GMAIL_ID})"
+            ),
+        ),
+    ),
+    Purpose.GOOGLE_WRITE: (
+        ("gmail.googleapis.com", "POST", re.compile(r"/gmail/v1/users/me/drafts")),
+        ("gmail.googleapis.com", "GET", re.compile(r"/gmail/v1/users/me/drafts")),
+        ("www.googleapis.com", "POST", re.compile(r"/calendar/v3/calendars")),
+        (
+            "www.googleapis.com",
+            "POST",
+            re.compile(rf"/calendar/v3/calendars/{_CALENDAR_ID}/events"),
+        ),
+        (
+            "www.googleapis.com",
+            "GET",
+            re.compile(rf"/calendar/v3/calendars/{_CALENDAR_ID}/events/{_EVENT_ID}"),
+        ),
+    ),
+}
+
+
+def request_allowed(purpose: Purpose, method: str, host: str, path: str) -> bool:
+    """Whether a purpose with path rules allows this method and path."""
+    rules = ALLOWED_REQUESTS.get(purpose)
+    if rules is None:
+        return True
+    host = host.lower().rstrip(".")
+    return any(
+        host == h and method.upper() == m and pattern.fullmatch(path)
+        for h, m, pattern in rules
+    )
+
+
+def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str | None:
+    """Why a request is refused (a reason code), or ``None`` if it is https to
+    an allowed host name on port 443 (and, for purposes with path rules, an
+    allowed method and path)."""
     if url.scheme != "https":
         return "scheme"
     if url.port not in (None, 443):
@@ -180,12 +238,28 @@ def url_problem(purpose: Purpose, url: httpx2.URL) -> str | None:
         return "ip_literal"
     if not host_allowed(purpose, url.host):
         return "host_not_allowed"
+    # The raw (still percent-encoded) path: decoding first would let %2F
+    # pose as a separator; an encoded slash or dot-segment is refused outright.
+    raw_path = url.raw_path.decode("ascii", "replace").split("?", 1)[0]
+    lowered = raw_path.lower()
+    if "%2f" in lowered or "%5c" in lowered or "%2e" in lowered or "/." in raw_path:
+        return "path_not_allowed"
+    if not request_allowed(purpose, method, url.host, raw_path):
+        return "path_not_allowed"
+    if (
+        purpose is Purpose.GOOGLE_WRITE
+        and raw_path.endswith("/events")
+        and method.upper() == "POST"
+        and url.params.get_list("sendUpdates") != ["none"]
+    ):
+        # An event insert must never make Google email anyone.
+        return "path_not_allowed"
     return None
 
 
-def check_url(purpose: Purpose, url: httpx2.URL) -> None:
+def check_url(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> None:
     """Raise :class:`EgressBlockedError` (and report it) for a refused URL."""
-    reason = url_problem(purpose, url)
+    reason = url_problem(purpose, url, method)
     if reason is not None:
         raise _block(purpose, url.host, reason)
 
@@ -303,7 +377,7 @@ class _GuardedTransport(httpx2.BaseTransport):
         self._inner = inner
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
-        check_url(self._purpose, request.url)
+        check_url(self._purpose, request.url, request.method)
         response = self._inner.handle_request(request)
         if _is_redirect(response):
             response.close()
@@ -322,7 +396,7 @@ class _AsyncGuardedTransport(httpx2.AsyncBaseTransport):
         self._inner = inner
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        reason = url_problem(self._purpose, request.url)
+        reason = url_problem(self._purpose, request.url, request.method)
         if reason is not None:
             raise await _report_async(self._purpose, request.url.host, reason)
         response = await self._inner.handle_async_request(request)

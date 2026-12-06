@@ -29,6 +29,8 @@ from jarvis_core.untrusted.visible_text import (
 MAX_BODY_CHARS = 20_000
 MAX_SUBJECT_CHARS = 300
 MAX_SENDER_CHARS = 200
+# An RFC 5322 Message-ID as sent: <local@domain>, one line, bounded.
+MESSAGE_ID = re.compile(r"<[^<>\s@]{1,250}@[^<>\s@]{1,250}>")
 _HOST = re.compile(
     r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 )
@@ -57,6 +59,7 @@ class ParsedEmail:
     subject: str
     body: str
     flags: tuple[str, ...]
+    message_id: str | None = None
 
 
 def _clean_line(value: str, limit: int) -> str:
@@ -161,4 +164,10 @@ def parse(message: dict[str, Any]) -> ParsedEmail:
         subject=_clean_line(headers.get("subject", ""), MAX_SUBJECT_CHARS),
         body=view.text[:MAX_BODY_CHARS],
         flags=email_flags(view),
+        message_id=_message_id(headers.get("message-id", "")),
     )
+
+
+def _message_id(value: str) -> str | None:
+    value = value.strip()
+    return value if MESSAGE_ID.fullmatch(value) else None

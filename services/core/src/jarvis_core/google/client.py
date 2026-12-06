@@ -54,9 +54,16 @@ class Tokens:
 
 
 def auth_url(
-    *, client_id: str, redirect_uri: str, state: str, code_challenge: str
+    *,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    code_challenge: str,
+    scope: str = GMAIL_READONLY,
 ) -> str:
-    """The browser URL that asks the owner for Gmail read-only access.
+    """The browser URL that asks the owner for exactly ``scope`` (read-only
+    Gmail, plus drafts and the assistant's calendar if the owner enabled
+    them, slice 4).
 
     ``prompt=consent`` with ``access_type=offline`` returns a refresh token.
     ``include_granted_scopes`` is never set, so a grant can't silently carry
@@ -67,7 +74,7 @@ def auth_url(
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": GMAIL_READONLY,
+            "scope": scope,
             "access_type": "offline",
             "prompt": "consent",
             "state": state,

@@ -314,3 +314,31 @@ def test_url_token_is_one_finding_even_if_it_looks_like_a_card() -> None:
     result = redact(text)
     assert [f.kind for f in result.findings] == ["URL_TOKEN"]
     assert result.text == "https://example.com/reset?token=" + marker("URL_TOKEN")
+
+
+def test_redaction_is_stable_on_a_second_pass() -> None:
+    """The executor re-runs DLP over text the owner approved (already
+    redacted): it must find nothing new (ADR 0022 D5)."""
+    once = redact(
+        "Reset https://a.example/reset?token=tok1tok1tok1tok1tok1 and card "
+        "4111 1111 1111 1111, code is 482913"
+    )
+    assert once.redacted  # control
+    assert redact(once.text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[REDACTEDabcd0123456789secret",
+        "[REDACTED:URL_TOKEN]tail0123456789",
+        "[REDACTED]x99",
+    ],
+)
+def test_only_the_exact_marker_is_skipped(value: str) -> None:
+    """Review round 2: a value that merely starts like a marker is still a
+    token (control: the exact marker is skipped above)."""
+    text = f"https://a.example/cb?access_token={value}"
+    result = redact(text)
+    assert value not in result.text
+    assert [f.kind for f in result.findings] == ["URL_TOKEN"]
