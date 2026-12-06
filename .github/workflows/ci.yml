@@ -8,6 +8,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Weekly full run: new advisories against unchanged dependencies (#309 review).
+  schedule:
+    - cron: "17 9 * * 1"
 
 permissions:
   contents: read
@@ -53,16 +56,21 @@ jobs:
             printf 'code=true\napp=true\ndeps=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          files=$(git diff --name-only "$BASE"..."$HEAD")
-          printf '%s\n' "$files"
-          # Code: anything but docs/ and Markdown, except CLAUDE.md (evals read it).
+          # --no-renames: a code file moved into docs/ still counts as code.
+          git diff --name-only --no-renames "$BASE"..."$HEAD" > "$RUNNER_TEMP/changed.txt"
+          cat "$RUNNER_TEMP/changed.txt"
+          # grep reads the file directly (no pipe), so a long list can't trip
+          # SIGPIPE under pipefail and flip a result to false (#309 review).
+          # Docs-only: files under docs/ or a few top-level Markdown files.
+          # Prompts and any other .md under packages/ or services/ are code.
           code=false
-          if printf '%s\n' "$files" | grep -Ev '^(docs/|.*\.md$)' | grep -q . \
-             || printf '%s\n' "$files" | grep -qx 'CLAUDE.md'; then code=true; fi
+          if grep -Evq '^(docs/.*|README\.md|CHANGELOG\.md|CONTRIBUTING\.md|SECURITY\.md|THIRD_PARTY_LICENSES\.md)$' "$RUNNER_TEMP/changed.txt"; then code=true; fi
           app=false
-          if printf '%s\n' "$files" | grep -q '^apps/mobile/'; then app=true; fi
+          if grep -q '^apps/mobile/' "$RUNNER_TEMP/changed.txt"; then app=true; fi
           deps=false
-          if printf '%s\n' "$files" | grep -Eq '(requirements[^/]*\.txt|pyproject\.toml|package(-lock)?\.json)$|^infra/requirements/'; then deps=true; fi
+          if grep -Eq '(requirements[^/]*\.(txt|in)|pyproject\.toml|package(-lock)?\.json)$|^infra/requirements/|^infra/scripts/(lock\.py|install-dev\.sh)$' "$RUNNER_TEMP/changed.txt"; then deps=true; fi
+          # An empty list (should not happen) runs everything.
+          if [ ! -s "$RUNNER_TEMP/changed.txt" ]; then code=true; app=true; deps=true; fi
           printf 'code=%s\napp=%s\ndeps=%s\n' "$code" "$app" "$deps" | tee -a "$GITHUB_OUTPUT"
 
   python:
@@ -308,3 +316,28 @@ jobs:
           JARVIS_REQUIRE_DB: "1"
           JARVIS_STRICT_SKIPS: "1"
         run: pytest evals/security
+
+  # One result to read (#309 review): fails if the classifier failed, or any
+  # job failed or was cancelled. A job skipped because the change can't affect
+  # it is fine; a job skipped because "changes" broke is not.
+  ci-ok:
+    name: CI result
+    if: always()
+    needs: [changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check every job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -eu
+          printf '%s\n' "$RESULTS"
+          if printf '%s' "$RESULTS" | grep -Eq '"result": "(failure|cancelled)"'; then
+            echo "A job failed or was cancelled." >&2
+            exit 1
+          fi
+          if ! printf '%s' "$RESULTS" | grep -A1 '"changes"' | grep -q '"result": "success"'; then
+            echo "The change classifier did not succeed." >&2
+            exit 1
+          fi
