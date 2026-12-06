@@ -14,7 +14,7 @@ dependencies = [
   "jarvis-agents==0.0.1",
   "jarvis-verify==0.0.1",
   "jarvis-federation==0.0.1",
-  "fastapi==0.165.0",
+  "fastapi==0.165.1",
   "uvicorn==0.54.0",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.3",
