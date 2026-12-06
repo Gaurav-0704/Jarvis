@@ -47,7 +47,7 @@ def email_facts(db: Session, owner_id: uuid.UUID, today: date) -> list[tuple[str
         )
         .order_by(EmailItem.on_date.nulls_last(), EmailItem.created_at)
         .limit(MAX_FACTS)
-    ).tuples()
+    ).all()
     return [
         (f"email_item:{item.id}", email_item_line(item, email)) for item, email in rows
     ]
