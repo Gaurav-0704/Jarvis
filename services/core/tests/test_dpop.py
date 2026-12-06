@@ -145,3 +145,33 @@ def test_claim_types_are_checked(claims: dict[str, Any]) -> None:
 
 def test_jti_hash_is_fixed_size() -> None:
     assert len(dpop.jti_hash("x" * 100)) == 32
+
+
+@pytest.mark.parametrize("offset", [61, -31])
+def test_a_proof_off_only_in_time_is_a_clock_error(offset: int) -> None:
+    """#113: told apart, with the proof's key, and still refused."""
+    key = ClientKey()
+    proof = key.proof("GET", URL, TOKEN)
+    when = datetime.fromtimestamp(time.time() + offset + (1 if offset > 0 else -1), UTC)
+    with pytest.raises(dpop.ProofClockError) as caught:
+        _verify(proof, now=when)
+    assert caught.value.proof.jkt == key.jkt
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"method": "POST"},
+        {"urls": ("https://other.example/auth/me",)},
+        {"access_token": "jvs_other"},
+    ],
+)
+def test_a_stale_proof_with_another_fault_is_not_a_clock_error(
+    change: dict[str, Any],
+) -> None:
+    """The clock error is only for a proof right in every other way."""
+    proof = ClientKey().proof("GET", URL, TOKEN)
+    when = datetime.fromtimestamp(time.time() + 120, UTC)
+    with pytest.raises(dpop.ProofError) as caught:
+        _verify(proof, now=when, **change)
+    assert not isinstance(caught.value, dpop.ProofClockError)

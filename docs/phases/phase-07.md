@@ -124,6 +124,12 @@ The owner answered "Accept all recommendations" to decisions 1-8 above (relayed 
 7. Filing limit: 5 issues per hour and 20 per day per repository; raising it needs step-up.
 8. `JARVIS_ENGINEERING_REPO` per instance; a model never chooses the repository.
 
+## Owner decisions (2026-12-05, residual risk)
+The owner answered "Yes, accept" (relayed by the coordinator, 2026-12-05) to the Engineering department's residual risk (ADR 0027, Known gaps): a plain-words request to weaken security inside an allowed area can still get a ready-to-run prompt, because a text check can't catch every phrasing. Accepted with these mitigations:
+1. The prompt header is built by code. It confines the change to the item's declared areas, lists what must never be weakened or added (owner scoping, approvals, OAuth scopes, sign-in, sealing, verification, route protection, tests; sending, outbound calls and webhooks, listening ports, agent prompts and rules), and tells Claude Code to stop and ask the owner.
+2. The owner runs every prompt and reviews every PR.
+3. CLAUDE.md rule 11 and CODEOWNERS hold the protected paths.
+
 ## Out of scope
 - Any repository read or write by the system: contents, branches, pull requests, comments, workflows, releases.
 - Running Claude Code, or anything on the owner's Max login (ADR 0008).

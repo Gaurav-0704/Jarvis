@@ -38,6 +38,11 @@ class GoogleAuthError(GoogleError):
     """Google no longer accepts the grant: the owner must reconnect."""
 
 
+class MessageGoneError(GoogleError):
+    """The message no longer exists (deleted after it showed in history):
+    retrying won't bring it back (#189)."""
+
+
 class HistoryExpiredError(GoogleError):
     """The stored history id is too old, or more mail arrived than one pass
     takes: a bounded full sync is needed (newest first)."""
@@ -204,6 +209,8 @@ class GoogleClient:
             raise GoogleAuthError("gmail refused the request")
         if response.status_code == 404 and path == "/history":
             raise HistoryExpiredError("history id too old")
+        if response.status_code == 404 and path.startswith("/messages/"):
+            raise MessageGoneError("message deleted")
         if response.status_code != 200:
             raise GoogleError(f"gmail returned {response.status_code}")
         return _json(response)

@@ -21,6 +21,11 @@ export interface Prover {
   rotate(): Promise<void>;
   /** Drop the key (sign-out). */
   forget(): Promise<void>;
+  /**
+   * Sign later proofs on the server's clock (#113): the core said this
+   * device's clock is off and sent its time, in seconds.
+   */
+  syncClock?(serverSeconds: number): void;
 }
 
 /** Where key ids and keys are kept (test seam). */
@@ -55,6 +60,8 @@ export function htu(url: string, base?: string): string {
 export class WebCryptoProver implements Prover {
   private pair: CryptoKeyPair | null = null;
   private jwk: { kty: string; crv: string; x: string; y: string } | null = null;
+  /** Server time minus device time, in seconds (#113). */
+  private offsetSeconds = 0;
 
   constructor(
     private readonly storage: KeyStorage,
@@ -102,6 +109,10 @@ export class WebCryptoProver implements Prover {
     if (id) await this.storage.delete(id).catch(() => undefined);
   }
 
+  syncClock(serverSeconds: number): void {
+    this.offsetSeconds = Math.round(serverSeconds - this.now() / 1000);
+  }
+
   async proof(method: string, url: string, accessToken: string | null): Promise<string> {
     const pair = await this.current();
     const header = { typ: 'dpop+jwt', alg: 'ES256', jwk: this.jwk };
@@ -109,7 +120,7 @@ export class WebCryptoProver implements Prover {
       jti: randomId(),
       htm: method.toUpperCase(),
       htu: htu(url),
-      iat: Math.floor(this.now() / 1000),
+      iat: Math.floor(this.now() / 1000) + this.offsetSeconds,
     };
     if (accessToken) {
       const digest = await this.subtle.digest('SHA-256', new TextEncoder().encode(accessToken));
