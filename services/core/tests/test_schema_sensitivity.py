@@ -36,6 +36,12 @@ NOT_SENSITIVE: dict[str, str] = {
     "device_links.match_code": "six random digits the owner compares on two "
     "screens (#45); worthless after the link ends and gives no access",
     "device_links.status": "a fixed state of the link flow (open, verified, ...)",
+    "native_handoffs.jkt": "the thumbprint of the native app's public key (#263), "
+    "a hash, not a secret: only the holder of the private key can use it",
+    "native_handoffs.kind": "a fixed ceremony kind (link, step_up, approve)",
+    "native_handoffs.status": "a fixed state of the hand-off (open, done, ...)",
+    "native_handoffs.verifier_hash": "the SHA-256 of the app's PKCE verifier "
+    "(#263); the verifier itself never leaves the app until the claim",
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,
