@@ -32,8 +32,9 @@ A refused answer marks the email ``failed`` (nothing stored). A budget stop
 or provider error leaves it ``pending`` for a later run.
 
 One run per owner at a time: a run holds a per-owner advisory lock for its
-whole length (a transaction-scoped lock on its own connection, released
-when the run ends or its process dies). A second run that overlaps it (two
+whole length (a session-level lock on a dedicated autocommit connection,
+so no transaction stays open across model calls; released when the run
+ends, or by the server if the process dies). A second run that overlaps it (two
 job workers, a sync's run and a check-on-open run) returns ``busy`` at
 once and spends nothing, so no email goes to the model twice; it queues
 one more run a minute later, unless a read is already queued.
@@ -44,7 +45,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -295,8 +297,8 @@ def run(
     (it calls the async gateway through anyio)."""
     if gateway is None:
         return "no_model"
-    with factory() as held, held.begin():
-        if held.scalar(select(func.pg_try_advisory_xact_lock(run_lock(owner_id)))):
+    with _owner_lock(factory, owner_id) as locked:
+        if locked:
             return _run(factory, gateway, settings, owner_id, now)
     # Another run is going: look again after it, so mail its batch didn't
     # take isn't left for the next sync.
@@ -320,6 +322,28 @@ def run(
                 run_at=now() + BUSY_RETRY,
             )
     return "busy"
+
+
+@contextmanager
+def _owner_lock(factory: sessionmaker[Session], owner_id: uuid.UUID) -> Iterator[bool]:
+    """Try this owner's reader lock: a session-level advisory lock on a
+    connection of its own, in autocommit (no transaction is left open across
+    model calls). Unlocked when the run ends; if the unlock fails the
+    connection is discarded, which ends the lock, so it never goes back to
+    the pool still held."""
+    engine = factory.kw["bind"]
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        key = run_lock(owner_id)
+        locked = bool(conn.scalar(select(func.pg_try_advisory_lock(key))))
+        try:
+            yield locked
+        finally:
+            if locked:
+                try:
+                    conn.execute(select(func.pg_advisory_unlock(key)))
+                except Exception:  # never return it to the pool still locked
+                    logger.warning("reader lock unlock failed; connection dropped")
+                    conn.invalidate()
 
 
 def run_lock(owner_id: uuid.UUID) -> int:

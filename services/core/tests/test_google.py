@@ -1520,11 +1520,35 @@ def test_a_second_reader_run_for_the_same_owner_is_busy_and_spends_nothing(
             )
             == 1
         )
-    # The lock is gone with the other run: this one reads.
+    # The lock is gone with the other run: this one reads. During the model
+    # call the lock is held, but no connection sits idle in a transaction.
+    seen: list[tuple[bool, int]] = []
+    key = reader.run_lock(owner)
+
+    def answer(call: Any) -> str:
+        with factory() as db:
+            free = bool(db.scalar(select(func.pg_try_advisory_lock(key))))
+            if free:
+                db.execute(select(func.pg_advisory_unlock(key)))
+            idle = db.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database()"
+                    " AND state = 'idle in transaction'"
+                    " AND pid <> pg_backend_pid()"
+                )
+            )
+        seen.append((free, int(idle or 0)))
+        return json.dumps({"items": []})
+
+    gateway, provider = _gateway(answer)
     assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
         "read:1"
     )
-    assert len(provider.calls) == 1
+    assert seen == [(False, 0)]
+    with factory() as db:
+        assert db.scalar(select(func.pg_try_advisory_lock(key)))  # released after
+        db.execute(select(func.pg_advisory_unlock(key)))
 
 
 def test_migration_0041_downgrades_and_marks_only_pending_mail_unchecked(
