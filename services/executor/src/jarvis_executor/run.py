@@ -182,6 +182,11 @@ def prepare(
         return _refuse(db, row, "invalid_payload", at)
     if _dlp_findings(payload):
         return _refuse(db, row, "dlp_finding", at)
+    if (
+        isinstance(typed, (OwnerVerifyCall, OwnerTestCall))
+        and not settings.emergency_calls_enabled
+    ):
+        return _refuse(db, row, "calls_disabled", at)  # off by default (2026-12-06)
     if isinstance(typed, OwnerTestCall):
         # #221: refused here, before execute.started, not after; the call
         # step checks again (the number may change in between).

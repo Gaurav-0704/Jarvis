@@ -171,6 +171,11 @@ class Settings(BaseSettings):
     emergency_wait_minutes: int = Field(default=10, ge=1, le=24 * 60)
     emergency_max_per_day: int = Field(default=3, ge=1, le=10)
     emergency_min_gap_minutes: int = Field(default=15, ge=1, le=24 * 60)
+    # Owner decision 2026-12-06 ("no telephony"): the alarm is repeated
+    # pushes; phone calls stay built but are off unless turned on here.
+    emergency_calls_enabled: bool = False
+    # Repeated emergency pushes a day, per owner (5, 15, 30 min, then hourly).
+    emergency_push_max_per_day: int = Field(default=24, ge=1, le=48)
 
     # --- Backups (#150, ADR 0037). Unset: not monitored (e.g. staging). ---
     # status.json written by infra/laptop/backup-cycle.sh, mounted read-only.
@@ -242,11 +247,17 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("llm_monthly_budget_usd", "llm_daily_budget_usd", mode="before")
+    @field_validator(
+        "llm_monthly_budget_usd",
+        "llm_daily_budget_usd",
+        "emergency_calls_enabled",
+        "emergency_push_max_per_day",
+        mode="before",
+    )
     @classmethod
     def _empty_budget_is_default(cls, value: object, info: ValidationInfo) -> object:
         """``VAR=`` (empty, as Compose passes an unset variable) keeps the
-        default cap (#291), never zero and never an error."""
+        default (#291): never zero, never on, never an error."""
         if isinstance(value, str) and not value.strip():
             return cls.model_fields[info.field_name or ""].default
         return value
