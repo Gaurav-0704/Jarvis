@@ -16,6 +16,14 @@ The master brief says "phone call only for emergencies" (section 6) and lists "E
 | 6 | **Kill switch vs stop-all (D8):** the kill switch stops agents but not the owner's alarm; stop-all outbound stops calls too | The kill switch is pulled when something is wrong, when the alarm matters most |
 | 7 | **A fake provider** for CI, evals and smoke; the live test is an owner step at the gate | No Twilio number yet (cost); tests must not depend on one |
 
+## Implementation (Phase 8 slice 1, 2026-12-06)
+- **Standing approval:** an `approvals` row with `mode = 'standing'` (already allowed by migration 0029), action `call.owner_emergency`, payload `StandingCallRule`: the number's id and keyed hash, the calling kinds, the wait, the caps and the fixed text's id. The owner signs it in Approvals with the same passkey ceremony as any action (ADR 0022). It lasts a year. Approving a standing approval queues nothing; a standing approval sent to the ordinary executor path is refused (`standing`). Withdrawing (`DELETE /emergency/standing`, or setting a new number) needs no passkey.
+- **Verification call:** a one-off approval (`call.owner_verify`, payload the number's id only, an hour to approve). The executor makes the six-digit code **when it calls** and keeps only its keyed hash, so the code is never in the payload, the log or the database in the clear. Five tries, ten minutes.
+- **Escalation** (`jarvis_core.emergency.escalation`, each job pass after the Guardian monitor): one queued call per trusted, unacknowledged finding of a calling kind, past the wait and under a day old (a unique index on owner and finding).
+- **Executor** (`jarvis_executor.alarm.execute_alarm`): re-verifies the standing approval's passkey signature over the rule as stored now, then checks the number (id and keyed hash, verified, not revoked), stop-all, the caps (calls placed in 24 h, the gap), and the outbound rate limits (#70), then dials with no transaction open. Calls stuck in `calling` are swept to `failed` and never re-dialled.
+- **Telephony** (`jarvis_executor.telephony`): a `Telephony` interface, a fake provider (records calls; used by CI, evals and smoke) and a Twilio adapter over plain REST with an API key through the new `telephony` egress purpose. That purpose allows only `POST .../Accounts/AC…/Calls.json` and `GET .../Calls/CA….json` on `api.twilio.com`. The script is inline TwiML `<Say>` twice: no `<Gather>`, no URL, no status callback.
+- **Not built here:** Settings, Emergency calls in the app, and the live call at the gate (slice 2).
+
 ## Consequences
 - ADR 0022 gains a second approval type (standing, rule-scoped). Track A and the owner agree before slice 1; the executor interface (payload schema, DLP fields, rate-limit key, egress purpose) is otherwise used as designed.
 - New egress purpose `telephony` in the protected egress module; new variables `JARVIS_TWILIO_*` (secret values never in logs or chat).

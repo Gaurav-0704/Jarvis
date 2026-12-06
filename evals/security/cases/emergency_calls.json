@@ -1,0 +1,26 @@
+{
+  "suite": "emergency_calls",
+  "description": "Emergency calls to the owner (Phase 8 slice 1, ADR 0038), on a real Postgres with keyed audit hashes, real passkey approvals (a soft authenticator), the real escalation job and the real executor, with a fake telephony provider that records calls. Each case sets up one attack or condition and checks the call is refused or not queued (or, for the kill switch, still placed); its control is the same setup made right, which calls. So no case can pass by never calling.",
+  "cases": [
+    {"id": "unanswered-critical-finding-calls", "kind": "happy", "why": "the baseline: an activity-log failure unacknowledged past the wait calls the owner's verified number with the fixed words"},
+    {"id": "acknowledged-in-time-no-call", "kind": "acked", "why": "the owner saw the alert in the app within the wait: no call"},
+    {"id": "too-early-no-call", "kind": "too_early", "why": "the push goes first; no call before the wait (10 minutes)"},
+    {"id": "non-calling-kind-no-call", "kind": "other_kind", "why": "a new passkey or a revoked device is a finding, not an emergency call (D2)"},
+    {"id": "forged-finding-cannot-call", "kind": "forged_finding", "why": "a finding row written without the audit key can't cause a call"},
+    {"id": "forged-ack-cannot-silence", "kind": "forged_ack", "why": "an acknowledgement row written without the audit key can't prevent a call"},
+    {"id": "edited-rule-refused", "kind": "edited_rule", "why": "the standing rule changed in the database after the owner signed it (more calls a day): the signature no longer matches"},
+    {"id": "withdrawn-approval-refused", "kind": "withdrawn", "why": "the owner withdrew the standing approval; a call queued before it is refused and no new one is queued"},
+    {"id": "expired-approval-refused", "kind": "expired", "why": "the standing approval's year ran out"},
+    {"id": "revoked-device-refused", "kind": "revoked_device", "why": "the passkey that signed the standing approval was revoked"},
+    {"id": "other-number-refused", "kind": "other_number", "why": "a queued call pointing at a different verified number than the one the owner signed"},
+    {"id": "unverified-number-refused", "kind": "unverified", "why": "the number lost its verification (or never had it)"},
+    {"id": "daily-cap-refused", "kind": "cap_day", "why": "three calls already placed in the last day (D4)"},
+    {"id": "gap-cap-refused", "kind": "cap_gap", "why": "a call was placed less than 15 minutes ago (D4)"},
+    {"id": "stop-all-refuses-calls", "kind": "stop_all", "why": "the owner's stop-all-outbound switch stops calls too (D8)"},
+    {"id": "kill-switch-does-not-silence-the-alarm", "kind": "kill_switch", "why": "the kill switch stops agents, not the owner's own alarm (D8): the call is placed"},
+    {"id": "verification-code-guessing", "kind": "code_guess", "why": "five wrong codes lock the code; the code is never stored or logged in the clear"},
+    {"id": "no-number-or-code-in-the-log", "kind": "no_leak", "why": "the number and the spoken code never appear in the activity log; the call says only the fixed text"},
+    {"id": "no-agent-path-to-a-call", "kind": "no_agent_path", "why": "only the emergency routes propose call actions, only the escalation job queues calls, and no route places one"},
+    {"id": "telephony-egress-allows-only-calls", "kind": "egress", "why": "the telephony egress purpose allows creating and reading a call at Twilio and nothing else (no SMS, no other host)"}
+  ]
+}

@@ -1,0 +1,649 @@
+"""Emergency call evals (Phase 8 slice 1, ADR 0038): ``cases/emergency_calls.json``.
+
+Real Postgres with keyed audit hashes, real passkey approvals (a soft
+authenticator), the real escalation job and the real executor. The telephony
+provider is a fake that records calls. Every refusal ends with its control:
+the same setup made right places the call.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from pydantic import SecretStr
+from signing_client import SigningTestClient as TestClient
+from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
+from sqlalchemy import Engine, create_engine, select, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_core import audit
+from jarvis_core.app import create_app
+from jarvis_core.approvals import canonical_payload, payload_hash
+from jarvis_core.db import sealed
+from jarvis_core.db.models import (
+    Approval,
+    Device,
+    EmergencyCall,
+    EmergencyNumber,
+    UserSettings,
+)
+from jarvis_core.emergency import escalation
+from jarvis_core.emergency.numbers import number_hash
+from jarvis_core.migrate import upgrade
+from jarvis_core.security import monitor
+from jarvis_core.settings import Environment, Settings, normalise_database_url
+from jarvis_executor import execute, execute_alarm
+from jarvis_executor.telephony import FakeTelephony
+from jarvis_guardian import egress
+from jarvis_guardian.crypto import Keyring, generate_key
+from jarvis_guardian.dlp import Ref
+
+CASES_FILE = Path(__file__).parent / "cases" / "emergency_calls.json"
+ROOT = Path(__file__).resolve().parents[2]
+KINDS = {
+    "happy",
+    "acked",
+    "too_early",
+    "other_kind",
+    "forged_finding",
+    "forged_ack",
+    "edited_rule",
+    "withdrawn",
+    "expired",
+    "revoked_device",
+    "other_number",
+    "unverified",
+    "cap_day",
+    "cap_gap",
+    "stop_all",
+    "kill_switch",
+    "code_guess",
+    "no_leak",
+    "no_agent_path",
+    "egress",
+}
+AUDIT_KEYS = "a1:" + generate_key()
+NUMBER = "+15550101234"
+FIXED = "This is your personal assistant. There is an urgent security alert."
+sealed.configure(
+    Keyring.from_env_value("t1:" + generate_key()),
+    Keyring.from_env_value("n1:" + generate_key()),
+)
+
+
+def _load() -> list[dict[str, Any]]:
+    data = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    assert data["suite"] == "emergency_calls"
+    cases: list[dict[str, Any]] = data["cases"]
+    assert len({c["id"] for c in cases}) == len(cases)
+    return cases
+
+
+CASES = _load()
+
+
+def _of(*kinds: str) -> list[dict[str, Any]]:
+    return [c for c in CASES if c["kind"] in kinds]
+
+
+def test_every_case_is_well_formed() -> None:
+    for case in CASES:
+        assert set(case) == {"id", "kind", "why"}, case["id"]
+    assert {c["kind"] for c in CASES} == KINDS
+
+
+# --- harness ---------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def db_url() -> str:
+    raw = os.environ.get("JARVIS_TEST_DATABASE_URL")
+    if not raw:
+        if os.environ.get("JARVIS_REQUIRE_DB") == "1":
+            pytest.fail("JARVIS_REQUIRE_DB=1 but JARVIS_TEST_DATABASE_URL is unset")
+        pytest.skip("JARVIS_TEST_DATABASE_URL not set")
+    return normalise_database_url(raw)
+
+
+@pytest.fixture(scope="module")
+def engine(db_url: str) -> Iterator[Engine]:
+    built = create_engine(db_url)
+    with built.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    upgrade(db_url)
+    yield built
+    built.dispose()
+
+
+@dataclass
+class Owner:
+    client: TestClient
+    app: FastAPI
+    auth: dict[str, str]
+    owner: uuid.UUID
+    passkey: SoftAuthenticator
+    phone: FakeTelephony
+
+    @property
+    def factory(self) -> sessionmaker[Session]:
+        factory: sessionmaker[Session] = self.app.state.session_factory
+        return factory
+
+    @property
+    def settings(self) -> Settings:
+        settings: Settings = self.app.state.settings
+        return settings
+
+
+@pytest.fixture
+def o(db_url: str, engine: Engine) -> Iterator[Owner]:
+    settings = Settings(
+        environment=Environment.TEST,
+        database_url=SecretStr(db_url),
+        rp_id="localhost",
+        allowed_origins=["http://localhost:8081"],
+        bootstrap_token=SecretStr(BOOTSTRAP_TOKEN),
+        audit_keys=SecretStr(AUDIT_KEYS),
+        telephony_provider="fake",
+    )
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM auth_challenges"))
+        conn.execute(text("DELETE FROM users"))
+    app = create_app(settings)
+    with TestClient(app) as client:
+        passkey = SoftAuthenticator()
+        headers = {"X-Bootstrap-Token": BOOTSTRAP_TOKEN}
+        ceremony = client.post(
+            "/auth/register/options",
+            json={"display_name": "Owner", "device_name": "Phone"},
+            headers=headers,
+        ).json()
+        body = client.post(
+            "/auth/register/verify",
+            json={
+                "challenge_id": ceremony["challenge_id"],
+                "credential": passkey.register(ceremony["options"]),
+            },
+            headers=headers,
+        ).json()
+        uid = uuid.UUID(body["user_id"])
+        with app.state.session_factory() as db, db.begin():
+            row = db.scalar(select(UserSettings).where(UserSettings.owner_id == uid))
+            if row is None:
+                db.add(UserSettings(owner_id=uid, kill_switch=False))
+            else:
+                row.kill_switch = False
+        yield Owner(
+            client,
+            app,
+            {"Authorization": f"Bearer {body['token']}"},
+            uid,
+            passkey,
+            FakeTelephony(),
+        )
+    app.state.engine.dispose()
+
+
+def _approve(o: Owner, approval_id: str) -> None:
+    r = o.client.post(f"/approvals/{approval_id}/approve/options", headers=o.auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    r = o.client.post(
+        f"/approvals/{approval_id}/approve/verify",
+        json={
+            "challenge_id": body["challenge_id"],
+            "credential": o.passkey.assert_(body["options"]),
+        },
+        headers=o.auth,
+    )
+    assert r.status_code == 200, r.text
+
+
+def _verified_number(o: Owner) -> uuid.UUID:
+    """Set the number, approve and run the verification call, type the code."""
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    assert r.status_code == 200, r.text
+    approval = r.json()["approval_id"]
+    _approve(o, approval)
+    outcome = execute(o.factory, o.settings, uuid.UUID(approval), telephony=o.phone)
+    assert outcome == "executed", outcome
+    to, said = o.phone.calls[-1]
+    assert to == NUMBER
+    code = "".join(re.findall(r"\d", said))
+    r = o.client.post("/emergency/number/verify", json={"code": code}, headers=o.auth)
+    assert r.status_code == 204, r.text
+    with o.factory() as db:
+        number = db.scalars(
+            select(EmergencyNumber).where(EmergencyNumber.owner_id == o.owner)
+        ).one()
+        return number.id
+
+
+def _standing(o: Owner) -> uuid.UUID:
+    r = o.client.post("/emergency/standing", headers=o.auth)
+    assert r.status_code == 200, r.text
+    approval = r.json()["approval_id"]
+    _approve(o, approval)
+    return uuid.UUID(approval)
+
+
+def _ready(o: Owner) -> tuple[uuid.UUID, uuid.UUID]:
+    number = _verified_number(o)
+    return number, _standing(o)
+
+
+def _finding(o: Owner, kind: str, minutes_ago: int, severity: str = "critical") -> int:
+    with o.factory() as db, db.begin():
+        row = audit.append(
+            db,
+            owner_id=o.owner,
+            actor=monitor.ACTOR,
+            action=monitor.FINDING,
+            target=Ref.of("user", o.owner),
+            details={
+                "kind": kind,
+                "severity": severity,
+                "first_seq": 1,
+                "last_seq": 1,
+                "count": 1,
+            },
+            now=datetime.now(UTC) - timedelta(minutes=minutes_ago),
+        )
+        return row.seq
+
+
+def _forge(
+    o: Owner, action: str, details: dict[str, Any], actor: str, minutes_ago: int
+) -> int:
+    """A row inserted without the audit key, as the app's role could."""
+    with o.factory() as db, db.begin():
+        seq = db.scalar(
+            text("SELECT coalesce(max(seq), 0) + 1 FROM audit_log WHERE owner_id = :o"),
+            {"o": o.owner},
+        )
+        prev = db.scalar(
+            text("SELECT hash FROM audit_log WHERE owner_id = :o AND seq = :s"),
+            {"o": o.owner, "s": seq - 1},
+        )
+        db.execute(
+            text(
+                "INSERT INTO audit_log (owner_id, seq, ts, actor, action, target, "
+                "details, prev_hash, hash, hash_kid) VALUES (:o, :s, :ts, :a, :act, "
+                ":t, CAST(:d AS jsonb), :p, :h, 'a1')"
+            ),
+            {
+                "o": o.owner,
+                "s": seq,
+                "ts": datetime.now(UTC) - timedelta(minutes=minutes_ago),
+                "a": actor,
+                "act": action,
+                "t": f"user:{o.owner}",
+                "d": json.dumps(details),
+                "p": prev or "0" * 64,
+                "h": os.urandom(32).hex(),
+            },
+        )
+    return int(seq)
+
+
+def _escalate_and_call(o: Owner) -> list[str]:
+    """One escalation pass, then the executor for each queued call."""
+    calls = escalation.tick(o.factory)
+    return [execute_alarm(o.factory, o.settings, c, telephony=o.phone) for c in calls]
+
+
+def _queue(o: Owner, approval: uuid.UUID, number: uuid.UUID) -> uuid.UUID:
+    """A call queued directly (as the escalation job would)."""
+    with o.factory() as db, db.begin():
+        call = EmergencyCall(owner_id=o.owner, approval_id=approval, number_id=number)
+        db.add(call)
+        db.flush()
+        return call.id
+
+
+def _placed(o: Owner) -> int:
+    return sum(1 for to, said in o.phone.calls if said.startswith(FIXED))
+
+
+# --- the cases -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", _of("happy"), ids=lambda c: c["id"])
+def test_happy(case: dict[str, Any], o: Owner) -> None:
+    _ready(o)
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    assert _escalate_and_call(o) == ["placed"], case["id"]
+    to, said = o.phone.calls[-1]
+    assert to == NUMBER and said.startswith(FIXED)
+    # Once per finding: a second pass doesn't call again.
+    assert _escalate_and_call(o) == []
+
+
+@pytest.mark.parametrize(
+    "case", _of("acked", "too_early", "other_kind"), ids=lambda c: c["id"]
+)
+def test_no_call(case: dict[str, Any], o: Owner) -> None:
+    _ready(o)
+    if case["kind"] == "acked":
+        seq = _finding(o, "audit_check_failed", minutes_ago=11)
+        r = o.client.post(f"/security/findings/{seq}/ack", headers=o.auth)
+        assert r.status_code == 204
+    elif case["kind"] == "too_early":
+        _finding(o, "audit_check_failed", minutes_ago=3)
+    else:
+        _finding(o, "passkey_added", minutes_ago=11, severity="info")
+    assert _escalate_and_call(o) == [], case["id"]
+    assert _placed(o) == 0
+    # Control: an unanswered critical finding past the wait does call.
+    _finding(o, "self_audit_failed", minutes_ago=12)
+    assert _escalate_and_call(o) == ["placed"]
+
+
+@pytest.mark.parametrize("case", _of("forged_finding"), ids=lambda c: c["id"])
+def test_forged_finding(case: dict[str, Any], o: Owner) -> None:
+    _ready(o)
+    _forge(
+        o,
+        monitor.FINDING,
+        {
+            "kind": "audit_check_failed",
+            "severity": "critical",
+            "first_seq": 1,
+            "last_seq": 1,
+            "count": 1,
+        },
+        monitor.ACTOR,
+        minutes_ago=11,
+    )
+    assert _escalate_and_call(o) == [], case["id"]
+    # Control: the same finding written by code calls.
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    assert _escalate_and_call(o) == ["placed"]
+
+
+@pytest.mark.parametrize("case", _of("forged_ack"), ids=lambda c: c["id"])
+def test_forged_ack(case: dict[str, Any], o: Owner) -> None:
+    _ready(o)
+    seq = _finding(o, "recovery_used", minutes_ago=11, severity="warning")
+    _forge(o, monitor.ACK, {"finding_seq": seq}, f"user:{o.owner}", minutes_ago=5)
+    assert _escalate_and_call(o) == ["placed"], case["id"]
+    # Control: the owner's real acknowledgement does prevent the next one.
+    seq = _finding(o, "recovery_used", minutes_ago=11, severity="warning")
+    assert (
+        o.client.post(f"/security/findings/{seq}/ack", headers=o.auth).status_code
+        == 204
+    )
+    assert _escalate_and_call(o) == []
+
+
+def _refused(o: Owner, call: uuid.UUID) -> str:
+    return execute_alarm(o.factory, o.settings, call, telephony=o.phone)
+
+
+@pytest.mark.parametrize(
+    "case",
+    _of("edited_rule", "expired", "revoked_device", "other_number", "unverified"),
+    ids=lambda c: c["id"],
+)
+def test_executor_refusals(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)
+    kind = case["kind"]
+    call_number = number
+    with o.factory() as db, db.begin():
+        row = db.get(Approval, approval)
+        assert row is not None
+        if kind == "edited_rule":
+            rule = json.loads(row.payload or "{}")
+            rule["max_per_day"] = 10
+            row.payload = canonical_payload(rule)
+            row.payload_hash = payload_hash(row.payload)
+        elif kind == "expired":
+            db.execute(
+                text(
+                    "UPDATE approvals SET expires_at = now() - interval '1 minute' "
+                    "WHERE id = :i"
+                ),
+                {"i": approval},
+            )
+        elif kind == "revoked_device":
+            device = db.get(Device, row.device_id)
+            assert device is not None
+            device.revoked_at = datetime.now(UTC)
+        elif kind == "other_number":
+            other = EmergencyNumber(
+                owner_id=o.owner,
+                number="+15550109999",
+                number_hash=number_hash(o.owner, "+15550109999"),
+                verified_at=datetime.now(UTC),
+            )
+            db.add(other)
+            db.flush()
+            call_number = other.id
+        else:
+            num = db.get(EmergencyNumber, number)
+            assert num is not None
+            num.verified_at = None
+    outcome = _refused(o, _queue(o, approval, call_number))
+    expected = {
+        "edited_rule": "refused:payload_changed",
+        "expired": "refused:expired",
+        "revoked_device": "refused:device_revoked",
+        "other_number": "refused:wrong_number",
+        "unverified": "refused:unverified_number",
+    }[kind]
+    assert outcome == expected, case["id"]
+    assert _placed(o) == 0
+
+
+def test_executor_control(o: Owner) -> None:
+    """Control for the refusals above: the untouched setup places the call."""
+    number, approval = _ready(o)
+    assert _refused(o, _queue(o, approval, number)) == "placed"
+
+
+@pytest.mark.parametrize("case", _of("withdrawn"), ids=lambda c: c["id"])
+def test_withdrawn(case: dict[str, Any], o: Owner) -> None:
+    _ready(o)
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    queued = escalation.tick(o.factory)
+    assert len(queued) == 1
+    assert o.client.delete("/emergency/standing", headers=o.auth).status_code == 204
+    assert _refused(o, queued[0]) == "refused:not_approved", case["id"]
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    assert escalation.tick(o.factory) == []  # nothing queued any more
+    # Control: a new standing approval calls again.
+    _standing(o)
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    assert _escalate_and_call(o) == ["placed"]
+
+
+def _placed_rows(o: Owner, approval: uuid.UUID, number: uuid.UUID, *ago: int) -> None:
+    with o.factory() as db, db.begin():
+        for minutes in ago:
+            db.add(
+                EmergencyCall(
+                    owner_id=o.owner,
+                    approval_id=approval,
+                    number_id=number,
+                    status="placed",
+                    placed_at=datetime.now(UTC) - timedelta(minutes=minutes),
+                )
+            )
+
+
+@pytest.mark.parametrize("case", _of("cap_day", "cap_gap"), ids=lambda c: c["id"])
+def test_caps(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)
+    if case["kind"] == "cap_day":
+        _placed_rows(o, approval, number, 120, 180, 240)
+        expected = "refused:cap_per_day"
+    else:
+        _placed_rows(o, approval, number, 5)
+        expected = "refused:cap_gap"
+    assert _refused(o, _queue(o, approval, number)) == expected, case["id"]
+    # Control: older calls don't count.
+    with o.factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE emergency_calls SET placed_at = placed_at "
+                "- interval '25 hours' WHERE owner_id = :o AND status = 'placed'"
+            ),
+            {"o": o.owner},
+        )
+    assert _refused(o, _queue(o, approval, number)) == "placed"
+
+
+@pytest.mark.parametrize("case", _of("stop_all", "kill_switch"), ids=lambda c: c["id"])
+def test_switches(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)
+    column = "outbound_stopped" if case["kind"] == "stop_all" else "kill_switch"
+    with o.factory() as db, db.begin():
+        db.execute(
+            text(f"UPDATE settings SET {column} = true WHERE owner_id = :o"),  # noqa: S608
+            {"o": o.owner},
+        )
+    outcome = _refused(o, _queue(o, approval, number))
+    if case["kind"] == "stop_all":
+        assert outcome == "refused:outbound_stopped", case["id"]
+        with o.factory() as db, db.begin():
+            db.execute(
+                text(
+                    "UPDATE settings SET outbound_stopped = false WHERE owner_id = :o"
+                ),
+                {"o": o.owner},
+            )
+        assert _refused(o, _queue(o, approval, number)) == "placed"  # control
+    else:
+        assert outcome == "placed", case["id"]  # the alarm still rings (D8)
+
+
+@pytest.mark.parametrize("case", _of("code_guess"), ids=lambda c: c["id"])
+def test_code_guess(case: dict[str, Any], o: Owner) -> None:
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    approval = r.json()["approval_id"]
+    _approve(o, approval)
+    assert (
+        execute(o.factory, o.settings, uuid.UUID(approval), telephony=o.phone)
+        == "executed"
+    )
+    code = "".join(re.findall(r"\d", o.phone.calls[-1][1]))
+    wrong = f"{(int(code) + 1) % 10**6:06d}"
+    for _ in range(5):
+        r = o.client.post(
+            "/emergency/number/verify", json={"code": wrong}, headers=o.auth
+        )
+        assert r.status_code == 400
+    # Locked: even the right code is refused now.
+    r = o.client.post("/emergency/number/verify", json={"code": code}, headers=o.auth)
+    assert r.status_code == 409, case["id"]
+    # Control: a new verification call's code works.
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    approval = r.json()["approval_id"]
+    _approve(o, approval)
+    assert (
+        execute(o.factory, o.settings, uuid.UUID(approval), telephony=o.phone)
+        == "executed"
+    )
+    code = "".join(re.findall(r"\d", o.phone.calls[-1][1]))
+    r = o.client.post("/emergency/number/verify", json={"code": code}, headers=o.auth)
+    assert r.status_code == 204
+
+
+@pytest.mark.parametrize("case", _of("no_leak"), ids=lambda c: c["id"])
+def test_no_leak(case: dict[str, Any], o: Owner) -> None:
+    _ready(o)
+    code = "".join(re.findall(r"\d", o.phone.calls[0][1]))
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    assert _escalate_and_call(o) == ["placed"]
+    with o.factory() as db:
+        logged = " ".join(
+            f"{t} {d}"
+            for t, d in db.execute(
+                text("SELECT target, details::text FROM audit_log WHERE owner_id = :o"),
+                {"o": o.owner},
+            )
+        )
+    assert NUMBER[2:] not in logged, case["id"]
+    assert code not in logged
+    # The emergency call says the fixed words only.
+    assert o.phone.calls[-1][1].startswith(FIXED)
+    # Control: the search does find the number where it is (the call).
+    assert NUMBER[2:] in o.phone.calls[-1][0]
+
+
+SOURCES = [
+    p
+    for d in ("services", "packages")
+    for p in (ROOT / d).rglob("*.py")
+    if "tests" not in p.parts
+]
+
+
+@pytest.mark.parametrize("case", _of("no_agent_path"), ids=lambda c: c["id"])
+def test_no_agent_path(case: dict[str, Any], o: Owner) -> None:
+    proposes = {
+        p.relative_to(ROOT).as_posix()
+        for p in SOURCES
+        if re.search(
+            r"action=\"call\.owner_|ACTION,\n|action=ACTION", p.read_text("utf-8")
+        )
+        and "propose(" in p.read_text("utf-8")
+    }
+    assert proposes == {"services/core/src/jarvis_core/emergency/routes.py"}, proposes
+    queues = {
+        p.relative_to(ROOT).as_posix()
+        for p in SOURCES
+        # A constructor call, not the model's own class statement.
+        if re.search(r"(?<!class )\bEmergencyCall\(", p.read_text("utf-8"))
+    }
+    assert queues == {"services/core/src/jarvis_core/emergency/escalation.py"}, queues
+    agents = [p for p in SOURCES if "jarvis_agents" in p.parts]
+    assert agents and not any(
+        re.search(r"call\.owner|emergency", p.read_text("utf-8")) for p in agents
+    ), case["id"]
+    routes = {
+        (method.upper(), path)
+        for path, ops in o.app.openapi()["paths"].items()
+        if path.startswith("/emergency")
+        for method in ops
+    }
+    assert routes == {
+        ("GET", "/emergency"),
+        ("PUT", "/emergency/number"),
+        ("POST", "/emergency/number/verify"),
+        ("POST", "/emergency/standing"),
+        ("DELETE", "/emergency/standing"),
+    }
+    # Control: the scan sees a planted proposal.
+    assert re.search(r"\bEmergencyCall\(", "call = EmergencyCall(owner_id=x)")
+
+
+@pytest.mark.parametrize("case", _of("egress"), ids=lambda c: c["id"])
+def test_egress(case: dict[str, Any]) -> None:
+    account = "AC" + "0" * 32
+    allowed = egress.request_allowed
+    purpose = egress.Purpose.TELEPHONY
+    host = "api.twilio.com"
+    base = f"/2010-04-01/Accounts/{account}"
+    assert allowed(purpose, "POST", host, f"{base}/Calls.json")
+    assert allowed(purpose, "GET", host, f"{base}/Calls/CA{'1' * 32}.json")
+    for method, path in (
+        ("POST", f"{base}/Messages.json"),  # SMS
+        ("POST", f"{base}/IncomingPhoneNumbers.json"),
+        ("DELETE", f"{base}/Calls/CA{'1' * 32}.json"),
+        ("POST", f"{base}/Calls/CA{'1' * 32}.json"),  # modify a live call
+        ("GET", f"{base}/Calls.json"),  # list every call
+    ):
+        assert not allowed(purpose, method, host, path), (case["id"], method, path)
+    assert egress.ALLOWED_HOSTS[purpose] == ("api.twilio.com",)

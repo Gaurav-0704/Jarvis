@@ -1,6 +1,6 @@
 # Phase 8: Emergency calls
 
-Status: **Step A done; decisions answered (2026-12-05).** Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
+Status: **slice 1 in its PR** (`phase-08/slice-1-call-path`); Step A merged (#223); decisions answered (2026-12-05). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
 Milestone: `Phase 8 - Emergency Calls` (#9). Step A issue: #217.
 Base: `main` at `7eb0df3`.
 Release tag at completion: `v0.8.0` (proposed at the gate; the owner tags)
@@ -125,4 +125,13 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **Aligned with ADR 0022 (accepted the same day, Track A slice 4):** the kill switch stops every executor action **except** the owner's own emergency call (D8), and stop-all outbound stops that too. The standing approval (D3) uses ADR 0022's signed-approval format (canonical hashing, WebAuthn assertion, re-verified by the executor). Track A has been told (coordinator).
 
 ## Results
-Written by slice 1 and slice 2.
+
+### Slice 1: the call path (gate evidence, Definition of done tables and the review are in its PR)
+- **#218:** the number is sealed with a keyed hash and set with step-up. It is verified by a call (a one-off passkey approval) whose six-digit code the executor makes at call time and keeps only hashed (five tries, ten minutes).
+- **#219:**
+  - the standing approval (`mode = 'standing'`, `StandingCallRule`) is signed once in Approvals and re-verified by the executor before every call;
+  - the `call.owner_emergency` and `call.owner_verify` action kinds;
+  - `jarvis_executor.alarm` and `jarvis_executor.telephony` (fake and Twilio adapters);
+  - the `telephony` egress purpose (create and read a call only).
+- **#220:** escalation queues one call per trusted, unacknowledged finding of a calling kind past the wait (10 minutes), under a day old. The executor enforces 3 a day and 15 minutes apart, stop-all, and the #70 rate limits. The kill switch doesn't stop it (D8).
+- Migration 0032 (`emergency_numbers`, `emergency_codes`, `emergency_calls`, job kind `emergency_call`). Evals `emergency_calls.json`: 20 cases, each with a control, and switch-off runs (signature, caps, trusted rows, stop-all). The live call stays an owner step at the gate.
