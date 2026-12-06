@@ -10,6 +10,7 @@ import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { FALLBACK_ASSISTANT_NAME } from '@/config';
+import { EmailCheckBanner, useEmailCheckOnOpen } from '@/google/emailCheck';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
@@ -30,6 +31,8 @@ function Gate() {
   useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
   // Web: keep this device's notifications working (renewal).
   usePushRenewal(call, state.status === 'signedIn' ? state.me.user_id : null);
+  // Check email now when the app opens or comes back (#349).
+  const checkingEmail = useEmailCheckOnOpen(call, state.status === 'signedIn' ? state.me.user_id : null);
   if (state.status === 'loading') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
@@ -58,6 +61,7 @@ function Gate() {
   return (
     <View style={{ flex: 1 }}>
       <OfflineBanner assistantName={state.me.assistant_name} />
+      <EmailCheckBanner checking={checkingEmail} />
       <Stack screenOptions={{ headerShown: false }} />
     </View>
   );

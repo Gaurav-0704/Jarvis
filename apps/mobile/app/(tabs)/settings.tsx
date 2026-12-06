@@ -12,6 +12,7 @@ import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { EmergencyCalls } from '@/emergency/EmergencyCalls';
 import { formatDateTime } from '@/format';
+import { EmailReading } from '@/google/EmailReading';
 import { GoogleSettings } from '@/google/GoogleSettings';
 import { OutboundSwitch } from '@/google/OutboundSwitch';
 import { PushSettings } from '@/push/PushSettings';
@@ -19,6 +20,7 @@ import { SecurityReport } from '@/security/SecurityReport';
 import { isValidAssistantName } from '@/settings';
 import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
+import { useAssistantName } from '@/useAssistantName';
 import { VerifierEval } from '@/verifier/VerifierEval';
 
 function messageFor(err: unknown): string {
@@ -40,6 +42,7 @@ function messageFor(err: unknown): string {
 /** Settings tab: assistant name, kill switch, devices, notifications, sign out (#31). */
 export default function SettingsScreen() {
   const t = useTheme();
+  const assistantName = useAssistantName();
   const { call, refresh, signOut, addPasskey } = useAuth();
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -247,6 +250,13 @@ export default function SettingsScreen() {
           help="Read-only. Bills, meeting invites, orders and deadlines from your inbox go on your checklist. Connecting needs a passkey check; disconnecting deletes everything synced."
         >
           <GoogleSettings />
+        </Section>
+
+        <Section
+          title="Email"
+          help="Promotions and Social mail is kept but never read. Raising the limit needs a passkey check."
+        >
+          <EmailReading assistantName={assistantName} />
         </Section>
 
         <Section
