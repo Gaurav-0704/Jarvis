@@ -4,7 +4,7 @@ Private keys are sealed (ADR 0009); public keys and fingerprints are not
 secret. Seen ids are random and expire 12 minutes after a message was sent.
 
 Revision ID: 0035
-Revises: 0033 (re-parented on 0034 when Track B's web reader migration lands)
+Revises: 0034
 Create Date: 2026-12-06
 """
 
@@ -17,7 +17,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0035"
-down_revision: str | None = "0033"
+down_revision: str | None = "0034"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

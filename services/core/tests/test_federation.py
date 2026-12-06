@@ -48,15 +48,25 @@ def test_the_card_is_served_without_a_session_when_configured(
         update={"federation_origin": "https://jarvis-fed.tail1234.ts.net"}
     )
     app = create_app(settings)
+    fed = {"Host": "jarvis-fed.tail1234.ts.net"}
     with TestClient(app) as c:
-        r = c.get(CARD)
+        r = c.get(CARD, headers=fed)
         assert r.status_code == 200
         card = r.json()
         assert card["supportedInterfaces"][0]["url"] == (
             "https://jarvis-fed.tail1234.ts.net/federation/inbox"
         )
+        upper = c.get(CARD, headers={"Host": "JARVIS-FED.tail1234.ts.net:443"})
+        assert upper.status_code == 200
+        # Asked on any other host (the app's own tailnet name, a direct
+        # address, no Host): 404, so the card doesn't name the federation
+        # node to someone who reached the instance another way.
+        for other in ("jarvis.tail1234.ts.net", "127.0.0.1:8000", "testserver"):
+            r = c.get(CARD, headers={"Host": other})
+            assert r.status_code == 404, other
+            assert "tail1234" not in r.text
         # Rate-limited like a ceremony: 30 a minute per client.
-        codes = [c.get(CARD).status_code for _ in range(40)]
+        codes = [c.get(CARD, headers=fed).status_code for _ in range(40)]
         assert 429 in codes
     app.state.engine.dispose()
 

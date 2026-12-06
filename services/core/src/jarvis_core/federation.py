@@ -17,6 +17,7 @@ import base64
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -40,12 +41,27 @@ def agent_card_route(request: Request) -> JSONResponse:
     list (D4). 404 while federation has no origin, so an instance that never
     turned it on doesn't advertise anything."""
     settings: Settings = request.app.state.settings
-    if settings.federation_origin is None:
+    if settings.federation_origin is None or not _on_federation_host(
+        request, settings.federation_origin
+    ):
+        # Not on the federation host (the app's own name, a direct address):
+        # 404, so the card doesn't name the federation node to whoever asks
+        # another host.
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
     return JSONResponse(
         agent_card(settings.federation_origin),
         headers={"Cache-Control": "public, max-age=300"},
     )
+
+
+def _on_federation_host(request: Request, origin: str) -> bool:
+    """Whether the request's Host header names the federation origin's host
+    (port 443 or none), compared case-insensitively."""
+    want = (urlsplit(origin).hostname or "").lower()
+    host = request.headers.get("host", "").strip().lower()
+    if host.endswith(":443"):
+        host = host[: -len(":443")]
+    return bool(want) and host == want
 
 
 # --- identity storage --------------------------------------------------------------
