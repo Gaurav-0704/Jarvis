@@ -1242,6 +1242,16 @@ class EmailMessage(Base):
         String(16), nullable=False, default="pending", server_default="pending"
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Whether its Gmail category was known when stored (#350). Mail synced
+    # before #350 wasn't: the sync job looks those up once, and the reader
+    # skips a row until it's checked.
+    categories_checked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # Failed lookups of that category; after a few the email is skipped.
+    category_lookups: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     created_at: Mapped[datetime] = _created_at()
 
 

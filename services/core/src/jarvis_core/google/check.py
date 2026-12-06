@@ -9,7 +9,9 @@ Limits, all decided by code:
 - at most one check per owner every ``CHECK_EVERY`` (a database timestamp
   on the owner's settings row, updated only if the last check is older);
 - no new job while a sync or read is already queued or running for that
-  owner;
+  owner; a queued one waiting out a retry backoff is brought forward to
+  now instead (``_has_job``), since the owner asked for a check now. The
+  2-minute debounce bounds how often that can skip a backoff;
 - nothing while the kill switch is on, Google isn't set up on the server,
   or the owner's connection isn't active.
 
@@ -106,7 +108,11 @@ def request_check(
         queued.append("gmail_sync")
     waiting = db.scalar(
         select(EmailMessage.id)
-        .where(EmailMessage.owner_id == owner_id, EmailMessage.read_status == "pending")
+        .where(
+            EmailMessage.owner_id == owner_id,
+            EmailMessage.read_status == "pending",
+            EmailMessage.categories_checked.is_(True),
+        )
         .limit(1)
     )
     if (

@@ -173,11 +173,12 @@ def parse(message: dict[str, Any]) -> ParsedEmail:
         body=view.text[:MAX_BODY_CHARS],
         flags=email_flags(view),
         message_id=_message_id(headers.get("message-id", "")),
-        not_read=_in_unread_category(message.get("labelIds")),
+        not_read=in_unread_category(message.get("labelIds")),
     )
 
 
-def _in_unread_category(labels: object) -> bool:
+def in_unread_category(labels: object) -> bool:
+    """Whether Gmail's labels put the mail in Promotions or Social (#350)."""
     return isinstance(labels, list) and any(
         label in UNREAD_CATEGORIES for label in labels if isinstance(label, str)
     )

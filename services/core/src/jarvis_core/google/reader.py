@@ -30,10 +30,18 @@ whose recent mail always fills the limit raises it in Settings > Email.
 
 A refused answer marks the email ``failed`` (nothing stored). A budget stop
 or provider error leaves it ``pending`` for a later run.
+
+One run per owner at a time: a run holds a per-owner advisory lock for its
+whole length (a transaction-scoped lock on its own connection, released
+when the run ends or its process dies). A second run that overlaps it (two
+job workers, a sync's run and a check-on-open run) returns ``busy`` at
+once and spends nothing, so no email goes to the model twice; it queues
+one more run a minute later, unless a read is already queued.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from collections.abc import Callable
@@ -48,13 +56,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.inbox_reader import EmailForReader, ReaderResult, read_email
 from jarvis_agents.output import AgentOutputError
-from jarvis_core import audit, gate
+from jarvis_core import audit, gate, jobs
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     DEFAULT_EMAIL_DAILY_LIMIT,
     EmailItem,
     EmailMessage,
     GoogleConnection,
+    Job,
     UserSettings,
 )
 from jarvis_core.google.connection import lock_connection
@@ -71,6 +80,8 @@ BATCH = 10
 MAX_READER_BODY = 8_000
 # Mail received longer ago than this is backlog: it may use half the cap.
 BACKLOG_AFTER = timedelta(hours=48)
+# A run that found another going tries again this much later.
+BUSY_RETRY = timedelta(minutes=1)
 
 FLAG_NOTES = {
     "hidden_text": "hidden text was removed",
@@ -163,6 +174,8 @@ def _take_batch(
         pending = select(EmailMessage).where(
             EmailMessage.owner_id == owner_id,
             EmailMessage.read_status == "pending",
+            # Stored before #350 and not yet looked up: may be a promotion.
+            EmailMessage.categories_checked.is_(True),
         )
         newest = EmailMessage.received_at.desc()
         rows = list(
@@ -277,10 +290,51 @@ def run(
     *,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
-    """Read one batch of pending emails. Returns an outcome code. Must run
-    in a worker thread (it calls the async gateway through anyio)."""
+    """Read one batch of pending emails. Returns an outcome code (``busy``
+    if another run for this owner is going). Must run in a worker thread
+    (it calls the async gateway through anyio)."""
     if gateway is None:
         return "no_model"
+    with factory() as held, held.begin():
+        if held.scalar(select(func.pg_try_advisory_xact_lock(run_lock(owner_id)))):
+            return _run(factory, gateway, settings, owner_id, now)
+    # Another run is going: look again after it, so mail its batch didn't
+    # take isn't left for the next sync.
+    # (Not if a read is already queued: that one is the retry.)
+    with factory() as db, db.begin():
+        queued = db.scalar(
+            select(Job.id)
+            .where(
+                Job.owner_id == owner_id,
+                Job.kind == "email_read",
+                Job.status == "queued",
+            )
+            .limit(1)
+        )
+        if queued is None:
+            jobs.enqueue(
+                db,
+                owner_id=owner_id,
+                kind="email_read",
+                key=f"busy-{uuid.uuid4()}",
+                run_at=now() + BUSY_RETRY,
+            )
+    return "busy"
+
+
+def run_lock(owner_id: uuid.UUID) -> int:
+    """The 64-bit advisory lock key for this owner's reader runs."""
+    digest = hashlib.sha256(b"jarvis email read:" + owner_id.bytes).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _run(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any],
+    settings: Settings,
+    owner_id: uuid.UUID,
+    now: Callable[[], datetime],
+) -> str:
     batch, name = _take_batch(factory, settings, owner_id, now())
     if not batch:
         return "nothing"

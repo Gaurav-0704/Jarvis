@@ -41,12 +41,13 @@ from jarvis_core.db.models import (
     User,
     UserSettings,
 )
+from jarvis_core.google import categories, oauth, reader
 from jarvis_core.google import jobs as google_jobs
-from jarvis_core.google import oauth, reader
 from jarvis_core.google.client import GMAIL_READONLY, GoogleAuthError
 from jarvis_core.google.connection import NotConnectedError
 from jarvis_core.google.disconnect import disconnect
 from jarvis_core.google.sync import sync
+from jarvis_core.migrate import downgrade, upgrade
 from jarvis_core.push import service as push
 from jarvis_core.settings import Settings
 
@@ -1279,6 +1280,322 @@ def test_only_promotions_and_social_need_no_reader_run(
     )
     with factory() as db:
         assert db.scalar(select(Job.id).where(Job.kind == "email_read")) is None
+
+
+# --- #350 backfill: mail stored before labels were kept --------------------------
+def _as_before_350(factory: sessionmaker[Session], owner: uuid.UUID) -> None:
+    """Make every stored email look as it did before #350: pending, unchecked."""
+    with factory() as db, db.begin():
+        db.execute(
+            update(EmailMessage)
+            .where(EmailMessage.owner_id == owner)
+            .values(read_status="pending", categories_checked=False)
+        )
+        db.execute(delete(Job).where(Job.owner_id == owner))
+
+
+def _statuses(
+    factory: sessionmaker[Session], owner: uuid.UUID
+) -> dict[str, tuple[str, bool]]:
+    with factory() as db:
+        return {
+            r.gmail_id: (r.read_status, r.categories_checked)
+            for r in db.scalars(
+                select(EmailMessage).where(EmailMessage.owner_id == owner)
+            )
+        }
+
+
+def test_mail_stored_before_350_is_checked_once_before_it_is_read(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("c1", plain="Sale!", labels=("CATEGORY_PROMOTIONS",)),
+        gmail_message("c2", plain="Liked", labels=("CATEGORY_SOCIAL",)),
+        gmail_message("c3", plain="Your bill", labels=("CATEGORY_PERSONAL",)),
+        gmail_message("c4", plain="Deleted since"),
+        gmail_message("c5", plain="Flaky lookup"),
+    )
+    _as_before_350(factory, owner)
+    del fake.messages["c4"]  # deleted in Gmail since it was stored
+    fake.failing = {"c5"}
+    lookups: list[tuple[str, str]] = []
+
+    def seen(request: Any) -> None:
+        if "/messages/" in request.url.path:
+            lookups.append(
+                (request.url.path.rsplit("/", 1)[1], request.url.params["format"])
+            )
+
+    fake.on_request = seen
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    run = lambda: reader.run(factory, gateway, g_settings, owner)  # noqa: E731
+    # Not looked up yet: the reader takes none of it.
+    assert _in_thread(run) == "nothing"
+    assert provider.calls == []
+
+    sync(factory, g_settings, owner, fake.client())
+    assert sorted(lookups) == [(i, "minimal") for i in ("c1", "c2", "c3", "c4", "c5")]
+    assert _statuses(factory, owner) == {
+        "c1": ("skipped", True),
+        "c2": ("skipped", True),
+        "c3": ("pending", True),  # the control: an ordinary email stays to be read
+        "c4": ("skipped", True),  # gone: its category can't be known, not read
+        "c5": ("pending", False),  # lookup failed: tried again next sync
+    }
+    with factory() as db:
+        details = db.scalars(
+            select(AuditLogEntry.details).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "google.sync.categories",
+            )
+        ).one()
+        assert db.scalar(select(Job.id).where(Job.kind == "email_read")) is not None
+    assert details == {
+        "checked": 4,
+        "not_read": 2,
+        "gone": 1,
+        "unfetched": 1,
+        "gave_up": 0,
+    }
+
+    # Next sync: only the failed one is looked up again (idempotent).
+    lookups.clear()
+    fake.failing = set()
+    sync(factory, g_settings, owner, fake.client())
+    assert lookups == [("c5", "minimal")]
+    assert _statuses(factory, owner)["c5"] == ("pending", True)
+    lookups.clear()
+    sync(factory, g_settings, owner, fake.client())
+    assert lookups == []
+    assert _actions(factory, owner).count("google.sync.categories") == 2
+
+    assert _in_thread(run) == "read:2"
+    sent = " ".join(c.messages[0].content for c in provider.calls)
+    assert "Your bill" in sent and "Flaky lookup" in sent
+    assert "Sale" not in sent and "Liked" not in sent and "Deleted since" not in sent
+
+
+def test_the_backfill_is_bounded_per_sync(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        *(gmail_message(f"d{i}", plain="Hi") for i in range(5)),
+    )
+    _as_before_350(factory, owner)
+    monkeypatch.setattr(categories, "BATCH", 2)
+    sync(factory, g_settings, owner, fake.client())
+    assert sum(checked for _, checked in _statuses(factory, owner).values()) == 2
+
+
+def test_a_disconnect_during_the_backfill_writes_nothing(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("e7", plain="Sale!", labels=("CATEGORY_PROMOTIONS",)),
+    )
+    _as_before_350(factory, owner)
+
+    def disconnect_now(request: Any) -> None:
+        if request.url.params.get("format") == "minimal":
+            with factory() as db, db.begin():
+                db.execute(
+                    update(GoogleConnection)
+                    .where(GoogleConnection.owner_id == owner)
+                    .values(status="needs_reconnect")
+                )
+
+    fake.on_request = disconnect_now
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner) == {"e7": ("pending", False)}
+    assert "google.sync.categories" not in _actions(factory, owner)
+    with factory() as db:
+        assert db.scalar(select(Job.id).where(Job.owner_id == owner)) is None
+
+
+def test_mail_with_no_labels_is_checked_and_read(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("e8", plain="Archived"))
+    _as_before_350(factory, owner)
+    del fake.messages["e8"]["labelIds"]  # Gmail omits an empty list
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner) == {"e8": ("pending", True)}
+
+
+def test_a_lookup_that_keeps_failing_is_skipped_and_cant_fill_the_batch(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("e9", plain="Older"),
+        gmail_message("ea", plain="Broken"),  # newest: first in line
+    )
+    _as_before_350(factory, owner)
+    fake.failing = {"ea"}
+    monkeypatch.setattr(categories, "BATCH", 1)
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner) == {
+        "ea": ("pending", False),
+        "e9": ("pending", False),
+    }
+    # The failed one goes behind: the older email gets its turn.
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner)["e9"] == ("pending", True)
+    for _ in range(categories.MAX_LOOKUPS - 1):
+        sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner)["ea"] == ("skipped", True)  # fails closed
+    with factory() as db:
+        gave_up = [
+            d["gave_up"]
+            for d in db.scalars(
+                select(AuditLogEntry.details).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action == "google.sync.categories",
+                )
+            )
+        ]
+    assert sum(gave_up) == 1
+
+
+# --- reader runs: one per owner at a time ------------------------------------------
+def test_a_second_reader_run_for_the_same_owner_is_busy_and_spends_nothing(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("b9", plain="Bill"))
+    with factory() as db, db.begin():
+        db.execute(delete(Job).where(Job.owner_id == owner))  # the sync's own read
+    other = _owner(factory)
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    with factory() as held, held.begin():
+        # Another run for this owner holds the lock.
+        held.execute(select(func.pg_advisory_xact_lock(reader.run_lock(owner))))
+        before = datetime.now(UTC)
+        assert (
+            _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+            == "busy"
+        )
+        assert provider.calls == []
+        # Another owner's run isn't held up.
+        assert (
+            _in_thread(lambda: reader.run(factory, gateway, g_settings, other))
+            == "nothing"
+        )
+    with factory() as db:
+        retry = db.scalars(
+            select(Job).where(Job.owner_id == owner, Job.key.startswith("busy-"))
+        ).one()
+    assert retry.kind == "email_read"
+    assert retry.run_at >= before + reader.BUSY_RETRY - timedelta(seconds=5)
+    # Busy again with that retry queued: no second retry.
+    with factory() as held, held.begin():
+        held.execute(select(func.pg_advisory_xact_lock(reader.run_lock(owner))))
+        assert (
+            _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+            == "busy"
+        )
+    with factory() as db:
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.owner_id == owner, Job.key.startswith("busy-"))
+            )
+            == 1
+        )
+    # The lock is gone with the other run: this one reads.
+    assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
+        "read:1"
+    )
+    assert len(provider.calls) == 1
+
+
+def test_migration_0041_downgrades_and_marks_only_pending_mail_unchecked(
+    db_url: str, factory: sessionmaker[Session], migrated_engine: Engine
+) -> None:
+    owner = _owner(factory)
+    base = _revision_0041().down_revision
+    assert isinstance(base, str)
+    try:
+        downgrade(db_url, base)
+        with migrated_engine.connect() as conn:
+            cols = {
+                r[0]
+                for r in conn.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns"
+                        " WHERE table_name IN ('settings', 'email_messages')"
+                    )
+                )
+            }
+        assert not cols & {
+            "email_daily_limit",
+            "email_checked_at",
+            "categories_checked",
+        }
+        with migrated_engine.begin() as conn:
+            for gid, status in (("m1", "pending"), ("m2", "read")):
+                conn.execute(
+                    text(
+                        "INSERT INTO email_messages (id, owner_id, gmail_id, thread_id,"
+                        " received_at, sender, sender_domain, subject, body, flags,"
+                        " read_status) VALUES (gen_random_uuid(), :o, :g, 't', now(),"
+                        " 's', 'd', 's', 'b', '[]', :s)"
+                    ),
+                    {"o": owner, "g": gid, "s": status},
+                )
+    finally:
+        upgrade(db_url)
+    with migrated_engine.connect() as conn:
+        checked: dict[str, bool] = dict(
+            conn.execute(
+                text(
+                    "SELECT gmail_id, categories_checked FROM email_messages"
+                    " WHERE owner_id = :o"
+                ),
+                {"o": owner},
+            ).all()
+        )
+        limit = conn.execute(
+            text("SELECT email_daily_limit FROM settings WHERE owner_id = :o"),
+            {"o": owner},
+        ).scalar_one()
+    assert checked == {"m1": False, "m2": True}
+    assert limit == 40
+
+
+def _revision_0041() -> Any:
+    import importlib.util
+    from pathlib import Path
+
+    import jarvis_core.migrations
+
+    path = next(
+        Path(p) / "versions" / "0041_email_reading_settings.py"
+        for p in jarvis_core.migrations.__path__
+    )
+    spec = importlib.util.spec_from_file_location("rev_0041", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 # --- #351: the owner's daily limit -------------------------------------------------
