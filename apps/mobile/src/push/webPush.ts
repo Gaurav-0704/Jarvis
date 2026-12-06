@@ -72,10 +72,16 @@ export function sameKey(sub: PushSubscription, vapidPublicKey: string): boolean 
 }
 
 /** The current subscription with this key, made if missing (no prompt once
- * permission is granted). */
-async function ensure(registration: ServiceWorkerRegistration, vapidPublicKey: string): Promise<PushSubscription> {
+ * permission is granted). `fresh` replaces whatever the browser holds: after
+ * the push service dropped it (the server has none) the browser can still
+ * return the same dead endpoint, and re-sending it would fail again. */
+async function ensure(
+  registration: ServiceWorkerRegistration,
+  vapidPublicKey: string,
+  fresh = false,
+): Promise<PushSubscription> {
   const existing = await registration.pushManager.getSubscription();
-  if (existing && sameKey(existing, vapidPublicKey)) return existing;
+  if (existing && !fresh && sameKey(existing, vapidPublicKey)) return existing;
   await existing?.unsubscribe();
   return registration.pushManager.subscribe({
     userVisibleOnly: true,
@@ -83,15 +89,16 @@ async function ensure(registration: ServiceWorkerRegistration, vapidPublicKey: s
   });
 }
 
-/** Register the worker, ask permission, and subscribe with the VAPID key. */
-export async function subscribe(vapidPublicKey: string): Promise<BrowserSubscription> {
+/** Register the worker, ask permission, and subscribe with the VAPID key,
+ * for this owner. Always a fresh subscription: the owner turned it on. */
+export async function subscribe(vapidPublicKey: string, owner: string): Promise<BrowserSubscription> {
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') throw new Error('Notifications are blocked for this site.');
   const base = appBasePath();
   const registration = await navigator.serviceWorker.register(`${base}/sw.js`, { scope: `${base}/` });
   await navigator.serviceWorker.ready;
-  const sub = asJson(await ensure(registration, vapidPublicKey));
-  setWanted(true);
+  const sub = asJson(await ensure(registration, vapidPublicKey, true));
+  setWanted(owner);
   return sub;
 }
 
@@ -107,7 +114,7 @@ export async function endpointHash(endpoint: string): Promise<string> {
  * subscription (the worker re-subscribes on `pushsubscriptionchange`), the
  * push service can drop it, and the server can rotate its key. Called when
  * the app opens or comes back; it never asks for permission and does
- * nothing on a device where the owner turned notifications off.
+ * nothing on a device where this owner didn't turn notifications on.
  *
  * Returns the subscription to send to the server, or null when the server
  * already holds the right one.
@@ -115,17 +122,22 @@ export async function endpointHash(endpoint: string): Promise<string> {
 export async function renewal(
   vapidPublicKey: string,
   serverHash: string | null | undefined,
+  owner: string,
 ): Promise<BrowserSubscription | null> {
-  if (!wanted() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return null;
+  if (!wanted(owner) || typeof Notification === 'undefined' || Notification.permission !== 'granted') return null;
   const registration = await navigator.serviceWorker.getRegistration(`${appBasePath()}/`);
   if (!registration) return null;
-  const sub = asJson(await ensure(registration, vapidPublicKey));
+  // The server holds none (dropped as gone, or never sent): start fresh.
+  const sub = asJson(await ensure(registration, vapidPublicKey, !serverHash));
   return (await endpointHash(sub.endpoint)) === serverHash ? null : sub;
 }
 
-// Whether the owner turned notifications on for this device (a flag only, no
-// subscription data), so renewal never turns them back on by itself.
+// Who turned notifications on for this browser: the owner's id, or OFF when
+// it was turned off here (a flag only, no subscription data). Renewal runs
+// only for that owner, so it never turns notifications back on by itself or
+// for someone else signing in on the same browser (rule 10).
 export const WANTED_KEY = 'push.wanted';
+export const OFF = '0';
 
 function storage(): Storage | null {
   try {
@@ -135,18 +147,23 @@ function storage(): Storage | null {
   }
 }
 
-export function wanted(): boolean {
+/** The stored flag: an owner id, OFF, or null when never set. */
+export function wantedFlag(): string | null {
   try {
-    return storage()?.getItem(WANTED_KEY) === '1';
+    return storage()?.getItem(WANTED_KEY) ?? null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function setWanted(on: boolean): void {
+export function wanted(owner: string): boolean {
+  return owner !== OFF && wantedFlag() === owner;
+}
+
+/** Turned on for `owner`, or off (null) on this browser. */
+export function setWanted(owner: string | null): void {
   try {
-    if (on) storage()?.setItem(WANTED_KEY, '1');
-    else storage()?.removeItem(WANTED_KEY);
+    storage()?.setItem(WANTED_KEY, owner ?? OFF);
   } catch {
     // Private browsing may refuse storage: renewal then waits for the owner.
   }
@@ -154,7 +171,7 @@ export function setWanted(on: boolean): void {
 
 /** Remove this browser's push subscription, if any. */
 export async function unsubscribe(): Promise<void> {
-  setWanted(false);
+  setWanted(null);
   const registration = await navigator.serviceWorker.getRegistration(`${appBasePath()}/`);
   const sub = await registration?.pushManager.getSubscription();
   await sub?.unsubscribe();

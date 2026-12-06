@@ -8,7 +8,7 @@ import { AppState } from 'react-native';
 
 import type { ApiClient } from '@/api/client';
 
-import { currentEnv, pushSupport, renewal, setWanted, wanted } from './webPush';
+import { currentEnv, pushSupport, renewal, setWanted, wantedFlag } from './webPush';
 import type { Env } from './webPush';
 
 type Call = <T>(fn: (api: ApiClient) => Promise<T>) => Promise<T>;
@@ -18,28 +18,35 @@ export interface Renewer {
 }
 
 /** One renewal pass. Exported for tests. */
-export async function renewOnce(call: Call, env: Env | null, browser: Renewer = { renewal }): Promise<boolean> {
+export async function renewOnce(
+  call: Call,
+  env: Env | null,
+  owner: string,
+  browser: Renewer = { renewal },
+): Promise<boolean> {
   if (pushSupport(env) !== 'supported') return false;
   const config = await call((api) => api.pushConfig());
   if (!config.public_key) return false;
-  // Turned on before this flag existed: the server's record says so.
-  if (config.subscribed && !wanted()) setWanted(true);
-  const sub = await browser.renewal(config.public_key, config.endpoint_sha256);
+  // Turned on before this flag existed: the server's record for this owner
+  // says so. Only when the flag was never set: "turned off here" stays off.
+  if (config.subscribed && wantedFlag() === null) setWanted(owner);
+  const sub = await browser.renewal(config.public_key, config.endpoint_sha256, owner);
   if (!sub) return false;
   await call((api) => api.putPushSubscription(sub));
   return true;
 }
 
-export function usePushRenewal(call: Call, active: boolean, env?: Env | null): void {
+/** `owner`: the signed-in owner's id, or null when signed out. */
+export function usePushRenewal(call: Call, owner: string | null, env?: Env | null): void {
   const busy = useRef(false);
   // Read once: the environment doesn't change while the app runs.
   const envRef = useRef(env === undefined ? currentEnv() : env);
   useEffect(() => {
-    if (!active) return;
+    if (!owner) return;
     const run = () => {
       if (busy.current) return;
       busy.current = true;
-      renewOnce(call, envRef.current)
+      renewOnce(call, envRef.current, owner)
         .catch(() => undefined)
         .finally(() => {
           busy.current = false;
@@ -50,5 +57,5 @@ export function usePushRenewal(call: Call, active: boolean, env?: Env | null): v
       if (state === 'active') run();
     });
     return () => sub?.remove();
-  }, [call, active]);
+  }, [call, owner]);
 }

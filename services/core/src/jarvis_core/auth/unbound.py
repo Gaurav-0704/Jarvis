@@ -63,9 +63,12 @@ def revoke_unbound_sessions(
             )
             if not ids:
                 continue
+            # Live: not revoked and not expired. An expired session can't be
+            # used again, so it doesn't keep a device's alerts (review).
             still_live = select(AuthSession.device_id).where(
                 AuthSession.owner_id == owner_id,
                 AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > at,
             )
             stopped = db.execute(
                 delete(PushSubscription)

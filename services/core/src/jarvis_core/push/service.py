@@ -394,6 +394,9 @@ def remind_pending_approvals(
       approval is due again only :data:`REMINDER_INTERVAL` after its last
       reminder, so a laptop waking up sends one reminder, not a backlog.
     * **Push not set up:** nothing is sent or counted.
+    * **Nothing delivered:** an owner with no device subscribed, or whose
+      every send failed, keeps the count, so turning push on later still
+      brings the reminders (slice 3 review).
     """
     try:
         vapid_from(settings)
@@ -413,10 +416,10 @@ def remind_pending_approvals(
     ).all()
     stopped = {o for o in {a.owner_id for a in due} if gate.kill_switch_on(db, o)}
     due = [a for a in due if a.owner_id not in stopped]
-    owners = {a.owner_id for a in due}
-    for owner in owners:
+    reached: set[uuid.UUID] = set()
+    for owner in {a.owner_id for a in due}:
         # One push per owner per run, however many approvals are waiting.
-        send(
+        result = send(
             db,
             settings,
             owner_id=owner,
@@ -424,8 +427,11 @@ def remind_pending_approvals(
             now=now,
             transport=transport,
         )
-    for approval in due:
+        if result.sent:
+            reached.add(owner)
+    nudged = [a for a in due if a.owner_id in reached]
+    for approval in nudged:
         approval.notified_count += 1
         approval.last_notified_at = now
     db.flush()
-    return len(due)
+    return len(nudged)

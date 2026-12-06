@@ -51,7 +51,8 @@ export interface PushSettingsProps {
 /** Notifications section of Settings: web push for this device (#32). */
 export function PushSettings({ env = currentEnv(), browser = { subscribe, unsubscribe } }: PushSettingsProps) {
   const t = useTheme();
-  const { call } = useAuth();
+  const { call, state } = useAuth();
+  const owner = state.status === 'signedIn' ? state.me.user_id : '';
   const [config, setConfig] = useState<PushConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
@@ -119,8 +120,10 @@ export function PushSettings({ env = currentEnv(), browser = { subscribe, unsubs
               disabled={busy}
               onPress={() =>
                 run(async () => {
-                  await browser.unsubscribe();
+                  // The server first: if it fails, nothing changed here, and
+                  // the browser's subscription isn't left without its record.
                   await call((api) => api.deletePushSubscription());
+                  await browser.unsubscribe();
                   setConfig({ ...config, subscribed: false });
                   return 'Notifications turned off on this device.';
                 })
@@ -133,7 +136,7 @@ export function PushSettings({ env = currentEnv(), browser = { subscribe, unsubs
             disabled={busy}
             onPress={() =>
               run(async () => {
-                const sub = await browser.subscribe(key);
+                const sub = await browser.subscribe(key, owner);
                 await call((api) => api.putPushSubscription(sub));
                 setConfig({ ...config, subscribed: true });
                 return 'Notifications are on for this device.';

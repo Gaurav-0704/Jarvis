@@ -424,6 +424,12 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
 
     monkeypatch.setattr(daily_module, "tick", broken_daily)
     monkeypatch.setattr(escalation_module, "tick", escalation)
+
+    def reminders(*_: object) -> bool:
+        calls.append("reminders")  # approval reminders (#197) run on their own too
+        return True
+
+    monkeypatch.setattr(app_module, "_reminder_tick", reminders)
     fake = SimpleNamespace(
         state=SimpleNamespace(
             session_factory=None,
@@ -435,11 +441,11 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         )
     )
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "calls"]  # ran, but no heartbeat
+    assert calls == ["audit", "monitor", "calls", "reminders"]  # no heartbeat
     monkeypatch.setattr(daily_module, "tick", lambda *_: None)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "calls", "beat"]  # control
+    assert calls == ["audit", "monitor", "calls", "reminders", "beat"]  # control
 
 
 def test_the_sweep_purges_expired_proofs_of_every_key(

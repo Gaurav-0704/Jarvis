@@ -28,7 +28,7 @@ function Gate() {
   const { state, refresh, call } = useAuth();
   useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
   // Web: keep this device's notifications working (renewal).
-  usePushRenewal(call, state.status === 'signedIn');
+  usePushRenewal(call, state.status === 'signedIn' ? state.me.user_id : null);
   if (state.status === 'loading') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>

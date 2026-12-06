@@ -705,6 +705,17 @@ def _pending(engine: Engine, uid: uuid.UUID) -> uuid.UUID:
         return a.id
 
 
+def _counting(calls: list[int]) -> service.Transport:
+    """A transport that counts its sends and answers 201."""
+
+    def send(endpoint: str, headers: dict[str, str], body: bytes) -> int:
+        del endpoint, headers, body
+        calls.append(1)
+        return 201
+
+    return send
+
+
 def test_no_reminder_while_the_kill_switch_is_on(
     migrated_engine: Engine, push_settings: Settings, clean_accounts: None
 ) -> None:
@@ -719,7 +730,7 @@ def test_no_reminder_while_the_kill_switch_is_on(
                 db,
                 push_settings,
                 now=at,
-                transport=lambda e, hd, b: calls.append(1) or 201,
+                transport=_counting(calls),
             )
 
     def kill(on: bool) -> None:
@@ -749,7 +760,7 @@ def test_a_long_sleep_sends_one_reminder_not_a_backlog(
     t0 = datetime.now(UTC)
     with Session(migrated_engine) as db, db.begin():
         service.remind_pending_approvals(
-            db, push_settings, now=t0, transport=lambda e, hd, b: calls.append(1) or 201
+            db, push_settings, now=t0, transport=_counting(calls)
         )
     assert len(calls) == 1  # three approvals, one push
     with Session(migrated_engine) as db, db.begin():
@@ -757,7 +768,7 @@ def test_a_long_sleep_sends_one_reminder_not_a_backlog(
             db,
             push_settings,
             now=t0 + timedelta(hours=12),  # slept through six intervals
-            transport=lambda e, hd, b: calls.append(1) or 201,
+            transport=_counting(calls),
         )
     assert len(calls) == 2
 
@@ -833,3 +844,70 @@ def test_the_unbound_sweep_stops_push_on_signed_out_devices(
         ).one()
     assert left == {devices[1]}
     assert details["push_stopped"] == 1
+
+
+def test_an_expired_session_does_not_keep_a_devices_alerts(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    """Slice 3 review: a device whose other session has expired (never
+    usable again) is signed out too, so the sweep stops its push."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import sessionmaker
+
+    from jarvis_core.auth.unbound import revoke_unbound_sessions
+
+    uid, devices, _ = _owner(migrated_engine, push_settings, devices=2)
+    with Session(migrated_engine) as db, db.begin():
+        second = db.get(Device, devices[1])
+        assert second is not None
+        issue_session(db, push_settings, second)
+        issue_session(db, push_settings, second)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[1])
+    with Session(migrated_engine) as db, db.begin():
+        s2 = list(
+            db.scalars(
+                select(AuthSession.id)
+                .where(AuthSession.device_id == devices[1])
+                .order_by(AuthSession.created_at, AuthSession.id)
+            )
+        )
+        db.execute(update(AuthSession).where(AuthSession.id == s2[0]).values(jkt=None))
+        # Every other session of device 2 has expired.
+        db.execute(
+            update(AuthSession)
+            .where(AuthSession.device_id == devices[1], AuthSession.id != s2[0])
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+    revoke_unbound_sessions(sessionmaker(bind=migrated_engine))
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalars(
+                select(PushSubscription).where(PushSubscription.owner_id == uid)
+            ).all()
+            == []
+        )
+
+
+def test_a_reminder_that_reached_no_device_is_not_counted(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    """Slice 3 review: without a subscribed device (or when every send
+    fails) the approval keeps its count, so turning push on later still
+    brings the reminder."""
+    uid, devices, _ = _owner(migrated_engine, push_settings)
+    aid = _pending(migrated_engine, uid)
+    calls: list[int] = []
+
+    def run() -> int:
+        with Session(migrated_engine) as db, db.begin():
+            return service.remind_pending_approvals(
+                db, push_settings, now=datetime.now(UTC), transport=_counting(calls)
+            )
+
+    assert run() == 0 and calls == []
+    with Session(migrated_engine) as db:
+        assert db.get(Approval, aid).notified_count == 0  # type: ignore[union-attr]
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    assert run() == 1 and len(calls) == 1  # control: now it reaches the device
+    with Session(migrated_engine) as db:
+        assert db.get(Approval, aid).notified_count == 1  # type: ignore[union-attr]

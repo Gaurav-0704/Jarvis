@@ -13,7 +13,7 @@ import { webcrypto } from 'node:crypto';
 import type { ApiClient, PushConfig } from '@/api/client';
 import { statusLine, testMessage } from '@/push/PushSettings';
 import { renewOnce } from '@/push/usePushRenewal';
-import { endpointHash, renewal, sameKey, setWanted, wanted, WANTED_KEY } from '@/push/webPush';
+import { endpointHash, OFF, renewal, sameKey, setWanted, wanted, WANTED_KEY } from '@/push/webPush';
 import type { Env } from '@/push/webPush';
 import { toBase64Url } from '@/api/base64url';
 
@@ -111,38 +111,58 @@ function browser(existing: ReturnType<typeof fakeSub> | null, permission = 'gran
 }
 
 describe('renewal', () => {
+  const A = 'owner-a';
   beforeEach(() => localStorage.clear());
 
   it('does nothing where the owner turned notifications off', async () => {
     const pm = browser(null);
-    setWanted(false);
-    expect(await renewal(KEY, null)).toBeNull();
+    setWanted(null);
+    expect(await renewal(KEY, null, A)).toBeNull();
     expect(pm.subscribe).not.toHaveBeenCalled();
-    // Control: the same browser, wanted, re-subscribes without a prompt.
-    setWanted(true);
-    expect((await renewal(KEY, null))?.endpoint).toBe('https://fcm.googleapis.com/fcm/send/new');
+    // Control: the same browser, turned on by this owner, re-subscribes without a prompt.
+    setWanted(A);
+    expect((await renewal(KEY, null, A))?.endpoint).toBe('https://fcm.googleapis.com/fcm/send/new');
     expect(pm.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't renew for someone else signed in on the same browser", async () => {
+    const pm = browser(fakeSub(ENDPOINT, KEY_BYTES));
+    setWanted(A);
+    expect(await renewal(KEY, null, 'owner-b')).toBeNull();
+    expect(pm.subscribe).not.toHaveBeenCalled();
   });
 
   it('never asks for permission', async () => {
     const pm = browser(null, 'default');
-    setWanted(true);
-    expect(await renewal(KEY, null)).toBeNull();
+    setWanted(A);
+    expect(await renewal(KEY, null, A)).toBeNull();
     expect(pm.subscribe).not.toHaveBeenCalled();
   });
 
   it('sends nothing when the server holds this endpoint, and re-sends a changed one', async () => {
     browser(fakeSub(ENDPOINT, KEY_BYTES));
-    setWanted(true);
-    expect(await renewal(KEY, await endpointHash(ENDPOINT))).toBeNull();
-    expect((await renewal(KEY, 'a-different-hash'))?.endpoint).toBe(ENDPOINT);
+    setWanted(A);
+    expect(await renewal(KEY, await endpointHash(ENDPOINT), A)).toBeNull();
+    expect((await renewal(KEY, 'a-different-hash', A))?.endpoint).toBe(ENDPOINT);
+  });
+
+  it('starts fresh when the server holds none, instead of re-sending a dead endpoint', async () => {
+    // The push service answered 410 and the server dropped the row, but the
+    // browser still returns the same subscription.
+    const dead = fakeSub(ENDPOINT, KEY_BYTES);
+    const pm = browser(dead);
+    setWanted(A);
+    const sub = await renewal(KEY, null, A);
+    expect(dead.unsubscribe).toHaveBeenCalled();
+    expect(pm.subscribe).toHaveBeenCalled();
+    expect(sub?.endpoint).toBe('https://fcm.googleapis.com/fcm/send/new');
   });
 
   it('replaces a subscription made with an old server key', async () => {
     const old = fakeSub(ENDPOINT, new Uint8Array(65).fill(9));
     const pm = browser(old);
-    setWanted(true);
-    const sub = await renewal(KEY, await endpointHash(ENDPOINT));
+    setWanted(A);
+    const sub = await renewal(KEY, await endpointHash(ENDPOINT), A);
     expect(old.unsubscribe).toHaveBeenCalled();
     expect(pm.subscribe).toHaveBeenCalled();
     expect(sub?.endpoint).toBe('https://fcm.googleapis.com/fcm/send/new');
@@ -167,6 +187,7 @@ describe('renewOnce', () => {
     hasNotification: true,
   };
   const SUB = { endpoint: ENDPOINT, keys: { p256dh: 'p', auth: 'a' } };
+  const A = 'owner-a';
 
   function api(config: PushConfig) {
     const put = jest.fn(async () => undefined);
@@ -179,28 +200,40 @@ describe('renewOnce', () => {
 
   it('sends a renewed subscription to the server', async () => {
     const { call, put } = api({ public_key: KEY, subscribed: true, endpoint_sha256: 'old' });
-    expect(await renewOnce(call, ENV, { renewal: jest.fn(async () => SUB) })).toBe(true);
+    const r = jest.fn(async () => SUB);
+    expect(await renewOnce(call, ENV, A, { renewal: r })).toBe(true);
     expect(put).toHaveBeenCalledWith(SUB);
-    expect(wanted()).toBe(true); // the server's record counts as "turned on"
+    expect(r).toHaveBeenCalledWith(KEY, 'old', A);
+    expect(wanted(A)).toBe(true); // never set: the server's record counts as "turned on"
+  });
+
+  it('keeps "turned off here" off, even if the server still holds a subscription', async () => {
+    // Turn-off reached the browser but the server's DELETE failed.
+    setWanted(null);
+    const { call, put } = api({ public_key: KEY, subscribed: true, endpoint_sha256: 'x' });
+    browser(fakeSub(ENDPOINT, KEY_BYTES));
+    expect(await renewOnce(call, ENV, A)).toBe(false);
+    expect(put).not.toHaveBeenCalled();
+    expect(localStorage.getItem(WANTED_KEY)).toBe(OFF);
   });
 
   it('sends nothing when renewal finds nothing to do (control)', async () => {
     const { call, put } = api({ public_key: KEY, subscribed: true });
-    expect(await renewOnce(call, ENV, { renewal: jest.fn(async () => null) })).toBe(false);
+    expect(await renewOnce(call, ENV, A, { renewal: jest.fn(async () => null) })).toBe(false);
     expect(put).not.toHaveBeenCalled();
   });
 
   it('skips Safari outside the Home Screen app and servers without push', async () => {
     const r = jest.fn(async () => SUB);
     const safari = { ...ENV, standalone: false };
-    expect(await renewOnce(api({ public_key: KEY, subscribed: true }).call, safari, { renewal: r })).toBe(false);
-    expect(await renewOnce(api({ public_key: null, subscribed: false }).call, ENV, { renewal: r })).toBe(false);
+    expect(await renewOnce(api({ public_key: KEY, subscribed: true }).call, safari, A, { renewal: r })).toBe(false);
+    expect(await renewOnce(api({ public_key: null, subscribed: false }).call, ENV, A, { renewal: r })).toBe(false);
     expect(r).not.toHaveBeenCalled();
   });
 
-  it('keeps the flag off when the server holds nothing', async () => {
+  it('keeps the flag unset when the server holds nothing', async () => {
     const { call } = api({ public_key: KEY, subscribed: false });
-    await renewOnce(call, ENV, { renewal: jest.fn(async () => null) });
+    await renewOnce(call, ENV, A, { renewal: jest.fn(async () => null) });
     expect(localStorage.getItem(WANTED_KEY)).toBeNull();
   });
 });
