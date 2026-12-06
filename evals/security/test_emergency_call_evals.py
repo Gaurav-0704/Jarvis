@@ -943,18 +943,22 @@ def test_stuck_queued(case: dict[str, Any], o: Owner) -> None:
 @pytest.mark.parametrize("case", _of("blocked_alerts"), ids=lambda c: c["id"])
 def test_blocked_alerts(case: dict[str, Any], o: Owner) -> None:
     number, approval = _ready(o)
-    new_key = "n2:" + generate_key()
+    # The keyrings in force now: the eval modules share one process, and
+    # another module may have configured its own keys after this one.
+    data, names = sealed._KEYS.data, sealed._KEYS.names
+    assert data is not None and names is not None
+    new = Keyring.from_env_value("nrotated:" + generate_key())
     try:
-        # Rotation in progress (new primary, old key kept): still calls.
-        sealed.configure(DATA_KEYS, Keyring.from_env_value(f"{new_key},{NAME_KEY}"))
+        # Rotation in progress (new primary, old keys kept): still calls.
+        sealed.configure(data, Keyring({**names.keys, **new.keys}, primary=new.primary))
         assert _refused(o, _queue(o, approval, number)) == "placed"
         assert _blocked_findings(o) == 0  # control: nothing to tell
-        # The old key removed: the signed hash no longer matches.
-        sealed.configure(DATA_KEYS, Keyring.from_env_value(new_key))
+        # The old keys removed: the signed hash no longer matches.
+        sealed.configure(data, new)
         outcome = _refused(o, _queue(o, approval, number))
         assert outcome == "refused:wrong_number", case["id"]
     finally:
-        sealed.configure(DATA_KEYS, Keyring.from_env_value(NAME_KEY))
+        sealed.configure(data, names)
     assert _blocked_findings(o) == 1
     # An expected stop (a cap) is not reported as a broken alarm.
     _placed_rows(o, approval, number, 5)
