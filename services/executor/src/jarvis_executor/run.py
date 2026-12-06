@@ -224,6 +224,24 @@ def prepare(
             return _refuse(db, row, "number_gone", at)
         if number.verified_at is None:
             return _refuse(db, row, "unverified_number", at)
+    if (
+        isinstance(
+            typed,
+            (
+                FederationMessage,
+                FederationPair,
+                FederationAccept,
+                FederationUnpairNotice,
+                FederationKeyRotation,
+            ),
+        )
+        and settings.federation_origin is None
+    ):
+        # Review of #323: without its own origin the own-tailnet guard can't
+        # run, so nothing federated is sent. Refused here, before
+        # execute.started charges the outbound limits; the send step checks
+        # again.
+        return _refuse(db, row, "federation_off", at)
     if isinstance(typed, FederationAccept):
         peer = db.get(FederationPeer, typed.peer_id)
         if (

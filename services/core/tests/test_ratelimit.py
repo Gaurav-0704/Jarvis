@@ -355,3 +355,21 @@ def test_the_federation_node_is_not_trusted_anywhere_else(path: str) -> None:
     """Defence in depth: if its serve config ever drifted, a forwarded header
     from it on any other route is ignored (keyed by its own address)."""
     assert client_key(_via_fed_node(path)) == FED_NODE
+
+
+def test_a_second_trusted_proxy_needs_the_federation_proxy() -> None:
+    """Coordinator's re-review of #323: without JARVIS_FEDERATION_PROXY the
+    federation node can't be told apart, so its X-Forwarded-For would be
+    believed on every route. Fail closed: refuse to start."""
+    unset = Settings(client_ip_source="proxy", trusted_proxies=[PROXY, FED_NODE])
+    with pytest.raises(RuntimeError, match="JARVIS_FEDERATION_PROXY"):
+        unset.validate_for_environment()
+    # Controls: one proxy needs no federation proxy; two with it start.
+    Settings(
+        client_ip_source="proxy", trusted_proxies=[PROXY]
+    ).validate_for_environment()
+    Settings(
+        client_ip_source="proxy",
+        trusted_proxies=[PROXY, FED_NODE],
+        federation_proxy=f"http://{FED_NODE}:1055",
+    ).validate_for_environment()

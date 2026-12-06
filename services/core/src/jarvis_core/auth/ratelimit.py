@@ -162,7 +162,10 @@ def _normalise(value: str, *, whole_ipv6: bool = False) -> str:
     return str(ip)
 
 
-# The routes the federation node serves (infra/laptop/tailscale/serve-fed.json).
+# The routes the federation node serves (infra/laptop/tailscale/serve-fed.json): the
+# inbox, the agent card and the pairing route (Phase 10 slice 3). Its
+# X-Forwarded-For is believed on these alone. A test checks each is a route
+# the app serves, so the list never runs ahead of the code.
 FEDERATION_PATHS = frozenset(
     {"/federation/inbox", "/federation/pair", "/.well-known/agent-card.json"}
 )

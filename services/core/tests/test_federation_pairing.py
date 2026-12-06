@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core.app import create_app
+from jarvis_core.auth.ratelimit import FEDERATION_PATHS
 from jarvis_core.db.models import (
     Approval,
     Device,
@@ -749,3 +750,11 @@ def test_four_wrong_macs_leave_the_invite_usable(two: Two) -> None:
             },
         )
     assert _redeem(two, invite.to_string()).exec_status == "executed"
+
+
+def test_every_path_the_federation_node_is_trusted_on_is_served(two: Two) -> None:
+    """Coordinator's re-review of #323: FEDERATION_PATHS (where the
+    federation node's X-Forwarded-For is believed) names only routes the
+    started app serves, so the list can't run ahead of the code."""
+    served = set(two.alice.app.openapi()["paths"])  # as app.py enumerates
+    assert served >= FEDERATION_PATHS, FEDERATION_PATHS - served
