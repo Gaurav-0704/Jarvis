@@ -275,7 +275,7 @@ def test_orphaned_holds_are_charged_at_their_hold_and_closed(
     owner, _ = _owner(migrated_engine, app_settings)
     now = datetime.now(UTC)
     with factory() as db, db.begin():
-        for minutes, status in [(20, "reserved"), (2, "reserved"), (30, "settled")]:
+        for minutes, status in [(40, "reserved"), (2, "reserved"), (50, "settled")]:
             db.add(
                 LlmUsage(
                     owner_id=owner,

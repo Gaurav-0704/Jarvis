@@ -399,6 +399,7 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
 
     from jarvis_core import app as app_module
     from jarvis_core import daily as daily_module
+    from jarvis_core.emergency import alerts as alerts_module
     from jarvis_core.emergency import escalation as escalation_module
 
     calls: list[str] = []
@@ -422,24 +423,36 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         calls.append("calls")  # Phase 8 escalation runs on its own too
         return []
 
+    def alerts(*_: object, **__: object) -> int:
+        calls.append("pushes")  # the repeated emergency pushes (2026-12-06)
+        return 0
+
     monkeypatch.setattr(daily_module, "tick", broken_daily)
     monkeypatch.setattr(escalation_module, "tick", escalation)
+    monkeypatch.setattr(alerts_module, "tick", alerts)
     fake = SimpleNamespace(
         state=SimpleNamespace(
             session_factory=None,
             gateway=None,
-            settings=Settings(environment=Environment.TEST),
+            settings=Settings(
+                environment=Environment.TEST, emergency_calls_enabled=True
+            ),
             audit_checkpoints=FakeScheduler(),
             guardian_monitor=FakeMonitor(),
             worker=Worker(),
         )
     )
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "calls"]  # ran, but no heartbeat
+    assert calls == ["audit", "monitor", "pushes", "calls"]  # ran, but no heartbeat
     monkeypatch.setattr(daily_module, "tick", lambda *_: None)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "calls", "beat"]  # control
+    assert calls == ["audit", "monitor", "pushes", "calls", "beat"]  # control
+    # Calls off (the default, 2026-12-06): the pushes still run, calls don't.
+    fake.state.settings = Settings(environment=Environment.TEST)
+    calls.clear()
+    app_module._jobs_once(fake)  # type: ignore[arg-type]
+    assert calls == ["audit", "monitor", "pushes", "beat"]
 
 
 def test_the_sweep_purges_expired_proofs_of_every_key(

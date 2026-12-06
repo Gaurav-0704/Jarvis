@@ -241,3 +241,22 @@ def test_an_empty_cap_keeps_the_default(
     settings = Settings()
     assert str(settings.llm_daily_budget_usd) == daily
     assert str(settings.llm_monthly_budget_usd) == "20"
+
+
+def test_the_core_gets_the_emergency_switches() -> None:
+    """Owner decision 2026-12-06: calls off unless turned on; push cap."""
+    core = _service("core")
+    for name in ("JARVIS_EMERGENCY_CALLS_ENABLED", "JARVIS_EMERGENCY_PUSH_MAX_PER_DAY"):
+        assert f"{name}: ${{{name}:-}}" in core, name
+
+
+def test_empty_emergency_switches_keep_the_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JARVIS_EMERGENCY_CALLS_ENABLED", "")
+    monkeypatch.setenv("JARVIS_EMERGENCY_PUSH_MAX_PER_DAY", "")
+    settings = Settings()
+    assert settings.emergency_calls_enabled is False
+    assert settings.emergency_push_max_per_day == 24
+    monkeypatch.setenv("JARVIS_EMERGENCY_CALLS_ENABLED", "true")  # control
+    assert Settings().emergency_calls_enabled is True

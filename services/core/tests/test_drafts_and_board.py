@@ -289,8 +289,8 @@ def test_no_route_in_the_app_sends_posts_publishes_or_schedules(
     shares, and the drafts routes are exactly read, edit and discard."""
     from jarvis_core.app import create_app
 
-    spec = create_app(app_settings).openapi()
-    routes = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+    routes = _all_routes(create_app(app_settings))
+    assert ("GET", "/health") in routes or len(routes) > 40  # control
     assert len(routes) > 40  # control: the whole app was walked
     words = ("send", "post", "publish", "schedule", "share", "tweet")
     outbound = [
@@ -585,23 +585,13 @@ def _all_ok() -> str:
     )
 
 
-def test_ask_the_board_in_a_personal_task_goes_to_the_router(
+def test_ask_the_board_in_a_personal_task_goes_to_its_ceo(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
+    """Only a business task has a Board; in a personal task the words are a
+    follow-up for the Personal CEO (#324), never the Board."""
     script = StepScript(
-        router=[
-            json.dumps(
-                {
-                    "route": "reply",
-                    "reply": "Hello.",
-                    "task_title": "",
-                    "scope": "",
-                    "kinds": [],
-                    "people": [],
-                    "needs": [],
-                }
-            )
-        ]
+        plan=[json.dumps({"department": "none", "brief": "", "reply": "Noted."})]
     )
     _install(client, script)
     _, h = _owner(migrated_engine, app_settings)
@@ -610,7 +600,7 @@ def test_ask_the_board_in_a_personal_task_goes_to_the_router(
         f"/tasks/{task_id}/messages", headers=h, json={"body": "Ask the board"}
     )
     assert r.status_code == 201
-    assert script.seen == ["router"]
+    assert script.seen == ["plan"]
 
 
 def test_tasks_say_which_ceo_works_them(
@@ -851,3 +841,84 @@ def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
     biggest = board_mod.tally(("A", "B"), views).as_data()
     _, review = business._followup_texts("Friday", seat, seat.thread)
     assert len(review) > len(biggest) + len("notes " * 200)
+
+
+def test_the_board_does_not_start_without_time_left_in_the_run(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A research pass and a Board pass share a run's deadline (#193): a
+    Board that couldn't finish doesn't start, and holds nothing."""
+    from datetime import timedelta
+
+    owner, h, script, _, task = _research_task(
+        client, migrated_engine, app_settings, {}
+    )
+    monkeypatch.setattr(personal._Run, "time_left", lambda self: timedelta(minutes=2))
+    script.seen.clear()
+    _ask(client, h, task)
+    assert script.seen == []  # not one board call
+    assert _bodies(migrated_engine, task.id)[-1] == business.BOARD_NO_TIME
+    (refused,) = _audit(migrated_engine, owner, "board.refused")
+    assert refused.details["reason"] == "no_time"
+
+
+def test_review_208_the_envelope_covers_the_verifier_after_the_board() -> None:
+    """The verifier's input after a Board, with every final point at its
+    worst, fits inside the size the envelope was held for (#208)."""
+    from dataclasses import replace
+
+    from jarvis_verify.verifier import render
+
+    from jarvis_agents import board, prompts
+    from jarvis_agents.pricing import estimate_input_tokens
+    from jarvis_agents.thread import ThreadMessage
+
+    thread = [ThreadMessage("message:a", "user", "Churn is 4%; margins thin.")]
+    seat = board.BoardInput(
+        scope="Pick a pricing option.",
+        thread=thread,
+        options=("Raise prices", "Keep prices"),
+        claims={"I1": ("message:a",)},
+        data="{}",
+    )
+    views = []
+    for member in board.Member:
+        worst = board.worst_view(seat, member)
+        points = tuple(replace(p, sources=("message:a",) * 5) for p in worst.points)
+        views.append(replace(worst, round=2, points=points))
+    outcome = board.tally(seat.options, views)
+    shown, _ = render(business.board_claims(outcome), {"message:a": thread[0].text})
+    actual = estimate_input_tokens(prompts.load("verifier").text + shown)
+    verifier_text, _ = business._followup_texts("Friday", seat, thread)
+    assert actual <= estimate_input_tokens(verifier_text)
+
+
+def _all_routes(app: Any) -> set[tuple[str, str]]:
+    """Every route the app serves, from its router, not its OpenAPI schema:
+    API routes, routes hidden from the schema, WebSockets and mounts, with
+    included routers walked (review of #198, #208)."""
+    from starlette.routing import Mount, WebSocketRoute
+
+    found: set[tuple[str, str]] = set()
+
+    def walk(routes: Any, prefix: str) -> None:
+        for route in routes:
+            inner = getattr(route, "original_router", None)
+            if inner is not None:  # a lazily included router
+                context = getattr(route, "include_context", None)
+                walk(inner.routes, prefix + str(getattr(context, "prefix", "")))
+                continue
+            path = prefix + getattr(route, "path", "")
+            if isinstance(route, WebSocketRoute):
+                found.add(("WS", path))
+            elif isinstance(route, Mount):
+                found.add(("MOUNT", path))
+            else:
+                methods = getattr(route, "methods", None) or set()
+                found.update((m, path) for m in methods if m != "HEAD")
+
+    walk(app.routes, "")
+    return found

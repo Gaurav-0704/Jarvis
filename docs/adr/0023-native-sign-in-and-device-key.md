@@ -47,3 +47,21 @@ Status: **accepted by the owner, 2026-12-05** ("accept D1-D13 as recommended"), 
   - the association-file requirement this ADR depends on.
 
   A different answer brings D1 back to the owner.
+
+## Notes from the slice 2a security review (2026-12-06, #263)
+- **Step-up and approve take effect at the page's verify, not at the claim.** The step-up is applied to the app's session, or the approval is signed, when the owner's passkey checks out in the browser sheet. The claim only tells the app. So for these two kinds, security rests on the hand-off token:
+  - it is 256 bits, stored hashed and single use;
+  - it lives 5 minutes;
+  - it is handed only to the session that started it, in the fragment of the URL it opens;
+  - and the owner's passkey is still required.
+
+  The verifier and key check (PKCE) is what protects the **link** kind, where the claim hands over the link id and match number.
+- **Link with an attacker-made URL.** The link page takes the app's key thumbprint and verifier hash from the fragment, with no proof. A crafted URL works only if all of the following happen:
+  - the owner types a link code they started themselves into it;
+  - an attacker's app on the owner's own phone catches the custom-scheme redirect (possible on Android);
+  - the owner then types the attacker's match number on their signed-in device.
+
+  The typed match number (ADR 0032) is the last check. Showing a short fingerprint of the app's key on both the page and the app is a follow-up (#301).
+- **A caught code can end a hand-off.** An app that catches the redirect can send a bad claim, which ends the hand-off (a refused claim is final). That is a denial of service only: the owner starts the step, approval or link again. A replayed claim proof ends it the same way.
+- **Browser history.** The page removes the fragment from the address bar after reading it. A Custom Tab shares the browser profile's history, so the first entry may still hold the token. It is single use and dies in 5 minutes.
+- **The page signs only what it showed.** If the payload `options` returns differs from the one `view` displayed, the page refuses before the passkey prompt.
