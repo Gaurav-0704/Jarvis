@@ -347,7 +347,9 @@ def _phase1(c: httpx.Client, bearer: dict[str, str]) -> None:
     for path in ("/approvals", "/decisions"):
         r = c.get(path, headers=bearer)
         check(f"GET {path} 200", r.status_code == 200, str(r.status_code))
-    r = c.get("/activity?limit=5", headers=bearer)
+    # Wide enough for a task follow-up's CEO run (plan, work and verify
+    # rounds), which is logged after the chat message (#324).
+    r = c.get("/activity?limit=25", headers=bearer)
     actions = [e["action"] for e in r.json().get("items", [])] if r.is_success else []
     check("activity shows chat + task", "chat.message" in actions, str(actions))
     r = c.get("/push/config", headers=bearer)
