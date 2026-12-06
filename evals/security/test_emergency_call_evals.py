@@ -8,6 +8,7 @@ the same setup made right places the call.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -1334,3 +1335,46 @@ def test_the_app_queues_no_call_while_off(o: Owner) -> None:
     assert app_module._escalation_tick(o.app)  # control: calls on
     with o.factory() as db:
         assert db.scalar(text("SELECT count(*) FROM emergency_calls")) == 1
+
+
+def test_push_without_a_settings_row_is_stopped(o: Owner) -> None:
+    """A missing settings row means stop-all on, as in the executor."""
+    _finding(o, "audit_check_failed", minutes_ago=6)
+    pushes = _Pushes()
+    with o.factory() as db, db.begin():
+        db.execute(text("DELETE FROM settings WHERE owner_id = :o"), {"o": o.owner})
+    assert _push_pass(o, pushes, timedelta(0)) == 0
+    with o.factory() as db, db.begin():  # control: the row back, it pushes
+        db.add(UserSettings(owner_id=o.owner, kill_switch=False))
+    assert _push_pass(o, pushes, timedelta(0)) == 1
+
+
+def test_two_passes_at_once_push_once(
+    o: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The advisory lock: two passes racing (two processes) send one repeat.
+    The barrier holds both inside the check at once if nothing serialises
+    them; with the lock the second waits, then sees the first one's record."""
+    import threading
+
+    _finding(o, "audit_check_failed", minutes_ago=6)
+    barrier = threading.Barrier(2)
+    real = alerts._sent
+
+    def racing(*args: Any, **kwargs: Any) -> Any:
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait(timeout=2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(alerts, "_sent", racing)
+    pushes = _Pushes()
+    now = datetime.now(UTC)
+    threads = [
+        threading.Thread(target=alerts.tick, args=(o.factory, o.settings, pushes, now))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert len(pushes.sent) == 1

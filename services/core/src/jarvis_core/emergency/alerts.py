@@ -82,7 +82,8 @@ def _due(
 ) -> tuple[int, int] | None:
     """The (finding seq, attempt) to push now, or None. Records it."""
     flags = db.scalar(select(UserSettings).where(UserSettings.owner_id == owner_id))
-    if flags is not None and flags.outbound_stopped:
+    # No settings row is treated as stop-all on, as the executor does.
+    if flags is None or flags.outbound_stopped:
         return None
     sent = _sent(db, owner_id, now - MAX_AGE)
     if len(sent) >= settings.emergency_push_max_per_day:
