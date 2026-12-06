@@ -43,7 +43,11 @@ function fakeApi(overrides: Record<string, jest.Mock> = {}) {
       risk: 'medium',
       payload: { to: 'sam@example.com', subject: 'Hi' },
     })),
-    handoffOptions: jest.fn(async () => ({ challenge_id: 'c1', options: { challenge: 'AQ' } })),
+    handoffOptions: jest.fn(async () => ({
+      challenge_id: 'c1',
+      options: { challenge: 'AQ' },
+      payload: { to: 'sam@example.com', subject: 'Hi' },
+    })),
     handoffVerify: jest.fn(async () => ({ result_code: 'RESULT' })),
     linkOptions: jest.fn(async () => ({ challenge_id: 'c2', options: { challenge: 'AQ' } })),
     handoffLinkVerify: jest.fn(async () => ({ result_code: 'LINKRESULT' })),
@@ -95,6 +99,34 @@ describe('the page', () => {
     expect(api.linkOptions).toHaveBeenCalledWith('abcd-efgh-jkmn', 'iPhone');
     expect(api.handoffLinkVerify).toHaveBeenCalledWith('c2', { id: 'new' }, JKT, VH);
     expect(finish).toHaveBeenCalledWith(`jarvis://handoff?code=LINKRESULT&state=${STATE}`);
+  });
+
+  it('refuses to sign a payload that differs from the one shown', async () => {
+    const api = fakeApi({
+      handoffOptions: jest.fn(async () => ({
+        challenge_id: 'c1',
+        options: { challenge: 'AQ' },
+        payload: { to: 'eve@example.com', subject: 'Hi' },
+      })),
+    });
+    const finish = jest.fn();
+    const get = jest.fn(async () => ({ id: 'cred' }));
+    await render(
+      <HandoffPage
+        api={api}
+        passkeys={{ create: passkeys.create, get }}
+        finish={finish}
+        scheme="jarvis"
+        hash={`#t=${TOKEN}&s=${STATE}`}
+      />,
+    );
+    expect(await screen.findByText('Action: email.draft.create')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Approve with a passkey' }));
+    });
+    expect(get).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    expect(screen.getByText(/The proposal changed after you opened it/)).toBeTruthy();
   });
 
   it('an ended hand-off says to start again, and sends nothing', async () => {

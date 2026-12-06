@@ -31,9 +31,10 @@ from jarvis_core.auth.deps import (
     SettingsDep,
     check_proof,
     fail_unauthorized,
+    record_proof,
     require_principal,
 )
-from jarvis_core.auth.ratelimit import CEREMONY, LINK, rate_limited
+from jarvis_core.auth.ratelimit import CEREMONY, LINK, LINK_POLL, rate_limited
 from jarvis_core.auth.routes import CeremonyOut, VerifyIn
 from jarvis_core.db.models import Approval
 
@@ -43,6 +44,10 @@ protected_router = APIRouter(
 )
 CeremonyLimit = [Depends(rate_limited(CEREMONY))]
 LinkLimit = [Depends(rate_limited(LINK))]
+# The claim needs the result code, the verifier and the key: not a guessable
+# credential, so the looser polling bucket (a strict one would refuse a busy
+# owner's own approvals after they went through).
+ClaimLimit = [Depends(rate_limited(LINK_POLL))]
 
 Token = Annotated[str, Field(min_length=16, max_length=128)]
 B64_256 = Annotated[
@@ -152,10 +157,12 @@ def start(body: StartIn, principal: CurrentPrincipal, db: DbSession) -> StartOut
 
 
 @public_router.post("/view", dependencies=CeremonyLimit)
-def view(body: TokenIn, db: DbSession) -> ViewOut:
+def view(body: TokenIn, db: DbSession, settings: SettingsDep) -> ViewOut:
     """What the ceremony is for, so the page can say it before the prompt."""
     try:
-        row, principal = handoff.for_ceremony(db, body.token)
+        row, principal = handoff.for_ceremony(
+            db, body.token, idle_hours=settings.session_idle_hours
+        )
     except handoff.HandoffError:
         raise _gone() from None
     if row.kind != "approve":
@@ -177,7 +184,9 @@ def options(body: TokenIn, db: DbSession, settings: SettingsDep) -> OptionsOut:
     """A passkey challenge for the app's session: a step-up, or the approval's
     proposal hash (ADR 0022), exactly as the web app gets it."""
     try:
-        row, principal = handoff.for_ceremony(db, body.token)
+        row, principal = handoff.for_ceremony(
+            db, body.token, idle_hours=settings.session_idle_hours
+        )
     except handoff.HandoffError:
         raise _gone() from None
     if row.kind == "step_up":
@@ -203,7 +212,9 @@ def verify(body: HandoffVerifyIn, db: DbSession, settings: SettingsDep) -> Resul
     app's session is stepped up, or the approval is signed (the executor runs
     it as usual); the page gets the result code for the app."""
     try:
-        row, principal = handoff.for_ceremony(db, body.token)
+        row, principal = handoff.for_ceremony(
+            db, body.token, idle_hours=settings.session_idle_hours
+        )
     except handoff.HandoffError:
         raise _gone() from None
     try:
@@ -256,7 +267,7 @@ def link_verify(body: LinkVerifyIn, db: DbSession, settings: SettingsDep) -> Res
     return ResultOut(result_code=code)
 
 
-@public_router.post("/claim", dependencies=LinkLimit)
+@public_router.post("/claim", dependencies=ClaimLimit)
 def claim(
     body: ClaimIn, request: Request, db: DbSession, settings: SettingsDep
 ) -> ClaimOut:
@@ -270,6 +281,10 @@ def claim(
     except handoff.HandoffError:
         db.commit()  # a refused claim ends the hand-off; keep that and its entry
         raise _gone() from None
+    # The proof is spent like any other (no replay of this request).
+    if not record_proof(db, result.owner_id, proof, datetime.now(UTC)):
+        db.rollback()
+        raise _gone()
     return ClaimOut(
         kind=result.kind,
         link_id=result.link_id,

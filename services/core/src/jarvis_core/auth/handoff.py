@@ -83,6 +83,7 @@ class Started:
 
 @dataclass(frozen=True)
 class Claimed:
+    owner_id: uuid.UUID
     kind: str
     link_id: uuid.UUID | None = None
     match: str | None = None
@@ -177,9 +178,10 @@ def _open_by_token(db: Session, token: str) -> NativeHandoff:
     return row
 
 
-def principal_for(db: Session, row: NativeHandoff) -> Principal:
-    """The app's session the hand-off acts for, if it is still valid and still
-    bound to the same key. The browser page never gets its own session."""
+def principal_for(db: Session, row: NativeHandoff, *, idle_hours: int) -> Principal:
+    """The app's session the hand-off acts for, if it is still valid (the same
+    checks as :func:`service.authenticate`) and still bound to the same key.
+    The browser page never gets its own session."""
     session = db.get(AuthSession, row.session_id) if row.session_id else None
     now = _now()
     if (
@@ -187,12 +189,17 @@ def principal_for(db: Session, row: NativeHandoff) -> Principal:
         or session.owner_id != row.owner_id
         or session.revoked_at is not None
         or session.expires_at <= now
+        or session.last_seen_at + timedelta(hours=idle_hours) <= now
         or not session.jkt
         or not hmac.compare_digest(session.jkt, row.jkt)
     ):
         raise HandoffError("session_ended")
     device = db.get(Device, session.device_id)
-    if device is None or device.revoked_at is not None:
+    if (
+        device is None
+        or device.revoked_at is not None
+        or device.owner_id != session.owner_id
+    ):
         raise HandoffError("session_ended")
     return Principal(
         user_id=session.owner_id,
@@ -203,13 +210,15 @@ def principal_for(db: Session, row: NativeHandoff) -> Principal:
     )
 
 
-def for_ceremony(db: Session, token: str) -> tuple[NativeHandoff, Principal]:
+def for_ceremony(
+    db: Session, token: str, *, idle_hours: int
+) -> tuple[NativeHandoff, Principal]:
     """The hand-off and the app's principal, for the page's options and
     verify calls (step-up and approve only)."""
     row = _open_by_token(db, token)
     if row.kind not in SESSION_KINDS:
         raise HandoffError("unknown")
-    return row, principal_for(db, row)
+    return row, principal_for(db, row, idle_hours=idle_hours)
 
 
 def finish(db: Session, row: NativeHandoff) -> str:
@@ -303,7 +312,11 @@ def claim(db: Session, *, result_code: str, verifier: str, jkt: str) -> Claimed:
         link_row = db.get(DeviceLink, row.link_id)
         match = link_row.match_code if link_row is not None else None
     return Claimed(
-        kind=row.kind, link_id=row.link_id, match=match, approval_id=row.approval_id
+        owner_id=row.owner_id,
+        kind=row.kind,
+        link_id=row.link_id,
+        match=match,
+        approval_id=row.approval_id,
     )
 
 

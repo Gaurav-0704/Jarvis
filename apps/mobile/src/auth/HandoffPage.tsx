@@ -231,6 +231,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
       {view?.kind === 'approve' && (
         <View style={styles.card}>
           <Text style={styles.strong}>{view.summary}</Text>
+          {view.action && <Text style={{ color: t.muted }}>{`Action: ${view.action}`}</Text>}
           {view.risk && <Text style={{ color: t.muted }}>{`${view.risk} risk`}</Text>}
           {view.payload &&
             Object.entries(view.payload).map(([k, v]) => (
@@ -247,6 +248,14 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
           onPress={() =>
             void run(async () => {
               const ceremony = await client.handoffOptions(params.token);
+              // Sign only what was shown: the signed payload must be the one
+              // on screen (#263 review).
+              if (
+                view.kind === 'approve' &&
+                JSON.stringify(ceremony.payload ?? null) !== JSON.stringify(view.payload ?? null)
+              ) {
+                throw new ApiError(400, 'payload_changed');
+              }
               const credential = await keys.get(ceremony.options);
               const { result_code } = await client.handoffVerify(
                 params.token,
