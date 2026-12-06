@@ -91,7 +91,6 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/link/options"),
         ("POST", "/auth/link/verify"),
         ("POST", "/auth/link/claim"),
-<<<<<<< HEAD
         # Native passkey ceremonies in the browser sheet (#263, ADR 0023): the
         # page has no session (a one-time token in the URL fragment); the app
         # claims with its verifier and a proof from its key. Starting one
@@ -101,11 +100,9 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/handoff/verify"),
         ("POST", "/auth/handoff/link/verify"),
         ("POST", "/auth/handoff/claim"),
-=======
         # The federation agent card (ADR 0034): fixed public metadata, 404
         # unless JARVIS_FEDERATION_ORIGIN is set, rate-limited.
         ("GET", "/.well-known/agent-card.json"),
->>>>>>> origin/main
     }
 )
 
