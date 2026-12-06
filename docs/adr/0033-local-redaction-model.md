@@ -32,14 +32,42 @@ Scored in a container with no network (`infra/redactor/eval.Dockerfile`, `evals/
 
 \* measured with the `gliner` package and torch; the shipped sidecar uses neither (below), so it is smaller.
 
+## Step 3: long text (`evals/dlp/long_text_eval.py`)
+The eval cases are short, and the model scores lower the deeper a secret sits in a long window: an address that scores 0.86 alone fell below 0.7 after about 250 words of ordinary text in one 256-word window. The long-text eval plants each of the 30 held-out secrets at depths 0, 250, 1,000 and 3,000 words in ordinary filler (plus 60 words after) and scores the regex plus the shipped sidecar code. Long text is scored in short overlapping windows and the hits of all windows are merged (union).
+
+| window / overlap (words) | depth 0 | 250 | 1,000 | 3,000 | per 1,000 words |
+|---|---|---|---|---|---|
+| 256 / 32 | 27/30 | 24/30 | 26/30 | 26/30 | 0.78 s |
+| 120 / 30 | 27/30 | 26/30 | 24/30 | 25/30 | 0.93 s |
+| **100 / 30 (shipped)** | **27/30** | **26/30** | **26/30** | **27/30** | **1.0-1.1 s** |
+| 80 / 25 | 27/30 | 27/30 | 25/30 | 27/30 | 1.08 s |
+
+Latency is regex plus model on the laptop's CPU, two threads. 100/30 is within one case of depth 0 at every depth (coordinator, 2026-12-06). The two cases it drops are score dips, not window edges: each secret was whole inside two windows, 7 or more words from either edge. The address unit at 250 words scored 0.70 (the threshold is "above 0.7"), and the road address at 1,000 words scored 0.64. The three held-out misses at depth 0 (two passwords in prose, one code in a text message) are missed at every depth.
+
+At about 1,000 words a second, the core sends batches of at most 30,000 words and 256 KiB, which fit the 60-second timeout with the queue wait. A longer single text, or a sidecar that can't finish in time, means the model call is refused (fail closed), never sent unredacted.
+
 ## Decision
 1. **GLiNER edge, threshold 0.7** (coordinator and owner, 2026-12-05). Chosen on the tuning set only; on the held-out set it adds 4 secrets over the regex (mostly addresses) and over-redacts one string (a city inside an address span). `openai/privacy-filter` is the recorded alternative: similar gain, about twice the memory, 20 times the disk, and it over-redacts more on the tuning set.
 2. **No torch in the shipped sidecar.** The `gliner` package needs torch, whose CPU build isn't on PyPI, so it can't be hash-locked like the rest of the repo. `jarvis_redactor.gliner_onnx` reimplements GLiNER's token-level preprocessing and decoding on onnxruntime, tokenizers and numpy (hash-locked in `services/redactor/requirements.txt`). `evals/dlp/check_gliner_parity.py` shows it gives the same spans as the official package on all 92 eval texts.
-3. **A sidecar container** (`services/redactor`, Compose service `redactor`): standard-library HTTP server, `POST /redact` and `GET /health`, every route needs a shared bearer token (rule 13, constant-time compare), bodies capped at 512 KiB and 64 texts, no text ever logged. It sits only on the internal `redact` network (no route out, no published port), runs as uid 10001 on a read-only file system, and mounts the model read-only.
+3. **A sidecar container** (`services/redactor`, Compose service `redactor`): standard-library HTTP server, `POST /redact` and `GET /health`, every route needs a shared bearer token (rule 13, constant-time compare), bodies capped at 4 MiB and 64 texts, a 15-second socket timeout, two requests scored at once (others wait 15 s, then 503), no text ever logged. The core's client sends at most 32 texts, about 256 KiB of UTF-8 and 30,000 words per request (a long conversation goes in several), and refuses a single text over either limit (Step 3). Only whole markers (`[REDACTED:KIND]`) are protected from the model, so an unclosed `[REDACTED:` in an email shields nothing. It sits only on the internal `redact` network (no route out, no published port), runs as uid 10001 on a read-only file system, and mounts the model read-only.
 4. **The model stays out of git and out of the image.** `infra/redactor/fetch-model.sh` downloads the three files at a pinned commit into `~/.jarvis/models` (inside WSL) and refuses any file whose SHA-256 differs; the sidecar checks the same hashes again at every start and refuses to run on a mismatch.
 5. **Fail closed in the gateway.** With `JARVIS_REDACTOR_URL` and `JARVIS_REDACTOR_TOKEN` set (both or neither, checked at start), `jarvis_agents.gateway` sends every text, already regex-redacted, to the sidecar before anything is reserved or sent. Any failure (refused, timed out, a 401 or 500, a malformed or short answer) raises `RedactionUnavailableError`, a `ProviderError` that wasn't billed: callers already fall back to code-rendered output, and nothing unredacted ever reaches the provider. Model markers are `[REDACTED:MODEL_<LABEL>]`; the regex layer's markers are never touched.
 6. **The core's client is a reviewed exception to the egress factory** (`tests/repo/test_egress_boundary.py`), like the self-audit probe: the egress rules refuse private addresses by design, and the sidecar is one, on a network with no route out. The client accepts only `http://<name>:<port>`, sends the token, follows no redirect and ignores proxy settings.
-7. **Only the laptop uses it.** Railway staging runs without the sidecar (both settings unset), exactly as before.
+7. **Only the laptop uses it, and there it is required.** The laptop profile sets `JARVIS_REQUIRE_REDACTOR=true`, so the core refuses to start without the sidecar's settings: the layer can't be silently off. Railway staging runs without the sidecar (both settings unset), exactly as before.
+8. **The system prompt goes through the model too** (accepted risk). It is code-written, but it carries the owner's own context (names, places), so it is redacted like the messages. The model may mangle an example in it; that costs quality, not safety.
+
+## Fresh-context review (before the PR)
+An independent review of the diff found, and this PR fixes, each with a test:
+- **Blockers:** an unclosed `[REDACTED:` switched the model layer off for the rest of the text; a regex value that merely *started* with a marker (`[REDACTED:X]hunter2`) was skipped. Both now need a whole marker.
+- **Over-redaction from the new rules** (main left these alone): years after "enter/type/use" and near door/alarm words, dates and phone numbers in banking sentences, `DL`/`PAN`/`EIN`/`TIN`/`CID`/"id number" on order ids and flights, version and quarter strings as passwords ("v2.1", "Q3-2026"). The rules now need a code word or an official shape; these strings are keep tests.
+- **Availability:** windows by sub-token budget with overlap and a word-length cap, batching, the socket timeout and the concurrency cap above; the gateway checks the kinds it gets back are strings.
+- **Performance:** `redact()`'s overlap check was quadratic in the number of findings, and the #256 code-on-its-line rule scanned to the end of very long lines. Both are bounded now; 160 KB of "PIN PIN ..." takes about 0.2 s.
+
+A second review of those fixes found, and this PR fixes, each with a test:
+- **Blocker: quadratic backtracking** on a keyword followed by a long run of spaces and no value ("door code" + 40,000 spaces took 8 s; "passport", "ssn" and the password rule already did on main). The whitespace before a value is now possessive (`\s*+`); each of those inputs takes about 0.03 s.
+- **Leaks from the first fixes:** year-shaped PINs ("alarm code 1984", "Use 1990 to unlock the door") are codes again when a code word or a code phrase is there; versions are only release words ("v2.0-beta"), so "1.0-Tr0ub4dor-3" is a password; the bank rule takes "(12345678901)" and "Bank call: 12345678901" and excludes a number only when "ref", "order", "phone"... is right before it, or a "+44" prefix; EIN without its dash and PAN in lower case are caught.
+- **The model saw only the first 64 characters of a long "word"** (a run of Chinese or Japanese has no spaces): long words are now split into 64-character pieces. A model span that overlaps a regex marker is cut around it instead of dropped. Batches are bounded by words (30,000) as well as bytes, and the sidecar's queue wait is 15 s, so a full batch fits the core's 60 s.
+- **Accepted, recorded:** bare "id number" is no longer a keyword ("my id number is AB123456" passes; order and employee ids were redacted); a password that is a quarter or a year plus a lower-case word ("Q3-2026", "2026-hunter") is not caught by the loose rule; "pass x[REDACTED:CARD]hunter2" (text already redacted once) keeps "hunter2".
 
 ## What this does not protect against
 - A model misses things and over-redacts some: 3 of 30 held-out secrets still pass both layers, and one city went. It is a second layer, not a guarantee.

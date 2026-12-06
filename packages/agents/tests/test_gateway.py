@@ -431,6 +431,8 @@ async def test_second_layer_runs_after_the_regex_and_before_the_provider(
         FakeSecondLayer(fail=TimeoutError()),
         FakeSecondLayer(answer=[("only one", [])]),  # wrong count
         FakeSecondLayer(answer=[(1, []), (2, [])]),  # wrong types
+        FakeSecondLayer(answer=[("a", [1]), ("b", [])]),  # kinds not strings
+        FakeSecondLayer(answer=[("a",), ("b",)]),  # not pairs
     ],
 )
 async def test_a_failing_second_layer_refuses_the_call(

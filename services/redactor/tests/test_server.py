@@ -105,8 +105,15 @@ def test_bad_bodies_are_refused(base: tuple[str, int], body: object) -> None:
 
 
 def test_a_body_over_the_cap_is_refused(base: tuple[str, int]) -> None:
-    raw = json.dumps({"texts": ["a" * (srv.MAX_BODY + 1)]}).encode()
-    assert _call(base, "POST", "/redact", raw=raw)[0] == 413
+    # Refused on the declared length, before any of the body is read.
+    conn = http.client.HTTPConnection(*base, timeout=5)
+    conn.putrequest("POST", "/redact")
+    conn.putheader("Authorization", f"Bearer {TOKEN}")
+    conn.putheader("Content-Length", str(srv.MAX_BODY + 1))
+    conn.endheaders()
+    resp = conn.getresponse()
+    assert resp.status == 413
+    conn.close()
 
 
 def test_a_failing_detector_is_a_500_so_the_core_fails_closed() -> None:
@@ -135,6 +142,32 @@ def test_markers_from_the_regex_layer_are_never_touched() -> None:
     out, kinds = apply(text, spans)
     assert out == "pw [REDACTED:PASSWORD] and [REDACTED:MODEL_PASSWORD]"
     assert kinds == ["MODEL_PASSWORD"]
+
+
+def test_an_unclosed_marker_prefix_shields_nothing() -> None:
+    """Review blocker: any email can contain "[REDACTED:"; it must not switch
+    this layer off for the rest of the text."""
+    text = "[REDACTED: note] ok. [REDACTED: my pin is hunter2"
+    i = text.index("hunter2")
+    out, kinds = apply(text, [FakeSpan(i, i + 7, "password")])
+    assert out.endswith("my pin is [REDACTED:MODEL_PASSWORD]")
+    assert kinds == ["MODEL_PASSWORD"]
+
+
+def test_a_span_over_a_marker_still_redacts_what_is_beside_it() -> None:
+    """Review nit: the address next to a regex marker isn't left in clear."""
+    text = "card [REDACTED:CARD] to 14 Baker Street ok"
+    end = text.index(" ok")
+    out, kinds = apply(text, [FakeSpan(5, end, "street address")])
+    assert out == ("card [REDACTED:CARD] [REDACTED:MODEL_STREET_ADDRESS] ok"), out
+    assert kinds == ["MODEL_STREET_ADDRESS"]
+
+
+def test_the_server_frees_idle_connections() -> None:
+    """A peer that sends headers slowly, or a body shorter than its
+    Content-Length, doesn't hold a thread forever."""
+    handler = srv.make_handler(TOKEN, fake_detect)
+    assert handler.timeout == srv.SOCKET_TIMEOUT
 
 
 def test_kind_names() -> None:

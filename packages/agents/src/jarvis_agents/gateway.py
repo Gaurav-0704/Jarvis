@@ -241,6 +241,17 @@ class SecondLayer(Protocol):
         ...
 
 
+def _well_formed(item: object) -> bool:
+    """A second-layer answer for one text: ``(str, [str, ...])``."""
+    return (
+        isinstance(item, tuple)
+        and len(item) == 2
+        and isinstance(item[0], str)
+        and isinstance(item[1], list)
+        and all(isinstance(k, str) for k in item[1])
+    )
+
+
 class Gateway[R: Reservation]:
     """The single, guarded path to a model provider."""
 
@@ -272,12 +283,10 @@ class Gateway[R: Reservation]:
                 extra={"error": type(exc).__name__},
             )
             raise RedactionUnavailableError("redaction unavailable") from None
-        if len(out) != len(texts) or not all(
-            isinstance(t, str) and isinstance(k, list) for t, k in out
-        ):
+        if len(out) != len(texts) or not all(_well_formed(item) for item in out):
             raise RedactionUnavailableError("redaction answer malformed")
         for _, found in out:
-            kinds.update(str(k) for k in found)
+            kinds.update(found)
         new_messages = [
             Message(role=m.role, content=text)
             for m, (text, _) in zip(messages, out[1:], strict=True)

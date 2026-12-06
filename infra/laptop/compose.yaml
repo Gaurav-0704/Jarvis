@@ -95,6 +95,7 @@ services:
       # The local redaction model (#155, ADR 0033): every model call's text
       # goes through it after the regex filter; if it can't, the call is
       # refused (fail closed).
+      JARVIS_REQUIRE_REDACTOR: "true"
       JARVIS_REDACTOR_URL: http://redactor:8080
       JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token
       JARVIS_DATABASE_URL_FILE: /run/secrets/database_url

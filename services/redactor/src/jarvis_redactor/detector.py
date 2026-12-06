@@ -7,6 +7,7 @@ app needs them.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from typing import Protocol
 
@@ -25,8 +26,9 @@ LABELS = [
     "street address",
 ]
 THRESHOLD = 0.7
-# A marker the regex filter already put in the text is never touched again.
-MARKER_PREFIX = "[REDACTED:"
+# A marker the regex filter already put in the text is never touched again
+# (the same shape as ``jarvis_guardian.dlp``'s markers).
+MARKER = re.compile(r"\[REDACTED:[A-Z_]+\]")
 
 
 class HasSpan(Protocol):
@@ -46,27 +48,54 @@ def kind(label: str) -> str:
 def apply(text: str, spans: Sequence[HasSpan]) -> tuple[str, list[str]]:
     """Replace each span with its marker; return the text and the kinds.
 
-    Spans that overlap an existing ``[REDACTED:...]`` marker are skipped, so
-    a second pass never mangles the first layer's markers.
+    Existing markers are never touched: a span that overlaps one is cut
+    around it, and the parts beside it are still redacted.
     """
-    protected = []
-    pos = text.find(MARKER_PREFIX)
-    while pos != -1:
-        close = text.find("]", pos)
-        protected.append((pos, close + 1 if close != -1 else len(text)))
-        pos = text.find(MARKER_PREFIX, pos + 1)
-    out: list[str] = []
+    # Only whole markers: an unclosed "[REDACTED:" in an email must not
+    # shield the rest of the text from this layer.
+    protected = [(m.start(), m.end()) for m in MARKER.finditer(text)]
+    pieces: list[tuple[int, int, str]] = []
     kinds: list[str] = []
     cursor = 0
     for span in sorted(spans, key=lambda s: (s.start, s.end)):
-        if span.start < cursor or span.end <= span.start:
+        start = max(span.start, cursor)
+        if span.end <= start:
             continue
-        if any(span.start < e and s < span.end for s, e in protected):
-            continue
-        out.append(text[cursor : span.start])
         k = kind(span.label)
-        out.append(f"[REDACTED:{k}]")
-        kinds.append(k)
+        redacted = False
+        for s, e in _outside(start, span.end, protected):
+            while s < e and text[s].isspace():
+                s += 1
+            while e > s and text[e - 1].isspace():
+                e -= 1
+            if s < e:
+                pieces.append((s, e, k))
+                redacted = True
+        if redacted:
+            kinds.append(k)
         cursor = span.end
+    out: list[str] = []
+    cursor = 0
+    for s, e, k in pieces:
+        out.append(text[cursor:s])
+        out.append(f"[REDACTED:{k}]")
+        cursor = e
     out.append(text[cursor:])
     return "".join(out), kinds
+
+
+def _outside(
+    start: int, end: int, protected: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """``[start, end)`` minus the protected ranges."""
+    parts: list[tuple[int, int]] = []
+    pos = start
+    for s, e in protected:
+        if e <= pos or s >= end:
+            continue
+        if s > pos:
+            parts.append((pos, s))
+        pos = max(pos, e)
+    if pos < end:
+        parts.append((pos, end))
+    return parts

@@ -13,12 +13,26 @@ redirects are followed and no proxy or environment settings are used.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Sequence
 from urllib.parse import urlsplit
 
 import httpx2
 
-TIMEOUT_SECONDS = 10.0
+# The sidecar scores about 1,000 words a second on the laptop's CPU
+# (evals/dlp/long_text_eval.py), so a full batch (30,000 words) takes about 40 s. A
+# text it can't finish in time is refused (fail closed), never sent.
+TIMEOUT_SECONDS = 60.0
+# Batches stay inside the sidecar's limits (its MAX_TEXTS and MAX_BODY) and
+# its time, so a long conversation is sent in several requests rather than
+# refused.
+BATCH_TEXTS = 32
+BATCH_BYTES = 256 * 1024
+# Bytes alone don't bound the time: 256 KiB of a CSV or a log paste is far
+# more words than of prose. The sidecar's words, counted the same way.
+BATCH_WORDS = 30_000
+_WORD = re.compile(r"\w+(?:[-_]\w+)*|\S")
 
 
 class RedactorError(RuntimeError):
@@ -59,6 +73,14 @@ class RedactorClient:
 
     async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
         """Redacted texts and kinds, in order; raise on any failure."""
+        out: list[tuple[str, list[str]]] = []
+        for batch in _batches(list(texts)):
+            out += await self._redact_batch(batch)
+        return out
+
+    async def _redact_batch(self, texts: list[str]) -> list[tuple[str, list[str]]]:
+        # UTF-8 as is, not \u escapes: non-Latin text would grow up to 6x.
+        payload = json.dumps({"texts": texts}, ensure_ascii=False).encode()
         async with httpx2.AsyncClient(
             base_url=self._base,
             timeout=TIMEOUT_SECONDS,
@@ -68,7 +90,9 @@ class RedactorClient:
         ) as client:
             try:
                 response = await client.post(
-                    "/redact", json={"texts": list(texts)}, headers=self._headers
+                    "/redact",
+                    content=payload,
+                    headers={**self._headers, "Content-Type": "application/json"},
                 )
             except httpx2.HTTPError as exc:
                 raise RedactorError(type(exc).__name__) from None
@@ -92,3 +116,30 @@ class RedactorClient:
         ):
             raise RedactorError("malformed answer")
         return list(zip(out_texts, out_kinds, strict=True))
+
+
+def _batches(texts: list[str]) -> list[list[str]]:
+    """``texts`` in order, in batches of at most BATCH_TEXTS texts and about
+    BATCH_BYTES of UTF-8. One text over the byte limit raises (fail closed):
+    no model takes a prompt that long."""
+    batches: list[list[str]] = []
+    current: list[str] = []
+    size = words = 0
+    for text in texts:
+        n = len(text.encode()) + 16
+        w = sum(1 for _ in _WORD.finditer(text))
+        if n > BATCH_BYTES or w > BATCH_WORDS:
+            raise RedactorError("text too long")
+        if current and (
+            len(current) >= BATCH_TEXTS
+            or size + n > BATCH_BYTES
+            or words + w > BATCH_WORDS
+        ):
+            batches.append(current)
+            current, size, words = [], 0, 0
+        current.append(text)
+        size += n
+        words += w
+    if current:
+        batches.append(current)
+    return batches

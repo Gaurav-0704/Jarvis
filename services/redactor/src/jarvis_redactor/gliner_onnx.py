@@ -30,8 +30,54 @@ import onnxruntime as ort
 from tokenizers import Tokenizer
 
 WORD = re.compile(r"\w+(?:[-_]\w+)*|\S")
-# Long texts are scored in windows of words, so cost stays bounded.
-WINDOW_WORDS = 256
+# Long texts are scored in windows, so cost and memory stay bounded: at most
+# WINDOW_WORDS words and WINDOW_TOKENS sub-tokens (the encoder takes about
+# 8,000; GLiNER's own max_len is 2,048 words). Windows overlap by
+# OVERLAP_WORDS, so a keyword at the end of one window and its value at the
+# start of the next are still seen together. A word longer than
+# MAX_WORD_CHARS (a hex blob, a long id, a run of Chinese or Japanese with no
+# spaces) is split into pieces of that length, so the model sees all of it
+# and a span covers only the pieces it found. The model's scores fall the deeper a
+# secret sits in a long window, so windows are short: 100 words with 30 of
+# overlap, chosen on evals/dlp/long_text_eval.py (ADR 0033).
+WINDOW_WORDS = 100
+WINDOW_TOKENS = 1024
+OVERLAP_WORDS = 30
+MAX_WORD_CHARS = 64
+
+
+def split_words(text: str) -> list[tuple[int, int]]:
+    """Word offsets in ``text`` (the package's splitter), with words longer
+    than MAX_WORD_CHARS cut into pieces of at most that length."""
+    out: list[tuple[int, int]] = []
+    for m in WORD.finditer(text):
+        for start in range(m.start(), m.end(), MAX_WORD_CHARS):
+            out.append((start, min(start + MAX_WORD_CHARS, m.end())))
+    return out
+
+
+def windows(token_counts: list[int], budget: int) -> list[tuple[int, int]]:
+    """``[first, last)`` word ranges: at most WINDOW_WORDS words and
+    ``budget`` tokens each, overlapping by up to OVERLAP_WORDS words."""
+    out: list[tuple[int, int]] = []
+    first = 0
+    n = len(token_counts)
+    while first < n:
+        last, used = first, 0
+        while (
+            last < n
+            and last - first < WINDOW_WORDS
+            and (last == first or used + token_counts[last] <= budget)
+        ):
+            used += token_counts[last]
+            last += 1
+        out.append((first, last))
+        if last >= n:
+            break
+        # At most half a window of overlap, so short windows (long words)
+        # still move on quickly.
+        first = max(first + 1, last - min(OVERLAP_WORDS, (last - first) // 2))
+    return out
 
 
 @dataclass(frozen=True)
@@ -74,18 +120,30 @@ class GlinerOnnx:
         for label in self.labels:
             self._prompt += [self._ent, label]
         self._prompt.append(self._sep)
+        # The prompt's sub-tokens plus the start and end tokens.
+        self._prompt_tokens = len(
+            self._tok.encode(self._prompt, is_pretokenized=True).ids
+        )
 
     def detect(self, text: str) -> list[Span]:
         """Spans in ``text`` above the threshold, non-overlapping."""
-        words = [(m.start(), m.end()) for m in WORD.finditer(text)]
-        out: list[Span] = []
-        for first in range(0, len(words), WINDOW_WORDS):
-            window = words[first : first + WINDOW_WORDS]
-            for st, ed, label, score in self._detect_words(
-                [text[s:e] for s, e in window]
-            ):
-                out.append(Span(window[st][0], window[ed][1], label, score))
-        return out
+        words = split_words(text)
+        if not words:
+            return []
+        shown = [text[s:e] for s, e in words]
+        counts = [
+            max(1, len(e.ids))
+            for e in self._tok.encode_batch(
+                [[w] for w in shown], is_pretokenized=True, add_special_tokens=False
+            )
+        ]
+        found: list[Span] = []
+        for first, last in windows(counts, WINDOW_TOKENS - self._prompt_tokens):
+            for st, ed, label, score in self._detect_words(shown[first:last]):
+                found.append(
+                    Span(words[first + st][0], words[first + ed][1], label, score)
+                )
+        return _union(found)
 
     def _detect_words(self, words: list[str]) -> list[tuple[int, int, str, float]]:
         if not words:
@@ -113,6 +171,23 @@ class GlinerOnnx:
             1.0 + np.exp(-np.asarray(logits[0, : len(words)], dtype=np.float64))
         )
         return _decode(probs, self.labels, self.threshold)
+
+
+def _union(spans: list[Span]) -> list[Span]:
+    """Spans from overlapping windows, merged: overlapping hits become one
+    span covering all of them (the label of the best score), so nothing one
+    window found is dropped."""
+    merged: list[Span] = []
+    for span in sorted(spans, key=lambda s: (s.start, s.end)):
+        if merged and span.start < merged[-1].end:
+            last = merged[-1]
+            best = last if last.score >= span.score else span
+            merged[-1] = Span(
+                last.start, max(last.end, span.end), best.label, best.score
+            )
+        else:
+            merged.append(span)
+    return merged
 
 
 def _decode(

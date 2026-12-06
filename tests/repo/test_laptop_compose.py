@@ -194,5 +194,6 @@ def test_the_redactor_sidecar_has_no_way_out_and_no_way_in() -> None:
     assert "REDACTOR_TOKEN_FILE: /run/secrets/redactor_token" in redactor
     core = _service("core")
     assert "JARVIS_REDACTOR_URL: http://redactor:8080" in core
+    assert 'JARVIS_REQUIRE_REDACTOR: "true"' in core  # never silently off
     assert "JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token" in core
     assert "redact: {}" in core  # control: the core is on that network

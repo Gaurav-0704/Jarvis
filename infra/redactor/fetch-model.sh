@@ -17,6 +17,10 @@ case "$DIR" in
 esac
 command -v curl >/dev/null || { echo "curl not found" >&2; exit 1; }
 mkdir -p "$DIR/gliner-pii-edge/onnx"
+# A previous run left the folder read-only: writable again while fetching
+# (a pin bump), read-only again at the end. A failed download leaves nothing.
+chmod -R u+w "$DIR/gliner-pii-edge"
+trap 'rm -f "$DIR"/gliner-pii-edge/*.partial "$DIR"/gliner-pii-edge/onnx/*.partial' EXIT
 
 expected() { # the pinned hash for a path, from models.sha256
   awk -v p="gliner-pii-edge/$1" '$2 == p { print $1 }' models.sha256

@@ -16,6 +16,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -24,8 +25,17 @@ from jarvis_redactor.detector import Detect, apply
 
 logger = logging.getLogger("jarvis_redactor")
 
-MAX_BODY = 512 * 1024
+# The core sends at most 32 texts and about 256 KiB of text per request;
+# JSON escaping can double that. The cap leaves room.
+MAX_BODY = 4 * 1024 * 1024
 MAX_TEXTS = 64
+# Seconds a connection may stay idle mid-request (slow headers, a body
+# shorter than its Content-Length): the thread is then freed.
+SOCKET_TIMEOUT = 15
+# Requests scored at once; others wait up to BUSY_WAIT seconds, then get 503
+# (the core then refuses the model call: fail closed).
+MAX_CONCURRENT = 2
+BUSY_WAIT = 15.0  # plus up to ~40 s of scoring: inside the core's 60 s
 
 
 def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
@@ -34,10 +44,12 @@ def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
         msg = "the redactor token must be at least 32 characters"
         raise ValueError(msg)
     expected = f"Bearer {token}".encode()
+    slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "redactor"
         sys_version = ""
+        timeout = SOCKET_TIMEOUT
 
         def log_message(self, format: str, *args: Any) -> None:
             # Method, path and status only; never a body or a header.
@@ -102,6 +114,9 @@ def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
                 return
             out_texts: list[str] = []
             out_kinds: list[list[str]] = []
+            if not slots.acquire(timeout=BUSY_WAIT):
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"})
+                return
             try:
                 for text in texts:
                     redacted, kinds = apply(text, detect(text))
@@ -111,6 +126,8 @@ def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
                 logger.error("detect failed", extra={"error": type(exc).__name__})
                 self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detect_failed"})
                 return
+            finally:
+                slots.release()
             self._send(HTTPStatus.OK, {"texts": out_texts, "kinds": out_kinds})
 
         def do_PUT(self) -> None:

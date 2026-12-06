@@ -8,7 +8,13 @@ import httpx2
 import pytest
 from pydantic import SecretStr
 
-from jarvis_core.llm.redactor_client import RedactorClient, RedactorError, check_url
+from jarvis_core.llm.redactor_client import (
+    BATCH_BYTES,
+    BATCH_WORDS,
+    RedactorClient,
+    RedactorError,
+    check_url,
+)
 from jarvis_core.settings import Settings
 
 pytestmark = pytest.mark.anyio
@@ -70,6 +76,58 @@ async def test_a_network_error_raises() -> None:
         await _client(handler).redact(["a"])
 
 
+async def test_a_timeout_on_very_long_text_raises() -> None:
+    """The gateway then refuses the call (fail closed)."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("slow", request=request)
+
+    with pytest.raises(RedactorError):
+        await _client(handler).redact(["word " * 100_000])
+
+
+async def test_long_conversations_go_in_batches_in_order() -> None:
+    """Review: 64+ messages, or a lot of non-Latin text, must not hit the
+    sidecar's limits and be refused for ever."""
+    sizes: list[tuple[int, int]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        texts = json.loads(request.content)["texts"]
+        sizes.append((len(texts), len(request.content)))
+        return httpx2.Response(200, json={"texts": texts, "kinds": [[] for _ in texts]})
+
+    texts = [f"message {i} नमस्ते" for i in range(70)]
+    out = await _client(handler).redact(texts)
+    assert [t for t, _ in out] == texts
+    assert [n for n, _ in sizes] == [32, 32, 6]
+    # Sent as UTF-8, not \u escapes.
+    assert all(size < 32 * 60 for _, size in sizes)
+
+
+async def test_one_text_over_the_limit_raises() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError("nothing should be sent")
+
+    with pytest.raises(RedactorError):
+        await _client(handler).redact(["x" * (BATCH_BYTES + 1)])
+    # Short tokens: few bytes, many words (a CSV paste) is refused too.
+    with pytest.raises(RedactorError):
+        await _client(handler).redact([",".join(["a"] * 40_000)])
+
+
+async def test_batches_are_bounded_by_words_too() -> None:
+    counts: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        texts = json.loads(request.content)["texts"]
+        counts.append(len(texts))
+        return httpx2.Response(200, json={"texts": texts, "kinds": [[] for _ in texts]})
+
+    text = " ".join(["w"] * (BATCH_WORDS // 2 + 1))  # two don't fit together
+    await _client(handler).redact([text, text, text])
+    assert counts == [1, 1, 1]
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -98,6 +156,18 @@ def test_settings_need_both_or_neither_and_a_long_token() -> None:
         Settings(
             redactor_url="https://redactor:8080", redactor_token=SecretStr(TOKEN)
         ).validate_for_environment()
+    # The laptop profile requires them, so the layer can't be silently off.
+    with pytest.raises(RuntimeError, match="JARVIS_REQUIRE_REDACTOR"):
+        Settings(require_redactor=True).validate_for_environment()
+    with pytest.raises(RuntimeError, match="go together"):
+        Settings(
+            require_redactor=True, redactor_url="http://redactor:8080"
+        ).validate_for_environment()
+    Settings(
+        require_redactor=True,
+        redactor_url="http://redactor:8080",
+        redactor_token=SecretStr(TOKEN),
+    ).validate_for_environment()
     # Controls: neither, or both and good.
     Settings().validate_for_environment()
     Settings(

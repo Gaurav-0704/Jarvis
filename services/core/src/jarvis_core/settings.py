@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     # whose texts the sidecar can't redact is refused (fail closed).
     redactor_url: str | None = None
     redactor_token: SecretStr | None = None
+    # The laptop profile sets this: the core then refuses to start without
+    # the redactor settings, so the second layer can't be silently off.
+    require_redactor: bool = False
     # Per-role model overrides; unset means the default in jarvis_agents.roles.
     # Every model must be in the price table (jarvis_agents.pricing).
     model_router: str | None = None
@@ -374,7 +377,11 @@ class Settings(BaseSettings):
             raise RuntimeError(msg)
 
     def _check_redactor(self) -> None:
-        """Both redactor settings or neither; a usable URL; a long token."""
+        """Both redactor settings or neither (both when required); a usable
+        URL; a long token."""
+        if self.require_redactor and self.redactor_url is None:
+            msg = "JARVIS_REQUIRE_REDACTOR is set: JARVIS_REDACTOR_URL is needed"
+            raise RuntimeError(msg)
         if (self.redactor_url is None) != (self.redactor_token is None):
             msg = "JARVIS_REDACTOR_URL and JARVIS_REDACTOR_TOKEN go together"
             raise RuntimeError(msg)
