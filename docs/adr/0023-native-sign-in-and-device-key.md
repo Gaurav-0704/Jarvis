@@ -15,9 +15,10 @@ Status: **proposed** in the Phase 9 Step A PR (2026-12-05), for the owner's deci
 ## Decisions
 | # | Decision | Why |
 |---|---|---|
-| 1 | **Passkey ceremonies on native run in the system browser sheet**: ASWebAuthenticationSession (iOS) and Chrome Custom Tabs (Android), on the tailnet origin. The page is the existing web app route; the WebAuthn code and rp id don't change | The passkeys the owner already has keep working, no association file or public domain is needed, and the executor's assertion check (ADR 0022) is untouched |
-| 2 | **A hand-off binds the ceremony to the app's device key.** The app starts a hand-off with a DPoP proof (thumbprint `jkt`), a kind (`sign_in`, `link`, `step_up`, `approve:<id>`) and a random state, and gets a one-time ceremony URL. After the page finishes, the app claims the result with a proof from the same key. A session made this way is bound to that `jkt` | Same pattern as ADR 0032's link claim: whoever catches the return link or the URL has nothing usable without the key |
-| 3 | **Hand-off ids are single use, 5 minutes, stored hashed, rate-limited like link codes**; start, claim and every refusal are audit entries (ids and codes only). The return link (`jarvis://…`) carries only the hand-off id | A custom URL scheme can be registered by another app; the id alone is worthless (decision 2) |
+| 1 | **Passkey ceremonies on native run in the system browser sheet**: ASWebAuthenticationSession (iOS) and Chrome Custom Tabs (Android), on the tailnet origin, with the same rp id. The browser sheet has no session, so it uses **hand-off-scoped options and verify routes** (and a read-only view of the one proposal being approved). They reuse the existing WebAuthn verification and the ADR 0022 proposal hashing; they don't reuse the session-protected routes | The passkeys the owner already has keep working, no association file or public domain is needed, and the executor's assertion check (ADR 0022) is untouched |
+| 2 | **Three kinds only: `link`, `step_up`, `approve:<id>`. There is no stand-alone sign-in.** A native app's first session comes only from linking (ADR 0032), which a signed-in device confirms with the match number. Recovery stays in the web app. `step_up` and `approve:<id>` can be started only by the app's session, with a proof from its bound key | A sign-in hand-off could be started by an attacker with their own key and finished by the owner's passkey on a phishing link, giving the attacker a session. Linking's confirmation on another device blocks that; step-up and approval need a session the attacker doesn't have |
+| 3 | **The result returns as in OAuth for native apps (RFC 8252, with PKCE):** the app starts a hand-off with a random `state` and the hash of a verifier it keeps, plus its DPoP proof. A one-time result code goes back only in the `jarvis://` redirect. The app checks the `state`. The claim needs the result code, the verifier and a proof from the same key. Hand-offs and result codes are single use, 5 minutes, stored hashed and rate-limited like link codes; start, claim and every refusal are audit entries (ids and codes only) | Another app registering the same URL scheme can catch the code but has neither the verifier nor the key; someone holding only the ceremony URL has no result code |
+| 3a | **The ceremony page says what is being done** ("Link a new device", "Approve: Gmail draft to …") and "Only continue if you started this in the app" | The passkey prompt alone doesn't tell the owner what they are confirming |
 | 4 | **An approval made through a hand-off is the same assertion over the same canonical proposal hash** (ADR 0022). If the proposal changes between start and finish, it is refused as today (`payload_changed`) | No new approval format, so no new attack surface in the executor |
 | 5 | **The DPoP key on native is a non-exportable P-256 key in the platform key store** (Android Keystore, StrongBox when present; iOS Secure Enclave), made and used by a first-party Expo native module in this repo, behind the existing `Prover` interface. It is usable while the phone is unlocked; biometrics stay with the passkey ceremonies (D4) | Matches the web key's guarantee (can't be copied out), with no third-party library (rule 12) and no change to the client or the core's DPoP check |
 | 6 | **No fallback.** No key store or a failed key means no proof and no session; no bearer tokens on native | ADR 0016: a fallback would be a bypass |
@@ -30,7 +31,13 @@ Status: **proposed** in the Phase 9 Step A PR (2026-12-05), for the owner's deci
 
 ## Consequences
 - **Approving on the phone** shows a short browser sheet with the system's passkey prompt instead of an in-app prompt.
-- **New core routes** (hand-off start and claim) are a protected-path change (auth and approvals). They come with security evals: another key, replay, expiry, another owner, a forged return link, a changed proposal.
+- **Signing in on a phone means linking it from a signed-in device** (the web app on the iPhone or the laptop). There is no stand-alone native sign-in screen.
+- **New core routes** are a protected-path change (auth and approvals): hand-off start, the hand-off-scoped options and verify, and the claim. They come with security evals:
+  - another key, a missing verifier, a wrong `state`;
+  - replay and expiry;
+  - a step-up or approve start without a session, or for another owner;
+  - a forged return link;
+  - a changed proposal.
 - **Testing:**
   - Android is tested on the emulator and the owner's device with a directly installed APK.
   - The iOS module compiles but can't run on a device until enrollment.

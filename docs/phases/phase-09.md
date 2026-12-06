@@ -15,10 +15,13 @@ Release tag at completion: `v0.9.0` (proposed at the gate; the owner tags).
   - Track A never edits `BUILD_STATE.md`, `CHANGELOG.md`, `OWNER_ACTIONS.md`, `ROADMAP.md` or the master brief; it asks the coordinator.
   - ADR numbers 0023 and 0024 are used. Both were free on `main` and in every open PR at `23a8017`.
 - **Protected paths.**
-  - Slice 1 touches auth and approval code (the hand-off routes start a passkey ceremony that ends in a session or an approval).
-  - Slice 2 adds an egress purpose to `packages/guardian/egress.py`.
-  - Both PRs say so at the top; the owner reviews.
-  - No CI change is planned (D11). If one is needed, `.github/` is flagged too.
+  - Slice 1 touches:
+    - auth and approval code (the hand-off routes end in a linked device, a step-up or an approval);
+    - `.github/workflows/ci.yml`: one added step, the Android bundle export with the secrets check (D11).
+  - Slice 2 touches:
+    - `packages/guardian/src/jarvis_guardian/egress.py` (the `push_fcm` purpose);
+    - auth code: push tokens are removed on sign-out, device revoke and the #117 sweep.
+  - Each PR says so at the top; the owner reviews.
 - **No store account.** Owner decision 2026-12-05 (#186): no App Store or Play enrollment or submission now. The gate is "ready to submit".
   - Android is tested with a directly installed APK.
   - iOS native checks wait for enrollment and are listed as such at the gate.
@@ -75,9 +78,20 @@ A native app can use passkeys for a domain only if the domain publishes an assoc
 The laptop has no public port (rule 13), so neither fetch can reach it. Apple's developer mode can skip its servers, but only for development-signed builds. (Re-checked against Apple's and Google's current documentation at the start of slice 1; a different answer reopens D1.)
 
 So a native passkey can't use the tailnet name directly. The options are in D1. The recommendation keeps everything on the tailnet:
-- **The passkey ceremonies run in the system browser sheet.** That is ASWebAuthenticationSession on iOS and Chrome Custom Tabs on Android: the platform's own browser, on the `*.ts.net` origin, using the owner's synced passkeys. This covers sign-in, linking, step-up and approvals.
-- The browser page runs the existing ceremony unchanged. The result is bound to the native app's device key: the app starts the hand-off with its DPoP key thumbprint and claims the result with a proof from the same key.
-- A different app that catches the return link gets nothing it can use, as with a link code (ADR 0032).
+- **The passkey ceremonies run in the system browser sheet.** That is ASWebAuthenticationSession on iOS and Chrome Custom Tabs on Android: the platform's own browser, on the `*.ts.net` origin, using the owner's synced passkeys. Three ceremonies use it: `link`, `step_up` and `approve:<id>`.
+- **There is no stand-alone native sign-in.** A native app gets its first session only by linking (ADR 0032), which an already signed-in device confirms with the match number. Recovery codes stay in the web app; after recovering there, the owner links the phone. A "sign in" started by the app could be started by an attacker with their own key and finished by the owner's passkey on a phishing link. Linking already blocks that.
+- **The browser sheet has no session**, so the ceremonies need hand-off-scoped routes:
+  - options and verify for each kind;
+  - a read-only view of the one proposal being approved.
+
+  They reuse the existing WebAuthn verification and the existing approval hashing. They don't reuse the session-protected routes.
+- **Step-up and approval hand-offs can be started only by the signed-in app** (its session and a proof from its bound key). A hand-off for linking is public, like `/auth/link/options`.
+- **The result goes back like OAuth for native apps (RFC 8252):**
+  - A one-time result code is sent only in the redirect to the app.
+  - The app checks the `state` it chose.
+  - The claim needs the result code, a PKCE-style verifier the app kept, and a proof from the same device key.
+
+  Another app that catches the redirect lacks the verifier and the key. Someone who only holds the ceremony URL lacks the result code.
 
 Approvals keep ADR 0022's exact format: the passkey assertion is over the same canonical proposal hash, made in the browser on the same origin. The executor needs no change. ADR 0023 records this.
 
@@ -104,17 +118,27 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
    - Tested on Android (emulator and the owner's device). The iOS code compiles in the iOS build, but can't run on a device before enrollment.
 3. **#263 Browser-sheet ceremonies** (ADR 0023, D1).
    - New core routes (protected path: auth and approvals):
-     - **Hand-off start.** No session needed (like `/auth/link/options`). Takes the app's DPoP proof, a ceremony kind (`sign_in`, `link`, `step_up`, `approve:<id>`) and a random state. Returns a one-time ceremony URL on the tailnet origin.
-     - **Claim.** Takes a DPoP proof from the same key and the hand-off id. Returns the session, or "done", once the browser page has finished.
-   - Hand-off ids are single use, live 5 minutes and are stored hashed. They are rate-limited like link codes, and every outcome is an audit entry (ids and codes only).
-   - The browser page is the existing web app route, so the passkey code is unchanged.
-   - The return to the app is the `jarvis://` scheme. It carries only the hand-off id: useless without the app's key.
-   - Security evals:
-     - a claim with another key;
-     - a replayed or expired hand-off;
-     - a hand-off for another owner's approval;
+     - **Hand-off start.**
+       - Takes a ceremony kind (`link`, `step_up`, `approve:<id>`), the app's DPoP proof, a random `state` and the hash of a verifier the app keeps.
+       - `link` needs no session, like `/auth/link/options`. `step_up` and `approve:<id>` need the app's session and a proof from its bound key.
+       - Returns a one-time ceremony URL on the tailnet origin.
+     - **Hand-off-scoped options and verify** for each kind, plus a read-only view of the one proposal being approved. The browser sheet has no session. These reuse the existing WebAuthn verification and approval hashing (ADR 0022). They do not reuse the session-protected routes.
+     - **Claim.**
+       - Takes the one-time result code from the redirect, the verifier and a DPoP proof from the same key.
+       - Returns "linked" (then the ADR 0032 claim), "stepped up" or "approved".
+   - **There is no stand-alone sign-in hand-off.** A native app's first session comes only from linking, confirmed with the match number on a signed-in device (ADR 0032).
+   - **Hand-offs and result codes:**
+     - Single use, live 5 minutes, stored hashed.
+     - Rate-limited like link codes.
+     - Every outcome is an audit entry (ids and codes only).
+   - **The return to the app** is the `jarvis://` scheme, carrying the result code and the `state`. The app checks the `state`. Without the verifier and the key, the code is useless.
+   - **The ceremony page says what is being done** ("Approve: Gmail draft to …", "Link a new device"). It ends with "Only continue if you started this in the app".
+   - **Security evals:**
+     - a claim with another key, without the verifier, or with a wrong `state`;
+     - a replayed or expired hand-off or result code;
+     - a step-up or approve hand-off started without a session, or by another owner's session;
      - a forged return link;
-     - an approval hand-off whose proposal changed after it started.
+     - an approval whose proposal changed after the hand-off started.
 4. **#264 Server address and pairing.**
    - First run: scan the link QR (`expo-camera`) or paste the link.
    - The app accepts only an `https://` origin (D6) and a link code, then runs the ADR 0032 link ceremony in the browser sheet.
@@ -157,25 +181,26 @@ Approvals keep ADR 0022's exact format: the passkey assertion is over the same c
 | 8 | Secrets | **Applies.** The FCM service-account key is an environment variable on the host (name only in docs), never logged; the self-audit checks it is well-formed. Signing keys (D9) never enter the repo. The native bundle gets the same no-secrets check as the web bundle. `EXPO_PUBLIC_*` values are public by design and hold no secret |
 | 9 | Data-loss filter | Complies. Push payloads are fixed text; nothing from the owner's data crosses FCM or APNs |
 | 10 | Multi-user ready | Complies. Hand-offs and push tokens have `owner_id`; one owner's hand-off can't be claimed for another (eval) |
-| 11 | Protected paths | **Applies.** Slice 1: auth and approval code (hand-off routes). Slice 2: `packages/guardian/egress.py` (new purpose). Each PR says so at the top; the owner reviews |
+| 11 | Protected paths | **Applies.** Slice 1: auth and approval code (hand-off routes) and one step in `.github/workflows/ci.yml`. Slice 2: `packages/guardian/src/jarvis_guardian/egress.py` (new purpose) and auth code (token removal). Each PR says so at the top; the owner reviews |
 | 12 | No third-party marketplaces | Complies. Expo's own modules (`expo-camera`, `expo-notifications`, `expo-web-browser`, `expo-clipboard`) and a first-party native module in this repo. **Expo's push service is not used** (D5); no third-party passkey library is needed (D1) |
-| 13 | No public ports; auth everywhere | Complies. The phone reaches the laptop over the tailnet only; the app listens on nothing. Hand-off start is public like `/auth/link/options` (rate-limited, needs a DPoP proof); claim needs the proof from the same key. **D1 option (b) would add a public domain** for association files only (no app data); not recommended |
+| 13 | No public ports; auth everywhere | Complies. The phone reaches the laptop over the tailnet only; the app listens on nothing. Only a `link` hand-off can start without a session (like `/auth/link/options`: rate-limited, needs a DPoP proof, and ends only after a signed-in device confirms the match number). Step-up and approval hand-offs need the app's session. A claim needs the result code, the verifier and a proof from the same key. **D1 option (b) would add a public domain** for association files only (no app data); not recommended |
 
 ## Owner decisions needed
 Recommendations first. The build follows them unless the owner says otherwise before slice 1 starts.
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | D1 | How native apps use passkeys on a tailnet-only host | (a) **Browser sheet**: ceremonies in ASWebAuthenticationSession / Custom Tabs on the `*.ts.net` origin, result bound to the app's device key (ADR 0023). (b) **Public association domain**: the owner buys a domain; a static site serves only the AASA and `assetlinks.json` files; the core moves to a subdomain on the tailnet with its own certificate; rp id becomes that domain. Native passkey prompts appear in-app. (c) Native apps without passkeys (a device-key-only login) | **(a).** It needs no domain, no public file, no certificate change and no executor change, and the passkeys are the ones the owner already has. Cost: approving shows a browser sheet instead of an in-app prompt (one extra slide-up). (b) can follow at public release (Phase 11) if wanted. (c) breaks ADR 0022 (approvals are passkey assertions) |
-| D2 | Bundle id and Android package (permanent once published) | `io.github.gaurav0704.jarvis` (a namespace the owner controls on GitHub, no domain needed), or a domain the owner owns | **`io.github.gaurav0704.jarvis`** for both |
+| D2 | Bundle id and Android package (permanent once published) | (a) From the owner's GitHub Pages name `gaurav-0704.github.io`: iOS `io.github.gaurav-0704.jarvis` (a hyphen is allowed); Android `io.github.gaurav_0704.jarvis` (a hyphen isn't). (b) A domain the owner owns. Note: `gaurav0704` without the hyphen is a different GitHub account | **(a)**, read from `app.config` with an environment override, so someone forking the repo can build under their own id |
 | D3 | Icon and splash | (a) A simple monogram icon made in the repo (SVG source, rendered to every size); the owner approves the look. (b) The owner supplies artwork | **(a)** now; replaceable any time before submission |
 | D4 | Device key protection | (a) Key usable when the phone is unlocked (like the session token today). (b) Biometrics on every signing (every request needs a proof, so a prompt on every request; not workable). (c) (a) plus a biometric unlock of the app after it has been in the background for 5 minutes | **(a).** Passkeys already gate sign-in, step-up and approvals with biometrics; (c) can be an app setting later (an issue) |
 | D5 | Native push route | (a) **Direct**: FCM HTTP v1 from the core (Firebase project, free; a service-account key on the host); APNs direct at enrollment. (b) Expo's push service (simplest; Expo's servers see every push token and payload, a third party in the path) | **(a).** One fewer party, and payloads stay fixed text either way. Needs one owner step: a Firebase project and its key (variable name only) |
 | D6 | Server address on native | (a) Taken from the link QR or link text at first run (`https://` only); changeable by signing out. (b) Typed in Settings. (c) Built into the app at build time | **(a)**, with (b) as the fallback screen. (c) would tie one build to one person's laptop |
-| D7 | Store name and privacy answers | Listing name: "Jarvis Personal Assistant" (product name; the in-app and home-screen name stays "Assistant" and the assistant's name stays a user setting). Privacy label / data safety: the developer collects **no data** (everything goes to the user's own server and the providers they connect); the policy says so plainly. Final wording is checked against the stores' definitions at submission | **Accept both**; the listing name can change before submission |
+| D7 | Store name and privacy answers | Listing name: a neutral product name (working title "Chief of Staff: self-hosted assistant"). "Jarvis" in a store name risks a trademark rejection (Marvel's J.A.R.V.I.S.). The in-app and home-screen name stays "Assistant", and the assistant's name stays a user setting. Privacy label / data safety: the owner's data goes only to their own server and the providers they connect, but **the push SDK creates device identifiers** (Firebase installation ids, push tokens). So declare "device or other IDs, used only for app functionality (notifications), not shared, not for tracking", and nothing else. Final wording is checked against the stores' definitions at submission | **Accept both**; the listing name can change before submission |
 | D8 | Google connect on native | (a) Stays in the web app (one-time setup; native says "Connect from the web app"). (b) Through the browser sheet as well | **(a)** for this phase; (b) as an issue if the owner wants it |
 | D9 | Updates and signing | (a) **No over-the-air updates**: every change ships as a reviewed, built release (an OTA channel could push code outside PR review). (b) EAS Update. Android signing: EAS-managed keystore (simplest; Play App Signing re-signs at submission) or a keystore the owner keeps in a password manager | **(a), and an EAS-managed keystore** for the preview APK. Revisit signing at submission |
 | D10 | Desktop (brief section 5: "then … desktop"; not in the Phase 9 line) | (a) The web app installed as a desktop app (Chrome or Edge "Install"), documented, no new code. (b) A desktop wrapper (Electron or Tauri) as a later phase | **(a)** now; (b) as an issue only if the owner wants a wrapper |
-| D11 | Builds in CI | (a) CI keeps checking the native code without building binaries (jest native project, `tsc`, an `expo export` of the Android bundle with the secrets check). Binaries are built with EAS by the owner's account when needed. (b) EAS builds in CI (needs an Expo access token as a CI secret) | **(a).** No new CI secret, no `.github/` change |
+| D11 | Builds in CI | (a) CI keeps checking the native code without building binaries (jest native project, `tsc`, an `expo export` of the Android bundle with the secrets check). Binaries are built with EAS by the owner's account when needed. (b) EAS builds in CI (needs an Expo access token as a CI secret) | **(a).** No new CI secret. It needs one small `.github/workflows/ci.yml` change in slice 1 (the Android bundle export next to the web one), flagged for the owner |
+| D13 | Push in builds that other people install (later, at public release) | FCM and APNs credentials belong to whoever publishes the app: one Firebase project and one Apple team are built in. (a) **Owner-only push now**: the build carries the owner's Firebase project, and anyone self-hosting builds the app with their own Firebase project (documented in Phase 11). (b) A push relay the owner runs for other people's servers (a hosted service, against the self-hosted model). (c) Native push only through the store build, with a relay (same as b) | **(a).** Only the owner uses the app until publishing; Phase 11 revisits with the public release |
 | D12 | Screenshots for iOS before enrollment | (a) Taken from the Android build and web at iPhone sizes, replaced by real iOS shots at enrollment. (b) Left for enrollment | **(a)**, marked as provisional in the checklist |
 
 ## Out of scope for Phase 9
@@ -192,9 +217,9 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | # | Item | Slice |
 |---|---|---|
 | 1 | A native request without a proof from the device key is refused (no bearer fallback); the key is created non-exportable and in secure hardware where the device has it (checked on Android through the Keystore's key info, reported per device) | 1 |
-| 2 | Hand-off security evals, each with a positive control: another key's claim, a replayed or expired hand-off, another owner's hand-off, a forged return link, a changed proposal, all refused; a correct hand-off signs in or approves | 1 |
+| 2 | Hand-off security evals, each with a positive control, all refused: a claim with another key, without the verifier or with a wrong `state`; a replayed or expired hand-off or result code; a step-up or approve hand-off without a session or for another owner; a forged return link; a changed proposal. A correct hand-off links, steps up or approves. There is no hand-off that signs in without a confirming device | 1 |
 | 3 | Approvals made from the native app verify in the unchanged executor (same assertion format, eval) | 1 |
-| 4 | The Android preview APK installs on the owner's device; sign-in with a new link, step-up and an approval work from it (owner, at the gate) | 1 (owner) |
+| 4 | The Android preview APK installs on the owner's device; linking it from a signed-in device, a step-up and an approval work from it (owner, at the gate) | 1 (owner) |
 | 5 | No secret in either native bundle (the same check as the web bundle); no over-the-air update channel configured | 1 |
 | 6 | Push reaches the owner's Android device with the fixed text only; FCM is reached only through its egress purpose; tokens are removed on sign-out and revoke | 2 |
 | 7 | `docs/native/` holds every store answer and a submission checklist an owner can follow without engineering; the privacy policy draft is shared with Phase 11 | 3 |
@@ -202,7 +227,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | 9 | CI green, full tests and security evals pass with counts, smoke passes, a fresh-context review per slice, no attribution lines | 1, 2, 3 |
 
 ## Owner actions
-1. Decisions D1-D12, before slice 1.
+1. Decisions D1-D13, before slice 1.
 2. Before slice 2: create a Firebase project and a service-account key for FCM, and put it in the host's environment (variable name in `docs/native/push.md`; never in chat). Free.
 3. At the gate: install the Android APK on your Android phone (or tell us there isn't one: then an Android emulator on the laptop is used, and "on a real device" waits). Run the "Your checks" list.
 4. Later, at enrollment (not this phase): the submission checklist in `docs/native/`.
