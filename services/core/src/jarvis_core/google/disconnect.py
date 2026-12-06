@@ -26,7 +26,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit
@@ -124,12 +124,18 @@ REMOVED_LINE = "[Removed when Gmail was disconnected]"
 
 def _inbox_commitments(db: Session, owner_id: uuid.UUID) -> list[Commitment]:
     """Suggestions and reminders made from inbox data (Personal Finance,
-    slice 5): their source is an ``email_item:``."""
+    slice 5), accepted or not: their source is an ``email_item:``, or they
+    were made in a task that used inbox facts (an item can cite only the
+    owner's message and still repeat a fact's amount)."""
+    tasks = _inbox_tasks(db, owner_id)
     return list(
         db.scalars(
             select(Commitment).where(
                 Commitment.owner_id == owner_id,
-                Commitment.source_ref.like("email_item:%"),
+                or_(
+                    Commitment.source_ref.like("email_item:%"),
+                    Commitment.task_id.in_(tasks),
+                ),
             )
         )
     )

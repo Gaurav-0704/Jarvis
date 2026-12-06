@@ -1820,3 +1820,52 @@ def test_the_task_is_marked_when_inbox_facts_are_used(
     marks = [e for e in _audit_all(migrated_engine, owner) if e.action == FACTS_USED]
     assert len(marks) == 1 and marks[0].target.startswith("task:")
     assert marks[0].details == {"facts": 1}
+
+
+def test_disconnect_deletes_a_reminder_that_cites_only_the_owner(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Coordinator follow-up: a Finance reminder citing only S1 while
+    repeating a fact's amount is stored under the owner's message; it is
+    still deleted, accepted or not, because its task used inbox facts."""
+    from jarvis_core.db.models import Commitment, GoogleConnection
+    from jarvis_core.google.client import GoogleClient
+    from jarvis_core.google.disconnect import disconnect
+
+    def owner_only(call: ProviderCall) -> str:
+        return work(call).replace("Buy Maya's gift", "Pay the power bill, USD 84.20")
+
+    script = StepScript(
+        router=[
+            handoff(scope="Tell me which bills are coming up.", kinds=["reminder"])
+        ],
+        plan=[plan(department="personal_finance", brief="List upcoming bills.")],
+        work=[owner_only],
+        review=[review()],
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    _bill(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            GoogleConnection(
+                owner_id=owner,
+                account_email="o@example.com",
+                refresh_token="1//r",  # noqa: S106 - a test value
+                scope="https://www.googleapis.com/auth/gmail.readonly",
+            )
+        )
+    client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
+    with Session(migrated_engine) as db, db.begin():
+        row = db.scalars(select(Commitment).where(Commitment.owner_id == owner)).one()
+        assert row.source_ref.startswith("message:")  # control: not an inbox ref
+        row.status = "open"  # the owner accepted it
+    factory = client.app.state.session_factory  # type: ignore[attr-defined]
+    receipt = disconnect(
+        factory, app_settings, GoogleClient(), owner_id=owner, actor="user:t"
+    )
+    assert receipt.counts["inbox_suggestions"] == 1
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalar(select(Commitment.id).where(Commitment.owner_id == owner)) is None
+        )
