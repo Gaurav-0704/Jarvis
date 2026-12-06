@@ -9,7 +9,7 @@ Implementation: `packages/guardian/src/jarvis_guardian/dlp.py` (issue #10). CLAU
 | Audit log `target` and `details` before hashing and insert | Since Phase 0, through `jarvis_core.audit.append` |
 | Before every model call (system prompt and every message) | Since Phase 2, in the model gateway (`jarvis_agents.gateway`). There is no other path to a model (ADR 0007, `tests/repo/test_model_boundary.py`) |
 | Email before the inbox reader (Phase 3 slice 3) | Through the gateway, as above. Before that, code replaces every URL in the email with `link to <host> (not opened)` (`jarvis_core.untrusted.links.links_as_data`), so the reader never sees a path or query at all |
-| Before any outbound message (drafts, federation) | Not built yet: Phase 3 slice 4 (with the executor) and Phase 10 |
+| Before anything leaves (Gmail drafts, calendar events) | Phase 3 slice 4 (ADR 0022 D5), twice. When the proposal is made, its text fields are redacted, so the owner sees and signs the redacted version. The executor then runs the filter again and **refuses** (never silently redacts) if anything is found. Federation (Phase 10) will use the same step |
 
 Synced email is stored as the converter's visible text, sealed at rest (ADR 0009). It is not DLP-filtered at rest, because the owner opens it in the app as their own mail; every path from it to a model, a log or an audit entry goes through the filter.
 

@@ -214,3 +214,52 @@ def update_settings(
             details={"from": previous, "to": body.time_zone},
         )
     return SettingsOut.of(row)
+
+
+# --- stop all outbound (#70) -----------------------------------------------------
+
+
+class OutboundOut(BaseModel):
+    """Whether the executor refuses every action."""
+
+    stopped: bool
+
+
+class OutboundIn(BaseModel):
+    """Stop (or resume) everything leaving the system."""
+
+    stopped: bool
+
+
+@router.get("/outbound")
+def get_outbound(principal: CurrentPrincipal, db: DbSession) -> OutboundOut:
+    """Read the switch. A missing settings row reads as stopped (fail closed,
+    as the executor treats it)."""
+    row = db.scalar(
+        select(UserSettings).where(UserSettings.owner_id == principal.user_id)
+    )
+    return OutboundOut(stopped=True if row is None else row.outbound_stopped)
+
+
+@router.put("/outbound")
+def set_outbound(
+    body: OutboundIn, principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> OutboundOut:
+    """Stop all outbound (no step-up: stopping must be easy) or resume it
+    (needs a recent passkey proof). Agents keep working while it's on; the
+    executor refuses every action, owner-alarm kinds included. Audited."""
+    if not body.stopped:
+        require_recent_auth(settings, principal)
+    row = _settings_row(db, principal)
+    previous = row.outbound_stopped
+    row.outbound_stopped = body.stopped
+    db.flush()
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="settings.outbound.stop" if body.stopped else "settings.outbound.resume",
+        target="settings:outbound",
+        details={"previous": previous, "device": ref(principal.device_id)},
+    )
+    return OutboundOut(stopped=row.outbound_stopped)

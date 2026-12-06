@@ -10,16 +10,20 @@ principal lookup opened it), so no transaction is open during the call.
 
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
+from email.utils import getaddresses
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from jarvis_core import approvals
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
     DbSession,
@@ -27,15 +31,23 @@ from jarvis_core.auth.deps import (
     require_principal,
 )
 from jarvis_core.auth.service import require_recent_auth
+from jarvis_core.daily import short_domain
 from jarvis_core.db.models import (
     DeletionReceipt,
     EmailItem,
     EmailMessage,
     GoogleConnection,
+    UserSettings,
 )
 from jarvis_core.google import oauth
 from jarvis_core.google.client import GoogleClient
-from jarvis_core.google.connection import NotConnectedError
+from jarvis_core.google.connection import (
+    CALENDAR_APP,
+    GMAIL_COMPOSE,
+    NotConnectedError,
+    mark_needs_reconnect,
+    requested_scope,
+)
 from jarvis_core.google.disconnect import disconnect
 from jarvis_guardian import egress
 
@@ -98,6 +110,8 @@ class GoogleStatusOut(BaseModel):
     last_sync_outcome: str | None = None
     emails: int = 0
     open_items: int = 0
+    drafts_enabled: bool = False
+    calendar_enabled: bool = False
     receipts: list[ReceiptOut] = []
 
 
@@ -138,6 +152,8 @@ def google_status(
         open_items=count(
             EmailItem, EmailItem.owner_id == owner, EmailItem.status == "open"
         ),
+        drafts_enabled=GMAIL_COMPOSE in row.scope.split(),
+        calendar_enabled=CALENDAR_APP in row.scope.split(),
         receipts=receipts,
     )
 
@@ -148,13 +164,51 @@ class ConnectOut(BaseModel):
     authorization_url: str
 
 
+class ConnectIn(BaseModel):
+    """What the owner allows besides reading (slice 4, ADR 0022 D6)."""
+
+    drafts: bool = False
+    calendar: bool = False
+
+
 @router.post("/connect")
 def google_connect(
-    principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+    request: Request,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+    body: ConnectIn | None = None,
 ) -> ConnectOut:
-    """Start connecting Gmail read-only. Needs a recent passkey proof:
-    a stolen session token alone can't hand the inbox to another account."""
+    """Start connecting (or changing what's allowed). Needs a recent passkey
+    proof: a stolen session token alone can't hand the inbox to another
+    account. Asking for *less* than the current grant first revokes it, so
+    the wider grant can't live on (Google's revocation ends the whole grant;
+    the connection then waits for the new consent)."""
     require_recent_auth(settings, principal)
+    choice = body or ConnectIn()
+    wanted = requested_scope(drafts=choice.drafts, calendar=choice.calendar)
+    current = db.scalar(
+        select(GoogleConnection).where(GoogleConnection.owner_id == principal.user_id)
+    )
+    narrowing = current is not None and bool(
+        set(current.scope.split()) - set(wanted.split())
+    )
+    if current is not None and narrowing:
+        refresh, connection_id = current.refresh_token, current.id
+        db.commit()  # no transaction open during the revocation
+        with egress.acting_for(principal.user_id):
+            revoked = _client(request).revoke(refresh)
+        if not revoked:
+            # Never pretend a wider grant is gone (S4-3): nothing changes.
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "revoke_failed")
+        mark_needs_reconnect(
+            _factory(request),
+            principal.user_id,
+            connection_id,
+            reason="narrowed",
+            notify=None,
+            now=datetime.now(UTC),
+        )
     try:
         url = oauth.start(
             db,
@@ -162,6 +216,7 @@ def google_connect(
             owner_id=principal.user_id,
             session_id=principal.session_id,
             actor=principal.actor,
+            scope=wanted,
         )
     except oauth.ConnectError as exc:
         raise HTTPException(_ERRORS.get(exc.code, 400), exc.code) from None
@@ -302,3 +357,128 @@ def get_email(
             for i in items
         ],
     )
+
+
+# --- proposals from the email view (slice 4, ADR 0022 D7) ---------------------------
+
+
+def _connection_scopes(db: Session, owner_id: uuid.UUID) -> set[str]:
+    row = db.scalar(
+        select(GoogleConnection).where(GoogleConnection.owner_id == owner_id)
+    )
+    return (
+        set(row.scope.split()) if row is not None and row.status == "active" else set()
+    )
+
+
+_HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+
+
+class ProposalOut(BaseModel):
+    """The pending approval the owner now signs or rejects."""
+
+    approval_id: uuid.UUID
+
+
+class ReplyDraftIn(BaseModel):
+    """The reply, in the owner's own words (no model writes it)."""
+
+    body: Annotated[str, StringConstraints(min_length=1, max_length=10_000)]
+
+
+@email_router.post("/{email_id}/reply-draft")
+def propose_reply_draft(
+    email_id: uuid.UUID, body: ReplyDraftIn, principal: CurrentPrincipal, db: DbSession
+) -> ProposalOut:
+    """Propose a Gmail draft replying to this email. The text is the
+    owner's; addressing and subject come from the stored email, by code.
+    Nothing is created until the owner approves with a passkey."""
+    row = db.get(EmailMessage, email_id)
+    if row is None or row.owner_id != principal.user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    if GMAIL_COMPOSE not in _connection_scopes(db, principal.user_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "drafts_not_enabled")
+    address = getaddresses([row.sender])[0][1] if row.sender else ""
+    subject = row.subject or ""
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}".strip()
+    try:
+        proposal = approvals.propose(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="email.draft.create",
+            payload={
+                "to": address,
+                "subject": subject[:200] or "Re:",
+                "body": body.body,
+                "thread_id": row.thread_id,
+                "in_reply_to": row.message_id,
+            },
+            summary="Create a Gmail draft reply (not sent)",
+            target=f"Draft to {address}",
+            source_ref=f"email:{row.id}",
+        )
+    except approvals.ApprovalError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.code) from None
+    return ProposalOut(approval_id=proposal.id)
+
+
+class EventIn(BaseModel):
+    """How long the event lasts."""
+
+    duration_minutes: int = Field(default=60, ge=5, le=720)
+
+
+@email_router.post("/items/{item_id}/propose-event")
+def propose_event(
+    item_id: uuid.UUID, body: EventIn, principal: CurrentPrincipal, db: DbSession
+) -> ProposalOut:
+    """Propose an event on the assistant's own calendar from a meeting the
+    inbox reader found. The title is written by code from typed fields only
+    (ADR 0014); no attendees."""
+    item = db.get(EmailItem, item_id)
+    if item is None or item.owner_id != principal.user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    if item.kind != "meeting" or item.on_date is None or item.at_time is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "needs_meeting_time")
+    if CALENDAR_APP not in _connection_scopes(db, principal.user_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "calendar_not_enabled")
+    email = db.get(EmailMessage, item.email_id)
+    zone_name = (
+        db.scalar(
+            select(UserSettings.time_zone).where(
+                UserSettings.owner_id == principal.user_id
+            )
+        )
+        or "UTC"
+    )
+    if not _HHMM.fullmatch(item.at_time):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_time")
+    hours, minutes = (int(p) for p in item.at_time.split(":"))
+    try:
+        zone = ZoneInfo(zone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        zone_name, zone = "UTC", ZoneInfo("UTC")
+    start = datetime.combine(item.on_date, time(hours, minutes), zone)
+    source = short_domain(email.sender_domain) if email is not None else "email"
+    title = f"Meeting ({source})"
+    try:
+        proposal = approvals.propose(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="calendar.event.create",
+            payload={
+                "title": title,
+                "start": start.isoformat(),
+                "end": (start + timedelta(minutes=body.duration_minutes)).isoformat(),
+                "time_zone": zone_name,
+            },
+            summary=f"Add to your assistant's calendar: {title}",
+            target="Assistant calendar",
+            source_ref=f"email_item:{item.id}",
+        )
+    except approvals.ApprovalError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.code) from None
+    return ProposalOut(approval_id=proposal.id)

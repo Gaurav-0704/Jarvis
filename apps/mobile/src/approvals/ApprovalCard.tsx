@@ -1,3 +1,11 @@
+/**
+ * One approval (#30; signed approvals from Phase 3 slice 4, ADR 0022).
+ *
+ * Shows exactly what would be created (the payload the owner signs), the
+ * risk, and what the executor did afterwards. Approve asks for a passkey
+ * over that exact content; Reject needs nothing more. Approvals made before
+ * signed approvals existed are records only: their buttons stay disabled.
+ */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Approval } from '@/api/client';
@@ -7,13 +15,66 @@ import { useTheme } from '@/theme';
 
 const RISK_TONE = { low: 'ok', medium: 'warn', high: 'danger' } as const;
 
-/** Why the buttons are disabled: approvals can't execute until Phase 3. */
+/** Why the buttons are disabled on a record-only approval. */
 export const NOT_YET =
-  "Approving isn't switched on yet. Nothing can run until the secure executor is in place.";
+  "This request was recorded before signed approvals existed, so it can't run.";
 
-export function ApprovalCard({ approval: a }: { approval: Approval }) {
+const EXEC_TEXT: Record<string, string> = {
+  executing: 'Running now…',
+  executed: 'Done.',
+  failed: "It didn't go through. Nothing was retried; propose it again to try once more.",
+};
+
+const REFUSED_TEXT: Record<string, string> = {
+  kill_switch: 'Not run: the kill switch is on.',
+  outbound_stopped: 'Not run: "Stop all outbound" is on.',
+  expired: 'Not run: the approval expired.',
+  scope_missing: 'Not run: Google access for this was switched off.',
+  not_connected: 'Not run: Gmail is not connected.',
+  dlp_finding: 'Not run: it contained something sensitive.',
+  device_revoked: 'Not run: the passkey that approved it was removed.',
+};
+
+function refusedText(code: string | null | undefined): string {
+  if (code && code.startsWith('rate_')) return 'Not run: too many actions for now (rate limit).';
+  return (code && REFUSED_TEXT[code]) ?? 'Not run: the signed approval did not check out.';
+}
+
+/** What will be created, line by line (the diff the owner approves). */
+export function payloadLines(a: Approval): string[] {
+  const p = a.payload ?? {};
+  if (a.action === 'email.draft.create') {
+    return [
+      `Gmail draft (not sent) to ${String(p.to ?? '')}`,
+      `Subject: ${String(p.subject ?? '')}`,
+      String(p.body ?? ''),
+    ];
+  }
+  if (a.action === 'calendar.event.create') {
+    return [
+      `Event on your assistant's calendar: ${String(p.title ?? '')}`,
+      `${String(p.start ?? '')} to ${String(p.end ?? '')} (${String(p.time_zone ?? '')})`,
+      'No guests are invited.',
+    ];
+  }
+  return [];
+}
+
+export function ApprovalCard({
+  approval: a,
+  onApprove,
+  onReject,
+  busy = false,
+}: {
+  approval: Approval;
+  onApprove?: () => void;
+  onReject?: () => void;
+  busy?: boolean;
+}) {
   const t = useTheme();
   const pending = a.status === 'pending';
+  const live = Boolean(a.executable && onApprove && onReject);
+  const exec = a.exec_status ?? 'none';
   return (
     <Card accessibilityLabel={`Approval: ${a.summary}`}>
       <View style={styles.row}>
@@ -23,27 +84,46 @@ export function ApprovalCard({ approval: a }: { approval: Approval }) {
       <CardTitle>{a.summary}</CardTitle>
       <CardMeta>Action: {a.action}</CardMeta>
       <CardMeta>Target: {a.target}</CardMeta>
+      {payloadLines(a).map((line, i) => (
+        <Text key={i} selectable style={{ color: t.text }}>
+          {line}
+        </Text>
+      ))}
       <CardMeta>
         Requested {formatDateTime(a.created_at)}
         {a.expires_at ? ` · expires ${formatDateTime(a.expires_at)}` : ''}
       </CardMeta>
+      {exec === 'refused' ? (
+        <Text accessibilityRole="alert" style={{ color: t.danger }}>
+          {refusedText(a.exec_error)}
+        </Text>
+      ) : exec !== 'none' ? (
+        <Text style={{ color: exec === 'failed' ? t.danger : t.muted }}>{EXEC_TEXT[exec]}</Text>
+      ) : null}
       {pending && (
         <>
           <View style={styles.row}>
-            {['Approve', 'Reject'].map((label) => (
-              <Pressable
-                key={label}
-                accessibilityRole="button"
-                accessibilityLabel={label}
-                accessibilityHint={NOT_YET}
-                disabled
-                style={[styles.button, { borderColor: t.border }]}
-              >
-                <Text style={{ color: t.muted }}>{label}</Text>
-              </Pressable>
-            ))}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Approve"
+              accessibilityHint={live ? 'Asks for your passkey' : NOT_YET}
+              disabled={!live || busy}
+              onPress={onApprove}
+              style={[styles.button, { borderColor: t.border }, (!live || busy) && styles.off]}
+            >
+              <Text style={{ color: live ? t.text : t.muted }}>Approve</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reject"
+              disabled={!live || busy}
+              onPress={onReject}
+              style={[styles.button, { borderColor: t.border }, (!live || busy) && styles.off]}
+            >
+              <Text style={{ color: live ? t.text : t.muted }}>Reject</Text>
+            </Pressable>
           </View>
-          <Text style={{ color: t.muted, fontSize: 12 }}>{NOT_YET}</Text>
+          {!live && <Text style={{ color: t.muted, fontSize: 12 }}>{NOT_YET}</Text>}
         </>
       )}
     </Card>
@@ -52,5 +132,6 @@ export function ApprovalCard({ approval: a }: { approval: Approval }) {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  button: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8, opacity: 0.6 },
+  button: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
+  off: { opacity: 0.6 },
 });

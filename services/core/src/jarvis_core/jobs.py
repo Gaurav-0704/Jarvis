@@ -50,6 +50,7 @@ RENEW_SECONDS = 60.0
 JOB_DEADLINE = timedelta(minutes=20)
 BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15))
 SYSTEM_ACTOR = "system"
+SELF_GATED_KINDS = frozenset({"execute"})
 
 
 @dataclass(frozen=True)
@@ -264,7 +265,11 @@ def run_one(factory: sessionmaker[Session], handlers: dict[str, Handler]) -> boo
         return False
     try:
         with factory() as db, db.begin():
-            if gate.kill_switch_on(db, job.owner_id):
+            # The executor checks the kill switch itself and records the
+            # refusal on the approval (ADR 0022 D3; owner-alarm kinds pass).
+            if job.kind not in SELF_GATED_KINDS and gate.kill_switch_on(
+                db, job.owner_id
+            ):
                 mark_done(db, job, "paused", status="skipped")
                 return True
         with LeaseKeeper(factory, job):

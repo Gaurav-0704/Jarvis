@@ -1,23 +1,32 @@
-"""Approvals: read-only in Phase 1 (issue #28). Protected path (rule 11).
+"""Approvals (Phase 1 #28; signed approvals from Phase 3 slice 4, ADR 0022).
+Protected path (rule 11).
 
-There is deliberately **no** approve, reject or execute endpoint here. The
-executor (Phase 3) is the only component that runs approved actions, and
-it verifies a signed approval first (rule 1). Until then approvals are
-records the owner can read.
+Approving is a passkey assertion over the exact proposal (two calls, like
+step-up); rejecting needs a session only. There is deliberately **no**
+execute endpoint: approving queues the ``execute`` job, and the executor is
+the only component that runs the action, after verifying the signature
+again (rule 1).
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import select
 
+from jarvis_core import approvals
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
 from jarvis_core.db.models import Approval
 
 router = APIRouter(
@@ -25,14 +34,41 @@ router = APIRouter(
 )
 
 ApprovalStatus = Literal["pending", "approved", "rejected", "expired"]
+_FIELDS = (
+    "id",
+    "task_id",
+    "action",
+    "target",
+    "summary",
+    "risk",
+    "status",
+    "created_at",
+    "expires_at",
+    "decided_at",
+    "source_ref",
+    "exec_status",
+    "exec_error",
+)
+_ERRORS = {
+    "not_found": status.HTTP_404_NOT_FOUND,
+    "not_pending": status.HTTP_409_CONFLICT,
+    "expired": status.HTTP_409_CONFLICT,
+    "not_executable": status.HTTP_409_CONFLICT,
+}
 
 
 class ApprovalOut(BaseModel):
-    """What would happen, to what, and how risky it is."""
+    """What would happen, to what, and how risky it is. ``payload`` is the
+    exact request the executor would send (the diff the owner approves)."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    payload: dict[str, Any] | None = None
+    source_ref: str | None = None
+    exec_status: str = "none"
+    exec_error: str | None = None
+    executable: bool = False
     task_id: uuid.UUID | None
     action: str
     target: str
@@ -42,6 +78,16 @@ class ApprovalOut(BaseModel):
     created_at: datetime
     expires_at: datetime | None
     decided_at: datetime | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_row(cls, value: Any) -> Any:
+        if isinstance(value, Approval):
+            data = {k: getattr(value, k) for k in _FIELDS}
+            data["payload"] = json.loads(value.payload) if value.payload else None
+            data["executable"] = value.payload is not None and value.nonce is not None
+            return data
+        return value
 
 
 @router.get("")
@@ -85,4 +131,85 @@ def get_approval(
     if row.seen_at is None:
         row.seen_at = datetime.now(UTC)
         db.flush()
+    return ApprovalOut.model_validate(row)
+
+
+def _fail(exc: approvals.ApprovalError) -> HTTPException:
+    return HTTPException(_ERRORS.get(exc.code, status.HTTP_400_BAD_REQUEST), exc.code)
+
+
+class ApproveOptionsOut(BaseModel):
+    """A passkey challenge over this exact proposal."""
+
+    challenge_id: uuid.UUID
+    options: dict[str, Any]
+    # What the challenge covers: the app checks it is what it showed the
+    # owner before asking for the passkey.
+    payload: dict[str, Any]
+
+
+@router.post("/{approval_id}/approve/options")
+def approve_options(
+    approval_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> ApproveOptionsOut:
+    """Start approving: the challenge is a hash of the proposal (ADR 0022)."""
+    try:
+        cid, options = approvals.approve_options(db, settings, principal, approval_id)
+    except approvals.ApprovalError as exc:
+        db.commit()  # an expiry found here is kept
+        raise _fail(exc) from None
+    row = db.get(Approval, approval_id)
+    payload = json.loads(row.payload) if row is not None and row.payload else {}
+    return ApproveOptionsOut(
+        challenge_id=cid, options=json.loads(options), payload=payload
+    )
+
+
+class ApproveIn(BaseModel):
+    """The passkey assertion."""
+
+    challenge_id: uuid.UUID
+    credential: dict[str, Any]
+
+
+@router.post("/{approval_id}/approve/verify")
+def approve_verify(
+    approval_id: uuid.UUID,
+    body: ApproveIn,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> ApprovalOut:
+    """Finish approving. The executor runs it next, after checking the
+    signature again."""
+    try:
+        row = approvals.approve_verify(
+            db,
+            settings,
+            principal,
+            approval_id=approval_id,
+            challenge_id=body.challenge_id,
+            credential=body.credential,
+        )
+    except approvals.ApprovalError as exc:
+        # Keep what happened before the refusal: the spent challenge (no
+        # second try with it), the failed-assertion audit entry, an expiry.
+        db.commit()
+        raise _fail(exc) from None
+    return ApprovalOut.model_validate(row)
+
+
+@router.post("/{approval_id}/reject")
+def reject_approval(
+    approval_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> ApprovalOut:
+    """Say no. No passkey needed."""
+    try:
+        row = approvals.reject(db, principal, approval_id)
+    except approvals.ApprovalError as exc:
+        db.commit()  # an expiry found here is kept
+        raise _fail(exc) from None
     return ApprovalOut.model_validate(row)

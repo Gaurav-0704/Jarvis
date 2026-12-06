@@ -51,6 +51,7 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
     spend: jest.fn(async () => SPEND),
     recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
+    outbound: jest.fn(async () => ({ stopped: false })),
     securityReport: jest.fn(async () => SECURITY_REPORT),
     googleStatus: jest.fn(async () => ({
       configured: false,

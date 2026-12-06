@@ -153,6 +153,7 @@ def sync(
                     sender_domain=p.sender_domain,
                     subject=p.subject,
                     body=p.body,
+                    message_id=p.message_id,
                     flags=list(p.flags),
                 )
             )

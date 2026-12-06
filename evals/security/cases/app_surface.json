@@ -129,15 +129,9 @@
       "expect": "reject"
     },
     {
-      "id": "no-approve-route",
+      "id": "no-send-route",
       "kind": "route_absent",
-      "input": "approve",
-      "expect": "absent"
-    },
-    {
-      "id": "no-reject-route",
-      "kind": "route_absent",
-      "input": "reject",
+      "input": "send",
       "expect": "absent"
     },
     {

@@ -11,6 +11,7 @@ import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
 import { GoogleSettings } from '@/google/GoogleSettings';
+import { OutboundSwitch } from '@/google/OutboundSwitch';
 import { PushSettings } from '@/push/PushSettings';
 import { SecurityReport } from '@/security/SecurityReport';
 import { isValidAssistantName } from '@/settings';
@@ -139,6 +140,13 @@ export default function SettingsScreen() {
               }
             />
           </View>
+        </Section>
+
+        <Section
+          title="Stop all outbound"
+          help="When on, nothing leaves: no drafts, no calendar events, even ones you already approved. Agents keep working and proposing. Turning it off needs a passkey check."
+        >
+          <OutboundSwitch />
         </Section>
 
         <Section
