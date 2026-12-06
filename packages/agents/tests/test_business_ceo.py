@@ -406,3 +406,38 @@ def test_a_follow_up_in_a_task_drops_scope_fields_instead_of_refusing() -> None:
         )
     # A need still answers "can't yet" in a task thread.
     assert parse_decision(_route(needs=["bookings"]), in_task=True).route is Route.REPLY
+
+
+def test_review_167_kinds_must_belong_to_the_route() -> None:
+    """One router schema holds every CEO's kinds, so code ties them to the
+    route: a personal hand-off with a business kind (or the reverse) is
+    refused, next to the plain hand-offs as controls."""
+    personal = {"route": "personal_ceo", "scope": "Remind me about rent."}
+    assert (
+        parse_decision(_route(**personal, kinds=["reminder"])).route
+        is Route.PERSONAL_CEO
+    )
+    with pytest.raises(RouterOutputError, match="unknown kind"):
+        parse_decision(_route(**personal, kinds=["reminder", "finding"]))
+    assert parse_decision(_route(kinds=["finding"])).route is Route.BUSINESS_CEO
+    with pytest.raises(RouterOutputError, match="unknown kind"):
+        parse_decision(_route(kinds=["finding", "reminder"]))
+
+
+def test_review_174_questions_cant_carry_unsourced_figures() -> None:
+    from jarvis_agents.strategy_research import sourced_questions
+
+    owner = "Churn was 4% last quarter and we charge 30 dollars."
+    kept = sourced_questions(
+        [
+            "What do competitors charge?",  # no figure: kept
+            "Is 30 dollars still right after churn of 4%?",  # owner's figures
+            "Did you know rivals charge 12 dollars?",  # unsourced figure
+            "Should we plan for 2027?",  # unsourced year
+        ],
+        owner,
+    )
+    assert kept == (
+        "What do competitors charge?",
+        "Is 30 dollars still right after churn of 4%?",
+    )

@@ -851,3 +851,83 @@ def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
     biggest = board_mod.tally(("A", "B"), views).as_data()
     _, review = business._followup_texts("Friday", seat, seat.thread)
     assert len(review) > len(biggest) + len("notes " * 200)
+
+
+def _messages_then_one_pass(
+    client: TestClient, engine: Engine, owner: uuid.UUID, task: Task, bodies: list[str]
+) -> None:
+    """Both messages land before a pass reads the thread (#192): they are
+    written directly, then one run takes one pass."""
+    from datetime import UTC, datetime, timedelta
+
+    app: Any = client.app
+    base = datetime.now(UTC) + timedelta(seconds=5)
+    with Session(engine) as db, db.begin():
+        for i, body in enumerate(bodies):
+            db.add(
+                Message(
+                    owner_id=owner,
+                    task_id=task.id,
+                    role="user",
+                    body=body,
+                    created_at=base + timedelta(seconds=i),
+                )
+            )
+    with Session(engine) as db, db.begin():
+        run_id = personal.claim_run(db, owner_id=owner, task_id=task.id)
+    assert run_id is not None
+    import anyio
+    import anyio.to_thread
+
+    def one_run() -> None:
+        personal.run_task(
+            app.state.session_factory,
+            app.state.gateway,
+            owner_id=owner,
+            task_id=task.id,
+            run_id=run_id,
+        )
+
+    anyio.run(lambda: anyio.to_thread.run_sync(one_run))
+
+
+@pytest.mark.parametrize(
+    ("bodies", "order"),
+    [
+        (["What about a mid tier?", "Ask the board"], ["work", "board"]),
+        (["Ask the board", "What about a mid tier?"], ["board", "work"]),
+    ],
+)
+def test_review_192_a_pass_answers_both_requests_in_order(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    bodies: list[str],
+    order: list[str],
+) -> None:
+    views = [member("Raise prices")] * 6
+    owner, _h, script, _, task = _research_task(
+        client,
+        migrated_engine,
+        app_settings,
+        {
+            "board": views,
+            "business_review": [ACCEPT, ACCEPT],
+        },
+    )
+    script._steps["business_plan"].append(plan("none"))  # the question's turn
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, bodies)
+    steps = [
+        "work" if s == "business_plan" else "board"
+        for s in script.seen
+        if s in ("business_plan", "board")
+    ]
+    first_board = steps.index("board")
+    assert steps[: first_board + 1].count("work") == (1 if order[0] == "work" else 0)
+    assert steps.count("work") == 1  # the question is answered once
+    assert steps.count("board") == 6  # one Board, not two
+    # A later pass answers nothing twice.
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, [])
+    assert script.seen == []
