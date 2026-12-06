@@ -66,6 +66,7 @@ def test_every_suite_file_is_known() -> None:
         "guardian_monitor",  # run by test_guardian_monitor_evals.py
         "link_device",  # run by test_link_device_evals.py
         "web_fetch",  # run by test_web_fetch_evals.py
+        "federation_envelope",  # run by test_federation_evals.py
     }, "register new suites here"
 
 
