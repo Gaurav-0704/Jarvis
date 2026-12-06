@@ -48,6 +48,7 @@ from jarvis_core.api import sources as sources_api
 from jarvis_core.api import suggestions as suggestions_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
+from jarvis_core.api import web as web_api
 from jarvis_core.auth import link
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
@@ -57,6 +58,8 @@ from jarvis_core.auth.unbound import revoke_unbound_sessions
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.db.roles import check_app_role
+from jarvis_core.emergency import escalation as emergency_escalation
+from jarvis_core.emergency import routes as emergency_routes
 from jarvis_core.google.client import GoogleClient
 from jarvis_core.llm import routes as llm_routes
 from jarvis_core.llm.spend import build_gateway, push_notifier, settle_orphaned_holds
@@ -203,6 +206,16 @@ def _audit_tick(app: FastAPI) -> bool:
     return True
 
 
+def _escalation_tick(app: FastAPI) -> bool:
+    """Phase 8 (ADR 0038): queue calls for unanswered critical findings."""
+    try:
+        emergency_escalation.tick(app.state.session_factory)
+    except Exception as exc:
+        logger.error("emergency escalation failed", extra={"error": type(exc).__name__})
+        return False
+    return True
+
+
 def _monitor_tick(app: FastAPI) -> bool:
     """The Guardian monitor (#143): code rules over the activity log."""
     try:
@@ -237,7 +250,9 @@ def _jobs_once(app: FastAPI) -> None:
     audit_ok = _audit_tick(app)
     # Its own try too: the Guardian monitor (#143) runs whatever else failed.
     monitor_ok = _monitor_tick(app)
-    if daily_ok and audit_ok and monitor_ok:
+    # After the monitor: this pass's findings can be called about (ADR 0038).
+    calls_ok = _escalation_tick(app)
+    if daily_ok and audit_ok and monitor_ok and calls_ok:
         app.state.worker.beat()  # only completed ticks count (#95)
 
 
@@ -298,8 +313,10 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(push_routes.router)
     app.include_router(llm_routes.router)
     app.include_router(security_routes.router)
+    app.include_router(emergency_routes.router)
     app.include_router(google_api.router)
     app.include_router(google_api.email_router)
+    app.include_router(web_api.router)
 
 
 def api_routes() -> list[tuple[str, str]]:

@@ -1,0 +1,7 @@
+<!-- App icon source (Phase 9 D3; #270). Rendered to PNG by scripts/render-icons.cjs.
+     A ring with a dot: no name, no letter (the assistant's name is a user setting). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="#2f5cd6"/>
+  <circle cx="512" cy="512" r="300" fill="none" stroke="#ffffff" stroke-width="72"/>
+  <circle cx="512" cy="512" r="96" fill="#ffffff"/>
+</svg>
