@@ -192,4 +192,4 @@ Written by slices 1-3.
   - Publishing it on GitHub Pages is the owner's step at going public (slice 3 checklist).
 - **Not in this PR (flagged):**
   - the third-party licence list and its CI check (scope item 9) need a licence tool and a `.github/` change: a follow-up PR;
-  - the laptop stack doesn't pass the spend-cap variables to the core yet. The docs say the defaults apply there; follow-up #291.
+  - the laptop stack didn't pass the spend-cap variables to the core: fixed in #293 (#291), and the AI-key page says how to set them.

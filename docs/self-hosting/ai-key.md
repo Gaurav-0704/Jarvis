@@ -20,11 +20,19 @@ No call uses anyone else's key or account.
 
 ## Spend caps
 The server stops model calls before a call could pass a cap. It fails closed: a call that might cross the line doesn't run.
-- **Daily: $5. Monthly: $20.** Days and months follow your time zone (**Settings > Time zone**).
+- **Defaults: $5 a day, $20 a month.** Days and months follow your time zone (**Settings > Time zone**).
 - **Where you see them:** spend so far is in **Settings > Model spend** and in the security report.
 - **When a cap is reached:** calls stop until the next day or month. The Guardian records a finding, shown in **Settings > Security**.
 
-On the laptop stack these are the defaults. Changing them there isn't wired into `laptop.env` yet (#291). Your Anthropic Console limit is the outer cap either way.
+To change them, set them in `~/.jarvis/laptop.env` and restart the core:
+```
+JARVIS_LLM_DAILY_BUDGET_USD=3
+JARVIS_LLM_MONTHLY_BUDGET_USD=15
+```
+```bash
+docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d core
+```
+Your Anthropic Console limit is the outer cap either way.
 
 ## Your data and the model provider
 - **What goes to the provider:** only what a task needs, after the data-loss filter.
