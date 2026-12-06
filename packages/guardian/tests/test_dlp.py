@@ -342,3 +342,66 @@ def test_only_the_exact_marker_is_skipped(value: str) -> None:
     result = redact(text)
     assert value not in result.text
     assert [f.kind for f in result.findings] == ["URL_TOKEN"]
+
+
+# --- #120: v0 gaps that matter for email -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "kind"),
+    [
+        # Card numbers split across lines or with other separators.
+        ("Card:\n4111 1111\n1111 1111", "1111 1111", "CARD"),
+        ("card 4111.1111.1111.1111 on file", "4111.1111.1111.1111", "CARD"),
+        ("card 4111/1111/1111/1111", "4111/1111/1111/1111", "CARD"),
+        # A code alone on its line, no keyword nearby.
+        ("Hi Sam,\nUse this to sign in:\n\n  482913\n\nIt expires soon.", "482913", "OTP"),
+        ("Enter\n482 913\nto continue", "482 913", "OTP"),
+        # Non-English keywords.
+        ("Tu código de verificación es 482913", "482913", "OTP"),
+        ("Votre code de vérification : 482913", "482913", "OTP"),
+        ("Ihr Bestätigungscode lautet 482913", "482913", "OTP"),
+        ("Il tuo codice di verifica è 482913", "482913", "OTP"),
+        ("您的验证码是482913，请勿泄露", "482913", "OTP"),
+        ("認証コード：482913", "482913", "OTP"),
+        ("인증번호 [482913]", "482913", "OTP"),
+        ("Ваш код подтверждения: 482913", "482913", "OTP"),
+        ("contraseña: Hunter2024!", "Hunter2024!", "PASSWORD"),
+        ("mot de passe : Soleil2024", "Soleil2024", "PASSWORD"),
+        ("Passwort: Sonne2024", "Sonne2024", "PASSWORD"),
+        ("密码：Hunter2024", "Hunter2024", "PASSWORD"),
+        ("Número de cuenta: 0049 1500 05", "0049 1500 05", "ACCOUNT"),
+        ("Kontonummer 12345678", "12345678", "ACCOUNT"),
+        ("numéro de compte 98765432", "98765432", "ACCOUNT"),
+    ],
+)
+def test_email_gaps_are_redacted(text: str, secret: str, kind: str) -> None:
+    result = redact(text)
+    assert secret not in result.text, result.text
+    assert kind in {f.kind for f in result.findings}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your order 123456789 ships on 2026-12-08.",  # an order number in a sentence
+        "Meeting at 10.30 in room 4.12",
+        "Version 1.2.3.4 is out",
+        "Call me on 555 0100",
+        "Total: 1234\nThanks",  # four digits alone: not a code
+        "2026\nA good year",  # a year alone
+        "Tracking 1Z999AA10123456784",
+        "The código is open source",  # a keyword with no digits
+        "IP 192.168.100.200 and 10.0.0.1",
+        "Postal code 10115 Berlin",
+    ],
+)
+def test_ordinary_text_is_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+def test_account_numbers_without_a_keyword_are_a_known_gap() -> None:
+    """Recorded decision (#120): a bare account number without any keyword
+    waits for the local redaction model (Phase 4); long digit runs in email
+    are mostly order and tracking numbers. Pinned so a change is deliberate."""
+    assert redact("Send it to 12345678901 today").findings == ()
