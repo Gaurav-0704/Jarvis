@@ -1,6 +1,6 @@
 # Phase 8: Emergency calls
 
-Status: **slice 1 merged (#257); slice 2 in its PR** (`phase-08/slice-2-settings`); Step A merged (#223); decisions answered (2026-12-05). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
+Status: **built; at the gate (owner checks pending).** Step A #223, slice 1 #257, slice 2 #285, no-telephony change #321 (all merged); #258 test gaps open. Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
 Milestone: `Phase 8 - Emergency Calls` (#9). Step A issue: #217.
 Base: `main` at `7eb0df3`.
 Release tag at completion: `v0.8.0` (proposed at the gate; the owner tags)
@@ -180,3 +180,41 @@ Relayed by the coordinator, 2026-12-06.
   - `self_audit.json` gains `telephony-malformed` and `deployed-fake-telephony`.
 
   Each has a control.
+
+### Owner decision 2026-12-06: no telephony (#321)
+- **The alarm is repeated push:** the distinct `emergency_alert` push for an unacknowledged trusted finding of a calling kind.
+  - **Schedule:** 5, 15 and 30 minutes, then hourly, up to a day.
+  - **Caps:** 24 a day by default, and one per pass. After a gap, only the newest due repeat is sent.
+  - **Switches:** the kill switch doesn't stop it; stop-all, or a missing settings row, does.
+  - **Integrity:** only trusted entries count, and an advisory lock stops two processes from both sending.
+- **Phone calls stay built but are off by default** (`JARVIS_EMERGENCY_CALLS_ENABLED`). While off, routes refuse with 409, the app's tick skips escalation, and the executor refuses queued, verify and test calls. Withdrawing still works.
+- **Settings › Emergency alerts** shows "Phone calls: off" and explains how to let alerts through iPhone Focus modes. Home Screen web apps get no "Time Sensitive" notifications (per Apple's web push documentation), so the note says to allow the app in each Focus.
+- **Evals:** `emergency_calls.json`, 34 cases, each with a control, plus edge tests (50 tests in all). They cover the ladder, acknowledging, the caps and scope, the switches, forged rows, calls off, a gap, and two passes at once. Switching off the trusted-row check, stop-all, the cap or the lock each fails a test.
+
+## Gate (prepared 2026-12-06)
+
+### Definition of done
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | A call needs a verified number and a valid standing approval; each failure is refused by the executor, with a control | **Pass** | Executor refusal evals (#257, #285); still valid with calls turned on |
+| 2 | Only the decided kinds, after the wait, unacknowledged; forged rows can't trigger or silence; the finding is re-checked at dial time | **Pass** | #257 evals. For the push alarm: the ladder, acknowledgement and forged-row evals (#321) |
+| 3 | No agent path to a call | **Pass** | Code and state scan eval (#257, #285) |
+| 4 | The number, code and credentials never appear in logs, audit details, pushes or the request beyond `To`; the spoken and push text is fixed | **Pass** | No-leak eval; fixed push payload test (#321) |
+| 5 | The provider only through the egress purpose; no inbound route | **Pass** | Egress eval (#257) |
+| 6 | Settings in the real web build; on the iPhone at the gate | **Web: pass (mock core). iPhone: owner step** | #285, #321; gate step 1 |
+| 7 | A live test call at the gate | **Not applicable while calls are off** (owner decision 2026-12-06). If calls are turned on later, it becomes the owner's step then, with the cost first | Owner decision |
+| 8 | CI green, tests and evals with counts, smoke, a fresh review per PR, no attribution | **Pass** | Each PR |
+
+### Known gaps
+- **#258 (open):**
+  - the masked-number test covers only the verify-call card;
+  - no eval yet checks that the `emergency_call_blocked` finding sends a real push (Track D, next).
+- **The alarm works only while the laptop is on and awake** (ADR 0017). There is no outside watchdog.
+- **iPhone delivery:** a repeated push still needs the app allowed in each Focus mode. There is no Time Sensitive option for web apps.
+- **Phone calls are untested against real Twilio:** they were built and tested against the fake provider only, and are off by default.
+
+### Gate steps for the owner
+1. On the iPhone (the Home Screen app), open Settings › Emergency alerts and check it shows "Phone calls: off" and the Focus note.
+2. On the iPhone, allow the app in each Focus you use (Settings › Focus › mode › Apps), as the note says.
+3. Optional end-to-end check of the repeated push. Trigger a test finding the same way as at the Phase 6 gate, leave it unacknowledged for 5 minutes, and check that "Urgent security alert" arrives. Then mark the finding as seen and check no further repeats come.
+

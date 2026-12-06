@@ -1,6 +1,6 @@
 # Phase 11: Public release readiness
 
-Status: **Step A merged (#277); decisions D1-D12 accepted by the owner (2026-12-06).** Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status: **built; at the gate (owner steps pending).** Step A #277, slice 1 #288, slice 2 #292, licences #294, laptop spend caps #293, slice 3 #304 (all merged). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 11 - Public Release` (#11). Step A issue: #273.
 Base: `main` at `4923eee`.
 Release tag at completion: `v0.11.0` (proposed at the gate; the owner tags). Making the repository public is a separate owner step after the gate, not part of any PR.
@@ -265,3 +265,38 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
   - The no-reply email (D11), the visibility change, and the `main` ruleset with today's CI check names (`OWNER_ACTIONS.md` #1).
   - Private vulnerability reporting, secret scanning, push protection, Dependabot, and GitHub Pages for the privacy policy (D9).
 - **No CI job:** the meaningful scan needs the owner's local lists. CI covers the scanner through its tests. A paths-only CI run would fail on PR #130's ref until the owner decides D10, so it isn't added.
+
+## Gate (prepared 2026-12-06)
+
+### Definition of done
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | `install.sh` works on a fresh runner with no secret leaked; a rerun changes nothing; `update.sh` backs up first and refuses a downgrade | **Pass, with one owner step** | `test-install-update.sh` in CI covers the install, the update's checks and the update flow with stub Docker (#288). The self-audit has no failure except the first backup. A real update of a running stack waits for the first signed release (gate step 4) |
+| 2 | A non-owner could install from the README and `docs/self-hosting/` alone | **Partial** | A fresh-context reviewer fact-checked every page against the code and its 6 findings were fixed (#292). Nobody has yet installed on a clean machine by following only the docs (gate step 5) |
+| 3 | Privacy policy, `SECURITY.md` with D4's figures, licence list with a check in CI | **Pass** | #292; #294 (a repo test in CI) |
+| 4 | Variables named, never given; no hard-coded assistant name in user-facing text | **Pass** | Docs review (#292) |
+| 5 | The scan covers every ref, prints no value; clean or each finding decided | **Scan: pass. Decisions: owner step** | #304, 20 tests. The results and the D10 choice are in `going-public.md` |
+| 6 | The go-public checklist is complete and in the repo | **Pass** | `docs/self-hosting/going-public.md`, 16 steps (#304) |
+| 7 | CI green, tests and evals with counts, smoke, a fresh review per slice, no attribution | **Pass** | Each PR |
+
+### Known gaps
+- **No release can be applied yet:** `infra/release/allowed_signers` ships empty until the owner's release key is pinned (the coordinator holds the owner steps for the first release).
+- **PR #130's ref still holds the `_import/` notes.** Delete the branch, then choose D10 (flip visibility, or a fresh repository).
+- **The staging Railway host names** appear in four docs and become public with them. Every endpoint needs auth.
+- **One commit email** that isn't a no-reply address is in history (70 commits on `main`). D11 stops new ones.
+- **A commit that no ref points to** can still be fetched from GitHub by its id. No ref scan sees it.
+- **There is no CI job for the pre-publication scan:** the meaningful scan needs the owner's local lists.
+
+### Gate steps for the owner
+1. Work through `docs/self-hosting/going-public.md` steps 1-8 (email, scan, branch, D10), and send back the step 5 summary and the step 7 choice.
+2. Do the remaining steps (9-16) only when you decide to go public. Nothing needs to be public for the gate.
+3. When the coordinator sends the release-key steps:
+   - create the key;
+   - send back the public key line and the fingerprint;
+   - merge the pinning PR.
+4. After the first signed release, run on the laptop:
+   - `bash infra/laptop/update.sh --check-only <tag>`;
+   - then the update itself;
+   - send back the last lines.
+5. Optional, recommended before going public: someone else, or you on a spare machine, installs from the README alone, and notes anything unclear.
+
