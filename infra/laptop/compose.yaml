@@ -93,6 +93,9 @@ services:
       JARVIS_GOOGLE_REDIRECT_URI: ${JARVIS_GOOGLE_REDIRECT_URI:-}
       # Phase 10 (ADR 0034): unset = federation off and no agent card.
       JARVIS_FEDERATION_ORIGIN: ${JARVIS_FEDERATION_ORIGIN:-}
+      # The federation node's outbound proxy (ADR 0034): the only route to a
+      # tailnet peer. Fixed address on the internal tailnet network.
+      JARVIS_FEDERATION_PROXY: http://${JARVIS_TAILNET_PREFIX:-172.30.47}.4:1055
       JARVIS_GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
       # The local redaction model (#155, ADR 0033): every model call's text
       # goes through it after the regex filter; if it can't, the call is
@@ -217,6 +220,39 @@ services:
     depends_on:
       - core
 
+  tailscale-fed:
+    # Federation (Phase 10, ADR 0034, D1 (b)): a second node on the owner's
+    # tailnet, the one the owner shares with a paired person. It serves only
+    # the federation inbox and the agent card (serve-fed.json, checked by
+    # check-serve-fed.sh at every start), never the app or /auth. Its
+    # outbound HTTP proxy is the core's only route to a peer's tailnet node.
+    # Off unless started with the "federation" profile (D12: off by default).
+    # tailscale/tailscale:stable (1.104.7), pinned by digest
+    image: tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    profiles: ["federation"]
+    restart: unless-stopped
+    hostname: ${JARVIS_FED_HOSTNAME:-jarvis-fed}
+    entrypoint: ["/bin/sh", "/config/check-serve-fed.sh"]
+    environment:
+      JARVIS_TAILNET_PREFIX: ${JARVIS_TAILNET_PREFIX:-172.30.47}
+      TS_HOSTNAME: ${JARVIS_FED_HOSTNAME:-jarvis-fed}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      # MagicDNS, so the proxy can resolve a shared peer's name.
+      TS_ACCEPT_DNS: "true"
+      TS_OUTBOUND_HTTP_PROXY_LISTEN: ${JARVIS_TAILNET_PREFIX:-172.30.47}.4:1055
+    volumes:
+      - tailscale-fed-state:/var/lib/tailscale
+      - ./tailscale/serve-fed.json:/config/serve.json:ro
+      - ./tailscale/check-serve-fed.sh:/config/check-serve-fed.sh:ro
+    networks:
+      egress: {}
+      tailnet:
+        ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.4
+    depends_on:
+      - core
+
 networks:
   # No route out: the database can't reach the internet, nor anything reach it.
   backend:
@@ -239,6 +275,7 @@ networks:
 
 volumes:
   db-data:
+  tailscale-fed-state:
   audit-checkpoints:
   tailscale-state:
 

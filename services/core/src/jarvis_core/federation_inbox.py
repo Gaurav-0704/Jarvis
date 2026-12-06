@@ -27,12 +27,12 @@ import binascii
 import json
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -64,6 +64,10 @@ LEVEL_KINDS: dict[str, frozenset[str]] = {
 # Kinds this build handles; the others are refused until their slice.
 IMPLEMENTED_KINDS: frozenset[str] = frozenset({"message"})
 MAX_TEXT = 4000
+# Messages accepted from one peer per hour, counted after the signature
+# check, so no one else can use up a peer's allowance. (Per address, every
+# peer arrives from the federation node: the per-peer count is what holds.)
+PEER_PER_HOUR = 30
 # The JSON-RPC wrapper around a base64 envelope (4/3 of 64 KiB plus room).
 MAX_BODY_BYTES = 96 * 1024
 REFUSED = {
@@ -147,6 +151,16 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
         if row is None:  # unpaired between the check and now
             raise Refused("unknown_peer")
         text = _message_text(opened.payload)
+        recent = db.scalar(
+            select(func.count())
+            .select_from(PeerMessage)
+            .where(
+                PeerMessage.peer_id == row.id,
+                PeerMessage.received_at > now - timedelta(hours=1),
+            )
+        )
+        if (recent or 0) >= PEER_PER_HOUR:
+            raise Refused("peer_rate")
         message = PeerMessage(
             owner_id=row.owner_id,
             peer_id=row.id,

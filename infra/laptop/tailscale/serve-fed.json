@@ -1,0 +1,11 @@
+{
+  "TCP": { "443": { "HTTPS": true } },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/federation/inbox": { "Proxy": "http://172.30.47.3:8000/federation/inbox" },
+        "/.well-known/agent-card.json": { "Proxy": "http://172.30.47.3:8000/.well-known/agent-card.json" }
+      }
+    }
+  }
+}

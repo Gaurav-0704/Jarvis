@@ -219,3 +219,15 @@ def test_two_owners_are_kept_apart(world: World, migrated_engine: object) -> Non
     wire = _send(world, recipient=carol.public)
     assert _post(world, wire).status_code == 400
     assert _post(world, _send(world)).status_code == 200  # control
+
+
+def test_one_peer_is_limited_per_hour(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis_core import federation_inbox
+
+    monkeypatch.setattr(federation_inbox, "PEER_PER_HOUR", 2)
+    assert _post(world, _send(world)).status_code == 200
+    assert _post(world, _send(world)).status_code == 200
+    r = _post(world, _send(world))
+    assert r.status_code == 400 and r.json() == REFUSED

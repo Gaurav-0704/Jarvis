@@ -241,3 +241,66 @@ def test_an_empty_cap_keeps_the_default(
     settings = Settings()
     assert str(settings.llm_daily_budget_usd) == daily
     assert str(settings.llm_monthly_budget_usd) == "20"
+
+
+CHECK_FED = COMPOSE.parent / "tailscale" / "check-serve-fed.sh"
+SERVE_FED = COMPOSE.parent / "tailscale" / "serve-fed.json"
+
+
+def _check_fed(prefix: str, serve: Path) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "JARVIS_TAILNET_PREFIX": prefix,
+        "TS_SERVE_CONFIG": str(serve),
+        "TS_CHECK_ONLY": "1",
+    }
+    return subprocess.run(  # noqa: S603 - a repo script, fixed arguments
+        ["/bin/sh", str(CHECK_FED)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_federation_node_serves_only_the_federation_paths(tmp_path: Path) -> None:
+    """Phase 10 (ADR 0034, D1 (b)): the node shared with a peer reaches the
+    inbox and the card only, never the app or /auth; it is off by default
+    and has no published port. The core's only route to a tailnet peer is
+    its proxy, at a fixed address on the internal network."""
+    fed = _service("tailscale-fed")
+    assert 'profiles: ["federation"]' in fed  # off unless enabled (D12)
+    assert "ports:" not in fed and "TS_AUTHKEY" not in fed
+    assert "ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.4" in fed
+    assert 'entrypoint: ["/bin/sh", "/config/check-serve-fed.sh"]' in fed
+    core = _service("core")
+    assert (
+        "JARVIS_FEDERATION_PROXY: http://${JARVIS_TAILNET_PREFIX:-172.30.47}.4:1055"
+        in core
+    )
+    serve = json.loads(SERVE_FED.read_text())
+    handlers = {p for site in serve["Web"].values() for p in site["Handlers"]}
+    assert handlers == {"/federation/inbox", "/.well-known/agent-card.json"}
+    assert _check_fed("172.30.47", SERVE_FED).returncode == 0  # control
+    # A config that also serves the app, or proxies elsewhere, is refused.
+    for bad in (
+        serve
+        | {
+            "Web": {
+                "x:443": {
+                    "Handlers": {
+                        **next(iter(serve["Web"].values()))["Handlers"],
+                        "/": {"Proxy": "http://172.30.47.3:8000"},
+                    }
+                }
+            }
+        },
+        json.loads(SERVE_FED.read_text().replace('/federation/inbox"', '/auth"', 1)),
+        json.loads(SERVE_FED.read_text().replace("172.30.47.3", "172.30.47.9")),
+        serve | {"AllowFunnel": {"x:443": True}},
+    ):
+        path = tmp_path / "serve.json"
+        path.write_text(json.dumps(bad))
+        result = _check_fed("172.30.47", path)
+        assert result.returncode == 1, json.dumps(bad)
+        assert "refusing to start" in result.stderr
