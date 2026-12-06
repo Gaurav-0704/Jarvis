@@ -12,6 +12,7 @@ import { FALLBACK_ASSISTANT_NAME } from '@/config';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
+import { usePushRenewal } from '@/push/usePushRenewal';
 import { watchForNewVersion } from '@/refresh/appVersion';
 
 /** A link code (#45) in the address bar, if a signed-in browser opened a
@@ -24,8 +25,10 @@ function useDropLinkCodeWhenSignedIn(signedIn: boolean) {
 }
 
 function Gate() {
-  const { state, refresh } = useAuth();
+  const { state, refresh, call } = useAuth();
   useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
+  // Web: keep this device's notifications working (renewal).
+  usePushRenewal(call, state.status === 'signedIn');
   if (state.status === 'loading') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>

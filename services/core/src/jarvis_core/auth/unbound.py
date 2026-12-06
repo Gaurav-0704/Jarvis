@@ -6,6 +6,10 @@ live. This sweep marks each one revoked, and writes one audit entry per
 owner with the count only. It runs with the periodic sweep; once there are
 none left it changes nothing, so running it again is a no-op. New sessions
 are always bound, so none appear after the first run.
+
+Like sign-out, it stops push on the devices of those sessions (#255), unless
+the device still has a live session of its own: a signed-out device must not
+keep getting alerts.
 """
 
 from __future__ import annotations
@@ -14,10 +18,10 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 
 from jarvis_core import audit
-from jarvis_core.db.models import AuthSession
+from jarvis_core.db.models import AuthSession, PushSubscription
 from jarvis_guardian.dlp import Ref
 
 ACTION = "auth.sessions.revoke_unbound"
@@ -54,18 +58,35 @@ def revoke_unbound_sessions(
                         AuthSession.revoked_at.is_(None),
                     )
                     .values(revoked_at=at)
-                    .returning(AuthSession.id)
+                    .returning(AuthSession.device_id)
                 )
             )
             if not ids:
                 continue
+            still_live = select(AuthSession.device_id).where(
+                AuthSession.owner_id == owner_id,
+                AuthSession.revoked_at.is_(None),
+            )
+            stopped = db.execute(
+                delete(PushSubscription)
+                .where(
+                    PushSubscription.owner_id == owner_id,
+                    PushSubscription.device_id.in_(set(ids)),
+                    PushSubscription.device_id.not_in(still_live),
+                )
+                .returning(PushSubscription.id)
+            ).all()
             audit.append(
                 db,
                 owner_id=owner_id,
                 actor="system",
                 action=ACTION,
                 target=Ref.of("owner", owner_id),
-                details={"count": len(ids), "reason": REASON},
+                details={
+                    "count": len(ids),
+                    "reason": REASON,
+                    "push_stopped": len(stopped),
+                },
                 now=at,
             )
         revoked[owner_id] = len(ids)

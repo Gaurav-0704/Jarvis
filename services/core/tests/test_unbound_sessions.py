@@ -74,7 +74,11 @@ def test_unbound_sessions_are_revoked_once_with_counts_only(
                 ACTION,
                 "system",
                 f"owner:{uid}",
-                {"count": 1, "reason": "no key bound (made before session binding)"},
+                {
+                    "count": 1,
+                    "reason": "no key bound (made before session binding)",
+                    "push_stopped": 0,
+                },
             )
         ]
 

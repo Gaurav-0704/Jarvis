@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import type { PushConfig } from '@/api/client';
+import type { PushConfig, PushTestResult } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { useTheme } from '@/theme';
@@ -12,6 +12,35 @@ import type { Env } from './webPush';
 
 export const IOS_HELP =
   "On iPhone or iPad, notifications work only from the Home Screen app: tap Share, then 'Add to Home Screen', open the app from there and turn notifications on (iOS 16.4 or later).";
+
+/** What the test button says, from what happened for this device. */
+export function testMessage(r: PushTestResult): string {
+  switch (r.this_device) {
+    case 'sent':
+      return "Sent. Your phone's push service accepted it for this device; it should appear in a few seconds.";
+    case 'removed':
+      return 'This device was no longer registered with its push service. Turn notifications on again.';
+    case 'failed':
+      return "This device's push service didn't accept it. Try again in a minute.";
+    case 'none':
+      return r.sent > 0 ? 'Sent to your other devices, not to this one.' : 'No device received it.';
+    default:
+      return r.sent > 0 ? 'Test notification sent.' : 'No device received it.';
+  }
+}
+
+/** One line about the last delivery to this device. */
+export function statusLine(c: PushConfig, now: Date = new Date()): string | null {
+  if (!c.subscribed) return null;
+  if (c.failing) return "The last notification to this device didn't go through. Send a test to check.";
+  if (!c.last_delivered_at) return 'Nothing delivered to this device yet. Send a test to check.';
+  const at = new Date(c.last_delivered_at);
+  const sameDay = at.toDateString() === now.toDateString();
+  const when = sameDay
+    ? at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return `Last delivered to this device: ${sameDay ? 'today, ' : ''}${when}.`;
+}
 
 export interface PushSettingsProps {
   /** Test seams. */
@@ -77,7 +106,10 @@ export function PushSettings({ env = currentEnv(), browser = { subscribe, unsubs
               onPress={() =>
                 run(async () => {
                   const r = await call((api) => api.pushTest());
-                  return r.sent > 0 ? 'Test notification sent.' : 'No device received it.';
+                  const fresh = await call((api) => api.pushConfig()).catch(() => null);
+                  if (fresh) setConfig(fresh);
+                  else if (r.this_device === 'removed') setConfig({ ...config, subscribed: false });
+                  return testMessage(r);
                 })
               }
             />
@@ -113,12 +145,18 @@ export function PushSettings({ env = currentEnv(), browser = { subscribe, unsubs
     );
   }
 
+  const status = support === 'supported' && config ? statusLine(config) : null;
   return (
     <View style={styles.box}>
       <Text style={{ color: t.muted }}>
         You get a short alert when something needs your approval. Alerts never include message content.
       </Text>
       {body}
+      {status && (
+        <Text accessibilityLabel="Notification status" style={{ color: config?.failing ? t.danger : t.muted }}>
+          {status}
+        </Text>
+      )}
       {note && (
         <Text accessibilityRole={note.error ? 'alert' : 'text'} style={{ color: note.error ? t.danger : t.muted }}>
           {note.text}

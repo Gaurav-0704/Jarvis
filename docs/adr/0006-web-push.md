@@ -18,3 +18,17 @@ Phase 1 needs push notifications. The owner decided (2026-11-22) that Phase 1 sh
 ## Consequences
 - The owner sets `JARVIS_VAPID_PRIVATE_KEY` and `JARVIS_VAPID_SUBJECT` on Railway (OWNER_ACTIONS #7). Push stays off until then.
 - Native push (Expo, FCM credentials, APNs) comes with the native apps in Phase 9.
+
+## Amendment 2026-12-06: daily use on the iPhone Home Screen app (Phase 9 re-plan, #313)
+Native push is deferred (ADR 0024), so Web Push is how the phone gets alerts. These changes make it dependable:
+- **Decision 5, scheduled.** The job worker runs the reminders on every pass (#197).
+  - No reminder goes to an owner whose kill switch is on; their approvals keep their count.
+  - One push per owner per pass, and each approval waits 2 h between reminders. So a laptop waking from sleep sends one reminder, not a backlog.
+  - Nothing is sent or counted while push isn't set up.
+- **Renewal.**
+  - The worker handles `pushsubscriptionchange`: it only re-subscribes with the same server key, because it has no session.
+  - When the app opens or comes back, it compares its subscription's endpoint hash with the server's `endpoint_sha256` and sends the subscription again if they differ.
+  - A subscription made with an old server key is replaced.
+  - Renewal never asks for permission. It never turns notifications back on where the owner turned them off: the device keeps a local on/off flag, with no subscription data.
+- **Status in Settings.** `GET /push/config` adds three fields: `endpoint_sha256` (a hash, never the endpoint), `last_delivered_at` and `failing`. `POST /push/test` adds `this_device` (`sent`, `failed`, `removed` or `none`). So Settings can say whether the test reached this device, and when the last notification did. "Delivered" means the push service accepted it; the phone's own notification settings still decide whether it shows.
+- **Signed-out devices (#255).** The unbound-session sweep (#117) stops push on a device whose sessions it revokes, as sign-out does, unless that device still has a live session.

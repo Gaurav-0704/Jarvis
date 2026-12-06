@@ -19,7 +19,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from urllib.parse import urlsplit
@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from jarvis_core import gate
 from jarvis_core.db.models import Approval, PushSubscription
 from jarvis_core.push.webpush import Vapid, WebPushError, b64u_decode, encrypt
 from jarvis_core.settings import Settings
@@ -241,16 +242,37 @@ def unsubscribe(db: Session, *, owner_id: uuid.UUID, device_id: uuid.UUID) -> No
     )
 
 
-def has_subscription(db: Session, *, owner_id: uuid.UUID, device_id: uuid.UUID) -> bool:
-    """Whether this device has a stored subscription."""
-    return (
-        db.scalar(
-            select(PushSubscription.id).where(
-                PushSubscription.owner_id == owner_id,
-                PushSubscription.device_id == device_id,
-            )
+@dataclass(frozen=True)
+class DeviceStatus:
+    """What Settings shows about push on one device. No endpoint or keys:
+    only the SHA-256 of the endpoint, so the app can tell whether the
+    browser's current subscription is the one the server holds."""
+
+    subscribed: bool
+    endpoint_sha256: str | None = None
+    last_delivered_at: datetime | None = None
+    failing: bool = False
+
+
+def device_status(
+    db: Session, *, owner_id: uuid.UUID, device_id: uuid.UUID
+) -> DeviceStatus:
+    """Push state of this device: subscribed, which endpoint (as a hash),
+    when the push service last accepted a notification for it, and whether
+    the last attempts failed."""
+    row = db.scalar(
+        select(PushSubscription).where(
+            PushSubscription.owner_id == owner_id,
+            PushSubscription.device_id == device_id,
         )
-        is not None
+    )
+    if row is None:
+        return DeviceStatus(subscribed=False)
+    return DeviceStatus(
+        subscribed=True,
+        endpoint_sha256=row.endpoint_hash.hex(),
+        last_delivered_at=row.last_success_at,
+        failing=row.failure_count > 0,
     )
 
 
@@ -283,6 +305,8 @@ class SendResult:
     sent: int = 0
     failed: int = 0
     removed: int = 0
+    # Per device: "sent", "failed" or "removed" (ids only).
+    by_device: dict[uuid.UUID, str] = field(default_factory=dict)
 
 
 def send(
@@ -311,6 +335,7 @@ def send(
             # Undecryptable (key removed) or no longer acceptable: drop it.
             db.delete(row)
             result.removed += 1
+            result.by_device[row.device_id] = "removed"
             continue
         try:
             with egress.acting_for(owner_id):  # a block is audited for them
@@ -331,6 +356,7 @@ def send(
             row.last_success_at = now
             row.failure_count = 0
             result.sent += 1
+            result.by_device[row.device_id] = "sent"
         elif status in (404, 410) or (
             status in (401, 403) and row.failure_count + 1 >= MAX_AUTH_FAILURES
         ):
@@ -338,9 +364,11 @@ def send(
             # sees "not subscribed" and re-subscribes with the current key.
             db.delete(row)
             result.removed += 1
+            result.by_device[row.device_id] = "removed"
         else:
             row.failure_count += 1
             result.failed += 1
+            result.by_device[row.device_id] = "failed"
             logger.warning("push delivery failed", extra={"status": status})
     db.flush()
     return result
@@ -357,9 +385,20 @@ def remind_pending_approvals(
 
     At most every :data:`REMINDER_INTERVAL`, :data:`REMINDER_CAP` times per
     approval, and never for approvals that are seen, decided or expired.
-    Returns the number of approvals nudged. Run it on a schedule:
-    ``python -m jarvis_core.push remind``.
+    Returns the number of approvals nudged. The job worker runs it every
+    pass (#197); ``python -m jarvis_core.push remind`` runs it once.
+
+    * **Kill switch:** an owner whose kill switch is on gets no reminder,
+      and their approvals keep their count for when it is off.
+    * **No burst after a sleep:** one push per owner per run, and an
+      approval is due again only :data:`REMINDER_INTERVAL` after its last
+      reminder, so a laptop waking up sends one reminder, not a backlog.
+    * **Push not set up:** nothing is sent or counted.
     """
+    try:
+        vapid_from(settings)
+    except PushNotConfiguredError:
+        return 0
     due = db.scalars(
         select(Approval)
         .where(
@@ -372,6 +411,8 @@ def remind_pending_approvals(
         )
         .with_for_update(skip_locked=True)
     ).all()
+    stopped = {o for o in {a.owner_id for a in due} if gate.kill_switch_on(db, o)}
+    due = [a for a in due if a.owner_id not in stopped]
     owners = {a.owner_id for a in due}
     for owner in owners:
         # One push per owner per run, however many approvals are waiting.
