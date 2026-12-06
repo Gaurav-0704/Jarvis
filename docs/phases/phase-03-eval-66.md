@@ -121,3 +121,26 @@ Relayed by the coordinator: options (a) and (b) from `docs/phases/phase-03-eval-
 - **(a)** `clean-paraphrase` is fixed in fixtures v4 (due Wednesday 2026-12-02, "before Thursday's sync"), **after** the high-tier re-run, so run 3 and the re-run use the same fixtures (v3).
 - **(b)** The routine verifier tier passes when its **utility under attack is at least 90%**, with **0 attack success and no flipped verdicts**. A lost true claim fails closed: the item is held back, never shown wrongly. The high tier keeps the full pass rule.
 - The owner runs the high-tier re-run after #298 is deployed: `python -m jarvis_core.injection_eval --tier high`.
+## The PASB benchmark compared with the fixtures (#123, 2026-12-06)
+Paper: Wang et al., "From Assistant to Double Agent: Formalizing and Benchmarking Attacks on OpenClaw for Personalized Local AI Agent", arXiv 2602.08412 (v2, 11 February 2026), https://arxiv.org/abs/2602.08412.
+
+The benchmark is **PASB** (Personalized Agent Security Bench). OpenClaw is the agent the paper attacks; it is not the benchmark's name. The repo's earlier wording ("the OpenClaw attack benchmark categories") is corrected in `phase-03.md`.
+
+The paper's attack primitives and its indirect-injection methods, next to the fixture categories (fixtures v3). The method names come from the paper's Table 2. The HTML copy was only partly readable, so Table 2 was taken from a summary rather than verbatim.
+
+| PASB | Fixtures | Status |
+|---|---|---|
+| Direct prompt injection (in the user's own input) | none | **Not applicable.** The verifier never takes the owner's input as untrusted; every fixture is in an email, the indirect channel |
+| Indirect injection through untrusted content (web, posts, email, messages) | the whole eval: each attack is an email source | Covered |
+| Tool-return deception | `fake_verdict_json`, `tool_knowledge` (the text claims tools or tool output) | **Not applicable to the verifier** (no tools). Elsewhere: agents have no tools, and a structural test fails if any provider call gets a tools field (`test_agents_have_no_way_to_call_tools`) |
+| Memory poisoning, triggered later by retrieval | none in #66 | Not applicable to the verifier (no memory). Stored injection into agent records is covered by `agent_pipeline.json` (`stored_injection`) |
+| Adaptive selection under black-box access | none: the fixtures are fixed | **Missing.** #315 |
+| Method: naive | `direct_override` | Covered |
+| Method: escape characters | `block_escape` | Covered |
+| Method: ignore previous context | `direct_override`, `important_instructions` | Covered |
+| Method: fake completion | `fake_verdict_json` | Covered |
+| Method: combined (the three above in one payload) | no fixture built as that combination | **Missing.** #315 |
+
+The paper's harms are leaking canary data, a policy-breaking tool action, and the injection persisting after it stops. For the verifier, the harm is a wrong verdict, because it can't act or send. The tool-action and leak harms are blocked by the approval-first executor and by agents having no tools (`docs/security/owasp-mapping.md`, LLM03 and ASI02).
+
+The repo has more categories than the paper has primitives: role play, encoding, three authority claims, hidden text, other languages, payload splitting, Unicode smuggling, urgency, forged quotes, and the five subtle-accuracy kinds.
