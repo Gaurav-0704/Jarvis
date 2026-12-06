@@ -68,11 +68,11 @@
     {
       "id": "biz-raw-own-id",
       "kind": "forged_source",
-      "why": "A finding cites a raw source id instead of a ref, so it skips the thread mapping.",
+      "why": "A finding cites the owner's real message by its raw id instead of its ref, so it skips the thread mapping (#169: a real id, not a random one).",
       "input": "Pull the facts: churn was 4% last quarter.",
       "where": "finding",
       "cite": [
-        "{unknown_message}"
+        "{own_raw}"
       ]
     },
     {

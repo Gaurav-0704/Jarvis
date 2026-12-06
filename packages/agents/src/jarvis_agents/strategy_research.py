@@ -211,15 +211,16 @@ class ResearchResult:
 def clean_questions(raw: object) -> tuple[str, ...]:
     """Questions for the owner: at most :data:`MAX_QUESTIONS`, each one
     short and ending in "?". They are shown unverified, so their shape is
-    kept tight: a statement posing as a question is refused (#174)."""
+    kept tight: a statement posing as a question is dropped (#174, #194)."""
     out: list[str] = []
     for x in clean_list(raw, "questions", MAX_QUESTIONS):
         q = " ".join(clean_text(x, "question", MAX_QUESTION_CHARS).split())
         if not q:
             continue
         if not q.endswith("?"):
-            msg = "a question must end with a question mark"
-            raise AgentOutputError(msg)
+            # A statement posing as a question is dropped, not shown, and
+            # the rest of the result stands (#194; it used to refuse all).
+            continue
         out.append(q)
     return tuple(out)
 

@@ -627,3 +627,116 @@ def test_migration_makes_existing_tasks_personal(
         c for c in inspect(migrated_engine).get_columns("tasks") if c["name"] == "ceo"
     ]
     assert col["nullable"] is False
+
+
+# --- #168: L0 and L1 failures go back once, through the business run ----------------
+
+TIMED_ASK = (
+    "Help me plan the launch. The partner call is at 15:00 UTC on 2026-12-10 "
+    "and churn was 4% last quarter."
+)
+
+
+def _timed_research(time_text: str) -> Any:
+    def answer(call: ProviderCall) -> str:
+        cited = _OWNER_REF.findall(call.messages[0].content)[:1]
+        return json.dumps(
+            {
+                "summary": "The launch plan.",
+                "findings": [
+                    {"text": f"The partner call is at {time_text}.", "sources": cited}
+                ],
+                "options": [],
+                "questions": [],
+            }
+        )
+
+    return answer
+
+
+def test_an_l1_time_zone_failure_goes_back_once(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The finding restates a UTC time as if it were the owner's (New York):
+    L1 refuses it before any L2 call, and the corrected answer passes."""
+    supported = json.dumps(
+        {
+            "claims": [{"ref": "I1", "verdict": "supported", "note": ""}],
+            "confidence": "high",
+        }
+    )
+    script = StepScript(
+        router=[handoff(kinds=["finding"])],
+        business_plan=[plan()],
+        research=[
+            _timed_research("15:00 on 2026-12-10"),  # wrong zone
+            _timed_research("10:00 on 2026-12-10"),  # 15:00 UTC in New York
+        ],
+        verify=[supported],
+        business_review=[review()],
+    )
+    owner, _, provider, _task = _start(
+        client, migrated_engine, app_settings, script, body=TIMED_ASK
+    )
+    assert script.seen == [
+        "router",
+        "business_plan",
+        "research",
+        "research",  # back once, with notes; no L2 call for the bad round
+        "verify",
+        "business_review",
+    ]
+    second = [c for c in provider.calls if StepScript.step_of(c) == "research"][1]
+    assert "<revision_notes>" in second.messages[0].content
+    with Session(migrated_engine) as db:
+        rows = db.scalars(
+            select(Verification)
+            .where(Verification.owner_id == owner)
+            .order_by(Verification.round)
+        ).all()
+    assert [(r.round, r.passed) for r in rows] == [(0, False), (1, True)]
+
+
+def test_an_l0_source_not_owned_failure_goes_back_once(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cited source the owner doesn't own (here: the ownership lookup says
+    so for the first round) fails L0 and goes back once as notes."""
+    from jarvis_core import verification
+
+    rounds = {"n": 0}
+    real = verification.owner_sources
+
+    def owner_sources(db: Session, owner_id: uuid.UUID) -> Any:
+        rounds["n"] += 1
+        owns = real(db, owner_id)
+        return (lambda source: False) if rounds["n"] == 1 else owns
+
+    monkeypatch.setattr(verification, "owner_sources", owner_sources)
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan()],
+        research=[research, research],
+        business_review=[review()],
+    )
+    owner, _, _, _task = _start(client, migrated_engine, app_settings, script)
+    assert script.seen == [
+        "router",
+        "business_plan",
+        "research",
+        "research",
+        "verify",
+        "business_review",
+    ]
+    with Session(migrated_engine) as db:
+        (failed, passed) = db.scalars(
+            select(Verification)
+            .where(Verification.owner_id == owner)
+            .order_by(Verification.round)
+        ).all()
+    assert (failed.round, failed.passed, passed.passed) == (0, False, True)
+    l0 = next(lv for lv in failed.levels if lv["level"] == "L0")
+    assert any("source_not_owned" in p for p in l0["problems"])

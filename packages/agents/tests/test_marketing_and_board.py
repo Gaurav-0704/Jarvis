@@ -94,7 +94,6 @@ def test_copy_without_facts_is_allowed() -> None:  # control
         {"draft": {"body": "x" * 4001}},
         {"draft": {"title": ""}},
         {"drafts": [content()["drafts"][0]] * 4},
-        {"questions": ["Our churn is 4%."]},
         {"drafts": [], "questions": []},
     ],
     ids=[
@@ -109,13 +108,22 @@ def test_copy_without_facts_is_allowed() -> None:  # control
         "oversize-body",
         "empty-title",
         "too-many-drafts",
-        "statement-as-question",
         "nothing",
     ],
 )
 def test_bad_content_is_refused_whole(change: dict[str, Any]) -> None:
     with pytest.raises(AgentOutputError):
         parse_result(json.dumps(content(**change)), KNOWN)
+
+
+def test_review_194_a_statement_posing_as_a_question_is_dropped() -> None:
+    """Shown unverified, so it isn't shown; the rest of the result stands."""
+    result = parse_result(
+        json.dumps(content(questions=["Our churn is 4%.", "Who is the audience?"])),
+        KNOWN,
+    )
+    assert result.questions == ("Who is the audience?",)
+    assert result.drafts  # the drafts are kept
 
 
 def test_content_prompt_has_no_way_out() -> None:
