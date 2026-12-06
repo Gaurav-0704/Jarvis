@@ -197,6 +197,7 @@ class Settings(BaseSettings):
         "app_role_password",
         "audit_keys",
         "audit_checkpoint_path",
+        "telephony_provider",
         "twilio_account_sid",
         "twilio_api_key_sid",
         "twilio_api_key_secret",

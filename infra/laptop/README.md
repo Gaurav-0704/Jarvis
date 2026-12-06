@@ -49,6 +49,13 @@ It applies a release only if all of these hold:
 
 Then it backs up first (backups must be set up), checks out the tag, builds locally, adds any new secret files, restarts and runs the self-audit. Run it from a checkout used only for the laptop host, not one you edit: it checks out the tag there and refuses local changes.
 
+## Upgrading an existing install
+After pulling a new version, run `bash infra/laptop/init-secrets.sh` once
+before `up`. It only adds secret files a new version needs (for example the
+empty `twilio_api_key_secret`, Phase 8) and never replaces an existing one.
+Without it, `docker compose up` stops with "secret file not found".
+`update.sh` does this itself; it is needed only when you update by hand.
+
 ## First start
 
 1. Build the image (from the repo root):
@@ -232,9 +239,10 @@ Then:
 ```bash
 bash infra/laptop/set-secret.sh anthropic_api_key
 bash infra/laptop/set-secret.sh google_client_secret
+bash infra/laptop/set-secret.sh twilio_api_key_secret   # emergency calls, docs/emergency-calls.md
 bash infra/laptop/set-secret.sh bootstrap_token   # Enter alone empties it after setup
 ```
-Only these three can be set this way; keyrings and database passwords are
+Only these four can be set this way; keyrings and database passwords are
 never replaced. Google also needs, in `~/.jarvis/laptop.env`,
 `JARVIS_GOOGLE_CLIENT_ID=...` and
 `JARVIS_GOOGLE_REDIRECT_URI=https://jarvis.tail1234.ts.net/app/google-callback`

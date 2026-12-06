@@ -1,6 +1,6 @@
 # Phase 11: Public release readiness
 
-Status: **Step A (this file): decisions D1-D12 waiting for the owner.** Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status: **Step A merged (#277); decisions D1-D12 accepted by the owner (2026-12-06).** Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 11 - Public Release` (#11). Step A issue: #273.
 Base: `main` at `4923eee`.
 Release tag at completion: `v0.11.0` (proposed at the gate; the owner tags). Making the repository public is a separate owner step after the gate, not part of any PR.
@@ -170,6 +170,22 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
    The steps are in `docs/self-hosting/going-public.md` (slice 3).
 3. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
+
+## Owner decisions (2026-12-06)
+**D1-D12: all recommendations accepted** (the owner, relayed by the coordinator, 2026-12-06). ADR 0039 is accepted.
+- **D1:** deploy is one command on the person's own machine, tailnet only; no deploy button.
+- **D2:** the Anthropic key is asked once by `init-secrets.sh` and kept in the secrets folder.
+- **D3:** updates come only as owner-signed release tags, checked by `update.sh` (on `main`, signature matches the pinned fingerprint) and built locally. No phone-home, no registry, no auto-update.
+- **D4:** security reports are acknowledged within 3 days; critical fixes ship within 7 days and high within 30; only the latest release is supported. Fixes are announced by a GitHub security advisory plus a release.
+- **D5:** each self-hoster uses their own Google Cloud project and OAuth client.
+- **D6:** reconnecting weekly in Testing is the documented default; unverified "In production" is offered as an option once Google's current rules are confirmed.
+- **D7:** Web Push from each instance; native builds only for people who build their own app; no push relay.
+- **D8:** MIT stays, with a third-party licence list and a CI check.
+- **D9:** the privacy policy is a static GitHub Pages page; operators publish their own for their own Google app.
+- **D10:** the repository goes public by flipping visibility after a clean scan of every ref, or as a fresh repository if anything can't be removed.
+- **D11:** future commits use GitHub's no-reply address.
+- **D12:** no association-file domain at public release.
+- Owner step before slice 1: a release-signing key; only its public fingerprint is shared.
 
 ## Results
 

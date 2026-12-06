@@ -1,9 +1,9 @@
-import qrcode from 'qrcode-generator';
+import makeQr from 'qrcode-generator';
 import { View } from 'react-native';
 
 /** The dark/light modules of a QR code for `text` (error correction M). */
 export function qrMatrix(text: string): boolean[][] {
-  const qr = qrcode(0, 'M');
+  const qr = makeQr(0, 'M');
   qr.addData(text);
   qr.make();
   const n = qr.getModuleCount();
