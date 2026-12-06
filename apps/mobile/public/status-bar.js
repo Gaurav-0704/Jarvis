@@ -7,14 +7,12 @@
  * (index.html paints html/body and pads #root by the safe-area insets, so
  * nothing sits under the text). iOS reads the tag when the app starts, so
  * this runs as a blocking script in <head>, right after the tag. A file, not
- * inline: the page's CSP allows scripts from 'self' only.
+ * inline: the page's CSP allows scripts from 'self' only. The service worker
+ * keeps it with the build's files, so the offline shell still opens.
  */
 (function () {
-  const meta = document.querySelector(
-    'meta[name="apple-mobile-web-app-status-bar-style"]',
-  );
+  const meta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
   const dark =
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches;
-  if (meta && dark) meta.setAttribute("content", "black-translucent");
+    typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  if (meta && dark) meta.setAttribute('content', 'black-translucent');
 })();
