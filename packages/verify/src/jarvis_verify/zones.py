@@ -339,7 +339,10 @@ def find(text: str, today: date, owner_zone: tzinfo) -> list[ZonedTime]:
     for m in _ZONED.finditer(text):
         said = _clock(m)
         zone = _zone(
-            m.group("isoz") or m.group("zone") or m.group("zone4") or m.group("zone4z")
+            m.group("isoz")
+            or m.group("zone")
+            or m.group("zone4")
+            or m.group("zone4z")
             or ""
         )
         if said is None or zone is None:

@@ -1,6 +1,8 @@
 import {
   ApiClient,
   ApiError,
+  CLOCK_MESSAGE,
+  ClockSkewError,
   StepUpRequiredError,
   UnauthorizedError,
   withStepUp,
@@ -115,5 +117,63 @@ describe('withStepUp', () => {
       }, stepUp),
     ).rejects.toBeInstanceOf(UnauthorizedError);
     expect(stepUp).not.toHaveBeenCalled();
+  });
+});
+
+describe('device clock off (#113)', () => {
+  function clock401(serverSeconds?: number): Response {
+    const r = reply(401, { detail: 'proof_clock' });
+    const h = new Map<string, string>();
+    if (serverSeconds !== undefined) h.set('server-time', String(serverSeconds));
+    return { ...r, headers: { get: (k: string) => h.get(k.toLowerCase()) ?? null } } as Response;
+  }
+
+  function withProver(responses: Response[]) {
+    const synced: number[] = [];
+    const prover = {
+      proof: jest.fn(async () => `proof-${synced.length}`),
+      rotate: async () => undefined,
+      forget: async () => undefined,
+      syncClock: (s: number) => void synced.push(s),
+    };
+    const fetch = jest.fn(async () => {
+      const next = responses.shift();
+      if (!next) throw new Error('unexpected request');
+      return next;
+    });
+    const api = new ApiClient({ baseUrl: 'https://core.test/', token: 'jvs_t', fetch, prover });
+    return { api, fetch, synced, prover };
+  }
+
+  it('re-signs on the server time and retries once', async () => {
+    const me = { user_id: 'u', display_name: 'G', assistant_name: 'A', device_id: 'd' };
+    const { api, fetch, synced } = withProver([clock401(1_800_000_061), reply(200, me)]);
+    await expect(api.me()).resolves.toEqual(me);
+    expect(synced).toEqual([1_800_000_061]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const second = (fetch.mock.calls[1] as unknown as [string, RequestInit])[1];
+    expect(headers(second).DPoP).toBe('proof-1');
+  });
+
+  it('gives up after one retry with a clock error, not a sign-out', async () => {
+    const { api, fetch } = withProver([clock401(1_800_000_000), clock401(1_800_000_000)]);
+    const err = await api.me().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ClockSkewError);
+    expect(err).not.toBeInstanceOf(UnauthorizedError);
+    expect((err as Error).message).toBe(CLOCK_MESSAGE);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry without the server time', async () => {
+    const { api, fetch } = withProver([clock401()]);
+    await expect(api.me()).rejects.toBeInstanceOf(ClockSkewError);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a plain 401 is still a sign-out', async () => {
+    const { api, fetch, synced } = withProver([reply(401, { detail: 'unauthorized' })]);
+    await expect(api.me()).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(synced).toEqual([]);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

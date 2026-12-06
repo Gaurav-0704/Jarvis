@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
-import { ApiClient, ApiError, StepUpRequiredError, UnauthorizedError } from '@/api/client';
+import { ApiClient, ApiError, ClockSkewError, StepUpRequiredError, UnauthorizedError } from '@/api/client';
 import type { Me } from '@/api/client';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { AuthContextValue } from '@/auth/AuthContext';
@@ -87,6 +87,14 @@ describe('AuthProvider', () => {
     const api = fakeApi({ me: jest.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) });
     await mount(store, api);
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('unreachable'));
+    expect(store.value).toBe('jvs_saved');
+  });
+
+  it('keeps the session and says the clock is wrong on a clock 401 (#113)', async () => {
+    const store = memoryStore('jvs_saved');
+    const api = fakeApi({ me: jest.fn(async () => Promise.reject(new ClockSkewError())) });
+    await mount(store, api);
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('clockWrong'));
     expect(store.value).toBe('jvs_saved');
   });
 

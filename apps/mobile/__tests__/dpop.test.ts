@@ -66,6 +66,16 @@ describe('WebCryptoProver', () => {
     await expect(verifySig(proof)).resolves.toBe(true);
   });
 
+  it.each([61, -31])('signs on the server clock after a sync (%i s off, #113)', async (off) => {
+    const prover = new WebCryptoProver(memoryStorage(), subtle, () => NOW);
+    prover.syncClock(NOW / 1000 + off);
+    const [, c] = (await prover.proof('GET', 'https://core.test/auth/me', null)).split('.') as [
+      string,
+      string,
+    ];
+    expect(decode(c).iat).toBe(NOW / 1000 + off);
+  });
+
   it('leaves out ath without a token and never repeats a jti', async () => {
     const prover = new WebCryptoProver(memoryStorage(), subtle);
     const a = decode((await prover.proof('POST', 'https://c.test/auth/login/verify', null)).split('.')[1]!);

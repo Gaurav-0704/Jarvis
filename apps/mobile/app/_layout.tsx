@@ -5,6 +5,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { SignInScreen } from '@/auth/SignInScreen';
+import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
 import { FALLBACK_ASSISTANT_NAME } from '@/config';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
@@ -22,6 +23,14 @@ function Gate() {
     );
   }
   if (state.status === 'signedOut') return <SignInScreen />;
+  if (state.status === 'clockWrong') {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 16 }}>
+        <Text accessibilityRole="alert">{CLOCK_MESSAGE}</Text>
+        <Button label="Retry" onPress={() => void refresh().catch(() => undefined)} />
+      </View>
+    );
+  }
   if (state.status === 'unreachable') {
     // The core runs on the owner's laptop, which may be asleep (#145).
     return (

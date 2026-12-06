@@ -127,6 +127,8 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "DPoP", "X-Bootstrap-Token"],
+        # The clock 401 carries the server's time for the app to read (#113).
+        expose_headers=["Server-Time"],
         max_age=600,
     )
 

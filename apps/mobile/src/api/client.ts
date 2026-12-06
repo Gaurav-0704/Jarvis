@@ -6,7 +6,9 @@
  * the token goes in a `DPoP` authorization header; the core refuses a token
  * without its key. Error responses map to typed errors so screens can
  * react: 401 means sign in again; 403 `step_up_required` means a passkey
- * step-up, then one retry.
+ * step-up, then one retry. A 401 `proof_clock` means only this device's
+ * clock is off (#113): the proof is re-signed on the server's time and the
+ * request retried once; if that fails too, ClockSkewError (not a sign-out).
  */
 import { apiBaseUrl } from '@/config';
 import { markReachable, markUnreachable } from '@/offline/status';
@@ -100,7 +102,31 @@ export class ApiError extends Error {
 }
 
 export class UnauthorizedError extends ApiError {}
+
+/** The core's detail for a proof whose only fault is its time (#113). */
+export const PROOF_CLOCK = 'proof_clock';
+
+/** This device's clock is too far off for the core to accept its proofs. */
+export class ClockSkewError extends ApiError {
+  constructor() {
+    super(401, PROOF_CLOCK);
+    this.name = 'ClockSkewError';
+    this.message = CLOCK_MESSAGE;
+  }
+}
+
+/** What the owner is told when the device clock is wrong (#113). */
+export const CLOCK_MESSAGE =
+  "This device's clock is wrong, so the server can't check that requests come from it. " +
+  'Set the date and time to update automatically, then try again.';
 export class StepUpRequiredError extends ApiError {}
+
+/** A clock 401 with the server's time, before the one retry. */
+class SkewWithTime extends ClockSkewError {
+  constructor(readonly serverSeconds: number) {
+    super();
+  }
+}
 
 export interface Ceremony {
   challenge_id: string;
@@ -196,6 +222,30 @@ export class ApiClient {
     body?: unknown,
     headers: Record<string, string> = {},
   ): Promise<T> {
+    try {
+      return await this.send<T>(method, path, body, headers);
+    } catch (err) {
+      // The core refuses a proof before it does anything else, so a request
+      // refused for the clock alone is safe to send again (#113).
+      if (!(err instanceof ClockSkewError) || !this.prover?.syncClock) throw err;
+      const serverSeconds = err instanceof SkewWithTime ? err.serverSeconds : NaN;
+      if (!Number.isFinite(serverSeconds)) throw new ClockSkewError();
+      this.prover.syncClock(serverSeconds);
+      try {
+        return await this.send<T>(method, path, body, headers);
+      } catch (again) {
+        if (again instanceof ClockSkewError) throw new ClockSkewError();
+        throw again;
+      }
+    }
+  }
+
+  private async send<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    headers: Record<string, string>,
+  ): Promise<T> {
     const h: Record<string, string> = { Accept: 'application/json', ...headers };
     const url = this.baseUrl + path;
     if (this.prover) {
@@ -219,6 +269,9 @@ export class ApiClient {
     markReachable();
     if (!res.ok) {
       const detail = await detailOf(res);
+      if (res.status === 401 && detail === PROOF_CLOCK) {
+        throw new SkewWithTime(Number(res.headers.get('Server-Time') ?? NaN));
+      }
       if (res.status === 401) throw new UnauthorizedError(401, detail);
       if (res.status === 403 && detail === 'step_up_required') {
         throw new StepUpRequiredError(403, detail);

@@ -59,6 +59,16 @@ class Proof:
     iat: int
 
 
+class ProofClockError(ProofError):
+    """The proof passed every check except its time: the device clock is
+    off (#113). Raised only after the signature and every other claim
+    check out, so it says nothing about a forged or mismatched proof."""
+
+    def __init__(self, proof: Proof) -> None:
+        super().__init__("proof is too old or from the future")
+        self.proof = proof
+
+
 def b64url(data: bytes) -> str:
     """base64url without padding."""
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
@@ -175,8 +185,9 @@ def verify(
     if not isinstance(iat, int) or isinstance(iat, bool):
         raise ProofError("iat must be an integer")
     age = now.timestamp() - iat
-    if age > MAX_AGE_SECONDS or age < -MAX_SKEW_SECONDS:
-        raise ProofError("proof is too old or from the future")
+    # The time is checked last (below), so a clock error is told apart
+    # only for a proof that is right in every other way (#113).
+    off_clock = age > MAX_AGE_SECONDS or age < -MAX_SKEW_SECONDS
     jti = claims.get("jti")
     if not isinstance(jti, str) or not _JTI_MIN <= len(jti) <= _JTI_MAX:
         raise ProofError("jti must be a 16-128 character string")
@@ -185,7 +196,10 @@ def verify(
             raise ProofError("ath does not match the session token")
     elif "ath" in claims:
         raise ProofError("ath on a request without a session token")
-    return Proof(jkt=thumbprint(jwk), jti=jti, iat=iat)
+    checked = Proof(jkt=thumbprint(jwk), jti=jti, iat=iat)
+    if off_clock:
+        raise ProofClockError(checked)
+    return checked
 
 
 def jti_hash(jti: str) -> bytes:
