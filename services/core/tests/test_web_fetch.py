@@ -6,6 +6,7 @@ mock below the real egress checks). Every refusal has a control."""
 
 from __future__ import annotations
 
+import gzip
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -439,3 +440,104 @@ def test_pages_are_listed_by_task(owner: Owner) -> None:
     both = f"/web/pages?task_id={task_id}&approval_id={approval_id}"
     assert owner.client.get(both, headers=owner.auth).status_code == 422
     assert owner.client.get("/web/pages", headers=owner.auth).status_code == 422
+
+
+def _streamed(chunks: list[bytes], headers: dict[str, str] | None = None) -> Any:
+    """A body sent in chunks with no content-length (a streaming server)."""
+
+    class Body(httpx2.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield from chunks
+
+    return lambda r: httpx2.Response(
+        200,
+        headers={"content-type": "text/html", **(headers or {})},
+        stream=Body(),
+    )
+
+
+def test_the_size_cap_holds_without_a_content_length(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap is counted while reading, not only from the header."""
+    monkeypatch.setattr(web_fetch_mod, "MAX_BYTES", 1000)
+    net = Net()
+    net.pages["https://shop.example/drip"] = _streamed([b"<p>" + b"x" * 400] * 5)
+    net.pages["https://shop.example/small"] = _streamed([b"<p>small</p>"])
+    approval_id = _approved(
+        owner, ["https://shop.example/drip", "https://shop.example/small"]
+    )
+    assert _run(owner, net, approval_id) == "executed"
+    drip, small = _pages(owner, approval_id)
+    assert (drip.status, drip.error) == ("failed", "too_large")
+    assert small.status == "fetched"  # control
+
+
+def test_a_gzip_bomb_is_capped_after_decompression(owner: Owner) -> None:
+    bomb = gzip.compress(b"<p>" + b"a" * 3_000_000 + b"</p>")
+    assert len(bomb) < 100_000  # small on the wire, 3 MB inflated
+    net = Net()
+    net.pages["https://shop.example/bomb"] = _streamed(
+        [bomb], {"content-encoding": "gzip"}
+    )
+    net.pages["https://shop.example/fine"] = _streamed(
+        [gzip.compress(b"<p>fine</p>")], {"content-encoding": "gzip"}
+    )
+    approval_id = _approved(
+        owner, ["https://shop.example/bomb", "https://shop.example/fine"]
+    )
+    assert _run(owner, net, approval_id) == "executed"
+    bomb_row, fine = _pages(owner, approval_id)
+    assert (bomb_row.status, bomb_row.error) == ("failed", "too_large")
+    assert fine.status == "fetched" and fine.text is not None
+    assert "fine" in fine.text  # control: gzip itself is fine
+
+
+def test_a_slow_drip_hits_the_whole_fetch_deadline(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read is within the per-read timeout, but the fetch as a whole
+    is cut off: the job can't be held open a byte at a time."""
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def drip(chunks: int) -> Any:
+        class Body(httpx2.SyncByteStream):
+            def __iter__(self) -> Iterator[bytes]:
+                for _ in range(chunks):
+                    now[0] += 14.0  # each byte just inside a 15 s read timeout
+                    yield b"x"
+
+        return lambda r: httpx2.Response(
+            200, headers={"content-type": "text/plain"}, stream=Body()
+        )
+
+    monkeypatch.setattr(web_fetch_mod, "_clock", clock)
+    net = Net()
+    net.pages["https://shop.example/slow"] = drip(100)
+    net.pages["https://shop.example/quick"] = drip(1)
+    approval_id = _approved(
+        owner, ["https://shop.example/slow", "https://shop.example/quick"]
+    )
+    assert _run(owner, net, approval_id) == "executed"
+    slow, quick = _pages(owner, approval_id)
+    assert (slow.status, slow.error) == ("failed", "timeout")
+    assert quick.status == "fetched"  # control
+
+
+@pytest.mark.parametrize("charset", ["base64", "no-such-charset", "utf-16"])
+def test_a_strange_charset_never_fails_the_run(owner: Owner, charset: str) -> None:
+    net = Net()
+    net.pages["https://shop.example/odd"] = _html(
+        "<p>Readable</p>", f"text/html; charset={charset}"
+    )
+    approval_id = _approved(owner, ["https://shop.example/odd"])
+    assert _run(owner, net, approval_id) == "executed"
+    (row,) = _pages(owner, approval_id)
+    assert row.status == "fetched"
+
+
+def test_xhtml_is_not_a_page_type() -> None:
+    assert "application/xhtml+xml" not in web_fetch_mod._TYPES

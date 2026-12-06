@@ -188,9 +188,29 @@ def address_allowed(address: str) -> bool:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            # Judge the IPv4 address the packet really reaches: a mapped,
+            # NAT64 or IPv4-compatible form of 169.254.169.254 is still the
+            # metadata service (review of #267).
+            ip = embedded
     return ip.is_global and not ip.is_multicast and ip not in METADATA_ADDRESSES
+
+
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_V4_COMPAT = ipaddress.IPv6Network("::/96")
+
+
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address inside an IPv4-mapped (``::ffff:a.b.c.d``), NAT64
+    well-known prefix (``64:ff9b::a.b.c.d``) or deprecated IPv4-compatible
+    (``::a.b.c.d``) address."""
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64 or ip in _V4_COMPAT:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
 
 
 def _is_ip_literal(host: str) -> bool:

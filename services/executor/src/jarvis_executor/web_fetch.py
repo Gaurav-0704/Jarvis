@@ -6,7 +6,8 @@ ADR 0028). **Protected path.**
   GET only, no query string, no credentials, no redirects, public addresses
   only. A new client per page, so no cookie carries from one page to the next.
 * A page must answer 200 with ``text/html`` or ``text/plain`` and at most
-  :data:`MAX_BYTES` (counted while reading, after decompression).
+  :data:`MAX_BYTES` (counted while reading, after decompression), within
+  :data:`DEADLINE` seconds for the whole fetch.
 * What is stored is the visible text (#67; hidden text is dropped and only
   counted), with links shown as data, never followed (#68), and the DLP
   filter applied, capped at :data:`MAX_TEXT` characters. One ``web_pages``
@@ -17,7 +18,7 @@ ADR 0028). **Protected path.**
 
 from __future__ import annotations
 
-import codecs
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,12 +37,14 @@ from jarvis_guardian.dlp import redact_text
 
 MAX_BYTES = 2_000_000
 MAX_TEXT = 50_000
-TIMEOUT = 15.0
+TIMEOUT = 15.0  # per read (the client's timeout)
+DEADLINE = 30.0  # the whole fetch: a slow drip of bytes can't hold the run
 HEADERS = {
     "Accept": "text/html, text/plain;q=0.9",
     "User-Agent": "personal-assistant-research/1 (owner-approved page fetch)",
 }
-_TYPES = {"text/html": "html", "application/xhtml+xml": "html", "text/plain": "text"}
+_TYPES = {"text/html": "html", "text/plain": "text"}
+_clock = time.monotonic  # tests replace this
 
 Factory = Callable[[], Any]
 
@@ -75,6 +78,7 @@ class PageFetcher:
     def fetch(self, url: str) -> Fetched:
         """GET ``url``; :class:`FetchError` for anything but a small 200
         HTML or plain-text answer."""
+        started = _clock()
         try:
             with (
                 self._factory() as client,
@@ -94,16 +98,20 @@ class PageFetcher:
                     body += chunk
                     if len(body) > MAX_BYTES:
                         raise FetchError("too_large")
+                    if _clock() - started > DEADLINE:
+                        raise FetchError("timeout")
                 encoding = response.charset_encoding or "utf-8"
         except egress.EgressBlockedError:
             raise FetchError("blocked") from None
         except egress.HTTPError:
             raise FetchError("unreachable") from None
         try:
-            codecs.lookup(encoding)
-        except LookupError:
-            encoding = "utf-8"
-        return Fetched(kind, bytes(body).decode(encoding, "replace"))
+            # A declared charset can be unknown, or a codec that is not a
+            # text encoding at all ("base64"): fall back to UTF-8.
+            text = bytes(body).decode(encoding, "replace")
+        except (LookupError, TypeError, ValueError):
+            text = bytes(body).decode("utf-8", "replace")
+        return Fetched(kind, text)
 
 
 def page_text(fetched: Fetched, source_ref: str) -> tuple[str, list[str]]:

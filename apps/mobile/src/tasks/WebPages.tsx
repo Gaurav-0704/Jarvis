@@ -35,6 +35,7 @@ const PAGE_ERROR: Record<string, string> = {
   too_large: 'too large',
   blocked: 'refused (it redirected or was not allowed)',
   unreachable: "couldn't be reached",
+  timeout: 'took too long',
 };
 
 function proposeError(err: unknown): string {

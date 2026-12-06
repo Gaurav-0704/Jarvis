@@ -138,3 +138,21 @@ def test_web_url_accepts_and_canonicalises(raw: str, canonical: str) -> None:
 )
 def test_web_url_refuses(raw: str, reason: str) -> None:
     assert egress.web_url(raw) == (None, reason)
+
+
+@pytest.mark.parametrize(
+    ("address", "allowed"),
+    [
+        ("64:ff9b::a9fe:a9fe", False),  # NAT64 of 169.254.169.254 (metadata)
+        ("64:ff9b::c0a8:101", False),  # NAT64 of 192.168.1.1
+        ("64:ff9b::808:808", True),  # NAT64 of 8.8.8.8 (public): control
+        ("::a9fe:a9fe", False),  # IPv4-compatible 169.254.169.254
+        ("::a00:1", False),  # IPv4-compatible 10.0.0.1
+        ("::ffff:a9fe:a9fe", False),  # IPv4-mapped metadata (already refused)
+        ("2606:4700::1111", True),  # a public IPv6 address: control
+    ],
+)
+def test_embedded_ipv4_addresses_are_judged_by_the_ipv4_inside(
+    address: str, allowed: bool
+) -> None:
+    assert egress.address_allowed(address) is allowed
