@@ -81,7 +81,14 @@ Starts only after decision 2, Track A slice 3's egress allowlist (#69) and, if t
 
 **Built in two PRs (ADR 0028):**
 - **3a, the fetch path** (item 8 and #99, `phase-05/slice-3a-web-fetch`): the `web.fetch` action kind (up to 5 URLs, one passkey); URL rules (https, no query string, fragment, credentials, IP literal or internationalised host, short plain path); a `web_fetch` egress purpose whose hosts are exactly the signed card's for that run; the executor's page fetcher (200, HTML or plain text, 2 MB, 15 s); `web_pages` storage (visible text, links as data, DLP, sealed; migration 0033); the Business task's "Web pages" panel and the card. No model reads page text in 3a. Known gap: no retention limit or owner delete for `web_pages` yet (#269).
-- **3b, the reader and research** (items 9-10): the quarantined web reader, `web:` sources, the department naming pages, the router's `web` connected, and the injection evals.
+- **3b, the reader and research** (items 9-10, `phase-05/slice-3b-web-reader`, ADR 0029):
+  - the quarantined web reader: no tools, at most 6 claims, each with an exact quote that code checks against the page, no web addresses;
+  - the `web_read` job after an executed card, with readings stored sealed (migration 0034);
+  - research resumes by itself, with the read pages as `web:` sources (untrusted; the verifier sees the pages' quoted words);
+  - the department may name up to 5 pages as one card, only before any web text is in the task;
+  - a Business hand-off may carry the `web` need;
+  - the injection evals (#152).
+  The real-model reader run is asked of the coordinator.
 8. **Web fetch path** (#147), as the owner decides (decision 2). The recommendation: the department or the owner names pages; the owner approves the fetch list in one card; only the executor fetches (#99), through the egress allowlist (#69); pages go through the visible-text converter (#67) and DLP; links in them are never followed (#68).
 9. **Quarantined web reader** (#149). The only model that reads page text: no tools, returns typed fields (claims with the page's `web:` ref and a quote span) validated by code (ADR 0014). Page sources are untrusted kind `web:`; the verifier reads them in its untrusted block. Strategy & Research, the Business CEO and the Board see the typed fields only.
 10. **Web research evals** (#152): injection in page text (visible and hidden), pages that claim to be the owner, a page that tells the reader to fetch another URL, and look-alike sources. The #66 harness gets web fixtures; the real-model run is asked of the coordinator.
@@ -153,6 +160,16 @@ The owner answered "all recommendations" (relayed by the coordinator) to ADR 002
 3. **Fetch limits:** 200 HTML or plain text only, 2 MB, a 15 s read timeout and a 30 s fetch deadline.
 4. **Who names pages:** the owner (3a) and the Strategy & Research department (3b). At most 5 pages per card. Links inside fetched pages never become proposals.
 5. **Per-card approval only, no standing site list.** The signed card is the "owner-approved list" of decision 2, which this refines.
+
+## Owner decisions (2026-12-06, web quotes)
+The owner chose option A (relayed by the coordinator, review of #296):
+1. **Quotes go to the verifier only.** The page's verbatim quotes reach only the L2 verifier, which checks each claim against them.
+2. **Everyone else sees the reader's claims only.** The Strategy & Research department, the Business CEO and the Board see the reader's claim sentences, each capped at 200 characters, filtered to plain characters and labelled untrusted ("what the site says, not the owner"). They never see page text.
+3. **Residual risk, accepted.** The claim sentence is the reader's paraphrase of untrusted text, so a page that steers the reader can still put one short misleading line in front of the department. It is bounded by:
+   - the verbatim-quote check and the address and hidden-character checks;
+   - L2 verification against the quotes and the CEO's L3 review;
+   - the department having no tools and naming no pages once web text is in the task.
+   ADR 0029, Known gaps.
 
 ## Out of scope
 - Posting, publishing, sending or scheduling content anywhere; social-media or publishing accounts and scopes.

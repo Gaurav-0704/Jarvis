@@ -1,0 +1,180 @@
+"""Third-party licences of what Jarvis ships (Phase 11 slice 2, #275; D8).
+
+What ships: the core's locked Python runtime (``services/core/requirements.txt``,
+installed in the image) and the app's non-dev npm packages
+(``apps/mobile/package-lock.json``, built into the web app). Licences come
+from the installed Python packages' metadata and from the npm lock file.
+
+    python infra/scripts/third_party_licenses.py           # check (CI: a repo test)
+    python infra/scripts/third_party_licenses.py --write   # regenerate the list
+
+The check fails on a licence that isn't on the allowed list (permissive, or
+file-level copyleft used unmodified) unless the package is in REVIEWED with a
+reason, and when ``THIRD_PARTY_LICENSES.md`` is out of date. Standard library
+only.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PY_LOCKS = (ROOT / "services" / "core" / "requirements.txt",)
+NPM_LOCK = ROOT / "apps" / "mobile" / "package-lock.json"
+OUT = ROOT / "THIRD_PARTY_LICENSES.md"
+
+# Compatible with distributing an MIT project and with how the packages are
+# used (unmodified, as separate libraries).
+ALLOWED = frozenset(
+    {
+        "0BSD",
+        "Apache-2.0",
+        "BlueOak-1.0.0",
+        "BSD",  # the bare "BSD License" classifier
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "CC-BY-4.0",  # data (browser tables), attributed in the list
+        "CC0-1.0",
+        "ISC",
+        "MIT",
+        "MIT-0",
+        "MPL-2.0",  # file-level copyleft; files used unmodified
+        "PSF-2.0",
+        "Python-2.0",
+        "Unlicense",
+    }
+)
+# Licences outside ALLOWED, each reviewed for how the package is used.
+REVIEWED = {
+    "psycopg": "LGPL-3.0: the Postgres driver, used unmodified as a separate "
+    "library that can be replaced; no Jarvis code is derived from it",
+    "psycopg-binary": "LGPL-3.0: the same driver's prebuilt binary, as psycopg",
+}
+_CLASSIFIERS = {
+    "MIT License": "MIT",
+    "Apache Software License": "Apache-2.0",
+    "BSD License": "BSD",
+    "ISC License (ISCL)": "ISC",
+    "Mozilla Public License 2.0 (MPL 2.0)": "MPL-2.0",
+    "Python Software Foundation License": "PSF-2.0",
+}
+_NAMES = {"Apache License, Version 2.0": "Apache-2.0", "BSD": "BSD"}
+_PIN = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s\\;]+)")
+
+Row = tuple[str, str, str]  # name, version, licence
+
+
+def _python_licence(name: str) -> str:
+    try:
+        meta = importlib.metadata.metadata(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "NOT INSTALLED"
+    expression = meta.get("License-Expression")
+    if expression:
+        return str(expression).strip()
+    text = str(meta.get("License") or "").strip()
+    if text and "\n" not in text and len(text) <= 60:
+        return _NAMES.get(text, text)
+    for classifier in meta.get_all("Classifier") or []:
+        if classifier.startswith("License :: OSI Approved :: "):
+            short = classifier.rsplit(" :: ", 1)[1]
+            if short in _CLASSIFIERS:
+                return _CLASSIFIERS[short]
+    return "UNKNOWN"
+
+
+def python_packages() -> list[Row]:
+    """The pinned runtime packages, with their installed licence."""
+    rows: dict[str, Row] = {}
+    for lock in PY_LOCKS:
+        for line in lock.read_text(encoding="utf-8").splitlines():
+            match = _PIN.match(line)
+            if match:
+                name, version = match.groups()
+                rows[name.lower()] = (name, version, _python_licence(name))
+    return sorted(rows.values(), key=lambda r: r[0].lower())
+
+
+def npm_packages() -> list[Row]:
+    """The app's non-dev packages, from the lock file."""
+    lock = json.loads(NPM_LOCK.read_text(encoding="utf-8"))
+    rows: set[Row] = set()
+    for path, entry in lock.get("packages", {}).items():
+        if not path or entry.get("dev") or entry.get("link"):
+            continue
+        name = path.rsplit("node_modules/", 1)[-1]
+        licence = entry.get("license")
+        rows.add((name, str(entry.get("version", "")), str(licence or "UNKNOWN")))
+    return sorted(rows, key=lambda r: (r[0].lower(), r[1]))
+
+
+def allowed(licence: str) -> bool:
+    """An SPDX expression: any side of OR, every side of AND."""
+    text = licence.strip().strip("()")
+    if " OR " in text:
+        return any(allowed(part) for part in text.split(" OR "))
+    if " AND " in text:
+        return all(allowed(part) for part in text.split(" AND "))
+    return text.strip("()") in ALLOWED
+
+
+def problems(rows: list[Row]) -> list[str]:
+    """Every package whose licence isn't allowed and wasn't reviewed."""
+    return [
+        f"{name} {version}: {licence}"
+        for name, version, licence in rows
+        if not allowed(licence) and name not in REVIEWED
+    ]
+
+
+def render(python: list[Row], npm: list[Row]) -> str:
+    """The list as committed in THIRD_PARTY_LICENSES.md."""
+    lines = [
+        "# Third-party licences",
+        "",
+        "Generated by `infra/scripts/third_party_licenses.py --write`; checked in CI",
+        "(`tests/repo/test_third_party_licenses.py`). "
+        "Jarvis itself is MIT (`LICENSE`).",
+        "Each package's own licence text ships with the package.",
+        "",
+        f"## Python runtime ({len(python)} packages, `services/core/requirements.txt`)",
+        "",
+        "| Package | Version | Licence |",
+        "|---|---|---|",
+        *(f"| {n} | {v} | {lic} |" for n, v, lic in python),
+        "",
+        "Reviewed licences outside the permissive list:",
+        *(f"- `{name}`: {why}." for name, why in sorted(REVIEWED.items())),
+        "",
+        f"## App, web build ({len(npm)} packages, `apps/mobile/package-lock.json`)",
+        "",
+    ]
+    by_licence: dict[str, list[str]] = {}
+    for name, version, licence in npm:
+        by_licence.setdefault(licence, []).append(f"{name}@{version}")
+    for licence in sorted(by_licence, key=lambda k: (-len(by_licence[k]), k)):
+        names = by_licence[licence]
+        lines += [f"### {licence} ({len(names)})", "", ", ".join(names), ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main(argv: list[str]) -> int:
+    """Check (default) or ``--write`` the list. Exit 1 on any problem."""
+    python, npm = python_packages(), npm_packages()
+    text = render(python, npm)
+    found = problems(python + npm)
+    if "--write" in argv:
+        OUT.write_text(text, encoding="utf-8", newline="\n")
+    elif not OUT.exists() or OUT.read_text(encoding="utf-8") != text:
+        found.append("THIRD_PARTY_LICENSES.md is out of date: run with --write")
+    for line in found:
+        print(f"licence: {line}", file=sys.stderr)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

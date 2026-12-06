@@ -161,6 +161,7 @@ class StepScript:
             engineering,
             marketing_content,
             strategy_research,
+            web_reader,
         )
         from jarvis_agents.daily_brief import BRIEF_SCHEMA
         from jarvis_agents.life_admin import RESULT_SCHEMA
@@ -183,6 +184,7 @@ class StepScript:
             "board": board.VIEW_SCHEMA,
             "engineering": engineering.RESULT_SCHEMA,
             "engineering_review": engineering.REVIEW_SCHEMA,
+            "web_reader": web_reader.READER_SCHEMA,
         }
         try:  # the verifier lives in packages/verify, which depends on this one
             from jarvis_verify.verifier import VERIFIER_SCHEMA

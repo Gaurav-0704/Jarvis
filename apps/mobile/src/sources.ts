@@ -1,7 +1,8 @@
 /**
  * Source links (#57) to app routes. The server returns app paths such as
  * `/chat#message-<id>`, `/task/<id>#message-<id>`, `/commitments/<id>` and
- * `/people/<id>#fact-<id>` and `/email/<id>`; this maps them onto the
+ * `/people/<id>#fact-<id>`, `/email/<id>` and `/task/<id>#web-<id>` (a web
+ * page the owner approved); this maps them onto the
  * screens that exist.
  */
 export type Route = { pathname: string; params?: Record<string, string> };
@@ -23,6 +24,8 @@ export function routeFor(link: string | null): Route | null {
       return parts[1] ? { pathname: '/person/[id]', params: { id: parts[1] } } : null;
     case 'email':
       return parts[1] ? { pathname: '/email/[id]', params: { id: parts[1] } } : null;
+    case 'approvals':
+      return { pathname: '/approvals' };
     default:
       return null;
   }
@@ -42,6 +45,8 @@ export function sourceLabel(kind: string | null): string {
     case 'email':
     case 'email_item':
       return 'Email';
+    case 'web':
+      return "Web page (the site's words)";
     default:
       return 'Source unavailable';
   }

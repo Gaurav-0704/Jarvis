@@ -19,6 +19,7 @@ server tools. Its HTTP client comes from the egress allowlist
 from __future__ import annotations
 
 import os
+import re
 from typing import Literal
 
 import anthropic
@@ -72,6 +73,17 @@ REQUEST_TIMEOUT_SECONDS = 300.0
 # inside the SDK could be billed without being counted (ADR 0010).
 MAX_RETRIES = 0
 ENV_PREFIX = "ANTHROPIC_"
+
+
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _identifier(value: object) -> str | None:
+    """A provider-given identifier (error type, error code, request id), or
+    None if it isn't one: free text never reaches a message or a log."""
+    if isinstance(value, str) and _IDENTIFIER.fullmatch(value):
+        return value
+    return None
 
 
 class AnthropicEnvironmentError(RuntimeError):
@@ -136,9 +148,24 @@ class AnthropicProvider:
             )
         except anthropic.APIStatusError as exc:
             # The API answered with an error status: the call wasn't billed.
-            request_id = exc.response.headers.get("request-id", "unknown")
-            msg_text = f"model API returned HTTP {exc.status_code} ({request_id})"
-            raise ProviderError(msg_text, may_be_billed=False) from None
+            # Keep its error type and code (identifiers, never the message,
+            # which can change and isn't ours to log).
+            request_id = (
+                _identifier(exc.response.headers.get("request-id")) or "unknown"
+            )
+            error_type = _identifier(getattr(exc, "type", None))
+            error_code = _identifier(getattr(exc, "error_code", None))
+            kind = "/".join(k for k in (error_type, error_code) if k) or "unknown"
+            msg_text = (
+                f"model API returned HTTP {exc.status_code} {kind} ({request_id})"
+            )
+            raise ProviderError(
+                msg_text,
+                may_be_billed=False,
+                status=exc.status_code,
+                error_type=error_type,
+                error_code=error_code,
+            ) from None
         except anthropic.APIConnectionError:
             # Includes timeouts. The request may have run; assume billed.
             msg_text = "model API unreachable or timed out"

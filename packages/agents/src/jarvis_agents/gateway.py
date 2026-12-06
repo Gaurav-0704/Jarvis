@@ -215,9 +215,23 @@ class ProviderError(RuntimeError):
     message must not contain prompt or response text.
     """
 
-    def __init__(self, message: str, *, may_be_billed: bool) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        may_be_billed: bool,
+        status: int | None = None,
+        error_type: str | None = None,
+        error_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.may_be_billed = may_be_billed
+        # The provider's own classification (#118 run 3: a 400 for an empty
+        # credit balance looked like any other 400). Identifiers only, never
+        # the provider's message text.
+        self.status = status
+        self.error_type = error_type
+        self.error_code = error_code
 
 
 class Gateway[R: Reservation]:
@@ -331,6 +345,9 @@ class Gateway[R: Reservation]:
                     "role": request.role.value,
                     "model": model,
                     "error": type(exc).__name__,
+                    "status": getattr(exc, "status", None),
+                    "error_type": getattr(exc, "error_type", None),
+                    "error_code": getattr(exc, "error_code", None),
                     "charged_usd": str(worst) if billed else "0",
                 },
             )
