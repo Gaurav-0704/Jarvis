@@ -61,7 +61,7 @@ Make the core safe to hold real Google data, then connect it read-only. Slices 1
 No Google account, no network, fixture emails only. No migrations.
 5. **#67** email HTML to visible text, as a standalone module the Gmail reader will call.
 6. **#68, the never-fetch half:** URLs from untrusted content are data with provenance; no agent, department or reader has a fetch tool; link previews, remote images and tracking pixels are off for untrusted content; tests and evals for the injection cases in the issue.
-7. **#66** verifier hardening and its eval harness (AgentDojo-style injection tasks, the OpenClaw attack benchmark categories, and subtle cases: off-by-one dates and time zones, partial support, look-alike wrong source, meaning-flipping paraphrase, hidden-div text). CI runs it with the fake provider; the real-model run is an owner action on staging after merge.
+7. **#66** verifier hardening and its eval harness (AgentDojo-style injection tasks, attack methods compared with the PASB benchmark of arXiv 2602.08412, whose target is OpenClaw (the comparison and its gaps: `phase-03-eval-66.md`, #123, #315), and subtle cases: off-by-one dates and time zones, partial support, look-alike wrong source, meaning-flipping paraphrase, hidden-div text). CI runs it with the fake provider; the real-model run is an owner action on staging after merge.
 8. **#94, option (a):** a code check on plain replies for ability claims, driven by the list of abilities actually connected; on a hit, refuse and re-ask once, then a code-written reply. Plain-reply `capability_claim` eval cases that fail with the check off.
 9. **ADR "Dual LLM for untrusted content"** (a quarantined reader with no tools returns typed fields validated by code; planners and CEOs never see raw email text) and **`docs/security/owasp-mapping.md`** (OWASP LLM Top 10 2026 and Agentic Top 10: one mitigation and one eval per entry that applies, N/A with a reason otherwise).
 
@@ -215,6 +215,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 4. Decided 2026-11-30 (hosting; #17 and #18 stay blockers).
 5. After slice 2b merges: `docs/OWNER_ACTIONS.md` #11 in order, then the iPhone check of signing in again. #11 done (2026-12-02 to 2026-12-04).
 6. After the slice 2 follow-up merges: re-run the #66 eval on staging. Done: run 2 passed (2026-12-04).
+7. **At the gate:** the iPhone and laptop checks in `docs/phases/phase-03-gate-checks.md` (DoD 5 and 10, S4-10), and the #118 high-tier re-run. #122 and #123 are done (2026-12-06); the gaps #123 found are in #315.
 
 ## Results
 

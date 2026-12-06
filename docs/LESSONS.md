@@ -25,8 +25,8 @@ What went wrong in building Jarvis, why, and what changed. Imported 2026-12-04 f
 | Mistake | Evidence | Status |
 |---|---|---|
 | "OK to merge" verdicts on PRs not read in full (#101, #102, #107, #112: parts of verifier.py, links.py, app UI, tests, audit_checkpoint.py, dpop.ts, migrations, fixtures) | The "Method" lines of those reviews | Known limit; no defect found from it. Now: every review states what was not read |
-| OWASP LLM Top 10 2026 entry names never verified | Slice 2 review | Open: #122 |
-| "The #66 eval uses the OpenClaw benchmark categories": the paper was never opened or compared | `phase-03.md` slice 2 item 7 | Open: #123 |
+| OWASP LLM Top 10 2026 entry names never verified | Slice 2 review | Closed: #122. Checked against genai.owasp.org on 2026-12-06; all names match |
+| "The #66 eval uses the OpenClaw benchmark categories": the paper was never opened or compared | `phase-03.md` slice 2 item 7 | Closed: #123. The benchmark is PASB, and OpenClaw is the paper's target. The comparison is in `phase-03-eval-66.md`; the gaps are #315 |
 | A failed deploy "leaves the old version serving" was stated with a volume attached, never checked | #112 review | Closed, claim unverified |
 | The #66 eval was described as "about $0.40"; it needs the worst case ($2.59, then $4.72) free in the day's budget. The Settings "Verifier eval" button (a different eval) used the budget and the re-run slipped a day | Run-day notes 2026-12-02 | Fixed in the instructions |
 | Phase 2 scope about doubled in review rounds (14 planned issues, 17 migrations); UI checked only after the gate; one 30,000-line PR (#64); PR #82 open 3.6 days | Phase 3 plan, "Why the process changed" | Fixed: slices, frozen scope (2026-11-30) |
