@@ -9,13 +9,12 @@ never ``pass``.
 from __future__ import annotations
 
 import re
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from jarvis_core.selfaudit.results import Result, fail, passed, skip
+from jarvis_guardian import egress
 
 TIMEOUT_SECONDS = 5.0
 FOREIGN_ORIGIN = "https://selfaudit.invalid"
@@ -46,29 +45,22 @@ class Response:
 Fetch = Callable[[str, str, Mapping[str, str], bytes | None], Response]
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: object, **kwargs: object) -> None:
-        return None
-
-
-# No ProxyHandler entries: the probe goes straight to the given host, never
-# through an HTTP(S)_PROXY from the environment (which could also get the
-# proxy's credentials).
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
-
-
 def http_fetch(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> Response:
-    """One request; HTTP errors are responses, connection errors raise."""
-    request = urllib.request.Request(  # noqa: S310 - scheme checked in run()
-        url, data=body, method=method, headers=dict(headers)
-    )
+    """One request through the egress ``self`` purpose (#185): only the
+    probed server's own origin, no environment proxies; a 3xx is an answer,
+    never followed. Any status is a response; a
+    connection error or a block raises ``OSError``."""
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as r:
-            return Response(r.status, {k.lower(): v for k, v in r.headers.items()})
-    except urllib.error.HTTPError as e:
-        return Response(e.code, {k.lower(): v for k, v in e.headers.items()})
+        with (
+            egress.probing_self(url),
+            egress.client(egress.Purpose.SELF, timeout=TIMEOUT_SECONDS) as http,
+        ):
+            r = http.request(method, url, headers=dict(headers), content=body)
+            return Response(r.status_code, {k.lower(): v for k, v in r.headers.items()})
+    except (egress.HTTPError, ValueError) as exc:  # unreachable, blocked, bad URL
+        raise OSError(type(exc).__name__) from None
 
 
 def _concrete(path: str) -> str:
