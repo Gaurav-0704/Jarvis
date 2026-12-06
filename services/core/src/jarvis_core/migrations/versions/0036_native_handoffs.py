@@ -5,7 +5,7 @@ the system browser sheet (link, step-up, approve). Only SHA-256 hashes of
 the ceremony token, the result code and the app's verifier are stored.
 
 Revision ID: 0036
-Revises: 0033
+Revises: 0034
 Create Date: 2026-12-06
 """
 
@@ -18,7 +18,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0036"
-down_revision: str | None = "0033"
+down_revision: str | None = "0034"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
