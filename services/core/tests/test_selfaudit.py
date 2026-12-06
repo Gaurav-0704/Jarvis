@@ -16,6 +16,7 @@ from jarvis_core.selfaudit import database, default_url, exit_code, probe, rende
 from jarvis_core.selfaudit.__main__ import main
 from jarvis_core.selfaudit.results import Result, Status, counts
 from jarvis_core.settings import Environment, Settings
+from jarvis_guardian import egress
 
 
 def test_default_url_uses_port() -> None:
@@ -342,9 +343,9 @@ def test_probe_ignores_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
         port = server.server_address[1]
-        assert (
-            probe.http_fetch("GET", f"http://127.0.0.1:{port}/", {}, None).status == 200
-        )
+        with egress.probing_self(f"http://127.0.0.1:{port}"):
+            response = probe.http_fetch("GET", f"http://127.0.0.1:{port}/", {}, None)
+        assert response.status == 200
         # Control: an opener that honours the environment goes to the dead proxy.
         import urllib.request
 
@@ -393,3 +394,9 @@ def test_deployed_origins_must_be_on_the_rp_domain(
     )
     result = config.check_origins(settings, {})
     assert (result.status is Status.PASS) is ok, result
+
+
+def test_a_probe_url_without_a_host_is_skipped_not_a_crash() -> None:
+    """#348 review: ``http://:8000`` passes the netloc check but has no host."""
+    results = probe.run("http://:8000", [], frozenset())
+    assert results and all(r.status.value == "skip" for r in results)

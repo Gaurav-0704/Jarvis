@@ -584,6 +584,8 @@ def self_address_allowed(address: str) -> bool:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
+    if ip.is_loopback:  # ::1 too, before it reads as the IPv4-compatible 0.0.0.1
+        return True
     if isinstance(ip, ipaddress.IPv6Address):
         embedded = _embedded_ipv4(ip)
         if embedded is not None:
@@ -592,8 +594,17 @@ def self_address_allowed(address: str) -> bool:
         ip.is_multicast
         or ip.is_unspecified
         or ip.is_link_local  # 169.254/16 and fe80::/10, where metadata lives
+        # IPv4 only: 240.0.0.0/4, broadcast and "this network" 0.0.0.0/8
+        # (IPv6's reserved ::/8 holds ::1, the probe's own loopback).
+        or (
+            isinstance(ip, ipaddress.IPv4Address)
+            and (ip.is_reserved or ip in _THIS_NETWORK)
+        )
         or ip in METADATA_ADDRESSES
     )
+
+
+_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
 
 
 def check_url(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> None:
@@ -804,7 +815,7 @@ class _FederationTransport(httpx2.BaseTransport):
 def _async_pinned_transport(purpose: Purpose) -> httpx2.AsyncHTTPTransport:
     transport = httpx2.AsyncHTTPTransport(trust_env=False)
     transport._pool = httpcore2.AsyncConnectionPool(
-        ssl_context=httpx2.create_ssl_context(trust_env=False),
+        ssl_context=_ssl_context(purpose),
         max_connections=20,
         max_keepalive_connections=10,
         keepalive_expiry=5.0,

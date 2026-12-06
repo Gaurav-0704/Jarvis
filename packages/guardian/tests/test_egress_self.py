@@ -3,6 +3,10 @@ operator's own server, one origin per run, and nothing else."""
 
 from __future__ import annotations
 
+import asyncio
+import http.server as httpserver
+import threading
+
 import httpx2
 import pytest
 
@@ -62,6 +66,9 @@ def test_a_bad_probe_url_is_refused() -> None:
         ("fd20:ce::254", False),  # Google Cloud metadata (IPv6)
         ("169.254.10.10", False),  # any link-local address
         ("fe80::1", False),
+        ("255.255.255.255", False),  # broadcast (reserved)
+        ("240.0.0.1", False),  # reserved
+        ("0.1.2.3", False),  # "this network"
         ("224.0.0.1", False),  # multicast
         ("0.0.0.0", False),  # unspecified  # noqa: S104 - an address under test
     ],
@@ -107,3 +114,61 @@ def test_other_purposes_still_refuse_redirects() -> None:
         pytest.raises(egress.EgressBlockedError),
     ):
         http.get("https://api.anthropic.com/v1/models")
+
+
+@pytest.mark.parametrize("url", ["http://2130706433:8000/", "http://0x7f000001:8000/"])
+def test_numeric_spellings_of_the_host_are_other_hosts(url: str) -> None:
+    with egress.probing_self("http://127.0.0.1:8000"):
+        assert _problem(url) is not None, url
+
+
+def test_connect_time_refuses_a_metadata_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real pinned backend: the probed name resolving to the
+    metadata service is refused at connect time; resolving to a local
+    server reaches it (control)."""
+
+    class Handler(httpserver.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = httpserver.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    base = f"http://probe.test:{port}"
+    try:
+        monkeypatch.setattr(egress, "resolve", lambda host, p: ["169.254.169.254"])
+        with (
+            egress.probing_self(base),
+            egress.client(SELF, timeout=2) as http,
+            pytest.raises(egress.EgressBlockedError),
+        ):
+            http.get(base + "/health")
+        monkeypatch.setattr(egress, "resolve", lambda host, p: ["127.0.0.1"])
+        with egress.probing_self(base), egress.client(SELF, timeout=2) as http:
+            assert http.get(base + "/health").status_code == 200
+    finally:
+        server.shutdown()
+
+
+def test_the_async_client_has_the_same_rules() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200)
+
+    async def go() -> tuple[int, bool]:
+        transport = httpx2.MockTransport(handler)
+        with egress.probing_self("http://127.0.0.1:8000"):
+            async with egress.async_client(SELF, transport=transport) as http:
+                ok = (await http.get("http://127.0.0.1:8000/health")).status_code
+                try:
+                    await http.get("http://127.0.0.1:9999/health")
+                except egress.EgressBlockedError:
+                    return ok, True
+                return ok, False
+
+    assert asyncio.run(go()) == (200, True)

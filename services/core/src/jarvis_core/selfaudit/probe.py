@@ -49,14 +49,11 @@ def http_fetch(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> Response:
     """One request through the egress ``self`` purpose (#185): only the
-    probed server's own origin, no environment proxies; a 3xx is an answer,
-    never followed. Any status is a response; a
-    connection error or a block raises ``OSError``."""
+    origin :func:`run` fixed for the probe (``egress.probing_self``), no
+    environment proxies; a 3xx is an answer, never followed. Any status is a
+    response; a connection error or a block raises ``OSError``."""
     try:
-        with (
-            egress.probing_self(url),
-            egress.client(egress.Purpose.SELF, timeout=TIMEOUT_SECONDS) as http,
-        ):
+        with egress.client(egress.Purpose.SELF, timeout=TIMEOUT_SECONDS) as http:
             r = http.request(method, url, headers=dict(headers), content=body)
             return Response(r.status_code, {k.lower(): v for k, v in r.headers.items()})
     except (egress.HTTPError, ValueError) as exc:  # unreachable, blocked, bad URL
@@ -179,6 +176,24 @@ def run(
             for n in PROBE_CHECKS
         ]
     base = f"{parts.scheme}://{parts.netloc}"
+    try:
+        # The one origin the probe may reach, fixed here for the whole run
+        # (not taken from each request's own URL).
+        with egress.probing_self(base):
+            return _run(base, routes, public, fetch)
+    except ValueError:  # no host in the URL
+        return [
+            skip(n, "The probe URL must be http(s)://host[:port].")
+            for n in PROBE_CHECKS
+        ]
+
+
+def _run(
+    base: str,
+    routes: Sequence[tuple[str, str]],
+    public: frozenset[tuple[str, str]],
+    fetch: Fetch,
+) -> list[Result]:
     try:
         health = fetch("GET", base + "/health", {}, None)
     except OSError:
