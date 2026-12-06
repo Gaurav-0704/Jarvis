@@ -50,6 +50,7 @@ from jarvis_core import audit, gate
 from jarvis_core.audit import ref
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, Message, Task, UserSettings
+from jarvis_core.thread_status import ACK_REPLY, is_ack, thread_status
 from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
@@ -59,7 +60,16 @@ NOT_CONNECTED = (
     "The assistant isn't connected yet. Your message is saved and will be "
     "answered once agents are switched on."
 )
-PAUSED = "The assistant is paused (kill switch is on). Your message is saved."
+PAUSED = (
+    "The assistant is paused (kill switch is on). Your message is saved but "
+    "won't be answered: send it again after you turn the kill switch off."
+)
+# For a run the kill switch stopped part-way (#328 review): the message was
+# being worked on, so "won't be answered" would be wrong.
+PAUSED_MID_RUN = (
+    "Stopped: the kill switch was turned on, so this work didn't finish. Turn "
+    "it off and send your message again to continue."
+)
 BUDGET_REACHED = (
     "The model budget is used up for now. Your message is saved. "
     "You can see spend in Settings."
@@ -190,6 +200,32 @@ def respond(
                 details={"route": "board", "thread": thread},
             )
             return Turn([reply], run_task=task_id)
+
+    if task_id is not None:
+        # A follow-up in an open task's thread goes to the task's CEO, which
+        # sees the thread, its sources and its department, and whose answer
+        # is verified. No plain router reply: the router sees only message
+        # text, so it can't know what was verified or accepted (#324). The
+        # acknowledgement carries a status line written by code. A short
+        # "thanks" or "ok" gets that line and no run: it asks for nothing.
+        task = db.get(Task, task_id)
+        if task is not None and task.owner_id == owner_id and task.status == "open":
+            ack = is_ack(user_message.body)
+            status = thread_status(db, owner_id, task_id)
+            first = ACK_REPLY if ack else TASK_REPLY
+            reply = add("assistant", f"{first} {status}" if status else first)
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ROUTER_ACTOR,  # same as the router path (code decides here)
+                action="agent.route",
+                target=Ref.of("message", user_message.id),
+                details={
+                    "route": "task_ack" if ack else "task_followup",
+                    "thread": thread,
+                },
+            )
+            return Turn([reply], run_task=None if ack else task_id)
 
     name = assistant_name(db, owner_id)
     history = _history(db, owner_id, task_id)

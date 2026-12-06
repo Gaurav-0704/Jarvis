@@ -103,13 +103,20 @@ self.addEventListener('push', (event) => {
   }
   const title = typeof data.title === 'string' ? data.title.slice(0, 80) : 'Notification';
   const body = typeof data.body === 'string' ? data.body.slice(0, 200) : '';
-  event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: new URL('icon.png', self.registration.scope).href,
-      data: { url: appUrl(data.url) },
-    }),
-  );
+  // A tagged push (the repeated emergency alert) replaces the previous one
+  // with the same tag and alerts again, and stays until it is dealt with.
+  const tag = typeof data.tag === 'string' ? data.tag.slice(0, 40) : '';
+  const options = {
+    body,
+    icon: new URL('icon.png', self.registration.scope).href,
+    data: { url: appUrl(data.url) },
+  };
+  if (tag) {
+    options.tag = tag;
+    options.renotify = true;
+    options.requireInteraction = true;
+  }
+  event.waitUntil(self.registration.showNotification(title, options));
 });
 
 // The browser replaced or expired the subscription (renewal). The worker

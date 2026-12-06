@@ -61,6 +61,7 @@ class Kind(StrEnum):
     SECURITY_REPORT = "security_report"
     EGRESS_BLOCKED = "egress_blocked"
     GOOGLE_DISCONNECTED = "google_disconnected"
+    EMERGENCY_ALERT = "emergency_alert"
 
 
 _PAYLOADS: dict[Kind, dict[str, str]] = {
@@ -130,7 +131,18 @@ _PAYLOADS: dict[Kind, dict[str, str]] = {
         "body": "Google no longer accepts the connection. Reconnect in Settings.",
         "url": "/settings",
     },
+    # The repeated emergency alarm (ADR 0038, owner decision 2026-12-06): a
+    # serious finding nobody has marked as seen. Sent with high urgency; the
+    # tag makes each repeat replace the last one and alert again.
+    Kind.EMERGENCY_ALERT: {
+        "title": "Urgent security alert",
+        "body": "Open the app now. This repeats until you mark it as seen.",
+        "url": "/settings",
+        "tag": "emergency-alert",
+    },
 }
+# Kinds the push services should deliver at once, even to a sleeping device.
+_HIGH_URGENCY = frozenset({Kind.EMERGENCY_ALERT})
 
 
 def payload(kind: Kind) -> bytes:
@@ -346,7 +358,7 @@ def send(
                         "Content-Encoding": "aes128gcm",
                         "Content-Type": "application/octet-stream",
                         "TTL": str(TTL_SECONDS),
-                        "Urgency": "normal",
+                        "Urgency": "high" if kind in _HIGH_URGENCY else "normal",
                     },
                     encrypted,
                 )
