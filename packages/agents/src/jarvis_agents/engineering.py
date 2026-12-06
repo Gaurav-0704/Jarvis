@@ -72,7 +72,8 @@ PROTECTED_RULE = (
     "`packages/guardian/`, `services/executor/`, approval and permission code, "
     "`.github/`, `.claude/`, `CLAUDE.md`, `docs/BUILD_PROMPT.md`, "
     "`evals/security/`, the laptop backup and restore scripts in "
-    "`infra/laptop/`, and the Engineering department's own checks and "
+    "`infra/laptop/`, the release trust root in `infra/release/`, and the "
+    "Engineering department's own checks and "
     "prompts in `packages/agents`"
 )
 # The repo layout, from CLAUDE.md "Repo layout (target)" (repo test).
@@ -116,6 +117,7 @@ PROTECTED_PATHS = (
     "docs/BUILD_PROMPT.md",
     "evals/security",
     "infra/laptop",
+    "infra/release",
 )
 PROTECTED: tuple[tuple[str, str], ...] = (
     ("guardian", r"guardian\w*|security package"),

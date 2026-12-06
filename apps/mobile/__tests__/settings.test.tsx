@@ -64,6 +64,18 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
       open_items: 0,
       receipts: [],
     })),
+    emergency: jest.fn(async () => ({
+      number_set: false,
+      number_verified: false,
+      number_ending: null,
+      standing_status: null,
+      standing_approval_id: null,
+      verify_approval_id: null,
+      test_approval_id: null,
+      test_available_at: null,
+      provider_configured: true,
+      calls: [],
+    })),
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };

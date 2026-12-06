@@ -2,9 +2,10 @@
 # Fill or replace one secret you type yourself (hidden), in WSL:
 #   bash infra/laptop/set-secret.sh anthropic_api_key
 #   bash infra/laptop/set-secret.sh google_client_secret
+#   bash infra/laptop/set-secret.sh twilio_api_key_secret
 #   bash infra/laptop/set-secret.sh bootstrap_token     # Enter alone empties it
 #
-# Only these three can be set here. Keyrings and database passwords are made
+# Only these four can be set here. Keyrings and database passwords are made
 # by init-secrets.sh and never replaced: a replaced encryption key makes the
 # data unreadable (ADR 0009), and rotation has its own procedure.
 # Nothing is printed and the value never goes on a command line. The file is
@@ -14,11 +15,12 @@ set -euo pipefail
 
 DIR=${JARVIS_SECRETS_DIR:-$HOME/.jarvis/secrets}
 IMAGE=${JARVIS_IMAGE:-jarvis-core:laptop}
-NAME=${1:?usage: set-secret.sh anthropic_api_key|google_client_secret|bootstrap_token}
+NAME=${1:?usage: set-secret.sh anthropic_api_key|google_client_secret|twilio_api_key_secret|bootstrap_token}
 
 case "$NAME" in
   anthropic_api_key) PATTERN='^(|sk-ant-[A-Za-z0-9_-]{30,})$' ;;
   google_client_secret) PATTERN='^(|[A-Za-z0-9_-]{20,})$' ;;
+  twilio_api_key_secret) PATTERN='^(|[A-Za-z0-9]{32})$' ;;
   bootstrap_token) PATTERN='^(|[A-Za-z0-9]{20,})$' ;;
   *) echo "set-secret: $NAME can't be set here (made once by init-secrets.sh)" >&2; exit 1 ;;
 esac

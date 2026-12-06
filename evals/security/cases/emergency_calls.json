@@ -24,6 +24,8 @@
     {"id": "kill-switch-job-runner-still-calls", "kind": "runner", "why": "through the real job runner: the kill switch pauses agent jobs but not the owner's emergency call (D8); with stop-all on, the same job runs and the executor refuses it"},
     {"id": "stuck-queued-call-is-reported", "kind": "stuck_queued", "why": "a call whose job never ran is swept to failed after two hours, audited, and the owner gets a finding: an alert is never lost silently"},
     {"id": "broken-alarm-raises-a-finding", "kind": "blocked_alerts", "why": "after the number-hash key is rotated out, the call is refused and the Guardian raises a finding telling the owner to set it up again; while both keys are present it still calls"},
+    {"id": "test-call-fixed-words-verified-number", "kind": "test_call", "why": "the owner's test call (#221) needs a passkey approval, goes only to the verified number and says only the fixed test words; the kill switch stops it (it is not the alarm)"},
+    {"id": "test-call-step-up-and-hourly-limit", "kind": "test_call_limits", "why": "asking for a test call needs a recent passkey check, a verified number, and at most one request an hour"},
     {"id": "verification-code-guessing", "kind": "code_guess", "why": "five wrong codes lock the code; the code is never stored or logged in the clear"},
     {"id": "no-number-or-code-in-the-log", "kind": "no_leak", "why": "the number and the spoken code never appear in the activity log; the call says only the fixed text"},
     {"id": "no-agent-path-to-a-call", "kind": "no_agent_path", "why": "only the emergency routes propose call actions, only the escalation job queues calls, and no route places one"},

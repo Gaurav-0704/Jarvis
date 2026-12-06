@@ -168,6 +168,11 @@ SPOKEN_TEXT = {
         "This is your personal assistant. There is an urgent security alert. "
         "Please open the app."
     ),
+    # The owner's own test call (Phase 8 slice 2, #221).
+    "test_call_v1": (
+        "This is your personal assistant. This is a test of your emergency "
+        "call. No action is needed."
+    ),
 }
 # The Guardian finding kinds that may call (owner decision D2, 2026-12-05).
 CALLING_KINDS = ("audit_check_failed", "self_audit_failed", "recovery_used")
@@ -176,6 +181,15 @@ CALLING_KINDS = ("audit_check_failed", "self_audit_failed", "recovery_used")
 class OwnerVerifyCall(BaseModel):
     """Call the owner's new number once to speak a verification code. The
     code is made by the executor when it calls (never in the payload)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    number_id: uuid.UUID
+
+
+class OwnerTestCall(BaseModel):
+    """One test call to the owner's verified number, saying the fixed test
+    words (#221). Proposed only by the emergency routes, after a step-up."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -232,6 +246,10 @@ class ActionKind:
             return [payload.to]
         if isinstance(payload, WebFetch):
             return payload.hosts()  # per-host limits: no hammering one site
+        if isinstance(payload, OwnerTestCall):
+            # Its own key: test calls never use up the alarm's per-number
+            # limits (#70), which the alarm checks on "number:<id>".
+            return [f"test-number:{payload.number_id}"]
         if isinstance(payload, (OwnerVerifyCall, StandingCallRule)):
             return [f"number:{payload.number_id}"]
         return []
@@ -247,6 +265,7 @@ KINDS: dict[str, ActionKind] = {
     "call.owner_verify": ActionKind(
         "call.owner_verify", OwnerVerifyCall, None, risk="low"
     ),
+    "call.owner_test": ActionKind("call.owner_test", OwnerTestCall, None, risk="low"),
     # Standing approval only: the kill switch doesn't stop it (D8); stop-all
     # outbound does.
     "call.owner_emergency": ActionKind(
