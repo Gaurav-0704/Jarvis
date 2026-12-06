@@ -1,6 +1,6 @@
 # Phase 10: Federation
 
-Status: **Step A (this file): decisions D1-D12 waiting for the owner.** Track C (laptop) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status: **Step A accepted: the owner accepted decisions D1-D12 as recommended (2026-12-06).** Slice 1 next. Track C (laptop) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 10 - Federation` (#12). Step A issue: #284.
 Base: `main` at `82c8530`.
 Release tag at completion: `v0.10.0` (proposed at the gate; the owner tags).
@@ -178,7 +178,24 @@ Tested end to end in containers (a fake VPS, a fake ACME CA), with these evals: 
 | 12 | No third-party marketplaces | Complies. A2A is a protocol, not a marketplace. There is no agent directory, discovery service or plugin. Peers are added only by invite |
 | 13 | No public ports; auth everywhere | **Applies (D1).** The laptop still listens on nothing: the tailnet sidecar (Design B) and the relay connector (Design A) both dial out. Every federation route is authenticated by a peer's signature, except the agent card (fixed public metadata) and the pairing route `POST /federation/pair` (authenticated by the one-time invite code, rate-limited like `/auth/link/redeem`). On the shared federation node (D1 (b)) only these three paths are reachable. No WebSocket. With D1 (a) the core becomes reachable from the internet through the relay (ADR 0030 consequences), so the 401-on-every-route test covers the new routes |
 
-## Owner decisions needed
+## Owner decisions (2026-12-06)
+The owner accepted every recommendation below, D1-D12, as written (relayed by the coordinator, 2026-12-06). In short:
+- **D1:** Tailscale node sharing of a federation-only node now; the ADR 0030 Design A relay when the owner buys a VPS and a domain.
+- **D2:** an A2A-shaped card and `message/send`, with our own end-to-end envelope inside.
+- **D3:** rotation by a hand-over signed by the old key; lost keys mean re-pairing.
+- **D4:** the public card shows fixed metadata only.
+- **D5:** Friend: free/busy, messages and meeting requests. Partner adds shared lists, each change approved by its receiver.
+- **D6:** free/busy from the Jarvis calendar plus the owner's set hours. No new Google scope; rule 3 unchanged.
+- **D7:** free/busy answers run under a standing signed approval per peer, with limits.
+- **D8:** an agreed meeting becomes a hold on each owner's own Jarvis calendar, with no attendees.
+- **D9:** the second test instance is a second Compose project on the same laptop.
+- **D10:** unpairing deletes the peer's data at once; telling the peer is an optional, approved send.
+- **D11:** no VPS or domain now; slice 5 builds and tests the relay locally.
+- **D12:** every user may federate, off by default.
+
+ADR 0034 is accepted with them.
+
+## Owner decisions needed (as proposed at Step A)
 Recommendations first. The build follows them unless the owner says otherwise before the slice that needs them (D2-D4 before slice 1; D1, D9 and D12 before slice 2; D5, D7 and D10 before slice 3; D6 and D8 before slice 4; D11 before slice 5).
 
 | # | Decision | Options | Recommendation |

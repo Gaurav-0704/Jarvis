@@ -1,6 +1,6 @@
 # ADR 0034: Federation identity keys, envelope and transport
 
-Status: **proposed** in the Phase 10 Step A PR (`phase-10/step-a`, issue #284), for the owner's decisions D1-D4 in `docs/phases/phase-10.md`. No code in this ADR. Builds on ADR 0030 (how a public address is reached), ADR 0014 (quarantine), ADR 0022 (executor and signed approvals) and ADR 0032 (one-time codes and verification numbers).
+Status: **ADR 0034 accepted by the owner, 2026-12-06** (Phase 10 decisions D1-D4, as recommended in `docs/phases/phase-10.md`). Phase 10 Step A PR (`phase-10/step-a`, issue #284). No code in this ADR. Builds on ADR 0030 (how a public address is reached), ADR 0014 (quarantine), ADR 0022 (executor and signed approvals) and ADR 0032 (one-time codes and verification numbers).
 
 ## Context
 Master brief section 9 asks for identity keys, an A2A agent card, invite/QR pairing, end-to-end encrypted messages, quarantine for incoming messages and two-sided approval, "each person uses their own server and own API key". CLAUDE.md:
@@ -10,7 +10,7 @@ Master brief section 9 asks for identity keys, an A2A agent card, invite/QR pair
 
 Whatever carries the bytes may be a third party: Tailscale (Design B), or our relay on a VPS (Design A). So the protection has to be in the message itself, not in the transport.
 
-## Decisions (proposed)
+## Decisions (accepted 2026-12-06)
 
 ### 1. Identity keys, per user
 - Each user who turns federation on (off by default, phase doc D12) gets two key pairs:
