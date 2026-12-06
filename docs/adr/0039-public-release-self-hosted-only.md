@@ -1,6 +1,6 @@
 # ADR 0039: Public release as self-hosting only: no hosted service, no phone-home
 
-Status: **proposed** (Phase 11 Step A, #273). Waits on the owner's decisions D1-D12 in `docs/phases/phase-11.md`, which hold the options and recommendations.
+Status: **accepted by the owner, 2026-12-06** (decisions D1-D12 in `docs/phases/phase-11.md` accepted as recommended; Step A #277).
 
 ## Context
 The master brief's Phase 11 line is "Public release readiness (one-click deploy, BYO key, docs, license, privacy policy)". The v1.0 host is the owner's own laptop: tailnet only, no public port (ADR 0017, rule 13). Other people will run their own instances from the public repository.
@@ -12,7 +12,7 @@ Several pieces of the current build are tied to one publisher:
 
 Whatever the public release adds must not route anyone's data or control through the owner. It must also not open a public endpoint on anyone's instance.
 
-## Decisions (as recommended; final when the owner answers)
+## Decisions
 | # | Decision | Why |
 |---|---|---|
 | 1 | **Deploy = one command on the person's own machine** (the laptop-host stack, tailnet only). No hosted instances, no deploy button in v1 (D1) | Keeps rule 13 and the "your data stays with you" promise. A cloud deploy option is a later, separately reviewed decision |
