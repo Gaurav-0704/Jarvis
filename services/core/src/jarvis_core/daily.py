@@ -165,13 +165,17 @@ def schedule_due(db: Session, now: datetime) -> int:
 
 
 def daily_task(db: Session, owner_id: uuid.UUID) -> Task:
-    """The owner's Daily thread, created on first use."""
+    """The owner's Daily thread, created on first use and reopened when it
+    was marked done or cancelled: briefs keep posting to it, and Tasks shows
+    open tasks by default, so a closed Daily thread was hidden (#344)."""
     row = db.scalar(
         select(UserSettings).where(UserSettings.owner_id == owner_id).with_for_update()
     )
     if row is not None and row.daily_task_id is not None:
         task = db.get(Task, row.daily_task_id)
         if task is not None:
+            if task.status != "open":
+                task.status = "open"
             return task
     task = Task(owner_id=owner_id, title=DAILY_TITLE, scope=DAILY_SCOPE)
     db.add(task)

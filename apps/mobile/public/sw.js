@@ -119,6 +119,26 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
+// The browser replaced or expired the subscription (renewal). The worker
+// has no session, so it only re-subscribes with the same server key; the app
+// sends the new subscription to the server the next time it opens (it
+// compares the endpoint's hash with the server's).
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      if (event.newSubscription) return;
+      const old = event.oldSubscription;
+      const key = old && old.options && old.options.applicationServerKey;
+      if (!key) return;
+      try {
+        await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      } catch (e) {
+        // Permission withdrawn or offline: the app re-subscribes when it opens.
+      }
+    })(),
+  );
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const target = new URL(

@@ -610,7 +610,7 @@ export class ApiClient {
   }
 
   pushTest() {
-    return this.request<{ sent: number; failed: number; removed: number }>('POST', '/push/test');
+    return this.request<PushTestResult>('POST', '/push/test');
   }
 
   // Chat (main thread) and task threads
@@ -1216,4 +1216,18 @@ export interface PushConfig {
   /** VAPID public key; null when push isn't configured on the server. */
   public_key: string | null;
   subscribed: boolean;
+  /** SHA-256 (hex) of the endpoint the server holds for this device. */
+  endpoint_sha256?: string | null;
+  /** When the push service last accepted a notification for this device. */
+  last_delivered_at?: string | null;
+  /** The last attempt for this device failed. */
+  failing?: boolean;
+}
+
+export interface PushTestResult {
+  sent: number;
+  failed: number;
+  removed: number;
+  /** What happened for the device that asked. */
+  this_device?: 'sent' | 'failed' | 'removed' | 'none';
 }

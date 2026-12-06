@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -28,10 +28,16 @@ B64U = Annotated[
 
 
 class PushConfigOut(BaseModel):
-    """Public VAPID key (null when push isn't configured) and device status."""
+    """Public VAPID key (null when push isn't configured) and this device's
+    push status. ``endpoint_sha256`` lets the app tell whether the browser's
+    current subscription is the one the server holds (it re-sends it when
+    they differ); the endpoint itself is never returned."""
 
     public_key: str | None
     subscribed: bool
+    endpoint_sha256: str | None = None
+    last_delivered_at: datetime | None = None
+    failing: bool = False
 
 
 class SubscriptionKeys(BaseModel):
@@ -49,11 +55,15 @@ class SubscriptionIn(BaseModel):
 
 
 class SendOut(BaseModel):
-    """Delivery counts."""
+    """Delivery counts, and what happened for the device that asked:
+    ``sent`` (the push service accepted it), ``failed``, ``removed`` (the
+    push service no longer knows this device: turn notifications on again)
+    or ``none`` (this device isn't subscribed)."""
 
     sent: int
     failed: int
     removed: int
+    this_device: Literal["sent", "failed", "removed", "none"] = "none"
 
 
 def _not_configured() -> HTTPException:
@@ -69,11 +79,15 @@ def push_config(
         public_key: str | None = service.vapid_from(settings).public_key
     except service.PushNotConfiguredError:
         public_key = None
+    device = service.device_status(
+        db, owner_id=principal.user_id, device_id=principal.device_id
+    )
     return PushConfigOut(
         public_key=public_key,
-        subscribed=service.has_subscription(
-            db, owner_id=principal.user_id, device_id=principal.device_id
-        ),
+        subscribed=device.subscribed,
+        endpoint_sha256=device.endpoint_sha256,
+        last_delivered_at=device.last_delivered_at,
+        failing=device.failing,
     )
 
 
@@ -151,4 +165,10 @@ def send_test(
             "removed": result.removed,
         },
     )
-    return SendOut(sent=result.sent, failed=result.failed, removed=result.removed)
+    this = result.by_device.get(principal.device_id, "none")
+    return SendOut(
+        sent=result.sent,
+        failed=result.failed,
+        removed=result.removed,
+        this_device=this,  # type: ignore[arg-type]
+    )

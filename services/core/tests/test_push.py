@@ -20,7 +20,15 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from jarvis_core.app import create_app
-from jarvis_core.db.models import Approval, Device, PushSubscription, User
+from jarvis_core.db.models import (
+    Approval,
+    AuditLogEntry,
+    AuthSession,
+    Device,
+    PushSubscription,
+    User,
+    UserSettings,
+)
 from jarvis_core.push import service
 from jarvis_core.push.webpush import (
     Vapid,
@@ -217,6 +225,7 @@ def _owner(
         uid = uuid.uuid4()
         db.add(User(id=uid, owner_id=uid, display_name="Owner"))
         db.flush()
+        db.add(UserSettings(owner_id=uid, kill_switch=False))
         made = []
         for _ in range(devices):
             d = Device(
@@ -236,6 +245,9 @@ def test_push_off_without_vapid(
     assert client.get("/push/config", headers=h).json() == {
         "public_key": None,
         "subscribed": False,
+        "endpoint_sha256": None,
+        "last_delivered_at": None,
+        "failing": False,
     }
     sub, _, _ = _browser_subscription()
     assert client.put("/push/subscription", json=sub, headers=h).status_code == 503
@@ -271,7 +283,7 @@ def test_subscribe_stores_encrypted_and_test_push_decrypts(
 
     monkeypatch.setattr(service, "http_transport", fake_transport)
     r = push_client.post("/push/test", headers=h)
-    assert r.json() == {"sent": 1, "failed": 0, "removed": 0}
+    assert r.json() == {"sent": 1, "failed": 0, "removed": 0, "this_device": "sent"}
     endpoint, headers, body = sent[0]
     assert endpoint == sub["endpoint"]
     assert headers["Content-Encoding"] == "aes128gcm" and headers[
@@ -629,3 +641,279 @@ def test_opening_the_approvals_list_stops_reminders(
             transport=lambda e, hd, b: 201,
         )
     assert n == 0
+
+
+# --- delivery status and renewal (Phase 9 re-plan, daily use) -----------------
+
+
+def test_config_tells_the_app_which_endpoint_and_when_it_last_delivered(
+    push_client: TestClient,
+    migrated_engine: Engine,
+    push_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app compares the hash with its own subscription and re-sends it
+    when they differ (renewal); the endpoint itself is never returned."""
+    import hashlib
+
+    _, _, h = _owner(migrated_engine, push_settings)
+    sub, _, _ = _browser_subscription()
+    push_client.put("/push/subscription", json=sub, headers=h)
+    config = push_client.get("/push/config", headers=h).json()
+    assert (
+        config["endpoint_sha256"]
+        == hashlib.sha256(sub["endpoint"].encode()).hexdigest()
+    )
+    assert sub["endpoint"] not in json.dumps(config)
+    assert config["last_delivered_at"] is None and config["failing"] is False
+
+    monkeypatch.setattr(service, "http_transport", lambda e, hd, b: 500)
+    assert push_client.post("/push/test", headers=h).json()["this_device"] == "failed"
+    assert push_client.get("/push/config", headers=h).json()["failing"] is True
+
+    monkeypatch.setattr(service, "http_transport", lambda e, hd, b: 201)
+    assert push_client.post("/push/test", headers=h).json()["this_device"] == "sent"
+    after = push_client.get("/push/config", headers=h).json()
+    assert after["last_delivered_at"] is not None and after["failing"] is False
+
+    # A renewed subscription replaces the old one: a new hash.
+    renewed, _, _ = _browser_subscription()
+    push_client.put("/push/subscription", json=renewed, headers=h)
+    assert push_client.get("/push/config", headers=h).json()["endpoint_sha256"] == (
+        hashlib.sha256(renewed["endpoint"].encode()).hexdigest()
+    )
+
+
+def test_test_result_names_only_the_asking_device(
+    push_client: TestClient,
+    migrated_engine: Engine,
+    push_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another device's success doesn't count as this one's."""
+    uid, devices, h = _owner(migrated_engine, push_settings, devices=2)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[1])
+    monkeypatch.setattr(service, "http_transport", lambda e, hd, b: 201)
+    r = push_client.post("/push/test", headers=h).json()
+    assert r["sent"] == 1 and r["this_device"] == "none"
+    monkeypatch.setattr(service, "http_transport", lambda e, hd, b: 410)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    assert push_client.post("/push/test", headers=h).json()["this_device"] == "removed"
+
+
+def _pending(engine: Engine, uid: uuid.UUID) -> uuid.UUID:
+    with Session(engine) as db, db.begin():
+        a = Approval(
+            owner_id=uid, action="email.draft", target="t", summary="s", risk="low"
+        )
+        db.add(a)
+        db.flush()
+        return a.id
+
+
+def _counting(calls: list[int]) -> service.Transport:
+    """A transport that counts its sends and answers 201."""
+
+    def send(endpoint: str, headers: dict[str, str], body: bytes) -> int:
+        del endpoint, headers, body
+        calls.append(1)
+        return 201
+
+    return send
+
+
+def test_no_reminder_while_the_kill_switch_is_on(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    uid, devices, _ = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    aid = _pending(migrated_engine, uid)
+    calls: list[int] = []
+
+    def run(at: datetime) -> int:
+        with Session(migrated_engine) as db, db.begin():
+            return service.remind_pending_approvals(
+                db,
+                push_settings,
+                now=at,
+                transport=_counting(calls),
+            )
+
+    def kill(on: bool) -> None:
+        with Session(migrated_engine) as db, db.begin():
+            row = db.scalars(
+                select(UserSettings).where(UserSettings.owner_id == uid)
+            ).one()
+            row.kill_switch = on
+
+    kill(True)
+    assert run(datetime.now(UTC)) == 0 and calls == []
+    with Session(migrated_engine) as db:
+        assert db.get(Approval, aid).notified_count == 0  # type: ignore[union-attr]
+    kill(False)  # control: the same approval is reminded once it is off
+    assert run(datetime.now(UTC)) == 1 and len(calls) == 1
+
+
+def test_a_long_sleep_sends_one_reminder_not_a_backlog(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    """#197: after the laptop wakes, one push per owner, whatever the gap."""
+    uid, devices, _ = _owner(migrated_engine, push_settings)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    for _ in range(3):
+        _pending(migrated_engine, uid)
+    calls: list[int] = []
+    t0 = datetime.now(UTC)
+    with Session(migrated_engine) as db, db.begin():
+        service.remind_pending_approvals(
+            db, push_settings, now=t0, transport=_counting(calls)
+        )
+    assert len(calls) == 1  # three approvals, one push
+    with Session(migrated_engine) as db, db.begin():
+        service.remind_pending_approvals(
+            db,
+            push_settings,
+            now=t0 + timedelta(hours=12),  # slept through six intervals
+            transport=_counting(calls),
+        )
+    assert len(calls) == 2
+
+
+def test_no_reminder_or_count_without_push_set_up(
+    migrated_engine: Engine, app_settings: Settings, clean_accounts: None
+) -> None:
+    uid, _, _ = _owner(migrated_engine, app_settings)
+    aid = _pending(migrated_engine, uid)
+    with Session(migrated_engine) as db, db.begin():
+        assert (
+            service.remind_pending_approvals(db, app_settings, now=datetime.now(UTC))
+            == 0
+        )
+    with Session(migrated_engine) as db:
+        assert db.get(Approval, aid).notified_count == 0  # type: ignore[union-attr]
+
+
+def test_the_job_pass_runs_approval_reminders() -> None:
+    from jarvis_core import app as app_module
+
+    assert "_reminder_tick(app)" in __import__("inspect").getsource(
+        app_module._jobs_once
+    )
+
+
+def test_the_unbound_sweep_stops_push_on_signed_out_devices(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    """#255: a device whose only session the #117 sweep revokes loses its
+    subscription, like a sign-out; a device that still has a live session
+    keeps it (control)."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import sessionmaker
+
+    from jarvis_core.auth.unbound import ACTION, revoke_unbound_sessions
+
+    uid, devices, _ = _owner(migrated_engine, push_settings, devices=2)
+    with Session(migrated_engine) as db, db.begin():
+        second = db.get(Device, devices[1])
+        assert second is not None
+        issue_session(db, push_settings, second)  # device 2: one bound session
+        issue_session(db, push_settings, second)  # ... and one to unbind
+    for d in devices:
+        _subscribe_directly(migrated_engine, push_settings, uid, d)
+    with Session(migrated_engine) as db, db.begin():
+        s2 = list(
+            db.scalars(
+                select(AuthSession.id)
+                .where(AuthSession.device_id == devices[1])
+                .order_by(AuthSession.created_at, AuthSession.id)
+            )
+        )
+        # Device 1's only session and one of device 2's are unbound.
+        db.execute(
+            update(AuthSession)
+            .where((AuthSession.device_id == devices[0]) | (AuthSession.id == s2[0]))
+            .values(jkt=None)
+        )
+    assert revoke_unbound_sessions(sessionmaker(bind=migrated_engine)) == {uid: 2}
+    with Session(migrated_engine) as db:
+        left = set(
+            db.scalars(
+                select(PushSubscription.device_id).where(
+                    PushSubscription.owner_id == uid
+                )
+            )
+        )
+        details = db.scalars(
+            select(AuditLogEntry.details).where(
+                AuditLogEntry.owner_id == uid, AuditLogEntry.action == ACTION
+            )
+        ).one()
+    assert left == {devices[1]}
+    assert details["push_stopped"] == 1
+
+
+def test_an_expired_session_does_not_keep_a_devices_alerts(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    """Slice 3 review: a device whose other session has expired (never
+    usable again) is signed out too, so the sweep stops its push."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import sessionmaker
+
+    from jarvis_core.auth.unbound import revoke_unbound_sessions
+
+    uid, devices, _ = _owner(migrated_engine, push_settings, devices=2)
+    with Session(migrated_engine) as db, db.begin():
+        second = db.get(Device, devices[1])
+        assert second is not None
+        issue_session(db, push_settings, second)
+        issue_session(db, push_settings, second)
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[1])
+    with Session(migrated_engine) as db, db.begin():
+        s2 = list(
+            db.scalars(
+                select(AuthSession.id)
+                .where(AuthSession.device_id == devices[1])
+                .order_by(AuthSession.created_at, AuthSession.id)
+            )
+        )
+        db.execute(update(AuthSession).where(AuthSession.id == s2[0]).values(jkt=None))
+        # Every other session of device 2 has expired.
+        db.execute(
+            update(AuthSession)
+            .where(AuthSession.device_id == devices[1], AuthSession.id != s2[0])
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+    revoke_unbound_sessions(sessionmaker(bind=migrated_engine))
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalars(
+                select(PushSubscription).where(PushSubscription.owner_id == uid)
+            ).all()
+            == []
+        )
+
+
+def test_a_reminder_that_reached_no_device_is_not_counted(
+    migrated_engine: Engine, push_settings: Settings, clean_accounts: None
+) -> None:
+    """Slice 3 review: without a subscribed device (or when every send
+    fails) the approval keeps its count, so turning push on later still
+    brings the reminder."""
+    uid, devices, _ = _owner(migrated_engine, push_settings)
+    aid = _pending(migrated_engine, uid)
+    calls: list[int] = []
+
+    def run() -> int:
+        with Session(migrated_engine) as db, db.begin():
+            return service.remind_pending_approvals(
+                db, push_settings, now=datetime.now(UTC), transport=_counting(calls)
+            )
+
+    assert run() == 0 and calls == []
+    with Session(migrated_engine) as db:
+        assert db.get(Approval, aid).notified_count == 0  # type: ignore[union-attr]
+    _subscribe_directly(migrated_engine, push_settings, uid, devices[0])
+    assert run() == 1 and len(calls) == 1  # control: now it reaches the device
+    with Session(migrated_engine) as db:
+        assert db.get(Approval, aid).notified_count == 1  # type: ignore[union-attr]
