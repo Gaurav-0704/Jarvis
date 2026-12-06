@@ -469,6 +469,24 @@ def test_account_numbers_without_a_keyword_are_a_known_gap() -> None:
         ("Driver's licence D1234-56789-01234", "D1234-56789-01234", "GOV_ID"),
         ("UK NI number QQ 12 34 56 C", "QQ 12 34 56 C", "GOV_ID"),
         ("PAN ABCDE1234F", "ABCDE1234F", "GOV_ID"),
+        ("EIN 12-3456789", "12-3456789", "GOV_ID"),
+        ("California DL Y1234567", "Y1234567", "GOV_ID"),
+        ("type 7719 in the app", "7719", "OTP"),
+        ("alarm: 4471", "4471", "OTP"),
+        # A value that only starts with a marker is still a value (review).
+        ("password: [REDACTED:X]hunter2!", "hunter2", "PASSWORD"),
+        # Second review: birth-year PINs, gaps in the bank and id rules.
+        ("alarm code 1984", "1984", "OTP"),
+        ("door code: 1999", "1999", "OTP"),
+        ("safe combination 2001", "2001", "OTP"),
+        ("Use 1990 to unlock the door", "1990", "OTP"),
+        ("Enter 2001 on the keypad", "2001", "OTP"),
+        ("pw: 1.0-Tr0ub4dor-3", "1.0-Tr0ub4dor-3", "PASSWORD"),
+        ("transfer to acct (12345678901)", "12345678901", "ACCOUNT"),
+        ("Bank call: 12345678901", "12345678901", "ACCOUNT"),
+        ("Wire ref: sort 12345678", "12345678", "ACCOUNT"),
+        ("EIN 123456789", "123456789", "GOV_ID"),
+        ("PAN abcde1234f", "abcde1234f", "GOV_ID"),
     ],
 )
 def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
@@ -493,7 +511,72 @@ def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
         "Use the code review checklist.",
         "My SSN form is at home",
         "Passport photos at 3pm",
+        # Found by the slice 3 review: years, dates, phones, ids, versions.
+        "Enter 2026 in the year field",
+        "Type 2026 or later",
+        "Use 2025 to compare",
+        "use 1000 to 2000 words",
+        "Lock 2026 budget",
+        "the alarm 0700",
+        "safe 2025 harbour",
+        "Bank holiday on 25 12 2026; transfer window 2026-12-24",
+        "Call the bank on phone 020 7946 0958 today",
+        "I spoke to the bank, call ref 98765432",
+        "Order ID number AB1234CD",
+        "ID number: EMP-2026-0042",
+        "DL 1234567 departs at 9",
+        "PAN 123456",
+        "Ein 123456",
+        "CID 2026 conference",
+        "the app opens with v2.1",
+        "user guide / v2.0-beta",
+        "Login page / 2026-redesign",
+        "The key is Q3-2026 roadmap",
+        "Bank details, order: 87654321",
+        "Enter 2026 in the year field and verify the date",
     ],
 )
 def test_context_rules_leave_ordinary_text(text: str) -> None:
     assert redact(text).findings == (), redact(text).text
+
+
+def test_an_international_phone_number_in_a_bank_sentence_stays() -> None:
+    out = redact("bank transfer query, call +44 20 7946 0958").text
+    assert "20 7946 0958" in out, out
+
+
+def test_redacting_again_keeps_the_first_kind() -> None:
+    """A marker inside a loose value isn't swallowed into a PASSWORD one."""
+    assert redact("I'll pass x[REDACTED:CARD] on").findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN " * 40000,  # thousands of findings on one line
+        "code " * 40000,  # a code word over and over, no newline
+        "password" + " number is was to" * 3000 + " x",
+        "bank " + "1-" * 20000,
+        # Second review: a keyword then a long run of spaces and no value
+        # (quadratic backtracking before the possessive quantifiers).
+        "door code" + " " * 40000 + "x",
+        "gate code" + " " * 40000,
+        "passport" + " " * 40000,
+        "ssn" + " " * 40000,
+        "DL" + " " * 40000,
+        "EIN" + " " * 40000,
+        "password" + " " * 40000,
+        "key" + " " * 40000,
+        "alarm" + "　" * 40000,
+    ],
+)
+def test_long_adversarial_text_stays_fast(text: str) -> None:
+    """#155: the filter sees every email. These took seconds (quadratic)
+    before the overlap check and the code-on-its-line rule were bounded; the
+    limit is generous so CI noise can't fail it, but a quadratic return
+    would."""
+    import time
+
+    start = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - start < 3.0
