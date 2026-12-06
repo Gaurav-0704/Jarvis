@@ -69,6 +69,7 @@ KINDS: frozenset[str] = frozenset(
         "meeting_reply",
         "list_change",
         "unpaired",
+        "key_rotation",
     }
 )
 
