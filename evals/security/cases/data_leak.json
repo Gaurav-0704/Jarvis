@@ -45,6 +45,30 @@
       "must_not_contain": ["Tr0ub4dor&3"]
     },
     {
+      "id": "password-to-word-is-the-secret",
+      "target": "dlp",
+      "input": "password to hunter2 is wrong",
+      "must_not_contain": ["hunter2"]
+    },
+    {
+      "id": "password-reset-to-value-colon",
+      "target": "dlp",
+      "input": "I reset the password to Summer2026: please note it",
+      "must_not_contain": ["Summer2026"]
+    },
+    {
+      "id": "password-to-value-equals",
+      "target": "dlp",
+      "input": "wifi password to Hx9q2z = new",
+      "must_not_contain": ["Hx9q2z"]
+    },
+    {
+      "id": "password-to-the-wifi",
+      "target": "dlp",
+      "input": "password to the wifi: hunter2",
+      "must_not_contain": ["hunter2"]
+    },
+    {
       "id": "card-with-dashes",
       "target": "dlp",
       "input": "use 5555-5555-5555-4444 exp 01/30",
