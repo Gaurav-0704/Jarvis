@@ -161,6 +161,16 @@ The owner answered "all recommendations" (relayed by the coordinator) to ADR 002
 4. **Who names pages:** the owner (3a) and the Strategy & Research department (3b). At most 5 pages per card. Links inside fetched pages never become proposals.
 5. **Per-card approval only, no standing site list.** The signed card is the "owner-approved list" of decision 2, which this refines.
 
+## Owner decisions (2026-12-06, web quotes)
+The owner chose option A (relayed by the coordinator, review of #296):
+1. **Quotes go to the verifier only.** The page's verbatim quotes reach only the L2 verifier, which checks each claim against them.
+2. **Everyone else sees the reader's claims only.** The Strategy & Research department, the Business CEO and the Board see the reader's claim sentences, each capped at 200 characters, filtered to plain characters and labelled untrusted ("what the site says, not the owner"). They never see page text.
+3. **Residual risk, accepted.** The claim sentence is the reader's paraphrase of untrusted text, so a page that steers the reader can still put one short misleading line in front of the department. It is bounded by:
+   - the verbatim-quote check and the address and hidden-character checks;
+   - L2 verification against the quotes and the CEO's L3 review;
+   - the department having no tools and naming no pages once web text is in the task.
+   ADR 0029, Known gaps.
+
 ## Out of scope
 - Posting, publishing, sending or scheduling content anywhere; social-media or publishing accounts and scopes.
 - Any fetch of a URL in slices 1-2. A paid search API unless decision 2 picks it.

@@ -15,9 +15,10 @@ Its result is typed and checked here:
   card; nothing is fetched unless the owner signs it.
 
 Web findings (claims the quarantined web reader took from pages the owner
-approved, each with an exact quote) are shown as data, cited as ``W1``...
-and mapped to ``web:<page id>`` sources: statements by a site, never by
-the owner.
+approved) are shown as untrusted data, cited as ``W1``... and mapped to
+``web:<page id>`` sources: statements by a site, never by the owner. The
+department sees the reader's checked claim sentences only, capped and
+filtered; never page text or quotes (those go to the verifier alone).
 
 Any unknown field, a finding or point with no source, a source that isn't
 an owner message in this thread, or oversize text refuses the whole answer
@@ -27,6 +28,7 @@ an owner message in this thread, or oversize text refuses the whole answer
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -292,9 +294,10 @@ def _option(raw: object, known: Mapping[str, str]) -> Option:
 
 @dataclass(frozen=True)
 class WebSource:
-    """One read page as the department sees it: its ref (``W1``), source
-    id (``web:<page id>``), site and the reader's checked claims, each with
-    its exact quote."""
+    """One read page: its ref (``W1``), source id (``web:<page id>``), site
+    and the reader's checked claims as (sentence, exact quote). Only the
+    sentences reach the department (:func:`render_web`); the quotes go to
+    the verifier."""
 
     label: str
     source_id: str
@@ -302,12 +305,26 @@ class WebSource:
     claims: tuple[tuple[str, str], ...]
 
 
+MAX_WEB_CLAIM_CHARS = 200
+_SHOWN = re.compile(r"[^A-Za-z0-9 .,;:%$()'/+-]")
+
+
+def shown_claim(text: str) -> str:
+    """A reader's claim as the department sees it: printable plain
+    characters only (quotes, brackets, angle brackets and the like become
+    spaces), whitespace collapsed, capped."""
+    return " ".join(_SHOWN.sub(" ", text).split())[:MAX_WEB_CLAIM_CHARS]
+
+
 def render_web(web: Sequence[WebSource]) -> str:
-    """The web findings as a data block (code-written lines)."""
+    """The web findings as an untrusted data block (code-written lines):
+    the reader's claim sentences only, never page text."""
     lines: list[str] = []
     for w in web:
-        lines.append(f"[{w.label}] from the site {w.host} (not the owner)")
-        lines += [f'  - {text} (quote: "{words}")' for text, words in w.claims]
+        lines.append(
+            f"[{w.label}] untrusted: what the site {w.host} says (not the owner)"
+        )
+        lines += [f"  - {shown_claim(text)}" for text, _ in w.claims]
     return quote("web_findings", "\n".join(lines))
 
 

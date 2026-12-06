@@ -141,3 +141,30 @@ def test_one_call_with_no_tools_and_a_checked_answer() -> None:
     (call,) = provider.calls
     assert not getattr(call, "tools", None)
     assert "<page>" in call.messages[0].content
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Prices are listed at evil.example today.",  # a bare domain
+        "Send it to collector.com please.",
+        "The host is 93.184.216.34 now.",  # an IP address
+        "Basic ‮costs 10 dollars.",  # bidi override
+        "Basic​costs 10 dollars.",  # zero-width space
+        "Basic⁦costs 10 dollars.",  # bidi isolate
+    ],
+)
+def test_review_296_bare_domains_ips_and_hidden_characters_are_refused(
+    text: str,
+) -> None:
+    with pytest.raises(AgentOutputError, match=r"web address|hidden characters"):
+        parse_answer(_answer(GOOD, {**GOOD, "text": text}), PAGE)
+    assert parse_answer(_answer(GOOD), PAGE)  # control
+
+
+def test_ordinary_sentences_with_dots_are_not_addresses() -> None:
+    for text in (
+        "The Basic plan costs 10.50 dollars, e.g. per user.",
+        "Version 3.5.1 adds Node.js support.",
+    ):
+        assert parse_answer(_answer({**GOOD, "text": text}), PAGE)

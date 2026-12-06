@@ -686,6 +686,7 @@ def tick(
     with factory() as db, db.begin():
         schedule_due(db, at)
         google_jobs.schedule_due(db, at, settings)
+        web_research.schedule_due(db)
     return jobs.run_due(
         factory,
         {

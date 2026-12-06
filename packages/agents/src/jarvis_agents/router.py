@@ -76,6 +76,8 @@ UNAVAILABLE: dict[str, str] = unavailable()
 # Needs a Business CEO hand-off may carry: research reads web pages the
 # owner approves through the executor (ADR 0028, ADR 0029).
 BUSINESS_CAN = frozenset({"web"})
+# The hand-off kinds Strategy & Research works on (not Marketing's drafts).
+RESEARCH_KINDS = frozenset({"finding", "option"})
 CLAIM_RETRY_NOTE = (
     "\n\nYour previous answer said you used, or were about to use, an ability "
     "you don't have ({names}). You can't do that. Answer the owner's last "
@@ -296,10 +298,11 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
         raise RouterOutputError(msg)
     # An ability the owner has connected isn't a reason to say "can't yet".
     needs = tuple(n for n in needs if n not in connected)
-    if route is Route.BUSINESS_CEO:
-        # Business research can read web pages the owner approves, one card
-        # at a time (Phase 5 slice 3b, ADR 0029). Only this hand-off: a plain
-        # reply still can't claim to have looked anything up.
+    if route is Route.BUSINESS_CEO and kinds and set(kinds) <= RESEARCH_KINDS:
+        # Business research (Strategy & Research: findings and options) can
+        # read web pages the owner approves, one card at a time (Phase 5
+        # slice 3b, ADR 0029). Not drafts, and never a plain reply, which
+        # still can't claim to have looked anything up.
         needs = tuple(n for n in needs if n not in BUSINESS_CAN)
     if needs:
         # Can't be done yet: say so plainly, in code's words; start nothing.

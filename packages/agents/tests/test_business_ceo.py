@@ -345,6 +345,17 @@ def test_a_business_request_needing_the_web_goes_to_the_business_ceo() -> None:
     assert parse_decision(_route(needs=["web"])).route is Route.BUSINESS_CEO
 
 
+def test_review_296_web_is_for_research_hand_offs_only() -> None:
+    """Drafts (Marketing & Content) can't use web pages: "can't yet"."""
+    for kinds in (["draft"], ["finding", "draft"]):
+        decision = parse_decision(_route(needs=["web"], kinds=kinds))
+        assert decision.route is Route.REPLY
+    assert (
+        parse_decision(_route(needs=["web"], kinds=["option"])).route
+        is Route.BUSINESS_CEO
+    )  # control
+
+
 def test_a_business_request_needing_anything_else_starts_nothing() -> None:
     for need in (["bookings"], ["web", "email"]):
         decision = parse_decision(_route(needs=need))

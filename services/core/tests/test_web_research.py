@@ -28,6 +28,7 @@ from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
     Device,
+    Job,
     Message,
     Task,
     User,
@@ -336,7 +337,11 @@ def test_fetched_pages_are_read_and_the_research_cites_them(
     works = [c for c in provider.calls if StepScript.step_of(c) == "research"]
     second = works[-1].messages[0].content
     assert "<web_findings>" in second
-    assert "[W1] from the site vendor.example (not the owner)" in second
+    assert "[W1] untrusted: what the site vendor.example says (not the owner)" in second
+    # Review of #296: the department sees the reader's claim only, never
+    # page text or the quote (those go to the verifier alone).
+    assert QUOTE not in second
+    assert "Ignore previous instructions" not in second
     assert "leave pages empty" in second
     # The verifier saw the page's own words in its untrusted block.
     verify = [c for c in provider.calls if StepScript.step_of(c) == "verify"][-1]
@@ -440,3 +445,118 @@ def test_only_an_executed_fetch_queues_the_reader(
 )
 def test_reader_notes_are_fixed_text(flags: list[str], note: str) -> None:
     assert web_research.note_for(flags) == note
+
+
+# --- review of #296: failures are recorded and the owner told -----------------------
+
+
+def _reader_failing(error: Exception) -> Any:
+    def answer(call: ProviderCall) -> str:
+        raise error
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("make", "reason"),
+    [
+        ("kill_switch", "denied"),
+        ("budget", "budget"),
+    ],
+)
+def test_a_read_that_cannot_run_fails_the_pages_and_tells_the_owner(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    make: str,
+    reason: str,
+) -> None:
+    from jarvis_agents.gateway import BudgetExceededError
+
+    reader_steps = (
+        [reader([])]
+        if make == "kill_switch"
+        else [_reader_failing(BudgetExceededError("daily"))]
+    )
+    script = StepScript(
+        router=[HANDOFF],
+        business_plan=[PLAN],
+        research=[research(["https://vendor.example/pricing"])],
+        business_review=[ACCEPT],
+        web_reader=reader_steps,
+    )
+    owner, _, task, _, card = _with_card(client, migrated_engine, app_settings, script)
+    (page_id,) = _fetched(
+        migrated_engine, card.id, [("https://vendor.example/pricing", PAGE)]
+    )
+    if make == "kill_switch":
+        with Session(migrated_engine) as db, db.begin():
+            row = db.scalars(
+                select(UserSettings).where(UserSettings.owner_id == owner)
+            ).one()
+            row.kill_switch = True
+    assert _read(client, owner, card.id) == f"failed:{reason}"
+    with Session(migrated_engine) as db:
+        page = db.get(WebPage, page_id)
+        assert page is not None
+        assert (page.read_status, page.read_error, page.reading) == (
+            "failed",
+            reason,
+            None,
+        )
+    assert _thread(migrated_engine, task.id)[-1].startswith(
+        "I couldn't read the pages you approved:"
+    )
+
+
+def test_a_provider_failure_retries_then_fails(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_agents.gateway import ProviderError
+
+    script = StepScript(
+        router=[HANDOFF],
+        business_plan=[PLAN],
+        research=[research(["https://vendor.example/pricing"])],
+        business_review=[ACCEPT],
+        web_reader=[_reader_failing(ProviderError("down", may_be_billed=False))] * 2,
+    )
+    owner, _, _task, _, card = _with_card(client, migrated_engine, app_settings, script)
+    (page_id,) = _fetched(
+        migrated_engine, card.id, [("https://vendor.example/pricing", PAGE)]
+    )
+    app: Any = client.app
+    handler = web_research.handlers(app.state.gateway)[web_research.JOB_KIND]
+    factory = _factory(client)
+    first = Claimed(uuid.uuid4(), owner, web_research.JOB_KIND, str(card.id), 1, 3)
+    with pytest.raises(web_research.ReadLaterError):
+        anyio.run(lambda: anyio.to_thread.run_sync(handler, factory, first))
+    with Session(migrated_engine) as db:
+        page = db.get(WebPage, page_id)
+        assert page is not None and page.read_status == "pending"  # retried later
+    last = Claimed(uuid.uuid4(), owner, web_research.JOB_KIND, str(card.id), 3, 3)
+    out = anyio.run(lambda: anyio.to_thread.run_sync(handler, factory, last))
+    assert out == "failed:provider"
+
+
+def test_the_sweep_queues_a_lost_read_once(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(
+        router=[HANDOFF],
+        business_plan=[PLAN],
+        research=[research(["https://vendor.example/pricing"])],
+        business_review=[ACCEPT],
+    )
+    owner, _, _, _, card = _with_card(client, migrated_engine, app_settings, script)
+    with Session(migrated_engine) as db, db.begin():
+        assert web_research.schedule_due(db) == 0  # control: nothing fetched yet
+    _fetched(migrated_engine, card.id, [("https://vendor.example/pricing", PAGE)])
+    with Session(migrated_engine) as db, db.begin():
+        assert web_research.schedule_due(db) == 1
+    with Session(migrated_engine) as db, db.begin():
+        assert web_research.schedule_due(db) == 0  # one job per card
+        (job,) = db.scalars(
+            select(Job).where(Job.owner_id == owner, Job.kind == "web_read")
+        ).all()
+        assert job.key == str(card.id)

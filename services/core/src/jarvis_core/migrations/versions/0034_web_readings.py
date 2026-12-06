@@ -1,9 +1,10 @@
 """The quarantined web reader's output (Phase 5 slice 3b, #149, ADR 0029).
 
-``web_pages`` gains ``read_status`` (pending, read, refused, skipped),
-``reading`` (the checked claims and exact quotes as JSON, sealed) and
-``read_at``. Existing rows: a fetched page is ``pending``, a failed one
-``skipped``. ``jobs.kind`` gains ``web_read``.
+``web_pages`` gains ``read_status`` (pending, read, refused, skipped,
+failed), ``reading`` (the checked claims and exact quotes as JSON, sealed),
+``read_error`` (why the reader never ran) and ``read_at``. Existing
+rows: a fetched page is ``pending``, a failed one ``skipped``.
+``jobs.kind`` gains ``web_read``.
 
 Revision ID: 0034
 Revises: 0033
@@ -40,6 +41,7 @@ def upgrade() -> None:
         ),
     )
     op.add_column("web_pages", sa.Column("reading", sa.Text(), nullable=True))
+    op.add_column("web_pages", sa.Column("read_error", sa.String(32), nullable=True))
     op.add_column(
         "web_pages", sa.Column("read_at", sa.DateTime(timezone=True), nullable=True)
     )
@@ -47,7 +49,7 @@ def upgrade() -> None:
     op.create_check_constraint(
         "ck_web_pages_read_status_valid",
         "web_pages",
-        "read_status IN ('pending', 'read', 'refused', 'skipped')",
+        "read_status IN ('pending', 'read', 'refused', 'skipped', 'failed')",
     )
     op.create_check_constraint(
         "ck_web_pages_reading_iff_read",
@@ -66,5 +68,6 @@ def downgrade() -> None:
     op.drop_constraint("ck_web_pages_reading_iff_read", "web_pages", type_="check")
     op.drop_constraint("ck_web_pages_read_status_valid", "web_pages", type_="check")
     op.drop_column("web_pages", "read_at")
+    op.drop_column("web_pages", "read_error")
     op.drop_column("web_pages", "reading")
     op.drop_column("web_pages", "read_status")

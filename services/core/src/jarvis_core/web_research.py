@@ -160,6 +160,69 @@ def _pending(
         return pages, assistant_name(db, owner_id), approval.task_id
 
 
+class ReadLaterError(RuntimeError):
+    """The model provider failed: the job is retried with backoff."""
+
+
+FAILED_NOTE = {
+    "denied": "the security gate stopped it (the kill switch may be on)",
+    "budget": "the daily model budget is used up",
+    "provider": "the model service kept failing",
+}
+
+
+def _fail(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    approval_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+    reason: str,
+    at: datetime,
+) -> str:
+    """Mark the card's unread pages failed with ``reason`` and tell the
+    owner in the task (code's words; nothing from the pages is used)."""
+    from jarvis_core.db.models import Message
+
+    with factory() as db, db.begin():
+        rows = db.scalars(
+            select(WebPage)
+            .where(
+                WebPage.owner_id == owner_id,
+                WebPage.approval_id == approval_id,
+                WebPage.read_status == "pending",
+            )
+            .with_for_update()
+        ).all()
+        for row in rows:
+            row.read_status = "failed"
+            row.read_error = reason
+            row.read_at = at
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action="web.read_failed",
+            target=Ref.of("approval", approval_id),
+            details={"reason": reason, "pages": len(rows)},
+            now=at,
+        )
+        if rows and task_id is not None:
+            db.add(
+                Message(
+                    owner_id=owner_id,
+                    task_id=task_id,
+                    role="system",
+                    body=(
+                        "I couldn't read the pages you approved: "
+                        f"{FAILED_NOTE[reason]}. Nothing from them was used. "
+                        "You can approve them again later."
+                    ),
+                    created_at=at,
+                )
+            )
+    return f"failed:{reason}"
+
+
 def run(
     factory: sessionmaker[Session],
     gateway: Gateway[Any] | None,
@@ -167,18 +230,23 @@ def run(
     approval_id: uuid.UUID,
     *,
     start_research: Callable[[uuid.UUID], None] | None = None,
+    last_attempt: bool = True,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
     """Read the pages of one executed card. Must run in a worker thread
     (it calls the async gateway through anyio). Then, if the card has an
-    open Business task, ``start_research(task_id)``."""
+    open Business task, ``start_research(task_id)``.
+
+    A gate refusal or a spent budget marks the unread pages failed and tells
+    the owner. A provider failure raises :class:`ReadLaterError` so the job
+    retries with backoff; on the last attempt it fails the pages instead."""
     if gateway is None:
         return "no_model"
     pages, name, task_id = _pending(factory, owner_id, approval_id)
     done = 0
     for page_id, page in pages:
         if not _allowed(factory, owner_id, page_id):
-            return "denied"
+            return _fail(factory, owner_id, approval_id, task_id, "denied", now())
         try:
             reading: WebReading | None = anyio.from_thread.run(
                 lambda p=page: read_page(  # type: ignore[misc]
@@ -188,9 +256,11 @@ def run(
         except AgentOutputError:
             reading = None  # refused whole: nothing from it is kept
         except BudgetExceededError:
-            return f"budget:{done}"
+            return _fail(factory, owner_id, approval_id, task_id, "budget", now())
         except ProviderError:
-            return f"provider:{done}"
+            if not last_attempt:
+                raise ReadLaterError("provider") from None
+            return _fail(factory, owner_id, approval_id, task_id, "provider", now())
         _store(factory, owner_id, page_id, reading, now())
         done += 1
     if (
@@ -327,6 +397,32 @@ def queue_read(db: Session, owner_id: uuid.UUID, approval_id: uuid.UUID) -> bool
     )
 
 
+def schedule_due(db: Session) -> int:
+    """Queue the reader for any executed card whose fetched pages are still
+    unread (the execute job queues it right after the run; this sweep covers
+    a crash between the executor's write and that queueing). Idempotent:
+    one job per card."""
+    from jarvis_core import jobs
+
+    rows = db.execute(
+        select(WebPage.owner_id, WebPage.approval_id)
+        .join(Approval, Approval.id == WebPage.approval_id)
+        .where(
+            WebPage.status == "fetched",
+            WebPage.read_status == "pending",
+            Approval.exec_status == "executed",
+            Approval.action == "web.fetch",
+        )
+        .distinct()
+    ).all()
+    return sum(
+        int(
+            jobs.enqueue(db, owner_id=r.owner_id, kind=JOB_KIND, key=str(r.approval_id))
+        )
+        for r in rows
+    )
+
+
 def handlers(gateway: Gateway[Any] | None) -> dict[str, Any]:
     """The ``web_read`` handler, bound to this process's gateway."""
     from jarvis_core.jobs import Claimed
@@ -352,6 +448,7 @@ def handlers(gateway: Gateway[Any] | None) -> dict[str, Any]:
             owner_id,
             uuid.UUID(job.key),
             start_research=start_research,
+            last_attempt=job.attempt >= job.max_attempts,
         )[:32]
 
     return {JOB_KIND: web_read}

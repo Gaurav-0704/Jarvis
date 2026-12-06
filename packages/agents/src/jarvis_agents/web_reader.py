@@ -20,6 +20,7 @@ by the page's site; the verifier reads the quote in its untrusted block.
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -44,8 +45,17 @@ MIN_QUOTE_CHARS = 12
 MAX_OUTPUT_TOKENS = 1024
 CLAIM_FIELDS = ("text", "quote")
 # A web address in a claim could be turned into a fetch later: refused.
+# Any scheme, "www.", a domain with a path, a bare domain with a common
+# top-level domain, or an IP address (review of #296).
+_TLDS = (
+    "com|net|org|io|co|ai|app|dev|info|biz|xyz|me|us|uk|eu|de|fr|in|ru|cn|jp"
+    "|ca|au|nl|ch|se|no|es|it|br|tv|cc|ly|gg|sh|site|online|shop|store"
+    "|example|test|invalid|local|onion"
+)
 _ADDRESS = re.compile(
-    r"[a-z][a-z0-9+.-]*://|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/[^\s]",
+    r"[a-z][a-z0-9+.-]*://|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/[^\s]"
+    rf"|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:{_TLDS})\b"
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b",
     re.IGNORECASE,
 )
 
@@ -107,6 +117,11 @@ def flat(text: str) -> str:
 
 def _line(raw: object, field: str, limit: int) -> str:
     value = clean_text(raw, field, limit)
+    if any(unicodedata.category(c) in ("Cf", "Co", "Cs") for c in value):
+        # Bidi controls, zero-width and other invisible format characters
+        # could hide or reorder text for the next reader (review of #296).
+        msg = f"{field} has hidden characters"
+        raise AgentOutputError(msg)
     if "\n" in value or "\t" in value:
         msg = f"{field} must be one line"
         raise AgentOutputError(msg)

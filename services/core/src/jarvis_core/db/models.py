@@ -1398,7 +1398,7 @@ class EngineeringItem(Base):
 WEB_PAGE_STATUSES = ("fetched", "failed")
 WEB_PAGE_TYPES = ("html", "text")
 # The quarantined reader's pass over a fetched page (slice 3b, ADR 0029).
-WEB_READ_STATUSES = ("pending", "read", "refused", "skipped")
+WEB_READ_STATUSES = ("pending", "read", "refused", "skipped", "failed")
 
 
 class WebPage(Base):
@@ -1455,6 +1455,8 @@ class WebPage(Base):
         String(16), nullable=False, default="pending", server_default="pending"
     )
     reading: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Why the reader never ran (denied, budget, provider), when failed.
+    read_error: Mapped[str | None] = mapped_column(String(32))
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
