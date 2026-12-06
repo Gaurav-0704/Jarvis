@@ -68,6 +68,13 @@ class Purpose(StrEnum):
     # The owner's emergency calls (Phase 8, ADR 0038): create a call and read
     # its status at the telephony provider. Host, method and path allowlisted.
     TELEPHONY = "telephony"
+    # Envelopes to a paired assistant (Phase 10, ADR 0034). No static hosts:
+    # only the paired peer's host of the approval being run, set by the
+    # executor (:func:`sending_to`). POST to the federation paths only. A
+    # tailnet peer (``.ts.net``) is reached only through the tailnet
+    # sidecar's proxy (:func:`configure_federation_proxy`): a reviewed
+    # exception to the public-address rule, which tailnet addresses fail.
+    FEDERATION = "federation"
 
 
 # Exact hosts, or a leading dot for "this domain and its subdomains".
@@ -83,6 +90,7 @@ ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
         ".notify.windows.com",  # legacy Edge / Windows
     ),
     Purpose.WEB_FETCH: (),  # per approval only (fetching_from)
+    Purpose.FEDERATION: (),  # the paired peer of the approval only (sending_to)
 }
 
 # Cloud metadata services. Already non-public; named so the intent is explicit.
@@ -157,6 +165,53 @@ def fetching_from(hosts: Collection[str]) -> Iterator[None]:
         _web_hosts.reset(token)
 
 
+_federation_hosts: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "egress_federation_hosts", default=frozenset()
+)
+# The only paths a federation client may POST to (ADR 0034).
+FEDERATION_PATHS = frozenset({"/federation/inbox"})
+TAILNET_SUFFIX = ".ts.net"
+_federation_proxy: list[str] = []  # set once at startup
+
+
+@contextlib.contextmanager
+def sending_to(hosts: Collection[str]) -> Iterator[None]:
+    """Inside this block, and only here, a ``federation`` client may reach
+    ``hosts``: the paired peer of the signed approval the executor is
+    running. Outside it the purpose allows no host at all."""
+    token = _federation_hosts.set(frozenset(h.lower().rstrip(".") for h in hosts))
+    try:
+        yield
+    finally:
+        _federation_hosts.reset(token)
+
+
+def configure_federation_proxy(url: str | None) -> None:
+    """Set the tailnet sidecar's outbound proxy (``http://<private IPv4
+    literal>:<port>``, nothing else), or clear it. Without it a ``.ts.net``
+    peer can't be reached at all."""
+    _federation_proxy.clear()
+    if url is None:
+        return
+    parsed = httpx2.URL(url)
+    try:
+        ip = ipaddress.ip_address(parsed.host)
+    except ValueError:
+        ip = None
+    if (
+        parsed.scheme != "http"
+        or not isinstance(ip, ipaddress.IPv4Address)
+        or not ip.is_private
+        or parsed.port is None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.userinfo
+    ):
+        msg = "the federation proxy must be http://<private IPv4>:<port>"
+        raise ValueError(msg)
+    _federation_proxy.append(f"http://{ip}:{parsed.port}")
+
+
 def reserved_host(host: str) -> bool:
     """Whether ``host`` belongs to another purpose (the model provider,
     Google, push services): web research never fetches those."""
@@ -172,6 +227,8 @@ def host_allowed(purpose: Purpose, host: str) -> bool:
     host = host.lower().rstrip(".")
     if purpose is Purpose.WEB_FETCH:
         return host in _web_hosts.get() and not reserved_host(host)
+    if purpose is Purpose.FEDERATION:
+        return host in _federation_hosts.get() and not reserved_host(host)
     return _static_host_allowed(purpose, host)
 
 
@@ -338,6 +395,14 @@ def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str |
     ):
         # Only a plain GET of the approved page: nothing in a query string
         # or credentials can carry data out.
+        return "path_not_allowed"
+    if purpose is Purpose.FEDERATION and (
+        method.upper() != "POST"
+        or url.query
+        or url.userinfo
+        or raw_path not in FEDERATION_PATHS
+    ):
+        # One envelope to the peer's inbox: nothing else, nowhere else.
         return "path_not_allowed"
     if (
         purpose is Purpose.GOOGLE_WRITE
@@ -575,6 +640,35 @@ def _pinned_transport(purpose: Purpose) -> httpx2.HTTPTransport:
     return transport
 
 
+class _FederationTransport(httpx2.BaseTransport):
+    """The network layer for ``federation``. A ``.ts.net`` peer goes through
+    the tailnet sidecar's proxy (its name resolves only inside the tailnet,
+    to an address the public-address rule refuses by design); a peer with no
+    proxy configured is refused. Any other peer takes the pinned transport,
+    with the public-address check, like every other purpose."""
+
+    def __init__(self) -> None:
+        self._pinned = _pinned_transport(Purpose.FEDERATION)
+        self._proxied: httpx2.HTTPTransport | None = None
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        host = request.url.host.lower().rstrip(".")
+        if not host.endswith(TAILNET_SUFFIX):
+            return self._pinned.handle_request(request)
+        if not _federation_proxy:
+            raise _block(Purpose.FEDERATION, host, "no_tailnet_route")
+        if self._proxied is None:
+            self._proxied = httpx2.HTTPTransport(
+                trust_env=False, proxy=httpx2.Proxy(_federation_proxy[0])
+            )
+        return self._proxied.handle_request(request)
+
+    def close(self) -> None:
+        self._pinned.close()
+        if self._proxied is not None:
+            self._proxied.close()
+
+
 def _async_pinned_transport(purpose: Purpose) -> httpx2.AsyncHTTPTransport:
     transport = httpx2.AsyncHTTPTransport(trust_env=False)
     transport._pool = httpcore2.AsyncConnectionPool(
@@ -596,7 +690,12 @@ def client(
     """A sync client for ``purpose``. ``transport`` replaces only the network
     layer *below* the checks (tests use a mock); the URL and redirect checks
     always apply."""
-    inner = transport if transport is not None else _pinned_transport(purpose)
+    if transport is not None:
+        inner: httpx2.BaseTransport = transport
+    elif purpose is Purpose.FEDERATION:
+        inner = _FederationTransport()
+    else:
+        inner = _pinned_transport(purpose)
     return httpx2.Client(
         transport=_GuardedTransport(purpose, inner),
         follow_redirects=False,
@@ -611,7 +710,11 @@ def async_client(
     timeout: float = 20.0,
     transport: httpx2.AsyncBaseTransport | None = None,
 ) -> httpx2.AsyncClient:
-    """An async client for ``purpose`` (same checks as :func:`client`)."""
+    """An async client for ``purpose`` (same checks as :func:`client`).
+    Not for ``federation``: only the executor sends, synchronously."""
+    if purpose is Purpose.FEDERATION:
+        msg = "federation has a sync client only"
+        raise ValueError(msg)
     inner = transport if transport is not None else _async_pinned_transport(purpose)
     return httpx2.AsyncClient(
         transport=_AsyncGuardedTransport(purpose, inner),

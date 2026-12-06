@@ -13,7 +13,7 @@ signature fails, gets nothing. No session is accepted or needed.
   written, so a failure later in processing can't let the same envelope in
   twice.
 * **Quarantine (rule 7):** the payload is untrusted. It is stored sealed
-  (``PeerMessage.body``); only code-derived fields are plain. Nothing on
+  (the message body column); only code-derived fields are plain. Nothing on
   this route calls a model. Its ref is ``peer_message:<id>``, untrusted to
   the verification desk.
 * Only the kinds this slice implements are accepted (``message``); the rest
