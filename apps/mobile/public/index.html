@@ -3,14 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <!-- viewport-fit=cover: the Home Screen app uses the whole screen; #root
+         is padded by the safe-area insets below, so nothing sits under the
+         notch, the status bar or the home indicator (#270). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
     <title>%WEB_TITLE%</title>
     <!-- Installable web app: required for web push on iPhone (Add to Home Screen, iOS 16.4+). -->
     <link rel="manifest" href="/app/manifest.webmanifest" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Assistant" />
-    <link rel="apple-touch-icon" href="/app/icon.png" />
-    <meta name="theme-color" content="#0f1115" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/app/apple-touch-icon.png" />
+    <meta name="theme-color" content="#f7f7f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)" />
     <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
     <style id="expo-reset">
       html,
@@ -24,6 +30,33 @@
         display: flex;
         height: 100%;
         flex: 1;
+      }
+    </style>
+    <!-- Home Screen app (#270): safe areas, the theme's background behind
+         them (src/theme.ts), and no zoom when a field gets focus (iOS zooms
+         into inputs under 16px). -->
+    <style id="home-screen">
+      html,
+      body {
+        background-color: #f7f7f9;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body {
+          background-color: #0f1115;
+        }
+      }
+      #root {
+        box-sizing: border-box;
+        padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+          env(safe-area-inset-left);
+      }
+      @media (pointer: coarse) {
+        input,
+        textarea,
+        select {
+          font-size: 16px !important;
+        }
       }
     </style>
   </head>

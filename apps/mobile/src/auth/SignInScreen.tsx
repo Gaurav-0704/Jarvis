@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
 import { passkeysSupported } from '@/api/webauthn';
+import { ThemedText as Text } from '@/components/ThemedText';
+import { useTheme } from '@/theme';
 
 import { useAuth } from './AuthContext';
 import { linkCodeFromHash, LinkThisDevice } from './LinkThisDevice';
@@ -29,6 +31,7 @@ function message(err: unknown, mode: Mode): string {
 /** Passkey sign-in, one-time owner setup with the bootstrap token, and
  * recovery with a one-time code when every passkey is lost (#16). */
 export function SignInScreen({ supported = passkeysSupported() }: { supported?: boolean }) {
+  const t = useTheme();
   const { signIn, register, recover } = useAuth();
   // The QR code from a signed-in device opens the app at #link=<code> (#45).
   const [linkCode] = useState(() =>
@@ -62,7 +65,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
 
   if (!supported) {
     return (
-      <View style={styles.container}>
+      <View style={[styles.container, { backgroundColor: t.background }]}>
         <Text accessibilityRole="header" style={styles.title}>Sign in</Text>
         <Text>This browser doesn&apos;t support passkeys. Use a current browser.</Text>
       </View>
@@ -85,7 +88,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
   }
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: t.background }]}>
       <Text accessibilityRole="header" style={styles.title}>
         {title}
       </Text>
@@ -107,7 +110,8 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             value={code}
             maxLength={40}
             onChangeText={setCode}
-            style={styles.input}
+            placeholderTextColor={t.muted}
+            style={[styles.input, { color: t.text }]}
           />
           <TextInput
             accessibilityLabel="Device name"
@@ -115,7 +119,8 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             value={deviceName}
             onChangeText={setDeviceName}
             maxLength={100}
-            style={styles.input}
+            placeholderTextColor={t.muted}
+            style={[styles.input, { color: t.text }]}
           />
           <Pressable
             accessibilityRole="button"
@@ -151,7 +156,8 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             autoComplete="off"
             value={bootstrapToken}
             onChangeText={setBootstrapToken}
-            style={styles.input}
+            placeholderTextColor={t.muted}
+            style={[styles.input, { color: t.text }]}
           />
           <TextInput
             accessibilityLabel="Your name"
@@ -159,7 +165,8 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             value={displayName}
             onChangeText={setDisplayName}
             maxLength={100}
-            style={styles.input}
+            placeholderTextColor={t.muted}
+            style={[styles.input, { color: t.text }]}
           />
           <TextInput
             accessibilityLabel="Device name"
@@ -167,7 +174,8 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             value={deviceName}
             onChangeText={setDeviceName}
             maxLength={100}
-            style={styles.input}
+            placeholderTextColor={t.muted}
+            style={[styles.input, { color: t.text }]}
           />
           <Pressable
             accessibilityRole="button"
