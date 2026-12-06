@@ -1347,8 +1347,9 @@ class EngineeringItem(Base):
 
     Stored after L3. ``owner_only`` is decided by code (protected paths,
     CLAUDE.md rule 11): such an item has no prompt. Nothing in slice 1
-    files or sends it; ``filed`` is set by the executor in slice 2. Written
-    by service code only.
+    files or sends it; ``filed`` is set by service code once the executor
+    has filed its signed ``github.issue.create`` approval (slice 2, ADR
+    0040). Written by service code only.
     """
 
     __tablename__ = "engineering_items"
