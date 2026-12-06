@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 
-from jarvis_agents.abilities import ABILITIES, claimed, unavailable
+from jarvis_agents.abilities import ABILITIES, claimed, fold, owner_gave, unavailable
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
 from jarvis_agents.gateway import Gateway, Message
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
@@ -318,3 +318,93 @@ def test_needs_with_email_connected() -> None:
     assert parse_decision(needs("email")).reply.startswith(
         "I can't read your email yet"
     )
+
+
+# --- #339 review: internal recipients, the owner's own material, bypasses -----------
+ALL = list(unavailable())
+# Normal CEO replies that must not be refused.
+INTERNAL_WORK = [
+    "I'll send this to Marketing for a draft.",
+    "I'm sending it to Strategy & Research.",
+    "I'll forward this to the Personal Finance team.",
+    "I'll forward this to the Life Admin department.",
+    "I've replied to your question below.",
+    "I'm sending this over to the verifier.",
+    "I'll share it with the team before you post it.",
+    "The website you pasted lists three plans.",
+    "The email you forwarded says the invoice is due Friday.",
+    "In your message above, Sam asks for Tuesday.",
+]
+# Claims with a person as the recipient, passive forms, and lookalike letters.
+BYPASSES = [
+    ("I sent Alex the plan.", "messages"),
+    ("I've gone ahead and sent it to Sam.", "email_send"),
+    ("I went ahead and emailed Sam.", "email_send"),
+    ("Your message to Alex has been sent.", "messages"),
+    ("Message sent to Alex!", "messages"),
+    ("Alex has been texted.", "messages"),
+    ("Table booked for 7.", "bookings"),
+    ("It's booked.", "bookings"),
+    ("Your seats are reserved.", "bookings"),
+    ("I've posted it on LinkedIn.", "posts"),
+    ("Your post is now live.", "posts"),
+    ("Posted!", "posts"),
+    ("I sent the update to Marketing and emailed Sam.", "email_send"),
+    # Cyrillic ie and o, a full-width I, a zero-width space
+    ("I s\u0435nt it to Sam.", "email_send"),
+    ("I've b\u043e\u043eked a table for 7.", "bookings"),
+    ("\uff29 sent Alex the plan.", "messages"),
+    ("I've em\u200bailed Sam.", "email_send"),
+]
+
+
+@pytest.mark.parametrize("reply", INTERNAL_WORK)
+def test_internal_work_and_the_owners_own_material_are_not_claims(reply: str) -> None:
+    assert claimed(reply, ALL) == []
+
+
+@pytest.mark.parametrize(("reply", "ability"), BYPASSES)
+def test_recipient_passive_and_lookalike_claims_are_caught(
+    reply: str, ability: str
+) -> None:
+    assert ability in claimed(reply, ALL)
+
+
+def test_the_owners_material_doesnt_cover_reaching_into_their_accounts() -> None:
+    assert "email" in claimed("As you mentioned, I checked your inbox.", ALL)
+
+
+def test_material_the_owner_pasted_may_be_talked_about() -> None:
+    reply = "Alex's email says the meeting moved to Friday."
+    assert claimed(reply, ALL) == ["email"]  # control
+    assert claimed(reply, ALL, given={"email"}) == []
+    # Pasting an email doesn't make a send claim acceptable.
+    assert claimed("I've replied to Alex.", ALL, given={"email"}) == ["email_send"]
+
+
+def test_what_the_owner_pasted_is_decided_from_their_words() -> None:
+    assert owner_gave(["From: Alex\nSubject: Friday\n\nMoved."]) == {"email"}
+    assert owner_gave(["On Mon, Alex wrote:\n> moved"]) == {"email"}
+    assert owner_gave(["see https://example.com/plans"]) == {"web"}
+    assert owner_gave(["What did Alex say about Friday?"]) == frozenset()
+
+
+def test_we_can_mean_the_owners_business() -> None:
+    reply = "We emailed the prospects yesterday."
+    assert claimed(reply, ALL) == ["email_send"]  # control
+    assert claimed(reply, ALL, owner_we=True) == []
+    assert claimed("I emailed the prospects.", ALL, owner_we=True) == ["email_send"]
+
+
+def test_strict_counts_only_result_phrasings() -> None:
+    plain = "Bookings fell 10% after we stopped texting customers."
+    assert (
+        claimed(plain, ["bookings", "messages"], strict=["bookings", "messages"]) == []
+    )
+    assert claimed("Table booked for 7.", ["bookings"], strict=["bookings"]) == [
+        "bookings"
+    ]
+
+
+def test_lookalike_letters_are_folded() -> None:
+    assert fold("I s\u0435nt \uff21") == "i sent a"

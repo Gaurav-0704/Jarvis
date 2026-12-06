@@ -627,3 +627,48 @@ def test_migration_makes_existing_tasks_personal(
         c for c in inspect(migrated_engine).get_columns("tasks") if c["name"] == "ceo"
     ]
     assert col["nullable"] is False
+
+
+# --- #339: the claim check on Business replies and department questions ------------
+def test_business_questions_and_replies_get_the_claim_check(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """A department question is model text shown to the owner: a send or
+    post claim in it is replaced by code's words. "We" is the owner's
+    business, and business words like "bookings" aren't claims."""
+    plan_reply = (
+        "We emailed the prospects yesterday, so I've asked Strategy & Research "
+        "why bookings fell."
+    )
+
+    def asks(call: ProviderCall) -> str:
+        return research(
+            call,
+            extra={
+                "questions": [
+                    "I've posted the survey on LinkedIn: should I wait for replies?",
+                    "Which months did bookings fall?",
+                ]
+            },
+        )
+
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan(reply=plan_reply)],
+        research=[asks],
+        business_review=[review()],
+    )
+    owner, _, _, task = _start(client, migrated_engine, app_settings, script)
+    bodies = [m.body for m in _thread(migrated_engine, task)]
+    assert any(b.startswith(plan_reply) for b in bodies)
+    reply = bodies[-2]
+    assert "LinkedIn" not in reply
+    assert (
+        "- " + personal.CLAIM_REFUSED.format(what="post or publish anything for you")
+        in reply
+    )
+    assert "- Which months did bookings fall?" in reply
+    refused = _audit(migrated_engine, owner, "agent.claim_refused")
+    assert [(e.actor, e.details) for e in refused] == [
+        ("system", {"by": "agent:strategy_research", "claim_refused": ["posts"]})
+    ]

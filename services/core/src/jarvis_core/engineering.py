@@ -61,6 +61,10 @@ SUBJECT = "engineering_item"
 # Every item becomes an approval proposal (slice 2): high-stakes verifier.
 STAKES = stakes_for(becomes_approval=True)
 CLAIM_KINDS = frozenset({"requirement"})
+# Engineering replies describe this app's features ("the calendar sync
+# bug"), so only sending and posting are checked (#327, #339).
+ENGINEERING_CHECKED = ("email_send", "messages", "posts")
+ENGINEERING_CHECK: dict[str, Any] = {"strict": ("messages",)}
 ITEM_HEADER = "Engineering item (a draft; nothing is filed or changed):"
 PROMPT_READY = "The Claude Code prompt is ready to copy under More > Engineering."
 OWNER_ONLY_NOTE = (
@@ -183,7 +187,10 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             continue
         if not result.items:
             # Only questions: nothing to verify or review.
-            run.add("assistant", render_reply(QUESTIONS_ONLY, result.questions))
+            questions = run.checked_all(
+                ACTOR, result.questions, ENGINEERING_CHECKED, **ENGINEERING_CHECK
+            )
+            run.add("assistant", render_reply(QUESTIONS_ONLY, questions))
             run.db.commit()
             return
         item = result.items[0]
@@ -259,9 +266,12 @@ def _keep(
     hits = eng.owner_only(item, request)  # decided by code (rule 11)
     prompt = None if hits else eng.ready_prompt(item)
     labels = [item.kind.value, *([eng.OWNER_ONLY_LABEL] if hits else [])]
-    # Only a send claim (#327): its replies describe this app's features
-    # ("the calendar sync bug"), which the other checks would misread.
-    reply = run.checked(eng.REVIEW_ACTOR, reply, ("email_send",))
+    reply = run.checked(
+        eng.REVIEW_ACTOR, reply, ENGINEERING_CHECKED, **ENGINEERING_CHECK
+    )
+    questions = run.checked_all(
+        ACTOR, questions, ENGINEERING_CHECKED, **ENGINEERING_CHECK
+    )
     run.add("assistant", render_reply(reply, questions))
     shown: Message = run.add("assistant", render_item(item, hits))
     verification.store(

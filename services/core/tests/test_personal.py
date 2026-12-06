@@ -785,7 +785,7 @@ def test_render_keeps_unverified_text_apart_from_suggestions() -> None:
         items=(Item(ItemKind.CHECKLIST, "Wrap it", None, ("message:x",)),),
         questions=("Which shop?",),
     )
-    assert personal.render_reply("Done.", result) == "\n".join(
+    assert personal.render_reply("Done.", result.questions) == "\n".join(
         [
             "Done.",
             "",
@@ -2025,3 +2025,80 @@ def test_personal_finance_may_speak_of_email_only_when_it_got_email_facts(
     assert (words in bodies) is with_facts
     if with_facts:  # without facts there is nothing to review or show
         assert _refusals(migrated_engine, owner) == []
+
+
+# --- #339: the owner's own material, internal hand-offs, department questions ------
+PASTED = (
+    "From: Sam <sam@example.com>\nSubject: Invoice\n\n"
+    "The invoice is due Friday.\n\nCan you remind me?"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "words", "refused"),
+    [
+        # The owner pasted Sam's email: talking about it isn't a claim.
+        (PASTED, "Sam's email says the invoice is due Friday.", []),
+        # Normal plan replies naming a department.
+        (
+            "Remind me about Maya's gift",
+            "I'll send this to Life Admin for a reminder.",
+            [],
+        ),
+        ("Remind me about Maya's gift", "I'm sending it to the Life Admin team.", []),
+        # Control: the same words without the paste are still refused.
+        ("What did Sam say?", "Sam's email says the invoice is due Friday.", ["email"]),
+        # Pasting an email doesn't make a send claim acceptable.
+        (PASTED, "I've replied to Sam.", ["email_send"]),
+    ],
+)
+def test_the_plan_reply_check_allows_the_owners_material_and_internal_work(
+    body: str,
+    words: str,
+    refused: list[str],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    script = StepScript(
+        router=[handoff()], plan=[plan(department="none", brief="", reply=words)]
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    client.post("/chat/messages", headers=h, json={"body": body})
+    with Session(migrated_engine) as db:
+        bodies = [
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        ]
+    assert (words in bodies) == (not refused)
+    expected = [{"by": "agent:personal_ceo", "claim_refused": refused}]
+    assert _refusals(migrated_engine, owner) == (expected if refused else [])
+
+
+def test_personal_department_questions_get_the_claim_check(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#339: a department question is model text shown to the owner."""
+
+    def asks(call: ProviderCall) -> str:
+        answer = json.loads(work(call))
+        answer["questions"] = ["Table booked for 7: is that right?", "Which shop?"]
+        return json.dumps(answer)
+
+    script = StepScript(
+        router=[handoff()], plan=[plan()], work=[asks], review=[review()]
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    client.post(
+        "/chat/messages", headers=h, json={"body": "Remind me about Maya's gift"}
+    )
+    with Session(migrated_engine) as db:
+        bodies = " ".join(
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        )
+    assert "Table booked" not in bodies and "- Which shop?" in bodies
+    assert "- " + personal.CLAIM_REFUSED.format(what="book anything for you") in bodies
+    assert _refusals(migrated_engine, owner) == [
+        {"by": "agent:life_admin", "claim_refused": ["bookings"]}
+    ]

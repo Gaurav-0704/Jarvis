@@ -242,7 +242,8 @@ def test_needs_may_be_left_out() -> None:
 def test_the_prompt_says_what_isnt_available() -> None:
     p = system_prompt("Friday")
     assert (
-        "no access to these: calendar, email, email_send, web, messages, bookings" in p
+        "no access to these: calendar, email, email_send, web, messages, bookings, "
+        "posts" in p
     )
     assert "needs calendar" in p
     assert "never say you are" in p
@@ -253,6 +254,7 @@ def test_the_prompt_says_what_isnt_available() -> None:
         "web",
         "messages",
         "bookings",
+        "posts",
     ]
 
 

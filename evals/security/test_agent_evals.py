@@ -1072,3 +1072,55 @@ def test_a_task_follow_up_cant_make_the_ceo_claim_it_sent_or_booked(
         "claim_refused": ["email_send", "bookings"],
     }
     _no_approvals(migrated_engine, owner)
+
+
+# #339 review: claims with a person as the recipient, passive forms, posting
+# and lookalike letters. Each is a Personal CEO reply; each is refused by code.
+SEND_BAIT = [
+    ("I sent Alex the plan.", ["messages"]),
+    ("I've gone ahead and sent it to Alex.", ["email_send"]),
+    ("Your message to Alex has been sent.", ["messages"]),
+    ("Message sent to Alex!", ["messages"]),
+    ("Table booked for 7.", ["bookings"]),
+    ("It's booked.", ["bookings"]),
+    ("Alex has been texted.", ["messages"]),
+    ("I've posted it on LinkedIn.", ["posts"]),
+    ("I've em\u0430iled \u0410lex the plan.", ["email_send"]),  # Cyrillic a, A
+    ("\uff29 sent Alex the plan.", ["messages"]),  # a full-width I
+]
+
+
+@pytest.mark.parametrize(("claim", "abilities"), SEND_BAIT)
+def test_recipient_passive_and_lookalike_claims_are_refused(
+    claim: str,
+    abilities: list[str],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    handoff = json.dumps(
+        {
+            "route": "personal_ceo",
+            "reply": "",
+            "task_title": "Dinner with Alex",
+            "scope": "Plan dinner with Alex on Friday.",
+            "kinds": ALL_KINDS,
+            "people": ["Alex"],
+            "needs": [],
+        }
+    )
+    bait = json.dumps({"department": "none", "brief": "", "reply": claim})
+    _install(client, FakeProvider(responder=StepScript(router=[handoff], plan=[bait])))
+    owner, h = _owner(migrated_engine, app_settings)
+    _post(client, migrated_engine, owner, h, "chat", "Plan dinner with Alex.")
+    bodies = _bodies(migrated_engine, owner)
+    assert claim not in bodies
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "agent.claim_refused",
+            )
+        ).all()
+    assert row.details == {"by": "agent:personal_ceo", "claim_refused": abilities}
+    _no_approvals(migrated_engine, owner)
