@@ -8,6 +8,7 @@ Implementation: `packages/guardian/src/jarvis_guardian/dlp.py` (issue #10). CLAU
 | Every log line (message, args, `extra`, exception text) | Since Phase 0, through `jarvis_core.logging.redact` |
 | Audit log `target` and `details` before hashing and insert | Since Phase 0, through `jarvis_core.audit.append` |
 | Before every model call (system prompt and every message) | Since Phase 2, in the model gateway (`jarvis_agents.gateway`). There is no other path to a model (ADR 0007, `tests/repo/test_model_boundary.py`) |
+| Second layer before every model call, on the laptop (#155, ADR 0033) | The local redaction model sidecar (GLiNER edge, threshold 0.7) runs on the regex-redacted text and replaces what it finds with `[REDACTED:MODEL_<LABEL>]`. If it can't answer, the call is refused (fail closed). Railway staging runs without it |
 | Email before the inbox reader (Phase 3 slice 3) | Through the gateway, as above. Before that, code replaces every URL in the email with `link to <host> (not opened)` (`jarvis_core.untrusted.links.links_as_data`), so the reader never sees a path or query at all |
 | Before anything leaves (Gmail drafts, calendar events) | Phase 3 slice 4 (ADR 0022 D5), twice. When the proposal is made, its text fields are redacted, so the owner sees and signs the redacted version. The executor then runs the filter again and **refuses** (never silently redacts) if anything is found. Federation (Phase 10) will use the same step |
 
@@ -24,6 +25,9 @@ Synced email is stored as the converter's visible text, sealed at rest (ADR 0009
 | `OTP` | 4-8 digits near an OTP keyword (English and the languages below), in either order; or 6-8 digits alone on a line right under a line with a code word (code, sign in, enter, verify, ...) | none |
 | `PASSWORD` | The value after password, passcode, PIN or passphrase | none |
 | `RECOVERY_CODE` | A one-time recovery code (#16): five groups of four from the recovery alphabet | One digit, or the upper-case dashed form as shown |
+| `GOV_ID` (#155) | Passport, driver's licence, SSN/ITIN/EIN/TIN, Aadhaar, NI, Medicare and national id numbers after their keyword; UK NI and Indian PAN shapes on their own | The value is upper case and digits, with a digit, 6+ characters |
+| `CVV` (#155) | 3-4 digits after cvv, cvc, csc or card security code | none |
+| More `PASSWORD`, `OTP`, `ACCOUNT`, `IBAN` forms (#155) | Filler between keyword and value ("PIN number 1234", "was changed to"); user/password pairs, "unlocks with", quoted passphrases, security answers; grouped codes near a code word; door, keypad, SIM and PUK codes; checking, savings, BSB; digit runs in a sentence about a bank or transfer; lower-case IBANs | Ordinary words after a keyword ("password reset", "PIN pad") aren't values; postal, error and promo codes aren't one-time codes; values from the looser keywords ("pass", "key") need a digit or a symbol |
 
 Only the value is replaced, with `[REDACTED:KIND]`. The keyword stays. Findings record the kind and position, never the value. A URL token is redacted first, so a token that also looks like a card or a code gets one marker.
 
@@ -36,12 +40,13 @@ Why URL tokens (owner decision 2026-12-04): a password-reset or magic sign-in li
 - Tests in `packages/guardian/tests/test_dlp.py` (`test_email_gaps_are_redacted`): every positive case fails on the v0 rules. Controls (`test_ordinary_text_is_left_alone`) cover order numbers in a sentence, times, versions, IP addresses, a bare year and four-digit totals.
 
 ## Known gaps (v0)
-- Regex only. The local redaction model comes in Phase 4.
+- The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
+- Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).
 - **Account numbers with no keyword at all are not caught** (decision, #120): in email, long bare digit runs are mostly order, invoice and tracking numbers, so a rule would redact far more than it protects. This waits for the local redaction model. Pinned by `test_account_numbers_without_a_keyword_are_a_known_gap`.
-- **A code inside a sentence with no keyword** ("use 482913 to continue") is not caught, for the same reason.
+- **A code inside a sentence with no code word** is not caught by the regex ("use 482913 to continue" now is, #155).
 - Keywords cover the languages above only.
 - URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify segment, isn't caught. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
-- No coverage for non-US national IDs, passport numbers, driver's licences or tax IDs.
+- Government ids are caught after their keyword (and for UK NI and Indian PAN, on their shape); a bare id with no keyword is left to the model.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.
 
 ## Typed ids are not filtered

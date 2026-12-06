@@ -211,3 +211,13 @@ never replaced. Google also needs, in `~/.jarvis/laptop.env`,
 `JARVIS_GOOGLE_CLIENT_ID=...` and
 `JARVIS_GOOGLE_REDIRECT_URI=https://jarvis.tail1234.ts.net/app/google-callback`
 (the same URI in the Google Cloud OAuth client).
+
+## The local redaction model (#155, ADR 0033)
+
+The core sends every text bound for a model through a second redaction layer, a small local model (GLiNER edge) in the `redactor` container. That container has no route out and no published port, and every request needs the shared token. If it is down, model calls are refused, never sent unredacted.
+
+Fetch the model once (about 50 MB, checked against pinned SHA-256 values; the container checks them again at every start):
+```bash
+bash infra/redactor/fetch-model.sh
+```
+It lands in `~/.jarvis/models/gliner-pii-edge`, read-only. Then build and start as usual (`docker compose ... up -d --build`).

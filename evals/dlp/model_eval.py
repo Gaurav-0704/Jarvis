@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import dlp_eval  # noqa: E402
+import dlp_eval
 
 MODELS = Path("/models")
 Span = tuple[int, int, str]
@@ -51,9 +51,9 @@ PF_KEEP = {"secret", "account_number", "private_address"}
 
 
 def privacy_filter() -> Callable[[str], list[Span]]:
-    import numpy as np  # noqa: PLC0415
-    import onnxruntime as ort  # noqa: PLC0415
-    from tokenizers import Tokenizer  # noqa: PLC0415
+    import numpy as np
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
 
     root = MODELS / "privacy-filter"
     config = json.loads((root / "config.json").read_text())
@@ -125,7 +125,7 @@ GLINER_LABELS = [
 
 
 def gliner() -> Callable[[str], list[Span]]:
-    from gliner import GLiNER  # noqa: PLC0415
+    from gliner import GLiNER
 
     model = GLiNER.from_pretrained(
         str(MODELS / "gliner-pii-edge"),
@@ -151,7 +151,7 @@ def evaluate(name: str, detect: Callable[[str], list[Span]]) -> None:
         cases = dlp_eval.load(path)
         times: list[float] = []
 
-        def alone(text: str) -> str:
+        def alone(text: str, times: list[float] = times) -> str:
             t0 = time.perf_counter()
             spans = detect(text)
             times.append(time.perf_counter() - t0)
@@ -167,7 +167,9 @@ def evaluate(name: str, detect: Callable[[str], list[Span]]) -> None:
         print(dlp_eval.report(dlp_eval.score(layered, cases)))
         ms = sorted(t * 1000 for t in times)
         p95 = ms[int(0.95 * (len(ms) - 1))]
-        print(f"latency per case: median {statistics.median(ms):.0f} ms, p95 {p95:.0f} ms")
+        print(
+            f"latency per case: median {statistics.median(ms):.0f} ms, p95 {p95:.0f} ms"
+        )
     peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     print(f"peak memory so far: {peak_mb:.0f} MB")
 
@@ -175,7 +177,10 @@ def evaluate(name: str, detect: Callable[[str], list[Span]]) -> None:
 if __name__ == "__main__":
     which = sys.argv[1:] or ["privacy-filter", "gliner"]
     print("== regex alone (for reference)")
-    for title, path in (("tuning", dlp_eval.CASES_FILE), ("held-out", dlp_eval.HELDOUT_FILE)):
+    for title, path in (
+        ("tuning", dlp_eval.CASES_FILE),
+        ("held-out", dlp_eval.HELDOUT_FILE),
+    ):
         print(f"-- {title}")
         print(dlp_eval.report(dlp_eval.score(dlp_eval.baseline(), dlp_eval.load(path))))
     loaders = {"privacy-filter": privacy_filter, "gliner": gliner}

@@ -106,6 +106,9 @@ fi
 # later with: bash infra/laptop/set-secret.sh google_client_secret
 put google_client_secret "" '^$'
 
+# The token the core and the redaction sidecar share (#155, ADR 0033).
+put redactor_token "$(password)" "$PW"
+
 # Owners and modes, through a container (no sudo).
 docker run --rm --user 0 -v "$DIR:/s" --entrypoint sh "$IMAGE" -c "
   set -e

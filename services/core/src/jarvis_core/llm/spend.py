@@ -437,10 +437,19 @@ def build_gateway(
         return None
     from jarvis_agents.anthropic_provider import AnthropicProvider
 
+    second_layer = None
+    if settings.redactor_url is not None and settings.redactor_token is not None:
+        # The local redaction model (#155, ADR 0033); failures refuse the call.
+        from jarvis_core.llm.redactor_client import RedactorClient
+
+        second_layer = RedactorClient(
+            settings.redactor_url, settings.redactor_token.get_secret_value()
+        )
     return Gateway(
         settings.role_models(),
         AnthropicProvider(settings.anthropic_api_key.get_secret_value()),
         make_spend_guard(session_factory, settings),
+        second_layer=second_layer,
     )
 
 

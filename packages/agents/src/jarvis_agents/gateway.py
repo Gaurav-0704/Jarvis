@@ -220,15 +220,69 @@ class ProviderError(RuntimeError):
         self.may_be_billed = may_be_billed
 
 
+class RedactionUnavailableError(ProviderError):
+    """The second redaction layer (the local model, #155) could not run, so
+    the call is refused before anything is reserved or sent: fail closed.
+    Callers handle it like any provider failure that wasn't billed."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, may_be_billed=False)
+
+
+class SecondLayer(Protocol):
+    """A redactor run after the regex filter on every text (#155, ADR 0033).
+
+    Returns, for each text in order, the redacted text and the kinds found.
+    Any failure must raise; the gateway then refuses the call.
+    """
+
+    async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+        """Redact ``texts``; raise on any failure."""
+        ...
+
+
 class Gateway[R: Reservation]:
     """The single, guarded path to a model provider."""
 
     def __init__(
-        self, models: RoleModels, provider: Provider, guard: SpendGuard[R]
+        self,
+        models: RoleModels,
+        provider: Provider,
+        guard: SpendGuard[R],
+        second_layer: SecondLayer | None = None,
     ) -> None:
         self._models = models
         self._provider = provider
         self._guard = guard
+        self._second_layer = second_layer
+
+    async def _second_pass(
+        self, system: str, messages: list[Message], kinds: set[str]
+    ) -> tuple[str, list[Message]]:
+        """Run the second layer on the already regex-redacted texts. Any
+        failure, or an answer of the wrong shape, refuses the call."""
+        if self._second_layer is None:  # pragma: no cover - checked by the caller
+            raise RedactionUnavailableError("no second layer")
+        texts = [system, *(m.content for m in messages)]
+        try:
+            out = await self._second_layer.redact(texts)
+        except Exception as exc:  # fail closed on anything
+            log.warning(
+                "second redaction layer failed; model call refused",
+                extra={"error": type(exc).__name__},
+            )
+            raise RedactionUnavailableError("redaction unavailable") from None
+        if len(out) != len(texts) or not all(
+            isinstance(t, str) and isinstance(k, list) for t, k in out
+        ):
+            raise RedactionUnavailableError("redaction answer malformed")
+        for _, found in out:
+            kinds.update(str(k) for k in found)
+        new_messages = [
+            Message(role=m.role, content=text)
+            for m, (text, _) in zip(messages, out[1:], strict=True)
+        ]
+        return out[0][0], new_messages
 
     def worst_case_usd(self, role: Role, input_text: str) -> Decimal:
         """The hold one call for ``role`` with ``input_text`` would take, at
@@ -272,9 +326,14 @@ class Gateway[R: Reservation]:
             r = redact(m.content)
             kinds.update(f.kind for f in r.findings)
             messages.append(Message(role=m.role, content=r.text))
+        system_text = system_r.text
+        if self._second_layer is not None:
+            system_text, messages = await self._second_pass(
+                system_text, messages, kinds
+            )
         call = ProviderCall(
             model=model,
-            system=system_r.text,
+            system=system_text,
             messages=tuple(messages),
             max_tokens=max_tokens,
             effort=request.effort,

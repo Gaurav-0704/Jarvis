@@ -20,7 +20,14 @@ ADAPTER = ROOT / "packages/agents/src/jarvis_agents/anthropic_provider.py"
 # which may be localhost or a private address that the egress address rules
 # refuse by design; it sends no token and follows no redirect (ADR 0035).
 # Bringing it under an egress purpose is #185.
-EXCEPTIONS = {ROOT / "services/core/src/jarvis_core/selfaudit/probe.py"}
+# The redactor client talks only to the local redaction sidecar on the
+# internal Docker network (a private address the egress rules also refuse):
+# one configured http://name:port, the token, no redirects, no proxy, and
+# that network has no route out (#155, ADR 0033).
+EXCEPTIONS = {
+    ROOT / "services/core/src/jarvis_core/selfaudit/probe.py",
+    ROOT / "services/core/src/jarvis_core/llm/redactor_client.py",
+}
 CONSTRUCTS_CLIENT = re.compile(
     r"\b(?:httpx2?|httpcore2?)\.(?:Client|AsyncClient|HTTPTransport|AsyncHTTPTransport"
     r"|ConnectionPool|AsyncConnectionPool|HTTPProxy|SyncBackend|AnyIOBackend)\s*\("
