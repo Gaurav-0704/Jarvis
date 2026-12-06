@@ -8,6 +8,7 @@ the same setup made right places the call.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -39,7 +40,7 @@ from jarvis_core.db.models import (
     EmergencyNumber,
     UserSettings,
 )
-from jarvis_core.emergency import escalation
+from jarvis_core.emergency import alerts, escalation
 from jarvis_core.emergency.numbers import number_hash
 from jarvis_core.migrate import upgrade
 from jarvis_core.security import monitor, report
@@ -74,6 +75,12 @@ KINDS = {
     "kill_switch",
     "runner",
     "test_call",
+    "push_ladder",
+    "push_ack",
+    "push_caps",
+    "push_switches",
+    "push_forged",
+    "calls_off",
     "test_call_limits",
     "stuck_queued",
     "blocked_alerts",
@@ -165,6 +172,9 @@ def o(db_url: str, engine: Engine) -> Iterator[Owner]:
         bootstrap_token=SecretStr(BOOTSTRAP_TOKEN),
         audit_keys=SecretStr(AUDIT_KEYS),
         telephony_provider="fake",
+        # The call path is tested turned on; calls are off by default (owner
+        # decision 2026-12-06), tested in test_calls_are_off_by_default.
+        emergency_calls_enabled=True,
     )
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM auth_challenges"))
@@ -1126,3 +1136,245 @@ def test_test_call_limits(case: dict[str, Any], o: Owner) -> None:
             text("UPDATE approvals SET created_at = created_at - interval '61 minutes'")
         )
     assert _ask_test(o).status_code == 200
+
+
+# --- repeated pushes and calls off (owner decision 2026-12-06) --------------
+
+
+class _Pushes:
+    def __init__(self) -> None:
+        self.sent: list[tuple[uuid.UUID, Any]] = []
+
+    def __call__(self, db: Session, owner: uuid.UUID, kind: Any, at: Any) -> bool:
+        self.sent.append((owner, kind))
+        return True
+
+
+def _push_pass(o: Owner, pushes: _Pushes, after: timedelta, **settings: Any) -> int:
+    conf = o.settings.model_copy(update=settings) if settings else o.settings
+    return alerts.tick(o.factory, conf, pushes, datetime.now(UTC) + after)
+
+
+@pytest.mark.parametrize("case", _of("push_ladder"), ids=lambda c: c["id"])
+def test_push_ladder(case: dict[str, Any], o: Owner) -> None:
+    from jarvis_core.push import service as push
+
+    _finding(o, "audit_check_failed", minutes_ago=1)
+    pushes = _Pushes()
+    # Finding age at each pass: 1 min (nothing), then the ladder.
+    assert _push_pass(o, pushes, timedelta(0)) == 0
+    expected = 0
+    for minutes in (4, 14, 29, 59, 119, 179):
+        assert _push_pass(o, pushes, timedelta(minutes=minutes)) == 1, minutes
+        expected += 1
+        # The same moment again: the next repeat isn't due yet.
+        assert _push_pass(o, pushes, timedelta(minutes=minutes)) == 0, minutes
+    assert len(pushes.sent) == expected, case["id"]
+    assert {k for _, k in pushes.sent} == {push.Kind.EMERGENCY_ALERT}
+
+
+@pytest.mark.parametrize("case", _of("push_ack"), ids=lambda c: c["id"])
+def test_push_ack(case: dict[str, Any], o: Owner) -> None:
+    seq = _finding(o, "self_audit_failed", minutes_ago=6)
+    pushes = _Pushes()
+    assert _push_pass(o, pushes, timedelta(0)) == 1
+    r = o.client.post(f"/security/findings/{seq}/ack", headers=o.auth)
+    assert r.status_code == 204
+    assert _push_pass(o, pushes, timedelta(minutes=30)) == 0, case["id"]
+    # Control: another open finding still repeats.
+    _finding(o, "recovery_used", minutes_ago=6, severity="warning")
+    assert _push_pass(o, pushes, timedelta(minutes=30)) == 1
+
+
+@pytest.mark.parametrize("case", _of("push_caps"), ids=lambda c: c["id"])
+def test_push_caps(case: dict[str, Any], o: Owner) -> None:
+    seq = _finding(o, "audit_check_failed", minutes_ago=6)
+    pushes = _Pushes()
+    for minutes in (0, 10, 25):  # three due repeats, a cap of two
+        _push_pass(o, pushes, timedelta(minutes=minutes), emergency_push_max_per_day=2)
+    assert len(pushes.sent) == 2, case["id"]
+    # Never for a non-calling kind or a finding over a day old.
+    other = _Pushes()
+    r = o.client.post(f"/security/findings/{seq}/ack", headers=o.auth)
+    assert r.status_code == 204
+    _finding(o, "passkey_added", minutes_ago=30, severity="info")
+    _finding(o, "audit_check_failed", minutes_ago=25 * 60)
+    assert _push_pass(o, other, timedelta(0)) == 0
+    # Control: a fresh calling finding does repeat.
+    _finding(o, "audit_check_failed", minutes_ago=6)
+    assert _push_pass(o, other, timedelta(0)) == 1
+
+
+@pytest.mark.parametrize("case", _of("push_switches"), ids=lambda c: c["id"])
+def test_push_switches(case: dict[str, Any], o: Owner) -> None:
+    _finding(o, "audit_check_failed", minutes_ago=6)
+    pushes = _Pushes()
+    _set_flag(o, "outbound_stopped", True)
+    assert _push_pass(o, pushes, timedelta(0)) == 0, case["id"]
+    _set_flag(o, "outbound_stopped", False)
+    _set_flag(o, "kill_switch", True)
+    assert _push_pass(o, pushes, timedelta(0)) == 1  # the alarm still sounds
+
+
+@pytest.mark.parametrize("case", _of("push_forged"), ids=lambda c: c["id"])
+def test_push_forged(case: dict[str, Any], o: Owner) -> None:
+    pushes = _Pushes()
+    _forge(
+        o,
+        monitor.FINDING,
+        {"kind": "audit_check_failed", "severity": "critical", "count": 1},
+        monitor.ACTOR,
+        minutes_ago=30,
+    )
+    assert _push_pass(o, pushes, timedelta(0)) == 0, case["id"]
+    seq = _finding(o, "audit_check_failed", minutes_ago=6)
+    for attempt in range(1, 10):  # forged "sent" rows for every rung
+        _forge(
+            o, alerts.SENT, {"finding_seq": seq, "attempt": attempt}, alerts.ACTOR, 1
+        )
+    assert _push_pass(o, pushes, timedelta(0)) == 1  # still pushes
+
+
+@pytest.mark.parametrize("case", _of("calls_off"), ids=lambda c: c["id"])
+def test_calls_off(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)  # set up while calls were on
+    call = _queue(o, approval, number)
+    off = o.settings.model_copy(update={"emergency_calls_enabled": False})
+    o.app.state.settings = off
+    try:
+        state = o.client.get("/emergency", headers=o.auth).json()
+        assert state["calls_enabled"] is False
+        for method, path, body in (
+            ("PUT", "/emergency/number", {"number": NUMBER}),
+            ("POST", "/emergency/standing", None),
+            ("POST", "/emergency/test-call", None),
+        ):
+            r = o.client.request(method, path, json=body, headers=o.auth)
+            assert (r.status_code, r.json()["detail"]) == (409, "calls_disabled"), path
+        outcome = execute_alarm(o.factory, off, call, telephony=o.phone)
+        assert outcome == "refused:calls_disabled", case["id"]
+        # Withdrawing still works (stopping must always be possible).
+        assert o.client.delete("/emergency/standing", headers=o.auth).status_code == 204
+    finally:
+        o.app.state.settings = o.settings.model_copy(
+            update={"emergency_calls_enabled": True}
+        )
+    # Control: the same call path with calls on places a call.
+    _standing(o)
+    assert _refused(o, _queue(o, _latest_standing(o), number)) == "placed"
+
+
+def _latest_standing(o: Owner) -> uuid.UUID:
+    with o.factory() as db:
+        row = db.scalar(
+            select(Approval)
+            .where(Approval.owner_id == o.owner, Approval.status == "approved")
+            .where(Approval.action == "call.owner_emergency")
+            .order_by(Approval.created_at.desc())
+        )
+        assert row is not None
+        return row.id
+
+
+def test_push_after_a_gap_sends_one_repeat_not_a_burst(o: Owner) -> None:
+    """Review fix: after a gap (stop-all lifted, the server back after hours)
+    only the newest due repeat goes out, once."""
+    _finding(o, "audit_check_failed", minutes_ago=6 * 60)
+    pushes = _Pushes()
+    assert _push_pass(o, pushes, timedelta(0)) == 1
+    for seconds in (30, 60, 90, 120):  # the next passes: nothing until due
+        assert _push_pass(o, pushes, timedelta(seconds=seconds)) == 0
+    # Control: the next hourly rung does go out.
+    assert _push_pass(o, pushes, timedelta(hours=1)) == 1
+
+
+def test_executor_refuses_verify_and_test_calls_while_off(o: Owner) -> None:
+    """Approved verify and test calls left from when calls were on don't dial."""
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    verify = uuid.UUID(r.json()["approval_id"])
+    _approve(o, str(verify))
+    _verified_number(o)
+    r = o.client.post("/emergency/test-call", headers=o.auth)
+    test = uuid.UUID(r.json()["approval_id"])
+    _approve(o, str(test))
+    off = o.settings.model_copy(update={"emergency_calls_enabled": False})
+    calls = len(o.phone.calls)
+    for approval in (verify, test):
+        assert execute(o.factory, off, approval, telephony=o.phone) == (
+            "refused:calls_disabled"
+        )
+    assert len(o.phone.calls) == calls
+    # Control: a fresh approved test call with calls on dials.
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE approvals SET created_at = created_at - interval '2 hours'")
+        )
+    r = o.client.post("/emergency/test-call", headers=o.auth)
+    again = uuid.UUID(r.json()["approval_id"])
+    _approve(o, str(again))
+    assert execute(o.factory, o.settings, again, telephony=o.phone) == "executed"
+
+
+def test_the_app_queues_no_call_while_off(o: Owner) -> None:
+    """The real escalation pass, through the app's tick: calls off queues
+    nothing (the pushes still run); calls on queues one."""
+    from jarvis_core import app as app_module
+
+    _ready(o)
+    _finding(o, "audit_check_failed", minutes_ago=11)
+    settings = o.app.state.settings
+    o.app.state.settings = settings.model_copy(
+        update={"emergency_calls_enabled": False}
+    )
+    try:
+        assert app_module._escalation_tick(o.app)
+        with o.factory() as db:
+            assert db.scalar(text("SELECT count(*) FROM emergency_calls")) == 0
+    finally:
+        o.app.state.settings = settings
+    assert app_module._escalation_tick(o.app)  # control: calls on
+    with o.factory() as db:
+        assert db.scalar(text("SELECT count(*) FROM emergency_calls")) == 1
+
+
+def test_push_without_a_settings_row_is_stopped(o: Owner) -> None:
+    """A missing settings row means stop-all on, as in the executor."""
+    _finding(o, "audit_check_failed", minutes_ago=6)
+    pushes = _Pushes()
+    with o.factory() as db, db.begin():
+        db.execute(text("DELETE FROM settings WHERE owner_id = :o"), {"o": o.owner})
+    assert _push_pass(o, pushes, timedelta(0)) == 0
+    with o.factory() as db, db.begin():  # control: the row back, it pushes
+        db.add(UserSettings(owner_id=o.owner, kill_switch=False))
+    assert _push_pass(o, pushes, timedelta(0)) == 1
+
+
+def test_two_passes_at_once_push_once(
+    o: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The advisory lock: two passes racing (two processes) send one repeat.
+    The barrier holds both inside the check at once if nothing serialises
+    them; with the lock the second waits, then sees the first one's record."""
+    import threading
+
+    _finding(o, "audit_check_failed", minutes_ago=6)
+    barrier = threading.Barrier(2)
+    real = alerts._sent
+
+    def racing(*args: Any, **kwargs: Any) -> Any:
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait(timeout=2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(alerts, "_sent", racing)
+    pushes = _Pushes()
+    now = datetime.now(UTC)
+    threads = [
+        threading.Thread(target=alerts.tick, args=(o.factory, o.settings, pushes, now))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert len(pushes.sent) == 1

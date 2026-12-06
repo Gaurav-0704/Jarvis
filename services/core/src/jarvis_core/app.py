@@ -59,6 +59,7 @@ from jarvis_core.auth.unbound import revoke_unbound_sessions
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.db.roles import check_app_role
+from jarvis_core.emergency import alerts as emergency_alerts
 from jarvis_core.emergency import escalation as emergency_escalation
 from jarvis_core.emergency import routes as emergency_routes
 from jarvis_core.google.client import GoogleClient
@@ -211,9 +212,17 @@ def _audit_tick(app: FastAPI) -> bool:
 
 
 def _escalation_tick(app: FastAPI) -> bool:
-    """Phase 8 (ADR 0038): queue calls for unanswered critical findings."""
+    """Phase 8 (ADR 0038): repeat the push for unanswered critical findings,
+    and queue calls only if the owner turned calls on (2026-12-06)."""
     try:
-        emergency_escalation.tick(app.state.session_factory)
+        settings: Settings = app.state.settings
+        emergency_alerts.tick(
+            app.state.session_factory,
+            settings,
+            guardian_monitor.push_sender(settings),
+        )
+        if settings.emergency_calls_enabled:
+            emergency_escalation.tick(app.state.session_factory)
     except Exception as exc:
         logger.error("emergency escalation failed", extra={"error": type(exc).__name__})
         return False

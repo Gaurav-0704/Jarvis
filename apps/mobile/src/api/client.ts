@@ -1023,6 +1023,8 @@ export interface EmergencyState {
   /** When the next test call may be asked for; null: now. */
   test_available_at: string | null;
   provider_configured: boolean;
+  /** Phone calls turned on (off by default, owner decision 2026-12-06). */
+  calls_enabled: boolean;
   calls: EmergencyCallRecord[];
 }
 

@@ -74,6 +74,7 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
       test_approval_id: null,
       test_available_at: null,
       provider_configured: true,
+      calls_enabled: false,
       calls: [],
     })),
     ...api,
