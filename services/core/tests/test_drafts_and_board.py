@@ -843,6 +843,145 @@ def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
     assert len(review) > len(biggest) + len("notes " * 200)
 
 
+def _messages_then_one_pass(
+    client: TestClient, engine: Engine, owner: uuid.UUID, task: Task, bodies: list[str]
+) -> None:
+    """Both messages land before a pass reads the thread (#192): they are
+    written directly, then one run takes one pass."""
+    from datetime import UTC, datetime, timedelta
+
+    app: Any = client.app
+    base = datetime.now(UTC) + timedelta(seconds=5)
+    with Session(engine) as db, db.begin():
+        for i, body in enumerate(bodies):
+            db.add(
+                Message(
+                    owner_id=owner,
+                    task_id=task.id,
+                    role="user",
+                    body=body,
+                    created_at=base + timedelta(seconds=i),
+                )
+            )
+    with Session(engine) as db, db.begin():
+        run_id = personal.claim_run(db, owner_id=owner, task_id=task.id)
+    assert run_id is not None
+    import anyio
+    import anyio.to_thread
+
+    def one_run() -> None:
+        personal.run_task(
+            app.state.session_factory,
+            app.state.gateway,
+            owner_id=owner,
+            task_id=task.id,
+            run_id=run_id,
+        )
+
+    anyio.run(lambda: anyio.to_thread.run_sync(one_run))
+
+
+@pytest.mark.parametrize(
+    ("bodies", "order"),
+    [
+        (["What about a mid tier?", "Ask the board"], ["work", "board"]),
+        (["Ask the board", "What about a mid tier?"], ["board", "work"]),
+    ],
+)
+def test_review_192_a_pass_answers_both_requests_in_order(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    bodies: list[str],
+    order: list[str],
+) -> None:
+    views = [member("Raise prices")] * 6
+    owner, _h, script, _, task = _research_task(
+        client,
+        migrated_engine,
+        app_settings,
+        {
+            "board": views,
+            "business_review": [ACCEPT, ACCEPT],
+        },
+    )
+    script._steps["business_plan"].append(plan("none"))  # the question's turn
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, bodies)
+    steps = [
+        "work" if s == "business_plan" else "board"
+        for s in script.seen
+        if s in ("business_plan", "board")
+    ]
+    first_board = steps.index("board")
+    assert steps[: first_board + 1].count("work") == (1 if order[0] == "work" else 0)
+    assert steps.count("work") == 1  # the question is answered once
+    assert steps.count("board") == 6  # one Board, not two
+    # A later pass answers nothing twice.
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, [])
+    assert script.seen == []
+
+
+def test_review_329_a_board_that_cant_start_doesnt_swallow_the_question(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """ "Ask the board" (no research yet: refused) then a question: the
+    refusal note is kept and the question is still answered in this pass."""
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan("none"), plan("none")],
+    )
+    _install(client, script)
+    owner, _h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, _h, NOTES)
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Ask the board", "What about a mid tier?"],
+    )
+    assert script.seen == ["business_plan"]  # the question's turn ran
+    bodies = _bodies(migrated_engine, task.id)
+    assert business.BOARD_NO_RESEARCH in bodies
+    (refused,) = _audit(migrated_engine, owner, "board.refused")
+    assert refused.details["reason"] == "no_research"
+
+
+def test_review_329_a_failed_question_still_runs_the_board_now_not_later(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """A question whose research isn't accepted, then "Ask the board": the
+    Board runs in this pass, and a later unrelated message doesn't start it."""
+    reject = json.dumps({"verdict": "reject", "notes": "No.", "reply": "Not good."})
+    owner, _h, script, _, task = _research_task(
+        client,
+        migrated_engine,
+        app_settings,
+        {
+            "board": [member("Raise prices")] * 6,
+            "business_review": [reject, ACCEPT],
+        },
+    )
+    script._steps["business_plan"].extend([plan("strategy_research"), plan("none")])
+    script._steps["research"].append(lambda c: research(c, 2))
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Compare a mid tier too.", "Ask the board"],
+    )
+    assert script.seen.count("board") == 6  # ran now, after the failed question
+    assert business.BUSINESS_NOT_ACCEPTED in _bodies(migrated_engine, task.id)
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, ["Thanks."])
+    assert "board" not in script.seen  # never fires on an unrelated message
+
+
 def test_the_board_does_not_start_without_time_left_in_the_run(
     client: TestClient,
     migrated_engine: Engine,
