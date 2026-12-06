@@ -147,6 +147,21 @@ export function EmergencyCalls() {
       : null;
   const trimmed = number.trim();
 
+  if (!state.calls_enabled) {
+    return (
+      <View style={styles.box}>
+        <Text style={{ color: t.text }}>Phone calls: off.</Text>
+        <Text style={{ color: t.muted }}>
+          Emergency alerts reach you as notifications instead, repeated (5, 15
+          and 30 minutes, then every hour) until you mark the alert as seen.
+          Phone calls are built and can be turned on on request: they need a
+          Twilio account (docs/emergency-calls.md).
+        </Text>
+        <FocusNote />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.box}>
       {!state.provider_configured && (
@@ -160,6 +175,7 @@ export function EmergencyCalls() {
         call says only that there is an urgent security alert; it never reads
         out details.
       </Text>
+      <FocusNote />
 
       <Text style={{ color: t.text }}>
         {ending
@@ -348,6 +364,21 @@ export function EmergencyCalls() {
         </Text>
       )}
     </View>
+  );
+}
+
+/** iPhone Focus modes silence notifications unless the app is allowed. */
+export function FocusNote() {
+  const t = useTheme();
+  return (
+    <Text style={{ color: t.muted }}>
+      On iPhone, a Focus (Do Not Disturb, Sleep, Work…) can hold these alerts
+      back. To let them through: Settings › Focus › each mode you use › Apps ›
+      Add, then choose this app (installed from the Home Screen). Apple&apos;s
+      documentation for Home Screen web apps offers no &quot;Time
+      Sensitive&quot; notifications (that is for App Store apps), so allowing
+      the app in each Focus is the way to be sure.
+    </Text>
   );
 }
 
