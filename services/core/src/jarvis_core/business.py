@@ -104,9 +104,10 @@ from jarvis_guardian.dlp import Ref
 
 SUBJECT = "business_result"
 BOARD_SUBJECT = "board_result"
-# What the Business CEO's replies are checked for (#327): only a claim to have
-# sent email. Its work is about markets, customers and material the owner
-# gives it, where "bookings", "reviews" or "threads" are just words.
+# What Business replies and department questions are checked for (#327,
+# #339): claims to have sent email or messages, booked anything, or posted.
+# Reading claims aren't checked: its work is about markets, customers and
+# material the owner gives it, where "reviews" or "threads" are just words.
 BUSINESS_CHECKED = ("email_send", "messages", "bookings", "posts")
 # Business work speaks of bookings, Slack and DMs as plain words ("bookings
 # fell 10%"): for these only a result phrasing ("Table booked for 7") counts.
@@ -374,6 +375,7 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
         "findings": len(result.findings),
         "options": len(result.options),
         "points": sum(len(o.points) for o in result.options),
+        "questions_dropped": result.dropped_questions,
     }
 
 
@@ -462,6 +464,7 @@ def _content_details(result: ContentResult) -> dict[str, Any]:
     return {
         "drafts": len(result.drafts),
         "facts": sum(len(d.facts) for d in result.drafts),
+        "questions_dropped": result.dropped_questions,
     }
 
 
@@ -543,18 +546,63 @@ def render_reply(reply: str, questions: Sequence[str]) -> str:
 
 
 def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
-    """One Business CEO turn on ``task``. Stop notes name the Business CEO."""
+    """One Business CEO turn on ``task``. Stop notes name the Business CEO.
+
+    A pass answers, in the order they arrived, the newest owner message the
+    department hasn't answered yet and the newest "Ask the board" that
+    hasn't started a Board (#192). So a question followed quickly by "Ask
+    the board" gets both, and "Ask the board" followed by a question still
+    runs the Board the reply promised. A request is answered at most once.
+    """
     try:
         thread = _thread(run.db, task)
         owner = [m for m in thread if m.role == "user"]
         if not owner:
             return
-        if board.is_board_request(owner[-1].text):
-            _board(run, task, today, time_zone, thread, owner[-1])
-        else:
-            _work(run, task, today, time_zone, thread)
+        asks = [m for m in owner if board.is_board_request(m.text)]
+        others = [m for m in owner if not board.is_board_request(m.text)]
+        pending_board = asks[-1] if asks and not _answered(run, asks[-1]) else None
+        # Pages read since the last answer are new material: research
+        # resumes with them (ADR 0029).
+        read = len(web_research.web_sources(run.db, run.owner_id, task.id))
+        pending_work = (
+            others[-1] if others and not _work_answered(run, others[-1], read) else None
+        )
+        steps: list[tuple[int, str]] = []
+        if pending_work is not None:
+            steps.append((owner.index(pending_work), "work"))
+        if pending_board is not None:
+            steps.append((owner.index(pending_board), "board"))
+        for _, step in sorted(steps):
+            # Each step stops on its own: its note is kept and the other
+            # request is still answered in this pass, so a pending Board
+            # never fires later on an unrelated message (review of #329).
+            try:
+                if step == "work":
+                    _work(run, task, today, time_zone, thread)
+                elif pending_board is not None:
+                    _board(run, task, today, time_zone, thread, pending_board)
+            except _Stop as stop:
+                run.db.rollback()
+                run.add("system", _NOTES.get(stop.note, stop.note))
+                run.db.commit()
     except _Stop as stop:
         raise _Stop(_NOTES.get(stop.note, stop.note)) from None
+
+
+def _work_answered(run: _Run, message: ThreadMessage, web_pages: int) -> bool:
+    """Whether a department turn already planned with ``message`` as the
+    newest owner question and with at least ``web_pages`` read pages
+    (recorded on ``agent.plan``, #192)."""
+    seen = run.db.scalars(
+        select(AuditLogEntry.details).where(
+            AuditLogEntry.owner_id == run.owner_id,
+            AuditLogEntry.target == run.target,
+            AuditLogEntry.action == "agent.plan",
+            AuditLogEntry.details["answers"].astext == message.source_id,
+        )
+    ).all()
+    return any(int(d.get("web_pages") or 0) >= web_pages for d in seen)
 
 
 def _work(
@@ -579,6 +627,9 @@ def _work(
         BUSINESS_CEO_ACTOR, plan.reply, BUSINESS_CHECKED, **BUSINESS_CHECK
     )
     run.add("assistant", f"{reply}\n\n{REPLY_NOT_VERIFIED}")
+    owner_asks = [
+        m for m in thread if m.role == "user" and not board.is_board_request(m.text)
+    ]
     run.record(
         BUSINESS_CEO_ACTOR,
         "agent.plan",
@@ -586,6 +637,10 @@ def _work(
             "department": plan.department.value if plan.department else "none",
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
+            # The owner message this turn answers, and how many read pages
+            # it had (#192): ids and counts only.
+            "answers": Ref(owner_asks[-1].source_id) if owner_asks else None,
+            "web_pages": len(web_research.web_sources(run.db, run.owner_id, task.id)),
         },
     )
     if plan.department is None:
@@ -655,7 +710,10 @@ def _work(
             lines = [QUESTIONS_ONLY]
             if held:
                 lines += ["", _held_line(held)]
-            run.add("assistant", render_reply("\n".join(lines), result.questions))
+            asks = run.checked_all(
+                spec.actor, result.questions, BUSINESS_CHECKED, **BUSINESS_CHECK
+            )
+            run.add("assistant", render_reply("\n".join(lines), asks))
             _offer_pages(run, task, result, extra)
             run.db.commit()
             return

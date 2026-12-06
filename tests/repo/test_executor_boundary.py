@@ -95,6 +95,27 @@ def test_only_the_executor_fetches_web_pages() -> None:
         }, pattern.pattern
 
 
+FEDERATION_SENDER = EXECUTOR / "federation_send.py"
+FEDERATION_PURPOSE = re.compile(r"Purpose\.FEDERATION\b")
+SENDING_TO = re.compile(r"\bsending_to\(")
+
+
+def test_only_the_executor_sends_to_other_assistants() -> None:
+    """Phase 10 (ADR 0034, rule 1): the ``federation`` purpose and the
+    per-approval peer host are used by the executor's sender alone."""
+    for pattern in (FEDERATION_PURPOSE, SENDING_TO):
+        users = {
+            p.relative_to(ROOT).as_posix()
+            for p in _sources()
+            if not p.is_relative_to(ROOT / "evals")  # evals are tests
+            and pattern.search(p.read_text(encoding="utf-8"))
+        }
+        assert users == {
+            FEDERATION_SENDER.relative_to(ROOT).as_posix(),
+            EGRESS.relative_to(ROOT).as_posix(),
+        }, pattern.pattern
+
+
 def test_no_send_path_and_no_attendees() -> None:
     writer = WRITER.read_text(encoding="utf-8")
     assert not re.search(r"/(?:drafts|messages)/send|\bsend\(", writer)

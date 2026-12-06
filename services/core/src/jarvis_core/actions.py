@@ -230,6 +230,30 @@ class StandingCallRule(BaseModel):
         return value
 
 
+MAX_PEER_TEXT = 4000
+
+
+class FederationMessage(BaseModel):
+    """A message to a paired assistant (Phase 10 slice 2, ADR 0034): the
+    owner's own text, one signed approval per message (rule 1). The executor
+    seals it to the peer's key and POSTs it to the peer's inbox; nothing
+    else is sent. Outbound DLP runs on the text when proposed and again
+    before sending (ADR 0022 D5)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+    text: str = Field(min_length=1, max_length=MAX_PEER_TEXT)
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        if not value.strip():
+            msg = "text must not be blank"
+            raise ValueError(msg)
+        return value
+
+
 # GitHub issues filed from Engineering items (Phase 7 slice 2, ADR 0040).
 ISSUE_LABELS = ("fix", "feature", "owner-only-review", "from-assistant")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
@@ -318,6 +342,8 @@ class ActionKind:
             # Its own key: test calls never use up the alarm's per-number
             # limits (#70), which the alarm checks on "number:<id>".
             return [f"test-number:{payload.number_id}"]
+        if isinstance(payload, FederationMessage):
+            return [f"peer:{payload.peer_id}"]
         if isinstance(payload, (OwnerVerifyCall, StandingCallRule)):
             return [f"number:{payload.number_id}"]
         return []
@@ -338,6 +364,10 @@ KINDS: dict[str, ActionKind] = {
         "call.owner_verify", OwnerVerifyCall, None, risk="low"
     ),
     "call.owner_test": ActionKind("call.owner_test", OwnerTestCall, None, risk="low"),
+    # Phase 10 (ADR 0034): a message to a paired assistant.
+    "federation.message": ActionKind(
+        "federation.message", FederationMessage, None, risk="medium"
+    ),
     # Standing approval only: the kill switch doesn't stop it (D8); stop-all
     # outbound does.
     "call.owner_emergency": ActionKind(

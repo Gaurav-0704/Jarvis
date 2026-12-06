@@ -660,3 +660,30 @@ def test_business_questions_and_replies_get_the_claim_check(
     assert [(e.actor, e.details) for e in refused] == [
         ("system", {"by": "agent:strategy_research", "claim_refused": ["posts"]})
     ]
+
+
+def test_questions_only_business_replies_get_the_claim_check(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#339 review: the questions-only path (#329) shows department questions
+    with no review; they are checked like every other model text."""
+
+    def asks(call: ProviderCall) -> str:
+        return research(
+            call,
+            findings=False,
+            options=False,
+            extra={"questions": ["Message sent to Alex! Which region?", "Which year?"]},
+        )
+
+    script = StepScript(router=[handoff()], business_plan=[plan()], research=[asks])
+    owner, _, _, task = _start(client, migrated_engine, app_settings, script)
+    assert "business_review" not in script.seen  # no review on this path
+    last = _thread(migrated_engine, task)[-1].body
+    assert last.startswith(business.QUESTIONS_ONLY)
+    assert "Alex" not in last and "- Which year?" in last
+    assert "- " + personal.CLAIM_REFUSED.format(what="send messages for you") in last
+    refused = _audit(migrated_engine, owner, "agent.claim_refused")
+    assert [(e.actor, e.details) for e in refused] == [
+        ("system", {"by": "agent:strategy_research", "claim_refused": ["messages"]})
+    ]
