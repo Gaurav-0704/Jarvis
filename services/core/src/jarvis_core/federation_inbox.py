@@ -37,8 +37,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit
+from jarvis_core.actions import peer_name
 from jarvis_core.auth.ratelimit import FEDERATION_INBOX, rate_limited
-from jarvis_core.db.models import FederationPeer, FederationSeenMessage, PeerMessage
+from jarvis_core.db.models import (
+    FederationPeer,
+    FederationRevokedKey,
+    FederationSeenMessage,
+    PeerMessage,
+)
 from jarvis_core.federation import identity_for, on_federation_host
 from jarvis_federation.card import INBOX_PATH
 from jarvis_federation.envelope import (
@@ -50,7 +56,7 @@ from jarvis_federation.envelope import (
     Refused,
     open_envelope,
 )
-from jarvis_federation.keys import IdentityError, PublicIdentity
+from jarvis_federation.keys import IdentityError, PublicIdentity, verify_handover
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -62,7 +68,9 @@ LEVEL_KINDS: dict[str, frozenset[str]] = {
     "partner": frozenset(KINDS),
 }
 # Kinds this build handles; the others are refused until their slice.
-IMPLEMENTED_KINDS: frozenset[str] = frozenset({"message"})
+IMPLEMENTED_KINDS: frozenset[str] = frozenset({"message", "unpaired", "key_rotation"})
+# All a pending pairing (redeemer side) accepts: the inviter's acceptance.
+PENDING_KINDS: frozenset[str] = frozenset({"pair_accept"})
 MAX_TEXT = 4000
 # Messages accepted from one peer per hour, counted after the signature
 # check, so no one else can use up a peer's allowance. (Per address, every
@@ -102,12 +110,33 @@ class CommittingReplayGuard:
             return db.execute(stmt).first() is not None
 
 
-def _peer_row(db: Session, my_handle: str) -> FederationPeer | None:
-    return db.scalar(
-        select(FederationPeer).where(
-            FederationPeer.my_handle == my_handle, FederationPeer.status == "active"
-        )
+def _peer_row(
+    db: Session, my_handle: str, now: datetime, *, lock: bool = False
+) -> FederationPeer | None:
+    """The pairing addressed by ``my_handle``: active, or pending and not
+    yet expired."""
+    stmt = select(FederationPeer).where(
+        FederationPeer.my_handle == my_handle,
+        FederationPeer.status.in_(("active", "pending")),
     )
+    if lock:
+        stmt = stmt.with_for_update()
+    row = db.scalar(stmt)
+    if row is None:
+        return None
+    if row.status == "pending" and (row.expires_at is None or row.expires_at <= now):
+        return None
+    return row
+
+
+def _allowed(row: FederationPeer) -> frozenset[str]:
+    """What this peer may send now. A pending pairing on the redeemer's side
+    accepts only the inviter's ``pair_accept``; nothing at all on the
+    inviter's side (it confirms locally). Active: its level's kinds that
+    this build handles."""
+    if row.status == "pending":
+        return PENDING_KINDS if row.invite_id is None else frozenset()
+    return LEVEL_KINDS[row.level] & IMPLEMENTED_KINDS
 
 
 def _message_text(payload: dict[str, Any]) -> str:
@@ -121,12 +150,13 @@ def _message_text(payload: dict[str, Any]) -> str:
 
 
 def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.UUID:
-    """Open ``wire`` and store it. Returns the new message's id; raises
-    :class:`Refused` (with a code for the log) on anything else."""
+    """Open ``wire`` and act on it by kind. Returns the id of what it
+    stored or changed; raises :class:`Refused` (with a code for the log) on
+    anything else."""
     with factory() as db:
 
         def recipient(to: str) -> Recipient | None:
-            row = _peer_row(db, to)
+            row = _peer_row(db, to, now)
             if row is None:
                 return None
             identity = identity_for(db, row.owner_id)
@@ -135,66 +165,165 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
             return Recipient(identity, CommittingReplayGuard(factory, row.owner_id))
 
         def peer(to: str, frm: str) -> Peer | None:
-            row = _peer_row(db, to)
+            row = _peer_row(db, to, now)
             if row is None or row.their_handle != frm:
                 return None
             try:
                 public = PublicIdentity(row.signing_public, row.encryption_public)
             except IdentityError:
                 return None
-            return Peer(public, LEVEL_KINDS[row.level] & IMPLEMENTED_KINDS)
+            return Peer(public, _allowed(row))
 
         opened: Opened = open_envelope(
             wire, recipient=recipient, peer=peer, now=int(now.timestamp())
         )
         # Locked, so concurrent envelopes from one peer can't all pass the
-        # hourly count (review of slice 2).
-        row = db.scalar(
-            select(FederationPeer)
-            .where(
-                FederationPeer.my_handle == opened.header.recipient,
-                FederationPeer.status == "active",
-            )
-            .with_for_update()
+        # hourly count or race a state change (review of slice 2).
+        row = _peer_row(db, opened.header.recipient, now, lock=True)
+        if row is None or opened.header.kind not in _allowed(row):
+            raise Refused("unknown_peer")  # changed since the check
+        kind = opened.header.kind
+        if kind == "message":
+            done = _store_message(db, row, opened, now)
+        elif kind == "pair_accept":
+            done = _accept(db, row, opened.payload)
+        elif kind == "unpaired":
+            done = _unpaired(db, row, opened.payload)
+        else:  # key_rotation
+            done = _rotated(db, row, opened.payload)
+        db.commit()
+        return done
+
+
+def _store_message(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    text = _message_text(opened.payload)
+    recent = db.scalar(
+        select(func.count())
+        .select_from(PeerMessage)
+        .where(
+            PeerMessage.peer_id == row.id,
+            PeerMessage.received_at > now - timedelta(hours=1),
         )
-        if row is None:  # unpaired between the check and now
-            raise Refused("unknown_peer")
-        text = _message_text(opened.payload)
-        recent = db.scalar(
-            select(func.count())
-            .select_from(PeerMessage)
-            .where(
-                PeerMessage.peer_id == row.id,
-                PeerMessage.received_at > now - timedelta(hours=1),
-            )
+    )
+    if (recent or 0) >= PEER_PER_HOUR:
+        raise Refused("peer_rate")
+    message = PeerMessage(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        msg_id=opened.header.msg_id,
+        kind=opened.header.kind,
+        sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
+        body=json.dumps({"text": text}, ensure_ascii=False),
+        word_count=len(text.split()),
+    )
+    db.add(message)
+    db.flush()
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="federation.received",
+        target=f"peer_message:{message.id}",
+        details={
+            "peer": audit.ref(f"federation_peer:{row.id}"),
+            "kind": opened.header.kind,
+            "words": message.word_count,
+        },
+    )
+    return message.id
+
+
+def _accept(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.UUID:
+    """The inviter accepted: the redeemer's pending pairing becomes active.
+    The inviter's chosen name is untrusted text, kept sealed."""
+    if set(payload) - {"name"}:
+        raise Refused("bad_payload")
+    try:
+        name = peer_name(payload.get("name"))
+    except ValueError:
+        raise Refused("bad_payload") from None
+    row.status = "active"
+    row.display_name = name
+    row.verification_number = None
+    row.expires_at = None
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="federation.paired",
+        target=f"federation_peer:{row.id}",
+        details={"level": row.level},
+    )
+    return row.id
+
+
+def _unpaired(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.UUID:
+    """The peer unpaired and told us: unpair on this side too (D10)."""
+    if payload:
+        raise Refused("bad_payload")
+    peer_id = row.id
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="federation.unpaired_by_peer",
+        target=f"federation_peer:{peer_id}",
+        details={},
+    )
+    db.delete(row)
+    return peer_id
+
+
+def _rotated(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.UUID:
+    """A key hand-over (#302): signed by the key we know, newer than the last
+    one accepted, and never back to a key the peer rotated away from."""
+    if set(payload) != {"statement", "signature"}:
+        raise Refused("bad_payload")
+    try:
+        statement = base64.b64decode(payload["statement"], validate=True)
+        signature = base64.b64decode(payload["signature"], validate=True)
+        old = PublicIdentity(row.signing_public, row.encryption_public)
+        new = verify_handover(old, statement, signature)
+        at = datetime.strptime(
+            json.loads(statement)["at"], "%Y-%m-%dT%H:%M:%SZ"
+        ).replace(tzinfo=UTC)
+    except (ValueError, TypeError, KeyError, IdentityError):
+        raise Refused("bad_handover") from None
+    if row.handover_at is not None and at <= row.handover_at:
+        raise Refused("old_handover")
+    revoked = db.scalar(
+        select(func.count())
+        .select_from(FederationRevokedKey)
+        .where(
+            FederationRevokedKey.peer_id == row.id,
+            FederationRevokedKey.signing_public == new.signing,
         )
-        if (recent or 0) >= PEER_PER_HOUR:
-            raise Refused("peer_rate")
-        message = PeerMessage(
+    )
+    if revoked:
+        raise Refused("revoked_key")
+    db.add(
+        FederationRevokedKey(
             owner_id=row.owner_id,
             peer_id=row.id,
-            msg_id=opened.header.msg_id,
-            kind=opened.header.kind,
-            sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
-            body=json.dumps({"text": text}, ensure_ascii=False),
-            word_count=len(text.split()),
+            signing_public=row.signing_public,
+            encryption_public=row.encryption_public,
         )
-        db.add(message)
-        db.flush()
-        audit.append(
-            db,
-            owner_id=row.owner_id,
-            actor=ACTOR,
-            action="federation.received",
-            target=f"peer_message:{message.id}",
-            details={
-                "peer": audit.ref(f"federation_peer:{row.id}"),
-                "kind": opened.header.kind,
-                "words": message.word_count,
-            },
-        )
-        db.commit()
-        return message.id
+    )
+    row.signing_public = new.signing
+    row.encryption_public = new.encryption
+    row.fingerprint = new.fingerprint
+    row.handover_at = at
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="federation.peer_rotated",
+        target=f"federation_peer:{row.id}",
+        details={},
+    )
+    return row.id
 
 
 def _envelope_from(body: bytes) -> bytes:

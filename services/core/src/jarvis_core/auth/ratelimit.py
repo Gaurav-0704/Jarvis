@@ -70,10 +70,13 @@ LINK_POLL = "link_poll"
 FEDERATION_CARD = "federation_card"
 # The federation inbox: peers send a few envelopes a minute at most.
 FEDERATION_INBOX = "federation_inbox"
+# The pre-pairing route: an invite code is a credential (like link codes).
+FEDERATION_PAIR = "federation_pair"
 
 LIMITS: dict[str, Limit] = {
     FEDERATION_CARD: Limit(per_ip=30, global_=1500, window_seconds=60),
     FEDERATION_INBOX: Limit(per_ip=60, global_=3000, window_seconds=60),
+    FEDERATION_PAIR: Limit(per_ip=10, global_=250, window_seconds=15 * 60),
     CEREMONY: Limit(per_ip=30, global_=1500, window_seconds=60),
     RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
     LINK: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
