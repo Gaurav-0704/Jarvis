@@ -428,6 +428,8 @@ def test_own_and_quoted_text_share_one_cap() -> None:
         ("starts 2026-12-03T23:00:00.000+0000", time(23), "2026-12-03 18:00", True),
         ("starts 2026-12-04 01:30+00:00", time(1, 30), "2026-12-03 20:30", True),
         ("starts 2026-12-03T15:00:00-0500", time(15), "2026-12-03 15:00", True),
+        ("starts 2026-12-03 15:00:00-05:00", time(15), "2026-12-03 15:00", True),
+        ("starts 2026-12-03T10:00-05:00", time(10), "2026-12-03 10:00", True),
         ("at 15:00 +0000 on December 3", time(15), "2026-12-03 10:00", True),
         ("check-in at 0900Z on December 4", time(9), "2026-12-04 04:00", True),
         ("call at 11 p.m. U.T.C. on December 3", time(23), "2026-12-03 18:00", True),
@@ -466,6 +468,8 @@ def test_more_iso_and_written_forms_are_converted(
         "meet at 10am in central London",
         "3pm mountain view office",
         "lunch at 1pm, pacific rim restaurant",
+        "Call 2026-12-03 10:00-11:00",  # a written range, not UTC-11
+        "Call 2026-12-03 10:00-1100",
     ],
 )
 def test_new_forms_cause_no_false_conversions(text: str) -> None:
