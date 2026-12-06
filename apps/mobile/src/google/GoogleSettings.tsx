@@ -45,7 +45,8 @@ function messageFor(err: unknown): string {
 }
 
 const COUNT_LABELS: Record<string, string> = {
-  brief_messages_redacted: 'briefs with email lines removed',
+  brief_messages_redacted: 'messages with email lines removed',
+  inbox_suggestions: 'reminders and suggestions made from your email (accepted ones too)',
   email_messages: 'emails',
   email_items: 'items found in emails',
   checklist_items: 'checklist lines',
