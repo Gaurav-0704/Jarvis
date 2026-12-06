@@ -215,6 +215,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 4. Decided 2026-11-30 (hosting; #17 and #18 stay blockers).
 5. After slice 2b merges: `docs/OWNER_ACTIONS.md` #11 in order, then the iPhone check of signing in again. #11 done (2026-12-02 to 2026-12-04).
 6. After the slice 2 follow-up merges: re-run the #66 eval on staging. Done: run 2 passed (2026-12-04).
+7. **At the gate:** the iPhone and laptop checks in `docs/phases/phase-03-gate-checks.md` (DoD 5 and 10, S4-10), and the #118 high-tier re-run. #122 and #123 are done (2026-12-06); the gaps #123 found are in #315.
 
 ## Results
 
