@@ -206,9 +206,18 @@ def _consume_challenge(
 
 
 def _issue_session(
-    db: Session, settings: Settings, device: Device, *, jkt: str
+    db: Session,
+    settings: Settings,
+    device: Device,
+    *,
+    jkt: str,
+    fresh: bool = True,
 ) -> IssuedSession:
-    """A new session for ``device``, bound to client key ``jkt`` (#17)."""
+    """A new session for ``device``, bound to client key ``jkt`` (#17).
+
+    ``fresh=False`` (a linked device claiming its session, #45): the session
+    starts outside the step-up window, so sensitive actions ask for a
+    passkey check first; claiming proves only the key, not the passkey."""
     if not jkt:
         raise ValueError("a session must be bound to a client key")
     token = new_session_token()
@@ -218,7 +227,11 @@ def _issue_session(
         AuthSession(
             owner_id=device.owner_id,
             device_id=device.id,
-            authenticated_at=now,
+            authenticated_at=(
+                now
+                if fresh
+                else now - timedelta(seconds=settings.step_up_window_seconds + 1)
+            ),
             token_hash=hash_token(token),
             expires_at=expires,
             jkt=jkt,

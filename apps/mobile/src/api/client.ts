@@ -107,6 +107,38 @@ export interface Ceremony {
   options: Json;
 }
 
+export interface LinkStart {
+  link_id: string;
+  /** Shown once; never stored by the core. */
+  code: string;
+  expires_at: string;
+}
+
+export type LinkState =
+  | 'open'
+  | 'redeemed'
+  | 'verified'
+  | 'confirmed'
+  | 'claimed'
+  | 'rejected'
+  | 'cancelled'
+  | 'failed'
+  | 'expired';
+
+export interface LinkStatus {
+  link_id: string;
+  status: LinkState;
+  /** The new device's name: untrusted text, shown as a name only. */
+  device_name: string | null;
+  match: string | null;
+  expires_at: string;
+}
+
+export interface LinkVerified {
+  link_id: string;
+  match: string;
+}
+
 export interface IssuedSession {
   token: string;
   expires_at: string;
@@ -402,6 +434,45 @@ export class ApiClient {
 
   revokeDevice(id: string) {
     return this.request<void>('DELETE', `/auth/devices/${encodeURIComponent(id)}`);
+  }
+
+  // Link a new device (#45). A signed-in device starts a link and confirms
+  // or refuses it; the new device redeems the code, registers, and claims.
+  linkStart() {
+    return this.request<LinkStart>('POST', '/auth/links');
+  }
+
+  linkStatus(linkId: string) {
+    return this.request<LinkStatus>('GET', `/auth/links/${encodeURIComponent(linkId)}`);
+  }
+
+  /** Confirm with the number the new device shows, typed by the owner (the
+   * signed-in device is never sent it). A wrong number is a 400. */
+  linkConfirm(linkId: string, match: string) {
+    return this.request<void>('POST', `/auth/links/${encodeURIComponent(linkId)}/confirm`, { match });
+  }
+
+  linkRefuse(linkId: string) {
+    return this.request<void>('DELETE', `/auth/links/${encodeURIComponent(linkId)}`);
+  }
+
+  linkOptions(code: string, deviceName: string) {
+    return this.request<Ceremony>('POST', '/auth/link/options', { code, device_name: deviceName });
+  }
+
+  linkVerify(challengeId: string, credential: Json) {
+    return this.request<LinkVerified>('POST', '/auth/link/verify', {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  /** The new device asks whether the owner confirmed it: a session (200),
+   * still waiting (202) or ended (410, thrown as an ApiError). */
+  linkClaim(linkId: string) {
+    return this.request<IssuedSession | { status: 'waiting' }>('POST', '/auth/link/claim', {
+      link_id: linkId,
+    });
   }
 
   addDeviceOptions(deviceName: string) {

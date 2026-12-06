@@ -17,6 +17,11 @@ own copy is replaced, not appended to). So deployed apps read that header and
 nothing else; locally the socket peer is used. A request without the header
 falls into one shared "unknown" key, never a free pass.
 
+The laptop host behind its tailnet sidecar (#201, ADR 0032) uses "proxy":
+the rightmost ``X-Forwarded-For`` entry, believed only when the socket peer
+is one of ``JARVIS_TRUSTED_PROXIES`` (exact addresses). Any other peer, or
+a proxied request without the header, is keyed by the socket peer.
+
 The limiter is in process memory. Railway runs one replica; during a deploy
 overlap two processes each keep their own window, so the effective limit is
 at most twice the configured one for that minute. Tracked keys are bounded
@@ -56,10 +61,16 @@ class Limit:
 CEREMONY = "ceremony"
 # Recovery-code redemption: strict, since a code is a credential (#16).
 RECOVERY = "recovery"
+# Link-code redemption (#45): strict, like recovery (a code is a credential).
+LINK = "link"
+# The new device waiting for the owner to confirm: one request every 2-3 s.
+LINK_POLL = "link_poll"
 
 LIMITS: dict[str, Limit] = {
     CEREMONY: Limit(per_ip=30, global_=1500, window_seconds=60),
     RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
+    LINK: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
+    LINK_POLL: Limit(per_ip=40, global_=2000, window_seconds=60),
 }
 
 
@@ -122,9 +133,11 @@ class RateLimiter:
             return None
 
 
-def _normalise(value: str) -> str:
-    """An IPv4 address as is; an IPv6 address as its /64; anything that
-    isn't an address as one shared "unknown" key (never a free pass)."""
+def _normalise(value: str, *, whole_ipv6: bool = False) -> str:
+    """An IPv4 address as is; an IPv6 address as its /64 (or whole, for
+    tailnet addresses: every device in a tailnet shares one /64, #201);
+    anything that isn't an address as one shared "unknown" key (never a
+    free pass)."""
     try:
         ip = ipaddress.ip_address(value.strip())
     except ValueError:
@@ -132,13 +145,54 @@ def _normalise(value: str) -> str:
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return str(ip.ipv4_mapped)
+        if whole_ipv6:
+            return str(ip)
         return str(ipaddress.ip_network(f"{ip}/64", strict=False))
     return str(ip)
 
 
+def _forwarded_for(request: Request) -> str | None:
+    """The client address a trusted proxy reports (#201): the rightmost
+    X-Forwarded-For entry, the one the proxy itself appended, and only when
+    the socket peer is one of the trusted proxies. Anything a client puts
+    further left is ignored. ``None`` when the proxy sent no header."""
+    settings = request.app.state.settings
+    peer = request.client.host if request.client else ""
+    if peer not in settings.trusted_proxies:
+        return None
+    values = request.headers.getlist("x-forwarded-for")
+    if not values:
+        _note_proxy_header(present=False)
+        return None
+    _note_proxy_header(present=True)
+    return values[-1].split(",")[-1]
+
+
+_proxy_header_noted: set[bool] = set()
+
+
+def _note_proxy_header(*, present: bool) -> None:
+    """Log once per process whether the proxy sends the header, so the
+    owner can confirm per-client limits work (no address is logged)."""
+    if present not in _proxy_header_noted:
+        _proxy_header_noted.add(present)
+        logger.info(
+            "trusted proxy client address",
+            extra={"x_forwarded_for_present": present},
+        )
+
+
 def client_key(request: Request) -> str:
     """The client key used for limits (see the module docstring)."""
-    header: str | None = request.app.state.settings.client_ip_header()
+    settings = request.app.state.settings
+    if settings.client_ip_source == "proxy":
+        forwarded = _forwarded_for(request)
+        if forwarded is not None:
+            # Set by the tailnet proxy: one address per device, IPv6 too.
+            return _normalise(forwarded, whole_ipv6=True)
+        # Not from the proxy, or no header: the socket peer (never a free pass).
+        return _normalise(request.client.host) if request.client else UNKNOWN_CLIENT
+    header: str | None = settings.client_ip_header()
     if header is not None:
         return _normalise(request.headers.get(header, ""))
     return _normalise(request.client.host) if request.client else UNKNOWN_CLIENT

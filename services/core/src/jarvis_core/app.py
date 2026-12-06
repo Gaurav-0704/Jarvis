@@ -47,6 +47,7 @@ from jarvis_core.api import sources as sources_api
 from jarvis_core.api import suggestions as suggestions_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
+from jarvis_core.auth import link
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.auth.deps import purge_expired_proofs
@@ -80,6 +81,10 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/login/verify"),
         ("POST", "/auth/recover/options"),
         ("POST", "/auth/recover/verify"),
+        # Link a new device (#45): the new device has no session yet.
+        ("POST", "/auth/link/options"),
+        ("POST", "/auth/link/verify"),
+        ("POST", "/auth/link/claim"),
     }
 )
 
@@ -136,6 +141,7 @@ def _sweep_once(factory: Any) -> None:
         personal.fail_stale_runs(factory)
         settle_orphaned_holds(factory)
         purge_expired_proofs(factory)
+        link.purge_ended(factory)
         execute_job.sweep(factory)  # stuck executions → failed (ADR 0022 D4)
     except SQLAlchemyError as exc:
         # No schema yet (local dev before migrating). Deployed apps refuse

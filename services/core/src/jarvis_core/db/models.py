@@ -204,6 +204,43 @@ class RecoveryCode(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class DeviceLink(Base):
+    """A link-device flow (#45, ADR 0032): a signed-in device issues a short
+    one-time code; a new device redeems it, registers a passkey (kept here,
+    pending) and waits; the owner confirms on a signed-in device, which adds
+    the device; the new device then claims a session with the key it proved.
+    Never stores the code: ``lookup_hash`` is a SHA-256 of its lookup part,
+    ``code_hash`` a salt plus the scrypt hash of its secret part."""
+
+    __tablename__ = "device_links"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    created_by_device_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    lookup_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False, index=True)
+    code_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # open, redeemed, verified, confirmed, claimed, rejected, cancelled, failed
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    device_name: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Six digits shown on both screens for the owner to compare.
+    match_code: Mapped[str | None] = mapped_column(String(8))
+    # The new device's DPoP key thumbprint (RFC 7638), proved at verify.
+    jkt: Mapped[str | None] = mapped_column(String(64))
+    credential_id: Mapped[bytes | None] = mapped_column(LargeBinary)
+    public_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    sign_count: Mapped[int | None] = mapped_column(BigInteger)
+    new_device_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("devices.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
 class UserSettings(Base):
     """Per-owner settings. One row per owner."""
 
@@ -1304,6 +1341,7 @@ sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")
 sealed.register(Device, "name")
+sealed.register(DeviceLink, "device_name")
 sealed.register(AuthChallenge, "payload")
 sealed.register(HeldItem, "item")
 sealed.register(Decision, "title", "reasoning")

@@ -102,6 +102,10 @@ if ! exists anthropic_api_key; then
   unset api_key
 fi
 
+# Google OAuth client secret (Phase 3): empty means Google stays off. Fill it
+# later with: bash infra/laptop/set-secret.sh google_client_secret
+put google_client_secret "" '^$'
+
 # Owners and modes, through a container (no sudo).
 docker run --rm --user 0 -v "$DIR:/s" --entrypoint sh "$IMAGE" -c "
   set -e

@@ -12,7 +12,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { ApiClient, UnauthorizedError, withStepUp } from '@/api/client';
+import { ApiClient, ApiError, UnauthorizedError, withStepUp } from '@/api/client';
 import type { Approval, Me } from '@/api/client';
 import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
@@ -40,6 +40,13 @@ export interface AuthContextValue {
   register(input: { bootstrapToken: string; displayName: string; deviceName: string }): Promise<void>;
   /** Spend a recovery code, create a passkey on this device, sign in. */
   recover(input: { code: string; deviceName: string }): Promise<void>;
+  /** New device, step 1 (#45): spend a link code, create a passkey here and
+   * commit to this device's key. Returns what to show while the owner
+   * confirms on a signed-in device. */
+  startLink(input: { code: string; deviceName: string }): Promise<{ linkId: string; match: string }>;
+  /** New device, step 2: ask once whether the owner confirmed. Signs in on
+   * "signed_in"; "ended" means refused or expired. */
+  claimLink(linkId: string): Promise<'signed_in' | 'waiting' | 'ended' | 'added'>;
   signOut(): Promise<void>;
   stepUp(): Promise<void>;
   refresh(): Promise<void>;
@@ -161,6 +168,38 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     [api, keys, adopt],
   );
 
+  const startLink = useCallback<AuthContextValue['startLink']>(
+    async ({ code, deviceName }) => {
+      const ceremony = await api.linkOptions(code, deviceName);
+      const credential = await keys.create(ceremony.options);
+      // The key made here proves this device at verify and again at claim.
+      await api.newKey();
+      const verified = await api.linkVerify(ceremony.challenge_id, credential);
+      return { linkId: verified.link_id, match: verified.match };
+    },
+    [api, keys],
+  );
+
+  const claimLink = useCallback<AuthContextValue['claimLink']>(
+    async (linkId) => {
+      try {
+        const result = await api.linkClaim(linkId);
+        if ('token' in result) {
+          await adopt(result.token);
+          return 'signed_in';
+        }
+        return 'waiting';
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 410) {
+          // 'added': confirmed, but the claim window passed: sign in with the passkey.
+          return err.detail === 'added' ? 'added' : 'ended';
+        }
+        throw err;
+      }
+    },
+    [api, adopt],
+  );
+
   const signOut = useCallback(async () => {
     // The core also drops this device's push subscription on logout; here
     // we remove it from the browser too (best effort, web only).
@@ -220,6 +259,8 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       signIn,
       register,
       recover,
+      startLink,
+      claimLink,
       signOut,
       stepUp,
       refresh: loadMe,
@@ -227,7 +268,21 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       call,
       approve,
     }),
-    [state, api, signIn, register, recover, signOut, stepUp, loadMe, addPasskey, call, approve],
+    [
+      state,
+      api,
+      signIn,
+      register,
+      recover,
+      startLink,
+      claimLink,
+      signOut,
+      stepUp,
+      loadMe,
+      addPasskey,
+      call,
+      approve,
+    ],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

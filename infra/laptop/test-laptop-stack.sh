@@ -19,6 +19,7 @@ cd "$(dirname "$0")"
 IMAGE=${JARVIS_IMAGE:-jarvis-core:laptop}
 PROJECT=jarvis-laptop-test
 PORT=18800
+NET=172.30.48  # its own subnet, so it runs next to a live stack
 TMP=$(mktemp -d)
 AGE_IMAGE=jarvis-age-test:local
 # alpine:3.21, pinned by digest; age from Alpine's signed package repository.
@@ -58,6 +59,7 @@ JARVIS_ALLOWED_ORIGINS=["https://laptop.test.ts.net"]
 JARVIS_VAPID_SUBJECT=https://laptop.test.ts.net
 JARVIS_SECRETS_DIR=$TMP/secrets
 JARVIS_CORE_PORT=$PORT
+JARVIS_TAILNET_PREFIX=$NET
 EOF
 
 # 1. secrets
@@ -66,16 +68,30 @@ modes=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE
   'for f in /s/*; do stat -c "%n %a %u" "$f"; done')
 echo "$modes" | grep -v " 400 " && fail "a secret file isn't 0400"
 echo "$modes" | grep -q "/s/postgres_password 400 999" || fail "postgres_password owner"
-[ "$(echo "$modes" | grep -c " 400 10001")" = 9 ] || fail "core secret owners"
-ok "10 secret files, 0400, owned by 10001 (postgres_password by 999)"
+[ "$(echo "$modes" | grep -c " 400 10001")" = 10 ] || fail "core secret owners"
+ok "11 secret files, 0400, owned by 10001 (postgres_password by 999)"
 sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c 'sha256sum /s/*'; }
 first=$(sums)
 bash init-secrets.sh </dev/null >/dev/null
 [ "$(sums)" = "$first" ] || fail "rerun replaced a key"
-ok "rerunning init-secrets keeps every existing file"
+# set-secret.sh: fills a typed secret (hidden input, here from stdin), keeps
+# owner and mode, refuses a malformed value and refuses keyrings.
+printf 'test-google-secret-value-123456\n' | bash set-secret.sh google_client_secret >/dev/null 2>&1 \
+  || fail "set-secret refused a valid Google secret"
+g=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c \
+  'stat -c "%a %u" /s/google_client_secret; wc -c < /s/google_client_secret')
+[ "$g" = "$(printf '400 10001\n31')" ] || fail "set-secret wrote: $g"
+printf 'not a key\n' | bash set-secret.sh anthropic_api_key >/dev/null 2>&1 \
+  && fail "set-secret accepted a malformed API key"
+printf 'k1:xxx\n' | bash set-secret.sh encryption_keys >/dev/null 2>&1 \
+  && fail "set-secret replaced a keyring"
+[ "$(sums | grep encryption_keys)" = "$(echo "$first" | grep encryption_keys)" ] \
+  || fail "the keyring changed"
+printf '\n' | bash set-secret.sh google_client_secret >/dev/null 2>&1  # back to off
+ok "rerunning init-secrets keeps every file; set-secret fills a typed secret and refuses keyrings and malformed values"
 
 # 2. up
-"${COMPOSE[@]}" up -d --wait --wait-timeout 180 >/dev/null 2>&1
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
 healthy || fail "health"
 ok "stack up; /health ok"
 role=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc \
@@ -88,6 +104,50 @@ core_ports=$(docker port "$PROJECT-core-1")
 [ "$core_ports" = "8000/tcp -> 127.0.0.1:$PORT" ] || fail "core published as: $core_ports"
 [ -z "$(docker port "$PROJECT-db-1")" ] || fail "db is published"
 ok "core published on 127.0.0.1:$PORT only; db not published"
+
+# 3a. the sidecar refuses a prefix that disagrees with serve.json (it never
+# reaches containerboot, so nothing contacts Tailscale). This stack's own
+# prefix ($NET) differs from serve.json's: refused. Control: check-only with
+# the default prefix passes.
+tout=$("${COMPOSE[@]}" run --rm --no-deps tailscale 2>&1) && fail "sidecar started with a mismatched prefix"
+echo "$tout" | grep -q "refusing to start" || { echo "$tout" | tail -3 >&2; fail "sidecar refused for another reason"; }
+"${COMPOSE[@]}" run --rm --no-deps -e JARVIS_TAILNET_PREFIX=172.30.47 -e TS_CHECK_ONLY=1 tailscale \
+  2>&1 | grep -q "serve config matches" || fail "control: sidecar check with the default prefix"
+ok "sidecar refuses a prefix that disagrees with serve.json (control: default prefix matches)"
+
+# 3b. per-device rate limits through the tailnet sidecar (#201). The sidecar
+# isn't started here (it would contact Tailscale); a stand-in container takes
+# its fixed address and sends what `tailscale serve` sends: X-Forwarded-For
+# set to the device's tailnet address. Recovery allows 5 tries per 15 min.
+probe='
+import sys, urllib.request, urllib.error
+xff, n, core = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+codes = []
+for _ in range(n):
+    req = urllib.request.Request(f"http://{core}:8000/auth/recover/options",
+                                 data=b"{}", method="POST",
+                                 headers={"Content-Type": "application/json",
+                                          "X-Forwarded-For": xff})
+    try:
+        codes.append(urllib.request.urlopen(req, timeout=10).status)
+    except urllib.error.HTTPError as e:
+        codes.append(e.code)
+print(" ".join(map(str, codes)))
+'
+as_proxy() { # address xff count
+  docker run --rm --network "${PROJECT}_tailnet" --ip "$1" --entrypoint python "$IMAGE" -c "$probe" "$2" "$3" "$NET.3"
+}
+flood=$(as_proxy $NET.2 100.101.1.66 6)
+[ "${flood##* }" = 429 ] || fail "the flooding device was not limited: $flood"
+other=$(as_proxy $NET.2 100.101.1.7 1)
+[ "$other" != 429 ] || fail "another device was locked out by the flood"
+ok "per-device limits: the flooding device gets 429, another device still gets in ($other)"
+# Control: the same header from any other address is ignored (keyed by peer).
+spoof=$(as_proxy $NET.4 100.101.1.8 6)
+[ "${spoof##* }" = 429 ] || fail "untrusted sender not limited by its own address: $spoof"
+fresh=$(as_proxy $NET.2 100.101.1.8 1)
+[ "$fresh" != 429 ] || fail "a header from an untrusted sender was believed"
+ok "control: X-Forwarded-For from an untrusted address is ignored"
 
 # 4. data
 seed='
@@ -163,7 +223,7 @@ with Session(create_engine(s.sqlalchemy_url())) as db:
 ' | tail -n 1)
 [ "$name" = "Restore Marker" ] || fail "sealed card after restore: '$name'"
 ok "the sealed card decrypts with the same keyring after restore"
-"${COMPOSE[@]}" up -d --wait --wait-timeout 180 >/dev/null 2>&1
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
 healthy || fail "health after restore"
 ok "core starts again after restore"
 
@@ -174,6 +234,9 @@ ok "control: restore refuses a database that has tables"
 
 # 7c. the core refuses the owner role. The owner URL goes in as a 0400 file
 # owned by the service user, never on a command line.
+# The running core holds its fixed tailnet address, so a one-off core
+# container needs it stopped first.
+"${COMPOSE[@]}" stop core >/dev/null 2>&1
 docker run --rm --user 0 -v "$TMP:/t" --entrypoint sh "$IMAGE" -c \
   'cp /t/secrets/migration_database_url /t/owner_url && chown 10001:10001 /t/owner_url && chmod 0400 /t/owner_url'
 out=$("${COMPOSE[@]}" run --rm -T --no-deps -v "$TMP/owner_url:/run/secrets/owner_url:ro" \

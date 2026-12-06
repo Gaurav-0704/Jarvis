@@ -6,6 +6,7 @@ secret value is also registered with the log redactor at startup.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from decimal import Decimal
 from enum import StrEnum
@@ -78,8 +79,13 @@ class Settings(BaseSettings):
     # Where rate limits (ADR 0013) read the client address: "x-real-ip" (a
     # proxy that overwrites the header, as Railway's edge does), "peer" (the
     # socket peer: the laptop host, #136), or "auto" (x-real-ip when
-    # deployed, else peer). Deployed off Railway it must be set explicitly.
-    client_ip_source: Literal["auto", "x-real-ip", "peer"] = "auto"
+    # deployed, else peer), or "proxy" (the laptop behind the tailnet sidecar,
+    # #201: the rightmost X-Forwarded-For, trusted only when the socket peer is
+    # one of trusted_proxies). Deployed off Railway it must be set explicitly.
+    client_ip_source: Literal["auto", "x-real-ip", "peer", "proxy"] = "auto"
+    # Exact proxy addresses (no networks, no wildcards) whose X-Forwarded-For
+    # is believed. Only used with client_ip_source="proxy" (JSON list in env).
+    trusted_proxies: list[str] = []
 
     # --- Auth (passkeys / WebAuthn) ---
     # Relying-party id: the app's domain (no scheme/port), e.g. "app.example.com".
@@ -239,13 +245,26 @@ class Settings(BaseSettings):
         """Staging/production, or running on Railway whatever the setting says."""
         return self.environment in DEPLOYED_ENVIRONMENTS or running_on_railway()
 
+    def _check_trusted_proxies(self) -> None:
+        """The "proxy" source needs exact addresses: a network or a wildcard would let
+        any client in it choose its own rate-limit key (#201)."""
+        if not self.trusted_proxies:
+            msg = "JARVIS_CLIENT_IP_SOURCE=proxy needs JARVIS_TRUSTED_PROXIES"
+            raise RuntimeError(msg)
+        for value in self.trusted_proxies:
+            try:
+                ipaddress.ip_address(value)
+            except ValueError:
+                msg = "JARVIS_TRUSTED_PROXIES must list exact IP addresses"
+                raise RuntimeError(msg) from None
+
     def client_ip_header(self) -> str | None:
         """The header that carries the client IP for rate limits (#15), or
         ``None`` to use the socket peer. Deployed apps on Railway sit behind
         its edge, which overwrites ``X-Real-IP`` on every request (ADR 0013).
         The laptop host (#136) uses the socket peer."""
-        if self.client_ip_source == "peer":
-            return None
+        if self.client_ip_source in ("peer", "proxy"):
+            return None  # proxy: see auth.ratelimit.client_key
         if self.client_ip_source == "x-real-ip":
             return "x-real-ip"
         return "x-real-ip" if self.is_deployed() else None
@@ -276,8 +295,10 @@ class Settings(BaseSettings):
                 # Off Railway nothing is known to overwrite X-Real-IP: a
                 # guess either trusts a client-set header or puts every
                 # client in one rate-limit bucket (#136).
-                msg = "JARVIS_CLIENT_IP_SOURCE must be peer or x-real-ip off Railway"
+                msg = "JARVIS_CLIENT_IP_SOURCE must be set explicitly off Railway"
                 raise RuntimeError(msg)
+        if self.client_ip_source == "proxy":
+            self._check_trusted_proxies()
         if running_on_railway() and self.client_ip_source == "peer":
             # The socket peer on Railway is its edge: one bucket for everyone.
             msg = "JARVIS_CLIENT_IP_SOURCE=peer is wrong on Railway (peer = its edge)"

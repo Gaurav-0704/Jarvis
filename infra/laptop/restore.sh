@@ -50,6 +50,9 @@ if [ "$tables" != "0" ]; then
   echo "refusing: the database already has $tables tables (restore needs a fresh volume)" >&2
   exit 1
 fi
+# Past the refusal: one-off core containers below take the core's fixed
+# tailnet address, so a core left running (and its sidecar) is stopped.
+"${COMPOSE[@]}" stop core tailscale >/dev/null 2>&1 || true
 # The live checkpoint file is the evidence of a rollback: a restored older
 # backup must never overwrite newer signed checkpoints. Removing it is a
 # deliberate step (`docker volume rm <project>_audit-checkpoints`), not a
