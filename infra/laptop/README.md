@@ -21,6 +21,28 @@ The core connects to Postgres as `jarvis_app` (it can't rewrite the audit
 log, ADR 0015) and refuses to start as anything stronger. Only `migrate`
 holds the owner's database URL.
 
+## Install in one command (Phase 11, #274)
+In WSL, from a checkout of a release tag, with Docker Desktop running:
+```bash
+bash infra/laptop/install.sh
+```
+It asks for two things:
+- your tailnet name (Tailscale admin console > DNS, for example `tail1234.ts.net`);
+- your own Anthropic key (hidden; Enter leaves model calls off).
+
+It then writes `~/.jarvis/laptop.env`, builds the image locally, makes the secrets, starts the stack, runs the self-audit and prints the next steps. Running it again changes nothing. The manual steps below are what it does.
+
+## Updating to a release
+```bash
+bash infra/laptop/update.sh v0.11.0              # or --check-only first
+```
+It applies a release only if all of these hold:
+- the tag is signed by a key in `infra/release/allowed_signers` (read from the version you run now);
+- its commit is on `main`;
+- it is newer than what runs now.
+
+Then it backs up first (backups must be set up), checks out the tag, builds locally, adds any new secret files, restarts and runs the self-audit. Run it from a checkout used only for the laptop host, not one you edit: it checks out the tag there and refuses local changes.
+
 ## First start
 
 1. Build the image (from the repo root):

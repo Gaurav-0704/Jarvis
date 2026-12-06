@@ -172,4 +172,27 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 3. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
 
 ## Results
-Written by slices 1-3.
+
+### Slice 1: install and update (gate evidence and the review are in its PR)
+- **`infra/laptop/install.sh`**, in one command:
+  - checks the prerequisites;
+  - writes `~/.jarvis/laptop.env` from the tailnet name (asked once, validated, never overwritten);
+  - builds the image locally;
+  - makes the secrets through `init-secrets.sh` (the Anthropic key is asked once, hidden, D2);
+  - starts the stack until the core is healthy;
+  - runs the self-audit and prints the next steps.
+
+  Rerunning changes nothing. The Tailscale login stays the person's own step (printed, never automated).
+- **Self-audit on a fresh install** (checked in WSL): 18 pass, 1 warn, 1 fail, 5 skip. The fail is `config.backups` (no backup exists yet), which `install.sh` explains. The warn is `config.database_roles`, by design (only the `migrate` service holds the owner's database URL). DoD item 1's "self-audit passing" therefore means "no failure except the first backup".
+- **`infra/laptop/update.sh vX.Y.Z`** (D3):
+  - It checks the tag's SSH signature against `infra/release/allowed_signers`, copied from the installed version before anything changes, so a tag can't bring its own key. PGP and X.509 verification are switched off, so no key in a local gpg keyring can stand in.
+  - The signed tag's own name must be the one asked for: a remote can't serve another signed tag under this name.
+  - It requires the tag's commit to be on `main`, refuses downgrades and refuses local changes.
+  - It backs up first, then builds from a `git archive` of the verified commit (stray or planted files in the checkout never reach the image). It adds new secret files, restarts, runs the self-audit, and moves the checkout to the verified commit by id.
+
+  `--check-only` verifies without changing anything. The key list ships empty: no release can be applied until the owner's release key is pinned (owner step).
+- **Tests: `infra/laptop/test-install-update.sh`**, run in CI by the laptop-stack workflow:
+  - Install: a fresh install is healthy with secrets at 0400; no secret file's contents appear in the output (checked value by value, with a typed dummy key); a second run changes nothing; a malformed tailnet name is refused.
+  - Update: a signed, newer release on main is accepted. Refused are an unsigned tag, an unknown key, a tag whose commit pins its own key, a PGP-signed tag, a signed tag served under another name, a tag off main, a downgrade, a malformed name, local changes and an empty key list.
+  - Switching off the signature, trusted-key, tag-name, main and downgrade checks each fails a test.
+  - Not covered in CI: the full update run (backup, export, build, restart). It needs a configured backup recipient; it is the owner's step at the gate with the first signed release.
