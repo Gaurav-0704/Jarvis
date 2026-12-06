@@ -1380,6 +1380,8 @@ class EmergencyCall(Base):
     reason: Mapped[str | None] = mapped_column(String(64))
     provider_ref: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created_at()
+    # When the executor cleared it to dial: caps and the sweep count from here.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     placed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

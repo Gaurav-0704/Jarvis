@@ -98,6 +98,8 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             "thread_id",
             "time_zone",
             "in_reply_to",
+            "number_id",
+            "number_hash",
         ):
             found += [f.kind for f in redact(value).findings]
     return found

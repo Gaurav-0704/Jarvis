@@ -14,9 +14,11 @@ that turns it into a call. Like :mod:`jarvis_executor.run`:
    The number must be the one the rule names (id and keyed hash), the
    owner's, verified and not revoked. Stop-all outbound must be off. The
    kill switch does **not** stop this kind (decision D8). The rule's caps
-   allow it (calls a day, the gap between calls), and the outbound rate
-   limits allow it (#70, recorded in the same step). Then ``calling`` and
-   ``execute.started`` are committed.
+   allow it (dial attempts a day, the gap between them), and the outbound rate
+   limits allow it (#70, recorded in the same step). The finding the call
+   was queued for is re-checked (trusted, unacknowledged, under a day old),
+   and a trusted ``approval.withdrawn`` entry refuses for good. Then
+   ``calling`` and ``execute.started`` are committed.
 2. The call, with no transaction open, saying the rule's fixed text.
 3. ``placed`` (with the provider's id) or ``failed``, and its audit entry.
 
@@ -41,12 +43,14 @@ from jarvis_core.actions import SPOKEN_TEXT, StandingCallRule, parse_payload
 from jarvis_core.approvals import canonical_payload, payload_hash
 from jarvis_core.db.models import (
     Approval,
+    AuditLogEntry,
     Device,
     EmergencyCall,
     EmergencyNumber,
     UserSettings,
 )
 from jarvis_core.emergency.numbers import number_hash
+from jarvis_core.security import monitor, report
 from jarvis_core.settings import Settings
 from jarvis_executor import limits
 from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
@@ -57,6 +61,7 @@ from jarvis_guardian.dlp import Ref
 ACTOR = "executor"
 ACTION = "call.owner_emergency"
 DAY = timedelta(days=1)
+MAX_AGE = timedelta(hours=24)  # as the escalation job
 
 
 @dataclass(frozen=True)
@@ -98,18 +103,55 @@ def _refuse(db: Session, call: EmergencyCall, code: str, at: datetime) -> str:
 def _caps(
     db: Session, call: EmergencyCall, rule: StandingCallRule, at: datetime
 ) -> str | None:
-    placed = db.scalars(
-        select(EmergencyCall.placed_at).where(
+    # Every dial attempt counts: one in flight, placed, or failed after the
+    # provider may have rung (a failure is not proof it didn't).
+    started = db.scalars(
+        select(EmergencyCall.started_at).where(
             EmergencyCall.owner_id == call.owner_id,
-            EmergencyCall.status == "placed",
-            EmergencyCall.placed_at > at - DAY,
+            EmergencyCall.status.in_(("calling", "placed", "failed")),
+            EmergencyCall.started_at > at - DAY,
         )
     ).all()
-    if len(placed) >= rule.max_per_day:
+    if len(started) >= rule.max_per_day:
         return "cap_per_day"
-    newest = max((t for t in placed if t is not None), default=None)
+    newest = max((t for t in started if t is not None), default=None)
     if newest is not None and at - newest < timedelta(minutes=rule.min_gap_minutes):
         return "cap_gap"
+    return None
+
+
+def _withdrawn(db: Session, call: EmergencyCall) -> bool:
+    """Whether a trusted ``approval.withdrawn`` entry names this approval:
+    a withdrawal stays final even if the row's status is flipped back."""
+    rows = db.scalars(
+        select(AuditLogEntry).where(
+            AuditLogEntry.owner_id == call.owner_id,
+            AuditLogEntry.action == "approval.withdrawn",
+            AuditLogEntry.target == Ref.of("approval", call.approval_id),
+        )
+    ).all()
+    keys = audit.keys()
+    return any(monitor.trusted(r, keys) for r in rows)
+
+
+def _finding_refusal(
+    db: Session, call: EmergencyCall, rule: StandingCallRule, at: datetime
+) -> str | None:
+    """Re-check, at dial time, the finding the call was queued for: still a
+    trusted finding of a kind the rule names, not acknowledged since, and
+    less than a day old. A call row written without the escalation job (no
+    finding, or a forged one) doesn't dial."""
+    if call.finding_seq is None:
+        return "no_finding"
+    match = [
+        f for f in report.findings(db, call.owner_id, at) if f.seq == call.finding_seq
+    ]
+    if not match or match[0].kind not in rule.triggers:
+        return "no_finding"
+    if match[0].acknowledged:
+        return "acknowledged"
+    if at - match[0].ts > MAX_AGE:
+        return "finding_too_old"
     return None
 
 
@@ -134,7 +176,7 @@ def prepare(
         or row.action != ACTION
     ):
         return _refuse(db, call, "not_standing", at)
-    if row.status != "approved":
+    if row.status != "approved" or _withdrawn(db, call):
         return _refuse(db, call, "not_approved", at)
     if row.expires_at is not None and row.expires_at <= at:
         return _refuse(db, call, "expired", at)
@@ -177,6 +219,9 @@ def prepare(
         and number_hash(call.owner_id, number.number) == rule.number_hash
     ):
         return _refuse(db, call, "wrong_number", at)
+    stale = _finding_refusal(db, call, rule, at)
+    if stale is not None:
+        return _refuse(db, call, stale, at)
     capped = _caps(db, call, rule, at)
     if capped is not None:
         return _refuse(db, call, capped, at)
@@ -192,6 +237,7 @@ def prepare(
     if code is not None:
         return _refuse(db, call, code, at)
     call.status = "calling"
+    call.started_at = at
     _audit(db, call, "execute.started", at)
     return CallPlan(
         call.id, call.owner_id, row.id, number.number, SPOKEN_TEXT[rule.text_id]
@@ -226,6 +272,17 @@ def execute_alarm(
         if call is None:
             return "missing"
         at = now()
+        if call.status != "calling":
+            # Swept as interrupted while the provider was answering: keep
+            # that outcome, record what actually happened next to it.
+            _audit(
+                db,
+                call,
+                "execute.done_late",
+                at,
+                outcome="failed" if failed is not None else "placed",
+            )
+            return f"late:{call.status}"
         if failed is not None:
             call.status = "failed"
             call.reason = failed[:64]
@@ -250,7 +307,7 @@ def sweep_calls(
             select(EmergencyCall)
             .where(
                 EmergencyCall.status == "calling",
-                EmergencyCall.created_at < now - older_than,
+                EmergencyCall.started_at < now - older_than,
             )
             .with_for_update(skip_locked=True)
         ).all()

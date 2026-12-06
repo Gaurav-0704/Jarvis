@@ -103,6 +103,10 @@ def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             "thread_id",
             "time_zone",
             "in_reply_to",
+            # Ids and keyed hashes, not text (Phase 8): a hex digest can look
+            # like a card number to the filter and be silently redacted.
+            "number_id",
+            "number_hash",
         ):
             result = redact(value)
             kinds += [f.kind for f in result.findings]
@@ -346,25 +350,30 @@ def _approve_verify(
     return row
 
 
-def withdraw_standing(
+def withdraw_open(
     db: Session, owner_id: uuid.UUID, actor: str, action: str, now: datetime
 ) -> int:
-    """End the owner's standing approvals for ``action`` (pending or
-    approved), at once and without a passkey: withdrawing must be easy
-    (ADR 0038). The executor refuses a withdrawn one. Returns how many."""
+    """End the owner's open approvals for ``action``: pending ones of any
+    mode, and approved standing ones (ADR 0038), at once and without a
+    passkey (withdrawing must be easy). The stored signature and nonce are
+    cleared, so flipping the status back can't revive it, and the
+    ``approval.withdrawn`` entry makes the executor refuse it for good.
+    Returns how many."""
     rows = db.scalars(
         select(Approval)
         .where(
             Approval.owner_id == owner_id,
             Approval.action == action,
-            Approval.mode == "standing",
-            Approval.status.in_(("pending", "approved")),
+            (Approval.status == "pending")
+            | ((Approval.status == "approved") & (Approval.mode == "standing")),
         )
         .with_for_update()
     ).all()
     for row in rows:
         row.status = "rejected"
         row.decided_at = now
+        row.assertion = None
+        row.nonce = None
         audit.append(
             db,
             owner_id=owner_id,

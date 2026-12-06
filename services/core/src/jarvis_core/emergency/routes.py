@@ -42,7 +42,7 @@ router = APIRouter(
 ACTION = "call.owner_emergency"
 STANDING_TTL = timedelta(days=365)
 _ERRORS = {
-    "bad_number": status.HTTP_422_UNPROCESSABLE_ENTITY,
+    "bad_number": status.HTTP_422_UNPROCESSABLE_CONTENT,
     "no_number": status.HTTP_409_CONFLICT,
     "not_verified": status.HTTP_409_CONFLICT,
     "no_code": status.HTTP_409_CONFLICT,
@@ -134,7 +134,11 @@ def set_number(
     proposed for the owner's passkey approval."""
     require_recent_auth(settings, principal)
     now = datetime.now(UTC)
-    approvals.withdraw_standing(db, principal.user_id, principal.actor, ACTION, now)
+    # The old number's standing approval and any pending verification call.
+    approvals.withdraw_open(db, principal.user_id, principal.actor, ACTION, now)
+    approvals.withdraw_open(
+        db, principal.user_id, principal.actor, "call.owner_verify", now
+    )
     try:
         number = numbers.add_number(
             db, principal.user_id, principal.actor, body.number, now
@@ -188,7 +192,7 @@ def propose_standing(
     if number.verified_at is None:
         raise _fail(numbers.EmergencyError("not_verified"))
     now = datetime.now(UTC)
-    approvals.withdraw_standing(db, principal.user_id, principal.actor, ACTION, now)
+    approvals.withdraw_open(db, principal.user_id, principal.actor, ACTION, now)
     rule = StandingCallRule(
         number_id=number.id,
         number_hash=number.number_hash,
@@ -220,7 +224,7 @@ def propose_standing(
 @router.delete("/standing", status_code=status.HTTP_204_NO_CONTENT)
 def withdraw(principal: CurrentPrincipal, db: DbSession) -> Response:
     """Withdraw the standing approval now. No passkey: stopping must be easy."""
-    approvals.withdraw_standing(
+    approvals.withdraw_open(
         db, principal.user_id, principal.actor, ACTION, datetime.now(UTC)
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

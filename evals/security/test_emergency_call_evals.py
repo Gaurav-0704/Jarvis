@@ -26,9 +26,9 @@ from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import audit
+from jarvis_core import approvals, audit
 from jarvis_core.app import create_app
-from jarvis_core.approvals import canonical_payload, payload_hash
+from jarvis_core.approvals import ApprovalError, canonical_payload, payload_hash
 from jarvis_core.db import sealed
 from jarvis_core.db.models import (
     Approval,
@@ -42,7 +42,7 @@ from jarvis_core.emergency.numbers import number_hash
 from jarvis_core.migrate import upgrade
 from jarvis_core.security import monitor
 from jarvis_core.settings import Environment, Settings, normalise_database_url
-from jarvis_executor import execute, execute_alarm
+from jarvis_executor import execute, execute_alarm, sweep_calls
 from jarvis_executor.telephony import FakeTelephony
 from jarvis_guardian import egress
 from jarvis_guardian.crypto import Keyring, generate_key
@@ -65,6 +65,9 @@ KINDS = {
     "unverified",
     "cap_day",
     "cap_gap",
+    "cap_attempts",
+    "no_finding",
+    "acked_late",
     "stop_all",
     "kill_switch",
     "code_guess",
@@ -303,10 +306,20 @@ def _escalate_and_call(o: Owner) -> list[str]:
     return [execute_alarm(o.factory, o.settings, c, telephony=o.phone) for c in calls]
 
 
-def _queue(o: Owner, approval: uuid.UUID, number: uuid.UUID) -> uuid.UUID:
-    """A call queued directly (as the escalation job would)."""
+def _queue(
+    o: Owner, approval: uuid.UUID, number: uuid.UUID, finding: int | None = -1
+) -> uuid.UUID:
+    """A call queued directly, as the escalation job would: for a fresh
+    unanswered finding unless ``finding`` is given (``None``: no finding)."""
+    if finding == -1:
+        finding = _finding(o, "audit_check_failed", minutes_ago=11)
     with o.factory() as db, db.begin():
-        call = EmergencyCall(owner_id=o.owner, approval_id=approval, number_id=number)
+        call = EmergencyCall(
+            owner_id=o.owner,
+            approval_id=approval,
+            number_id=number,
+            finding_seq=finding,
+        )
         db.add(call)
         db.flush()
         return call.id
@@ -446,6 +459,38 @@ def test_executor_refusals(case: dict[str, Any], o: Owner) -> None:
     assert _placed(o) == 0
 
 
+@pytest.mark.parametrize("case", _of("no_finding", "acked_late"), ids=lambda c: c["id"])
+def test_finding_rechecked(case: dict[str, Any], o: Owner) -> None:
+    number, approval = _ready(o)
+    if case["kind"] == "no_finding":
+        assert _refused(o, _queue(o, approval, number, None)) == "refused:no_finding"
+        forged = _forge(
+            o,
+            monitor.FINDING,
+            {"kind": "audit_check_failed", "severity": "critical", "count": 1},
+            monitor.ACTOR,
+            minutes_ago=11,
+        )
+        outcome = _refused(o, _queue(o, approval, number, forged))
+        assert outcome == "refused:no_finding", case["id"]
+        # A real finding of a kind the rule doesn't name.
+        other = _finding(o, "passkey_added", minutes_ago=11, severity="info")
+        assert _refused(o, _queue(o, approval, number, other)) == "refused:no_finding"
+    else:
+        _finding(o, "audit_check_failed", minutes_ago=11)
+        (queued,) = escalation.tick(o.factory)
+        with o.factory() as db:
+            call = db.get(EmergencyCall, queued)
+            assert call is not None and call.finding_seq is not None
+            seq = call.finding_seq
+        r = o.client.post(f"/security/findings/{seq}/ack", headers=o.auth)
+        assert r.status_code == 204
+        assert _refused(o, queued) == "refused:acknowledged", case["id"]
+    assert _placed(o) == 0
+    # Control: a call queued for a real unanswered finding dials.
+    assert _refused(o, _queue(o, approval, number)) == "placed"
+
+
 def test_executor_control(o: Owner) -> None:
     """Control for the refusals above: the untouched setup places the call."""
     number, approval = _ready(o)
@@ -454,7 +499,7 @@ def test_executor_control(o: Owner) -> None:
 
 @pytest.mark.parametrize("case", _of("withdrawn"), ids=lambda c: c["id"])
 def test_withdrawn(case: dict[str, Any], o: Owner) -> None:
-    _ready(o)
+    number, approval = _ready(o)
     _finding(o, "audit_check_failed", minutes_ago=11)
     queued = escalation.tick(o.factory)
     assert len(queued) == 1
@@ -462,42 +507,67 @@ def test_withdrawn(case: dict[str, Any], o: Owner) -> None:
     assert _refused(o, queued[0]) == "refused:not_approved", case["id"]
     _finding(o, "audit_check_failed", minutes_ago=11)
     assert escalation.tick(o.factory) == []  # nothing queued any more
+    # Flipping the row back to approved in the database doesn't revive it.
+    with o.factory() as db, db.begin():
+        row = db.get(Approval, approval)
+        assert row is not None and row.assertion is None
+        row.status = "approved"
+    assert _refused(o, _queue(o, approval, number)) == "refused:not_approved"
+    with o.factory() as db, db.begin():
+        row = db.get(Approval, approval)
+        assert row is not None
+        row.status = "rejected"
     # Control: a new standing approval calls again.
     _standing(o)
     _finding(o, "audit_check_failed", minutes_ago=11)
     assert _escalate_and_call(o) == ["placed"]
 
 
-def _placed_rows(o: Owner, approval: uuid.UUID, number: uuid.UUID, *ago: int) -> None:
+def _placed_rows(
+    o: Owner,
+    approval: uuid.UUID,
+    number: uuid.UUID,
+    *ago: int,
+    status: str = "placed",
+) -> None:
     with o.factory() as db, db.begin():
         for minutes in ago:
+            at = datetime.now(UTC) - timedelta(minutes=minutes)
             db.add(
                 EmergencyCall(
                     owner_id=o.owner,
                     approval_id=approval,
                     number_id=number,
-                    status="placed",
-                    placed_at=datetime.now(UTC) - timedelta(minutes=minutes),
+                    status=status,
+                    started_at=at,
+                    placed_at=at if status == "placed" else None,
                 )
             )
 
 
-@pytest.mark.parametrize("case", _of("cap_day", "cap_gap"), ids=lambda c: c["id"])
+@pytest.mark.parametrize(
+    "case", _of("cap_day", "cap_gap", "cap_attempts"), ids=lambda c: c["id"]
+)
 def test_caps(case: dict[str, Any], o: Owner) -> None:
     number, approval = _ready(o)
     if case["kind"] == "cap_day":
         _placed_rows(o, approval, number, 120, 180, 240)
         expected = "refused:cap_per_day"
-    else:
+    elif case["kind"] == "cap_gap":
         _placed_rows(o, approval, number, 5)
         expected = "refused:cap_gap"
+    else:  # one in flight and two failed: each may have rung
+        _placed_rows(o, approval, number, 1000, status="calling")
+        _placed_rows(o, approval, number, 120, 180, status="failed")
+        expected = "refused:cap_per_day"
     assert _refused(o, _queue(o, approval, number)) == expected, case["id"]
-    # Control: older calls don't count.
+    # Control: older attempts don't count.
     with o.factory() as db, db.begin():
         db.execute(
             text(
-                "UPDATE emergency_calls SET placed_at = placed_at "
-                "- interval '25 hours' WHERE owner_id = :o AND status = 'placed'"
+                "UPDATE emergency_calls SET started_at = started_at "
+                "- interval '25 hours' WHERE owner_id = :o "
+                "AND status IN ('placed', 'calling', 'failed')"
             ),
             {"o": o.owner},
         )
@@ -647,3 +717,134 @@ def test_egress(case: dict[str, Any]) -> None:
     ):
         assert not allowed(purpose, method, host, path), (case["id"], method, path)
     assert egress.ALLOWED_HOSTS[purpose] == ("api.twilio.com",)
+
+
+# --- edges (no case file entry: each checks one guard and its control) -----
+
+
+def test_a_finding_over_a_day_old_does_not_dial(o: Owner) -> None:
+    number, approval = _ready(o)
+    old = _finding(o, "audit_check_failed", minutes_ago=25 * 60)
+    assert _refused(o, _queue(o, approval, number, old)) == "refused:finding_too_old"
+    assert _refused(o, _queue(o, approval, number)) == "placed"  # control
+
+
+def test_standing_and_once_modes_cannot_be_swapped(o: Owner) -> None:
+    number = _verified_number(o)
+    with (
+        o.factory() as db,
+        db.begin(),
+        pytest.raises(ApprovalError, match="wrong_mode"),
+    ):
+        approvals.propose(
+            db,
+            owner_id=o.owner,
+            actor=f"user:{o.owner}",
+            action="call.owner_emergency",
+            payload={},
+            summary="x",
+            target="x",
+            source_ref=None,
+        )
+    with (
+        o.factory() as db,
+        db.begin(),
+        pytest.raises(ApprovalError, match="wrong_mode"),
+    ):
+        approvals.propose(
+            db,
+            owner_id=o.owner,
+            actor=f"user:{o.owner}",
+            action="call.owner_verify",
+            payload={"number_id": str(number)},
+            summary="x",
+            target="x",
+            source_ref=None,
+            mode="standing",
+        )
+
+
+def test_the_general_executor_never_runs_a_standing_approval(o: Owner) -> None:
+    number, approval = _ready(o)
+    calls = len(o.phone.calls)
+    outcome = execute(o.factory, o.settings, approval, telephony=o.phone)
+    assert outcome == "refused:standing"
+    assert len(o.phone.calls) == calls
+    # Control: the alarm path still uses the same approval.
+    assert _refused(o, _queue(o, approval, number)) == "placed"
+
+
+def test_the_kill_switch_stops_the_verification_call(o: Owner) -> None:
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    approval = uuid.UUID(r.json()["approval_id"])
+    _approve(o, str(approval))
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE settings SET kill_switch = true WHERE owner_id = :o"),
+            {"o": o.owner},
+        )
+    assert execute(o.factory, o.settings, approval, telephony=o.phone) == (
+        "refused:kill_switch"
+    )
+    assert o.phone.calls == []
+
+
+def test_a_replaced_number_is_not_called_to_verify(o: Owner) -> None:
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    approval = uuid.UUID(r.json()["approval_id"])
+    _approve(o, str(approval))
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE emergency_numbers SET revoked_at = now() WHERE owner_id = :o"),
+            {"o": o.owner},
+        )
+    outcome = execute(o.factory, o.settings, approval, telephony=o.phone)
+    assert outcome == "failed:number_gone"
+    assert o.phone.calls == []
+
+
+def test_a_new_number_withdraws_the_pending_verification(o: Owner) -> None:
+    r = o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    first = uuid.UUID(r.json()["approval_id"])
+    r = o.client.put(
+        "/emergency/number", json={"number": "+15550109999"}, headers=o.auth
+    )
+    assert r.status_code == 200
+    with o.factory() as db:
+        row = db.get(Approval, first)
+        assert row is not None and row.status == "rejected"
+
+
+def test_a_swept_call_keeps_its_outcome_and_logs_the_late_result(o: Owner) -> None:
+    number, approval = _ready(o)
+    call = _queue(o, approval, number)
+
+    class Slow(FakeTelephony):
+        def place_call(self, to: str, text: str) -> str:
+            # The job's lease lapsed while the provider was answering.
+            swept = sweep_calls(
+                o.factory, older_than=timedelta(0), now=datetime.now(UTC)
+            )
+            assert swept == 1
+            return super().place_call(to, text)
+
+    assert execute_alarm(o.factory, o.settings, call, telephony=Slow()) == (
+        "late:failed"
+    )
+    with o.factory() as db:
+        row = db.get(EmergencyCall, call)
+        assert row is not None
+        assert (row.status, row.reason) == ("failed", "interrupted")
+        actions = list(
+            db.scalars(
+                text(
+                    "SELECT action FROM audit_log WHERE owner_id = :o "
+                    "AND details->>'call' = :c ORDER BY seq"
+                ),
+                {"o": o.owner, "c": f"emergency_call:{call}"},
+            )
+        )
+    assert actions == ["execute.started", "execute.failed", "execute.done_late"]
+    # The swept call still counts toward the caps (it may have rung).
+    _placed_rows(o, approval, number, 60, 90)
+    assert _refused(o, _queue(o, approval, number)) == "refused:cap_per_day"

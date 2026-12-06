@@ -8,8 +8,10 @@ index), one new call per owner per pass. The executor then re-checks the
 standing approval, the number, stop-all and the caps before it dials.
 
 Only trusted findings and acknowledgements count (entries whose hash
-verifies with the audit key, ADR 0036), so a forged row can neither cause a
-call nor prevent one. Code only: no agent or model is involved.
+verifies with the audit key, ADR 0036), so a forged finding can't cause a
+call and a forged acknowledgement can't silence one. The executor re-checks
+the finding (trusted, unacknowledged, under a day old) when it dials. Code
+only: no agent or model is involved.
 """
 
 from __future__ import annotations

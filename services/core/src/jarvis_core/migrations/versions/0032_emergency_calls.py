@@ -103,6 +103,7 @@ def upgrade() -> None:
         sa.Column("reason", sa.String(64)),
         sa.Column("provider_ref", sa.String(64)),
         _created(),
+        sa.Column("started_at", sa.DateTime(timezone=True)),
         sa.Column("placed_at", sa.DateTime(timezone=True)),
         sa.CheckConstraint(
             "status IN ('queued', 'calling', 'placed', 'refused', 'failed')",
