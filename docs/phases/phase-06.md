@@ -118,6 +118,12 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ## Owner decisions (2026-12-04)
 - The roadmap (ADR 0019) starts this phase; Track D builds it. Backups wait on Phase 4's host design (coordinator brief, 2026-12-04).
 
+## Owner decisions (2026-12-05, #199)
+Refining D3 (the owner chose options (b) and (c), relayed by the coordinator):
+- **Critical kinds** (`audit_check_failed`, `self_audit_failed`) push for every finding, with **no daily limit**.
+- **Other kinds** may push again the same day when a later finding is **more severe or at least 3 times larger** than the one alerted, **capped at 3 pushes per kind per day**.
+- Built in #225 (`monitor._should_push`), with evals `decoy-then-real-burst`, `same-size-repeat-no-second-push` and `critical-kind-no-daily-limit`, each with a control. Threat model and ADR 0036 updated.
+
 ## Owner decisions (2026-12-05)
 The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 2026-12-05):
 - **D1:** the Guardian monitor is code rules only, no model call.

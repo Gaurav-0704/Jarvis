@@ -40,10 +40,30 @@ class NotConnectedError(LookupError):
     """The owner has no active Gmail connection."""
 
 
-def scope_ok(scope: str) -> bool:
-    """Exactly ``gmail.readonly`` and nothing else (CLAUDE.md rule 3). A grant
-    that carries any other scope is refused, even a harmless-looking one."""
-    return set(scope.split()) == {GMAIL_READONLY}
+GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+CALENDAR_APP = "https://www.googleapis.com/auth/calendar.app.created"
+# Every scope this system may ever hold (CLAUDE.md rule 3): read-only Gmail,
+# compose (drafts; sending is blocked in code, ADR 0022 D6) and the
+# app-created calendar scope. Never gmail.send, settings or full calendar.
+ALLOWED_SCOPES = frozenset({GMAIL_READONLY, GMAIL_COMPOSE, CALENDAR_APP})
+
+
+def requested_scope(*, drafts: bool = False, calendar: bool = False) -> str:
+    """The exact scope set for the owner's choices, in a fixed order."""
+    scopes = [GMAIL_READONLY]
+    if drafts:
+        scopes.append(GMAIL_COMPOSE)
+    if calendar:
+        scopes.append(CALENDAR_APP)
+    return " ".join(scopes)
+
+
+def scope_ok(scope: str, wanted: str = GMAIL_READONLY) -> bool:
+    """Exactly the requested set, and only allowed scopes (CLAUDE.md rule 3).
+    A grant with anything more (or less) is refused, even a harmless-looking
+    one."""
+    granted, asked = set(scope.split()), set(wanted.split())
+    return granted == asked and asked <= ALLOWED_SCOPES
 
 
 @dataclass(frozen=True)
@@ -126,6 +146,7 @@ def access_token(
         ):
             return Access(connection_id, row.access_token)
         refresh = row.refresh_token
+        wanted = row.scope
     if not settings.google_configured():
         raise NotConnectedError
     try:
@@ -148,7 +169,7 @@ def access_token(
             now=now(),
         )
         raise
-    if not scope_ok(tokens.scope):
+    if not scope_ok(tokens.scope, wanted):
         client.revoke(tokens.access_token)
         mark_needs_reconnect(
             factory,
@@ -158,7 +179,7 @@ def access_token(
             notify=notify,
             now=now(),
         )
-        raise GoogleAuthError("grant carries a scope other than gmail.readonly")
+        raise GoogleAuthError("grant carries other scopes than requested")
     with factory() as db, db.begin():
         row = lock_connection(db, owner_id, connection_id)
         if row is None or row.status != "active":

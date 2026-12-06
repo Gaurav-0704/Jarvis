@@ -194,6 +194,39 @@ def self_audit(db: Session, owner_id: uuid.UUID) -> SelfAuditView | None:
     )
 
 
+# Per process: owner -> (head seq, head hash, verified at, ok, entries).
+_chain_cache: dict[uuid.UUID, tuple[int, str, datetime, bool, int]] = {}
+CHAIN_CACHE_FOR = timedelta(minutes=10)
+
+
+def chain_status(db: Session, owner_id: uuid.UUID, now: datetime) -> tuple[bool, int]:
+    """Whether the owner's chain verifies, and its length (#200). Verifying
+    reads the whole chain, so a result is reused for up to
+    :data:`CHAIN_CACHE_FOR` while the chain's head is unchanged; any new
+    entry (or a changed head) verifies again. So for up to 10 minutes, an
+    edit to, or deletion of, **any non-head row** (and an edit to the head
+    row that keeps its seq and stored hash) is not shown here. The hourly job (ADR
+    0015) stays the authority; this is the report's view."""
+    head = db.execute(
+        select(AuditLogEntry.seq, AuditLogEntry.hash)
+        .where(AuditLogEntry.owner_id == owner_id)
+        .order_by(AuditLogEntry.seq.desc())
+        .limit(1)
+    ).first()
+    cached = _chain_cache.get(owner_id)
+    if (
+        head is not None
+        and cached is not None
+        and (cached[0], cached[1]) == (head[0], head[1])
+        and cached[2] <= now < cached[2] + CHAIN_CACHE_FOR
+    ):
+        return cached[3], cached[4]
+    result = audit.verify(db, owner_id)
+    if head is not None:
+        _chain_cache[owner_id] = (head[0], head[1], now, result.ok, result.checked)
+    return result.ok, result.checked
+
+
 def build(db: Session, owner_id: uuid.UUID, now: datetime) -> Report:
     """The report for ``owner_id`` (and only them)."""
     found = findings(db, owner_id, now)
@@ -219,15 +252,15 @@ def build(db: Session, owner_id: uuid.UUID, now: datetime) -> Report:
     kill = db.scalar(
         select(UserSettings.kill_switch).where(UserSettings.owner_id == owner_id)
     )
-    chain = audit.verify(db, owner_id)
+    ok, entries = chain_status(db, owner_id, now)
     return Report(
         findings=found,
         open_findings=sum(1 for f in found if not f.acknowledged),
         active_devices=devices or 0,
         active_sessions=sessions or 0,
         recovery_codes_left=codes or 0,
-        audit_log_ok=chain.ok,
-        audit_entries=chain.checked,
+        audit_log_ok=ok,
+        audit_entries=entries,
         # No settings row means the gate treats the switch as on.
         kill_switch=True if kill is None else bool(kill),
         self_audit=self_audit(db, owner_id),

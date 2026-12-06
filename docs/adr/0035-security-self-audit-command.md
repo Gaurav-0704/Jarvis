@@ -18,13 +18,14 @@ The security controls built in Phases 0-3 depend on configuration the owner sets
 | 8 | **The probe accepts http(s) URLs only**, uses only scheme and host of what it's given, ignores `HTTP(S)_PROXY` (it never goes through a proxy, so it can't send the proxy's credentials anywhere), never follows redirects, times out after 5 s per request | Any URL | It's an operator command, but it shouldn't become a way to make the container fetch other things |
 
 ## What it does not check
+- **Deployed origins** must also be on `JARVIS_RP_ID`'s domain and not loopback (#172, 2026-12-05; evals `deployed-loopback-origin`, `deployed-loopback-rp-id`, `deployed-origin-off-domain`).
 - The listening address and host firewall (a laptop host's public ports): seen from inside the container, the server's own socket says nothing about the host. Phase 4 (laptop host, relay) is where that check belongs.
 - Railway project settings, 2FA, who has access to the environment.
 - Dependency vulnerabilities (CI's `pip-audit` and `npm audit` do that) and signed config (not built).
 - Google OAuth scopes (rule 3): the integration is Track A's and not merged.
 - Anything about other owners' data beyond counts.
 - Routes the running server has that the command's own code doesn't: the route list is built from the command's copy of the routers (a test keeps it equal to `create_app`'s), so run the command from the same image as the server.
-- **What the trigger function does:** the append-only check confirms the triggers exist and are enabled, not what their function does; a function body replaced with `RETURN NEW` would pass (#171). In detail: the append-only check reads the trigger's name and state (it must fire in normal sessions: `O` or `A`, not disabled or replica-only), not the function body. Replacing the function needs owner rights, which `database.app_role` checks.
+- ~~What the trigger function does~~: **checked since #171** (2026-12-05). The append-only check also confirms each trigger calls `audit_log_append_only` and that its body is still migration 0001's (whitespace aside); a body replaced with `RETURN NEW` fails (eval `trigger-function-replaced`).
 
 ## Side effects of the probe
 The probe sends each non-public route its own method with a placeholder id and no session. `GET` goes with no headers. `POST`, `PUT`, `PATCH` and `DELETE` go with **no body** and a content type no route accepts (`application/x-jarvis-probe`). A protected route answers 401 before running anything. If a route is open by mistake (the failure the probe exists to find), a route that takes a body fails validation (422) instead of running. Any answer other than 401 is still reported as `fail`. A test shows this, with a control where the same route runs when sent the JSON it expects. An open route that takes no body (a `DELETE` by id, say) would still run, against a placeholder id that matches nothing. So the command is fully read-only only on a correctly protected server; `--no-probe` turns the probe off.

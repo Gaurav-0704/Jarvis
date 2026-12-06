@@ -60,6 +60,7 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     pushConfig: async () => ({ public_key: null, subscribed: false }),
     spend: async () => ({ day: PERIOD, month: PERIOD }),
     latestVerifierEval: async () => null,
+    outbound: async () => ({ stopped: false }),
     googleStatus: async () => ({
       configured: false,
       connected: false,

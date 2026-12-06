@@ -49,6 +49,28 @@ _KEY_VALUE = re.compile(
     r"(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
 )
 
+# Query strings carry one-time secrets (an OAuth callback's ``code`` and
+# ``state``, reset tokens): request lines are logged with the query removed
+# (#229), and these keys are masked in any other log text.
+QUERY_REMOVED = "[query removed]"
+_SENSITIVE_QUERY = re.compile(
+    r"(?i)([?&#;](?:code|state|token|[a-z_]*_token|id_token|access_token|"
+    r"refresh_token|iss|session_state|key|sig|signature|secret|auth|ticket|otp)=)"
+    r"[^&#\s\"']*"
+)
+# Loggers whose records carry a request target as an argument: uvicorn's
+# access log (client, method, path with query, version, status) and the HTTP
+# client's request line (method, URL, ...).
+_TARGET_ARG = {"uvicorn.access": 2, "httpx2": 1, "httpx": 1}
+
+
+def strip_query(target: object) -> str:
+    """A path or URL without its query string or fragment."""
+    text = str(target)
+    cut = min((i for i in (text.find("?"), text.find("#")) if i >= 0), default=-1)
+    return text if cut < 0 else f"{text[:cut]}?{QUERY_REMOVED}"
+
+
 _STD_ATTRS = frozenset(
     vars(logging.LogRecord("x", logging.INFO, "x", 0, "x", None, None)).keys()
 ) | {"message", "asctime", "taskName", "color_message"}
@@ -87,6 +109,7 @@ def redact(text: str) -> str:
     for pattern in _CREDENTIAL_PATTERNS:
         text = pattern.sub(_mask_match, text)
     text = _KEY_VALUE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", text)
+    text = _SENSITIVE_QUERY.sub(lambda m: f"{m.group(1)}{REDACTED}", text)
     # Personal sensitive data (cards, SSNs, accounts, OTPs): CLAUDE.md rule 9.
     return dlp_redact_text(text)
 
@@ -114,6 +137,15 @@ class RedactingFilter(logging.Filter):
     """Render the message, then redact it and every ``extra`` field."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        index = _TARGET_ARG.get(record.name)
+        if (
+            index is not None
+            and isinstance(record.args, tuple)
+            and len(record.args) > index
+        ):
+            args = list(record.args)
+            args[index] = strip_query(args[index])
+            record.args = tuple(args)
         record.msg = redact(record.getMessage())
         record.args = None
         if record.exc_info:

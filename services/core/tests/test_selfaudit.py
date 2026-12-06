@@ -353,3 +353,43 @@ def test_probe_ignores_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
             default.open(f"http://127.0.0.1:{port}/", timeout=5)
     finally:
         server.shutdown()
+
+
+def test_the_expected_trigger_body_is_the_migrations() -> None:
+    """``APPEND_ONLY_BODY`` must match what migration 0001 creates (#171)."""
+    import importlib
+
+    from jarvis_core.selfaudit.database import APPEND_ONLY_BODY, normalise_sql
+
+    migration = importlib.import_module(
+        "jarvis_core.migrations.versions.0001_base_tables"
+    )
+    body = migration.APPEND_ONLY_FN.split("$$")[1]
+    assert normalise_sql(body) == normalise_sql(APPEND_ONLY_BODY)
+
+
+@pytest.mark.parametrize(
+    ("rp_id", "origins", "ok"),
+    [
+        ("app.example.com", ["https://app.example.com"], True),
+        ("example.com", ["https://APP.Example.com.", "https://example.com:8443"], True),
+        ("example.com", ["https://evilexample.com"], False),
+        ("example.com", ["https://app.example.com@evil.com"], False),
+        ("example.com", ["https://[::1]"], False),
+        ("example.com", ["https://sub.localhost"], False),
+        ("com", ["https://anything.com"], False),
+        ("127.1", ["https://127.1"], False),
+        ("10.0.0.5", ["https://10.0.0.5"], False),
+        ("::1", ["https://[::1]"], False),
+    ],
+)
+def test_deployed_origins_must_be_on_the_rp_domain(
+    rp_id: str, origins: list[str], ok: bool
+) -> None:
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(
+        environment=Environment.STAGING, rp_id=rp_id, allowed_origins=origins
+    )
+    result = config.check_origins(settings, {})
+    assert (result.status is Status.PASS) is ok, result

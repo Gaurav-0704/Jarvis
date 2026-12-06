@@ -41,7 +41,7 @@ from jarvis_core.google.client import (
     GoogleError,
     auth_url,
 )
-from jarvis_core.google.connection import scope_ok
+from jarvis_core.google.connection import ALLOWED_SCOPES, scope_ok
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref
 
@@ -80,9 +80,13 @@ def start(
     owner_id: uuid.UUID,
     session_id: uuid.UUID,
     actor: str,
+    scope: str = GMAIL_READONLY,
     now: datetime | None = None,
 ) -> str:
-    """Make a one-time state and return Google's consent URL."""
+    """Make a one-time state and return Google's consent URL for exactly
+    ``scope`` (see :func:`connection.requested_scope`)."""
+    if not set(scope.split()) <= ALLOWED_SCOPES or GMAIL_READONLY not in scope:
+        raise ConnectError("invalid_scope")
     if not settings.google_configured():
         raise ConnectError("google_not_configured")
     at = now or datetime.now(UTC)
@@ -108,6 +112,7 @@ def start(
             session_id=session_id,
             state_hash=_hash(state),
             verifier=verifier,
+            scope=scope,
             expires_at=at + STATE_TTL,
         )
     )
@@ -118,10 +123,11 @@ def start(
         actor=actor,
         action="google.connect.start",
         target=Ref("google_connection:gmail"),
-        details={"scope": GMAIL_READONLY},
+        details={"scope": scope},
         now=at,
     )
     return auth_url(
+        scope=scope,
         client_id=settings.google_client_id or "",
         redirect_uri=settings.google_redirect_uri or "",
         state=state,
@@ -145,8 +151,9 @@ def _spend_state(
     owner_id: uuid.UUID,
     session_id: uuid.UUID,
     at: datetime,
-) -> str:
-    """Delete the state (single use) and return its verifier, or refuse."""
+) -> tuple[str, str]:
+    """Delete the state (single use) and return its verifier and requested
+    scope, or refuse."""
     if not _STATE.fullmatch(state):
         raise ConnectError("invalid_state")
     with factory() as db, db.begin():
@@ -158,11 +165,12 @@ def _spend_state(
         if row is None or row.owner_id != owner_id:
             raise ConnectError("invalid_state")
         verifier = row.verifier
+        wanted = row.scope or GMAIL_READONLY
         good = row.session_id == session_id and row.expires_at > at
         db.delete(row)  # spent, whether or not it was good
     if not good:
         raise ConnectError("invalid_state")
-    return verifier
+    return verifier, wanted
 
 
 def finish(
@@ -181,7 +189,7 @@ def finish(
     at = now or datetime.now(UTC)
     if not settings.google_configured():
         raise ConnectError("google_not_configured")
-    verifier = _spend_state(
+    verifier, wanted = _spend_state(
         factory, state=state, owner_id=owner_id, session_id=session_id, at=at
     )
     if not _CODE.fullmatch(code):
@@ -198,7 +206,7 @@ def finish(
         raise ConnectError("code_refused") from None
     except GoogleError:
         raise ConnectError("google_unavailable") from None
-    if not scope_ok(tokens.scope) or tokens.refresh_token is None:
+    if not scope_ok(tokens.scope, wanted) or tokens.refresh_token is None:
         # More (or other) than gmail.readonly, or no offline access: refuse
         # and give the grant back so nothing holds it.
         client.revoke(tokens.refresh_token or tokens.access_token)
@@ -210,7 +218,9 @@ def finish(
                 action="google.connect.refused",
                 target=Ref("google_connection:gmail"),
                 details={
-                    "reason": "scope" if not scope_ok(tokens.scope) else "offline"
+                    "reason": "scope"
+                    if not scope_ok(tokens.scope, wanted)
+                    else "offline"
                 },
                 now=at,
             )
@@ -237,13 +247,14 @@ def finish(
                         owner_id=owner_id,
                         account_email=email,
                         refresh_token=tokens.refresh_token,
-                        scope=GMAIL_READONLY,
+                        scope=wanted,
                         history_id=history_id,
                     )
                     db.add(row)
                 else:
                     row.refresh_token = tokens.refresh_token
                     row.status = "active"
+                    row.scope = wanted
                     # Start over with a bounded first sync: a stale history id
                     # could skip mail that arrived while disconnected.
                     row.history_id = history_id
@@ -259,7 +270,7 @@ def finish(
                     actor=actor,
                     action="google.connect",
                     target=Ref.of("google_connection", row.id),
-                    details={"scope": GMAIL_READONLY, "reconnected": reconnected},
+                    details={"scope": wanted, "reconnected": reconnected},
                     now=at,
                 )
                 jobs.enqueue(

@@ -111,6 +111,21 @@ NOT_SENSITIVE: dict[str, str] = {
     "deletion_receipts.service": CODE,
     "deletion_receipts.counts": "numbers of deleted rows by table name",
     "deletion_receipts.revocation": CODE,
+    # Signed approvals and the executor (slice 4, ADR 0022)
+    "approvals.payload_hash": "SHA-256 (hex) of the canonical proposal",
+    "approvals.nonce": "random hex mixed into the approval challenge",
+    "approvals.mode": CODE,
+    "approvals.source_ref": REF,
+    "approvals.assertion": "a WebAuthn assertion (authenticator data, client "
+    "data with the challenge hash and origin, signature, credential id); no "
+    "owner text",
+    "approvals.exec_status": CODE,
+    "approvals.exec_ref": "the id Google gave the created draft or event",
+    "approvals.exec_error": "an error code or exception type name, never text",
+    "outbound_events.kind": CODE,
+    "outbound_events.recipient_digest": "keyed SHA-256 of a recipient; no address",
+    "google_connections.calendar_id": "the id Google gave the assistant's own calendar",
+    "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "
     "records the disconnect",
 }

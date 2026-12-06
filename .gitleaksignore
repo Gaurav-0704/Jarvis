@@ -11,8 +11,6 @@
 # Public RFC 8291 Appendix A test vector (Web Push encryption) in commit
 # a11dbef, flagged as a generic API key. Published test values, not a secret.
 a11dbefa2091b5bd44dc4b6aa4815979eff277fa:services/core/tests/test_push.py:generic-api-key:43
-
-# Fake credential shapes used as Engineering prompt-check test inputs (PR #234).
-# The test now builds them at runtime; the commits are pushed and not rewritten.
-c1e77c8a3df1a91fd2c4089181bf86580fb9b311:packages/agents/tests/test_engineering_dept.py:generic-api-key:292
+# Phase 7 slice 1 (#234): fake key shapes in engineering refusal tests (reviewed 2026-12-05; not real keys)
 9e2c2711c0dfa9629ec85720c1b1c0653424af72:packages/agents/tests/test_engineering_dept.py:aws-access-token:386
+c1e77c8a3df1a91fd2c4089181bf86580fb9b311:packages/agents/tests/test_engineering_dept.py:generic-api-key:292

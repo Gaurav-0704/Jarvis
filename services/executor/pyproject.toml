@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-executor"
+version = "0.0.1"
+description = "Runs approved actions only, after verifying the signed approval (ADR 0022)."
+requires-python = ">=3.13"
+license = "MIT"
+# Direct dependencies, pinned. The lock is services/core/requirements.txt.
+dependencies = [
+  "jarvis-core==0.0.1",
+  "jarvis-guardian==0.0.1",
+  "webauthn==3.0.1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_executor"]

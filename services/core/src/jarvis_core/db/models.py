@@ -233,6 +233,11 @@ class UserSettings(Base):
         server_default=DEFAULT_TIME_ZONE,
     )
     # The owner's "Daily" task thread, where checklists and briefs go (#55).
+    # #70: "stop all outbound". While on, the executor refuses every action
+    # (owner-alarm kinds included). Agents keep working and proposing.
+    outbound_stopped: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     daily_task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("tasks.id", ondelete="SET NULL", use_alter=True),
@@ -312,6 +317,9 @@ TASK_CEOS = ("personal", "business", "engineering")
 MESSAGE_ROLES = ("user", "assistant", "system")
 RISK_LEVELS = ("low", "medium", "high")
 APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
+# What the executor did with an approved action (ADR 0022 D3, D4).
+EXEC_STATUSES = ("none", "executing", "executed", "failed", "refused")
+APPROVAL_MODES = ("once", "standing")
 EVENT_STATUSES = ("proposed", "confirmed", "cancelled")
 
 
@@ -625,6 +633,7 @@ JOB_KINDS = (
     "verifier_eval",
     "gmail_sync",
     "email_read",
+    "execute",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -781,6 +790,8 @@ class Approval(Base):
     __table_args__ = (
         CheckConstraint(_in("status", APPROVAL_STATUSES), name="status_valid"),
         CheckConstraint(_in("risk", RISK_LEVELS), name="risk_valid"),
+        CheckConstraint(_in("exec_status", EXEC_STATUSES), name="exec_status_valid"),
+        CheckConstraint(_in("mode", APPROVAL_MODES), name="mode_valid"),
         Index("ix_approvals_owner_created", "owner_id", "created_at"),
     )
 
@@ -805,6 +816,45 @@ class Approval(Base):
         Integer, nullable=False, default=0, server_default="0"
     )
     last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # --- Signed approvals (ADR 0022) ---------------------------------------
+    # The exact typed request the executor will send, canonical JSON, sealed.
+    payload: Mapped[str | None] = mapped_column(Text)  # sealed
+    payload_hash: Mapped[str | None] = mapped_column(String(64))
+    nonce: Mapped[str | None] = mapped_column(String(32))
+    mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="once", server_default="once"
+    )
+    source_ref: Mapped[str | None] = mapped_column(String(80))
+    # The passkey assertion over the proposal (base64url fields), stored so
+    # the executor can verify it again before acting.
+    assertion: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("devices.id", ondelete="SET NULL")
+    )
+    exec_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="none", server_default="none"
+    )
+    exec_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    exec_ref: Mapped[str | None] = mapped_column(String(128))
+    exec_error: Mapped[str | None] = mapped_column(String(64))
+
+
+class OutboundEvent(Base):
+    """One action the executor ran (#70): the rate-limit ledger. Recipients
+    are kept only as keyed digests (no addresses)."""
+
+    __tablename__ = "outbound_events"
+    __table_args__ = (Index("ix_outbound_events_owner_at", "owner_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="SET NULL")
+    )
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipient_digest: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
 
 
 class Decision(Base):
@@ -1014,8 +1064,10 @@ class GoogleConnection(Base):
     refresh_token: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     access_token: Mapped[str | None] = mapped_column(Text)  # sealed
     access_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    scope: Mapped[str] = mapped_column(String(80), nullable=False)
+    scope: Mapped[str] = mapped_column(String(400), nullable=False)
     history_id: Mapped[str | None] = mapped_column(String(32))
+    # The assistant's own Google calendar (app-created scope, slice 4).
+    calendar_id: Mapped[str | None] = mapped_column(String(255))
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_sync_outcome: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = _created_at()
@@ -1037,6 +1089,8 @@ class OAuthState(Base):
     )
     state_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     verifier: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # The exact scope set this authorization asks for (space-separated).
+    scope: Mapped[str] = mapped_column(String(400), nullable=False, default="")
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -1072,6 +1126,8 @@ class EmailMessage(Base):
     sender_domain: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     subject: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # The RFC 5322 Message-ID, to thread a draft reply (slice 4).
+    message_id: Mapped[str | None] = mapped_column(Text)  # sealed
     flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     read_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="pending", server_default="pending"
@@ -1303,7 +1359,7 @@ class EngineeringItem(Base):
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
 sealed.register(Task, "title", "scope", "scope_people")
-sealed.register(Approval, "target", "summary")
+sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")
 sealed.register(Device, "name")
 sealed.register(AuthChallenge, "payload")
@@ -1320,4 +1376,6 @@ sealed.register(Person, "name")
 sealed.register(PersonFact, "text")
 sealed.register(GoogleConnection, "account_email", "refresh_token", "access_token")
 sealed.register(OAuthState, "verifier")
-sealed.register(EmailMessage, "sender", "sender_domain", "subject", "body")
+sealed.register(
+    EmailMessage, "sender", "sender_domain", "subject", "body", "message_id"
+)

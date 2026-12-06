@@ -118,7 +118,11 @@ def test_no_owner_outside_acting_for(blocks: list[Block]) -> None:
 
 
 @pytest.mark.parametrize(
-    "target", ["https://evil.example/x", "https://gmail.googleapis.com/y"]
+    "target",
+    [
+        "https://evil.example/x",
+        "https://gmail.googleapis.com/gmail/v1/users/me/history",
+    ],
 )
 def test_redirects_are_refused_even_when_asked_to_follow(
     blocks: list[Block], target: str
@@ -130,7 +134,10 @@ def test_redirects_are_refused_even_when_asked_to_follow(
         _mock_client(Purpose.GOOGLE, redirect) as c,
         pytest.raises(EgressBlockedError),
     ):
-        c.get("https://gmail.googleapis.com/x", follow_redirects=True)
+        c.get(
+            "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+            follow_redirects=True,
+        )
     assert blocks[-1].reason == "redirect"
 
 
@@ -167,7 +174,7 @@ def test_connects_to_the_checked_address(
 ) -> None:
     monkeypatch.setattr(egress, "resolve", lambda host, port: ["142.250.72.10"])
     with egress.client(Purpose.GOOGLE) as c, pytest.raises(httpx2.ConnectError):
-        c.get("https://gmail.googleapis.com/x")
+        c.get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
     assert connects == ["142.250.72.10"]  # the address, not a fresh lookup
 
 
@@ -183,7 +190,7 @@ def test_dns_answers_with_private_addresses_are_refused(
 ) -> None:
     monkeypatch.setattr(egress, "resolve", lambda host, port: answers)
     with egress.client(Purpose.GOOGLE) as c, pytest.raises(EgressBlockedError):
-        c.get("https://gmail.googleapis.com/x")
+        c.get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
     assert connects == []
     assert blocks[-1].reason in {"private_address", "no_address"}
 
@@ -195,7 +202,7 @@ def test_environment_proxies_are_ignored(
     monkeypatch.setenv("ALL_PROXY", "http://10.9.9.9:3128")
     monkeypatch.setattr(egress, "resolve", lambda host, port: ["142.250.72.10"])
     with egress.client(Purpose.GOOGLE) as c, pytest.raises(httpx2.ConnectError):
-        c.get("https://gmail.googleapis.com/x")
+        c.get("https://gmail.googleapis.com/gmail/v1/users/me/profile")
     assert connects == ["142.250.72.10"]
 
 
@@ -241,3 +248,126 @@ def test_async_redirect_refused(blocks: list[Block]) -> None:
 
     anyio.run(run)
     assert blocks[-1].reason == "redirect"
+
+
+# --- write paths (slice 4, ADR 0022 D6) ---------------------------------------------
+
+CAL = "https://www.googleapis.com/calendar/v3/calendars/abc%40group.calendar.google.com"
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "allowed"),
+    [
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts", True),
+        ("GET", "https://gmail.googleapis.com/gmail/v1/users/me/drafts?q=x", True),
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", False),
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", False),
+        (
+            "POST",
+            "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send",
+            False,
+        ),
+        ("DELETE", "https://gmail.googleapis.com/gmail/v1/users/me/drafts", False),
+        ("PUT", "https://gmail.googleapis.com/gmail/v1/users/me/drafts", False),
+        (
+            "POST",
+            "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+            False,
+        ),
+        ("POST", "https://www.googleapis.com/calendar/v3/calendars", True),
+        (
+            "POST",
+            f"{CAL}/events?sendUpdates=none",
+            True,
+        ),
+        ("POST", f"{CAL}/events?sendUpdates=all", False),
+        ("POST", f"{CAL}/events", False),
+        (
+            "POST",
+            "https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none",
+            False,
+        ),
+        (
+            "POST",
+            "https://www.googleapis.com/calendar/v3/calendars/a%2e%2e%40group.calendar.google.com/events?sendUpdates=none",
+            False,
+        ),
+        (
+            "GET",
+            f"{CAL}/events/a0b1c2d3e4",
+            True,
+        ),
+        ("DELETE", "https://www.googleapis.com/calendar/v3/calendars/abc", False),
+        (
+            "POST",
+            "https://www.googleapis.com/calendar/v3/calendars/abc/events/x/move",
+            False,
+        ),
+        (
+            "POST",
+            "https://www.googleapis.com/calendar/v3/calendars/abc%2F..%2Fprimary/events",
+            False,
+        ),
+        ("POST", "https://www.googleapis.com/calendar/v3/calendars/primary/acl", False),
+        ("POST", "https://www.googleapis.com/drive/v3/files", False),
+    ],
+)
+def test_write_purpose_allows_drafts_and_own_calendar_only(
+    blocks: list[Block], method: str, url: str, allowed: bool
+) -> None:
+    with _mock_client(Purpose.GOOGLE_WRITE) as c:
+        if allowed:
+            assert c.request(method, url).status_code == 200  # positive control
+        else:
+            with pytest.raises(EgressBlockedError):
+                c.request(method, url)
+            assert blocks[-1].reason == "path_not_allowed"
+
+
+def test_path_rules_are_per_purpose() -> None:
+    """Control: purposes without path rules are checked by host only (push
+    endpoints are random paths); Google read and write purposes both refuse
+    the send paths."""
+    assert egress.request_allowed(Purpose.PUSH, "POST", "fcm.googleapis.com", "/any/x")
+    for purpose in (Purpose.GOOGLE, Purpose.GOOGLE_WRITE):
+        assert not egress.request_allowed(
+            purpose, "POST", "gmail.googleapis.com", "/gmail/v1/users/me/drafts/send"
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "allowed"),
+    [
+        ("GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile", True),
+        ("GET", "https://gmail.googleapis.com/gmail/v1/users/me/messages/ab12", True),
+        ("GET", "https://gmail.googleapis.com/gmail/v1/users/me/history", True),
+        ("POST", "https://oauth2.googleapis.com/token", True),
+        ("POST", "https://oauth2.googleapis.com/revoke", True),
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", False),
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", False),
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts", False),
+        ("POST", "https://gmail.googleapis.com/gmail/v1/users/me/messages", False),
+        (
+            "DELETE",
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/ab12",
+            False,
+        ),
+        (
+            "GET",
+            "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+            False,
+        ),
+    ],
+)
+def test_the_read_purpose_cannot_send_or_write(
+    blocks: list[Block], method: str, url: str, allowed: bool
+) -> None:
+    """Review finding: a grant that also holds compose must not be able to
+    send through the read client either."""
+    with _mock_client(Purpose.GOOGLE) as c:
+        if allowed:
+            assert c.request(method, url).status_code == 200  # positive control
+        else:
+            with pytest.raises(EgressBlockedError):
+                c.request(method, url)
+            assert blocks[-1].reason == "path_not_allowed"

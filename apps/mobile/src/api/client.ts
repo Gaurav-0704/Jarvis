@@ -64,6 +64,8 @@ export type GoogleStatus = {
   last_sync_outcome: string | null;
   emails: number;
   open_items: number;
+  drafts_enabled?: boolean;
+  calendar_enabled?: boolean;
   receipts: DeletionReceipt[];
 };
 
@@ -306,9 +308,60 @@ export class ApiClient {
     return this.request<GoogleStatus>('GET', '/google');
   }
 
-  /** Start connecting (step-up). Returns Google's consent page URL. */
-  googleConnect() {
-    return this.request<{ authorization_url: string }>('POST', '/google/connect');
+  /** Start connecting, or change what's allowed (step-up). Returns Google's
+   * consent page URL for exactly the chosen scopes. */
+  googleConnect(choice: { drafts?: boolean; calendar?: boolean } = {}) {
+    return this.request<{ authorization_url: string }>('POST', '/google/connect', {
+      drafts: choice.drafts ?? false,
+      calendar: choice.calendar ?? false,
+    });
+  }
+
+  /** Propose a Gmail draft reply in the owner's own words (not sent). */
+  replyDraft(emailId: string, body: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/email/${encodeURIComponent(emailId)}/reply-draft`,
+      { body },
+    );
+  }
+
+  /** Propose an event on the assistant's calendar from a meeting item. */
+  proposeEvent(itemId: string, durationMinutes = 60) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/email/items/${encodeURIComponent(itemId)}/propose-event`,
+      { duration_minutes: durationMinutes },
+    );
+  }
+
+  // Signed approvals (ADR 0022). Approving is a passkey ceremony over the
+  // exact proposal; rejecting needs the session only.
+  approveOptions(id: string) {
+    return this.request<Ceremony & { payload: Record<string, unknown> }>(
+      'POST',
+      `/approvals/${encodeURIComponent(id)}/approve/options`,
+    );
+  }
+
+  approveVerify(id: string, challengeId: string, credential: Json) {
+    return this.request<Approval>('POST', `/approvals/${encodeURIComponent(id)}/approve/verify`, {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
+  rejectApproval(id: string) {
+    return this.request<Approval>('POST', `/approvals/${encodeURIComponent(id)}/reject`);
+  }
+
+  /** "Stop all outbound" (#70). */
+  outbound() {
+    return this.request<{ stopped: boolean }>('GET', '/settings/outbound');
+  }
+
+  setOutbound(stopped: boolean) {
+    return this.request<{ stopped: boolean }>('PUT', '/settings/outbound', { stopped });
   }
 
   /** Finish connecting with what Google put on the callback URL. */
@@ -815,6 +868,13 @@ export interface Approval {
   created_at: string;
   expires_at: string | null;
   decided_at: string | null;
+  /** The exact request the executor would send (ADR 0022): the diff to approve. */
+  payload?: Record<string, unknown> | null;
+  source_ref?: string | null;
+  exec_status?: 'none' | 'executing' | 'executed' | 'failed' | 'refused';
+  exec_error?: string | null;
+  /** False for record-only approvals made before signed approvals. */
+  executable?: boolean;
 }
 
 export interface Decision {

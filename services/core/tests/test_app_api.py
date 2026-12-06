@@ -202,7 +202,9 @@ def test_approvals_are_read_only(
     migrated_engine: Engine,
     route_paths: Any,
 ) -> None:
-    """Rule 1: no approve/execute route exists until the executor (Phase 3)."""
+    """Rule 1: the approval itself can't be edited, and there is no execute
+    route: only approve (a passkey ceremony) and reject (ADR 0022). The
+    executor runs approved actions from a job."""
     (a_id, a), _ = owners
     ids = _seed(migrated_engine, a_id)
     body = client.get(f"/approvals/{ids['approval']}", headers=a).json()
@@ -212,7 +214,13 @@ def test_approvals_are_read_only(
         assert r.status_code == 405, method
     routes = route_paths(client.app)
     assert "/approvals/{approval_id}" in routes  # the walk really sees them
-    assert not [p for p in routes if p.startswith("/approvals") and p.count("/") > 2]
+    deeper = {p for p in routes if p.startswith("/approvals") and p.count("/") > 2}
+    assert deeper == {
+        "/approvals/{approval_id}/approve/options",
+        "/approvals/{approval_id}/approve/verify",
+        "/approvals/{approval_id}/reject",
+    }
+    assert not [p for p in routes if "execute" in p]
 
 
 def test_decision_carries_provenance(
