@@ -39,8 +39,8 @@ from jarvis_core.actions import (
     KINDS,
     CalendarEventDraft,
     EmailDraft,
-    WebFetch,
     OwnerVerifyCall,
+    WebFetch,
     parse_payload,
 )
 from jarvis_core.approvals import canonical_payload, payload_hash
