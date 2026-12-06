@@ -15,13 +15,13 @@ from datetime import date, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from jarvis_agents.life_admin import MAX_FACTS
 from jarvis_core.daily import email_item_line
 from jarvis_core.db.models import EmailItem, EmailMessage
 
 FINANCE_KINDS = ("bill", "order")
 PAST_DAYS = 30
 FUTURE_DAYS = 90
-MAX_FACTS = 30
 
 
 def email_facts(db: Session, owner_id: uuid.UUID, today: date) -> list[tuple[str, str]]:
@@ -34,6 +34,7 @@ def email_facts(db: Session, owner_id: uuid.UUID, today: date) -> list[tuple[str
         .join(EmailMessage, EmailMessage.id == EmailItem.email_id)
         .where(
             EmailItem.owner_id == owner_id,
+            EmailMessage.owner_id == owner_id,
             EmailItem.status == "open",
             EmailItem.kind.in_(FINANCE_KINDS),
             or_(
@@ -42,6 +43,7 @@ def email_facts(db: Session, owner_id: uuid.UUID, today: date) -> list[tuple[str
                     today + timedelta(days=FUTURE_DAYS),
                 ),
                 (EmailItem.on_date.is_(None))
+                & (EmailItem.kind == "order")  # an undated bill says nothing useful
                 & (EmailItem.created_at >= today - timedelta(days=PAST_DAYS)),
             ),
         )

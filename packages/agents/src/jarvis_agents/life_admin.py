@@ -282,6 +282,7 @@ async def run[R: Reservation](
     prompt_name: str = PROMPT,
     facts: Sequence[tuple[str, str]] = (),
     allowed_kinds: frozenset[ItemKind] | None = None,
+    who_allowed: bool = True,
 ) -> DepartmentResult:
     """Do one brief. ``today`` is the date in the owner's ``time_zone``;
     ``notes`` are the CEO's revision notes, if any.
@@ -327,6 +328,10 @@ async def run[R: Reservation](
         i.kind not in allowed_kinds for i in result.items
     ):
         msg = "an item kind this department may not suggest"
+        raise AgentOutputError(msg)
+    if not who_allowed and any(i.who for i in result.items):
+        # No person cards from inbox data (slice 5 review, S5-4).
+        msg = "this department may not name a person"
         raise AgentOutputError(msg)
     return DepartmentResult(
         summary=result.summary,

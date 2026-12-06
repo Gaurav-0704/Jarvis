@@ -1535,8 +1535,13 @@ def test_personal_finance_sees_code_rendered_bills_not_email_text(
     assert r.status_code == 201, r.text
     assert script.seen == ["router", "plan", "work", "verify", "review"]
     sent = provider.calls[2].messages[0].content
-    assert "[F1] Bill from power.example: USD 84.20, due " in sent
-    assert BODY_ONLY not in sent and "transfer money" not in sent  # no email text
+    assert "[F1] Bill from power.example: USD 84.20, due " in sent  # control
+    for hidden in (BODY_ONLY, "transfer money", "Power Co", "bills@"):
+        assert hidden not in sent  # no email text, no sender display text
+    # The L3 review sees the same facts, and the item's source by its F ref.
+    reviewed = provider.calls[4].messages[0].content
+    assert "[F1] Bill from power.example" in reviewed
+    assert '"F1"' in reviewed.split("<department_result>")[1]
     with Session(migrated_engine) as db:
         stored = db.scalars(
             select(Commitment).where(Commitment.owner_id == owner)
@@ -1571,6 +1576,109 @@ def test_personal_finance_may_not_suggest_a_promise(
         assert (
             db.scalar(select(Commitment.id).where(Commitment.owner_id == owner)) is None
         )
+    refused = [
+        e
+        for e in _audit_all(migrated_engine, owner)
+        if e.action == "agent.output_refused"
+    ]
+    assert refused and refused[0].actor == "agent:personal_finance"
+    assert "may not suggest" in refused[0].details["reason"]
+
+
+def _audit_all(engine: Engine, owner: uuid.UUID) -> list[AuditLogEntry]:
+    with Session(engine) as db:
+        return list(
+            db.scalars(
+                select(AuditLogEntry)
+                .where(AuditLogEntry.owner_id == owner)
+                .order_by(AuditLogEntry.seq)
+            )
+        )
+
+
+def test_disconnect_removes_inbox_suggestions_and_their_chat_text(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_core.db.models import Commitment, GoogleConnection
+    from jarvis_core.google.client import GoogleClient
+    from jarvis_core.google.disconnect import REMOVED_LINE, disconnect
+
+    script = StepScript(
+        router=[
+            handoff(scope="Tell me which bills are coming up.", kinds=["reminder"])
+        ],
+        plan=[plan(department="personal_finance", brief="List upcoming bills.")],
+        work=[_finance_work],
+        review=[review()],
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    _bill(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            GoogleConnection(
+                owner_id=owner,
+                account_email="o@example.com",
+                refresh_token="1//r",  # noqa: S106 - a test value
+                scope="https://www.googleapis.com/auth/gmail.readonly",
+            )
+        )
+    client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
+    text_ = "Pay the power bill, USD 84.20"
+
+    def bodies() -> str:
+        with Session(migrated_engine) as db:
+            rows = db.scalars(select(Message).where(Message.owner_id == owner))
+            return "\
+".join(m.body for m in rows)
+
+    assert text_ in bodies()  # control: the suggestion was shown
+    factory = client.app.state.session_factory  # type: ignore[attr-defined]
+    receipt = disconnect(
+        factory, app_settings, GoogleClient(), owner_id=owner, actor="user:t"
+    )
+    assert receipt.counts["inbox_suggestions"] == 1
+    assert text_ not in bodies() and REMOVED_LINE in bodies()
+    with Session(migrated_engine) as db:
+        assert (
+            db.scalar(select(Commitment.id).where(Commitment.owner_id == owner)) is None
+        )
+
+
+def test_finance_facts_are_owner_scoped_and_windowed(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_core import finance
+    from jarvis_core.db.models import EmailItem
+
+    owner, _ = _owner(migrated_engine, app_settings)
+    other, _ = _owner(migrated_engine, app_settings)
+    kept = _bill(migrated_engine, owner)
+    _bill(migrated_engine, other)  # another owner's bill
+    today = date.today()
+    with Session(migrated_engine) as db, db.begin():
+        email_id = db.get(EmailItem, kept).email_id  # type: ignore[union-attr]
+        for kind, when, status in (
+            ("bill", None, "open"),  # undated bill: nothing useful to say
+            ("bill", today + timedelta(days=200), "open"),  # too far out
+            ("bill", today + timedelta(days=3), "done"),
+            ("meeting", today + timedelta(days=3), "open"),
+            ("order", None, "open"),  # an undated order is kept
+        ):
+            db.add(
+                EmailItem(
+                    owner_id=owner,
+                    email_id=email_id,
+                    kind=kind,
+                    on_date=when,
+                    status=status,
+                )
+            )
+    with Session(migrated_engine) as db:
+        facts = finance.email_facts(db, owner, today)
+    assert facts[0][0] == f"email_item:{kept}"
+    assert len(facts) == 2
+    assert facts[1][1].startswith("Order from power.example")
 
 
 def test_career_uses_its_own_prompt_and_actor(

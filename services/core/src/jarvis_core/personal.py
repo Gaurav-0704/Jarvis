@@ -324,6 +324,9 @@ class _Run:
             logger.warning(
                 "agent output refused", extra={"actor": actor, "reason": str(exc)}
             )
+            # Kept even though the run stops: the refusal is part of the record.
+            self.record(actor, "agent.output_refused", {"reason": str(exc)[:80]})
+            self.db.commit()
             raise _Stop(NO_USABLE_RESULT) from None
         self.alive()  # the deadline may have passed during the call
         return result
@@ -402,6 +405,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 prompt_name=spec.prompt,
                 facts=facts,
                 allowed_kinds=allowed,
+                who_allowed=plan.department is not Department.PERSONAL_FINANCE,
             ),
         )
         run.record(
@@ -473,6 +477,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 brief=plan.brief,
                 thread=thread,
                 result=result,
+                facts=facts,
             ),
         )
         run.record(
