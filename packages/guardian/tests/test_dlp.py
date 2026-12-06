@@ -486,6 +486,11 @@ def test_account_numbers_without_a_keyword_are_a_known_gap() -> None:
         ("Bank call: 12345678901", "12345678901", "ACCOUNT"),
         ("Wire ref: sort 12345678", "12345678", "ACCOUNT"),
         ("EIN 123456789", "123456789", "GOV_ID"),
+        # Coordinator: a bare code after "enter" is still a code (main
+        # redacted it), and so is a grouped one with nothing after it.
+        ("Enter 552913", "552913", "OTP"),
+        ("enter 381-204 on the page", "381-204", "OTP"),
+        ("Please verify 77441093 now", "77441093", "OTP"),
         ("PAN abcde1234f", "abcde1234f", "GOV_ID"),
     ],
 )
@@ -538,6 +543,9 @@ def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
         "Please verify the 15000 invoice before Friday",
         "enter 5000 steps in the tracker",
         "transfer 25000000 shares to the trust",
+        "enter 1500000 steps for the year",
+        "verify the 2500000 invoice total",
+        "enter $2500000 for the budget",
         "The bank wired a deposit of $25000000 today",
         "Area code 555 123 4567 is the office line",
         "Enter 2026 in the year field and verify the date",

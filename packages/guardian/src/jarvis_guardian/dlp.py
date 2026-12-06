@@ -266,7 +266,8 @@ _QUANTITY_AFTER = re.compile(
     r"(?i)\s*(?:shares?|units?|stocks?|options?|dollars?|usd|eur|euros?|gbp"
     r"|pounds?|inr|rupees?|rs\.?|yen|jpy|aud|cad|chf|cents?|items?|people"
     r"|steps?|words?|points?|miles?|km|kg|tons?|times|users?|records?|rows?"
-    r"|bytes?|transactions?|payments?|customers?)\b"
+    r"|bytes?|transactions?|payments?|customers?|invoices?|orders?|tickets?"
+    r"|calories|minutes?|hours?|days?)\b"
 )
 _AMOUNT_BEFORE = re.compile(r"(?i)(?:[$€£₹¥]|\b(?:of|amount|total|sum|worth))\s*$")
 _CODE_VERB = re.compile(r"(?i)(?:verification|verify|enter|type|disarm|keypad)\b")
@@ -284,7 +285,16 @@ def _grouped_code(m: re.Match[str]) -> bool:
         return False
     between = m.string[m.start() : m.start(1)]
     if _CODE_VERB.match(between) and not (
-        _GROUPED.fullmatch(value) or _CODE_NOUN_ANY.search(between)
+        _GROUPED.fullmatch(value)
+        or _CODE_NOUN_ANY.search(between)
+        # A bare 6-8 digit number after "enter" or "verify" is a code
+        # ("Enter 552913"), unless it is an amount or a quantity.
+        or (
+            len(value) >= 6
+            and value.isdigit()
+            and not _QUANTITY_AFTER.match(m.string, m.end(1))
+            and not _AMOUNT_BEFORE.search(between)
+        )
     ):
         return False
     return _not_year(value) or _CODE_WORD.match(between) is not None
