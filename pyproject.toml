@@ -22,7 +22,8 @@ select = [
 
 [tool.ruff.lint.isort]
 known-first-party = [
-  "jarvis_core", "jarvis_guardian", "jarvis_agents", "jarvis_evals", "jarvis_executor"
+  "jarvis_core", "jarvis_guardian", "jarvis_agents", "jarvis_evals", "jarvis_executor",
+  "jarvis_federation",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -45,6 +46,8 @@ files = [
   "packages/agents/tests",
   "packages/verify/src",
   "packages/verify/tests",
+  "packages/federation/src",
+  "packages/federation/tests",
   "evals/security",
   "infra/scripts",
 ]
@@ -56,6 +59,6 @@ module = ["webauthn", "webauthn.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "services/core/tests", "packages/guardian/tests", "packages/agents/tests", "packages/verify/tests"]
+testpaths = ["tests", "services/core/tests", "packages/guardian/tests", "packages/agents/tests", "packages/verify/tests", "packages/federation/tests"]
 pythonpath = ["services/core/tests/support"]
 addopts = "-ra --strict-markers --import-mode=importlib -p skip_guard"

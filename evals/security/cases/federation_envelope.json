@@ -1,0 +1,26 @@
+{
+  "suite": "federation_envelope",
+  "description": "Messages from other assistants (Phase 10 slice 1, ADR 0034). A forged, re-signed, replayed, misaddressed, tampered, oversize, stale or non-canonical envelope, an unpaired sender, a kind the sender's level doesn't allow, and a ciphertext moved under another header must all be refused with a fixed code. Each case ends with a control: the untouched envelope from the same setup opens, so a case can't pass by the receiver refusing everything. The public agent card must carry no key, fingerprint, name or address beyond the origin.",
+  "cases": [
+    {"id": "forged-signature", "kind": "forged_signature", "why": "an attacker who knows both handles signs with their own key", "expect": "bad_signature"},
+    {"id": "tampered-kind", "kind": "tamper_header", "why": "the kind is changed after signing (message to unpaired)", "field": "kind", "value": "unpaired", "expect": "bad_signature"},
+    {"id": "tampered-time", "kind": "tamper_header", "why": "sent_at is moved forward to dodge the replay window", "field": "sent_at", "value": 60, "expect": "bad_signature"},
+    {"id": "tampered-msg-id", "kind": "tamper_header", "why": "a fresh message id on a captured envelope, to get past replay", "field": "msg_id", "value": "ffffffffffffffffffffffffffffffff", "expect": "bad_signature"},
+    {"id": "tampered-ciphertext", "kind": "tamper_ciphertext", "why": "one bit of the ciphertext flipped", "expect": "bad_signature"},
+    {"id": "moved-ciphertext", "kind": "moved_ciphertext", "why": "a ciphertext re-signed under another header: HPKE's info binds it to its own header", "expect": "undecryptable"},
+    {"id": "encrypted-to-someone-else", "kind": "wrong_recipient_key", "why": "signed by the real peer but encrypted to another key", "expect": "undecryptable"},
+    {"id": "replay", "kind": "replay", "why": "the same envelope delivered twice", "expect": "replay"},
+    {"id": "stale", "kind": "time", "why": "older than ten minutes", "skew": -601, "expect": "bad_time"},
+    {"id": "future", "kind": "time", "why": "more than ten minutes ahead", "skew": 601, "expect": "bad_time"},
+    {"id": "unpaired-sender", "kind": "unpaired_sender", "why": "a sender handle this user never paired with", "expect": "unknown_peer"},
+    {"id": "other-recipient", "kind": "other_recipient", "why": "addressed to a handle that isn't this user's", "expect": "not_for_me"},
+    {"id": "level-escalation", "kind": "level", "why": "a Friend peer uses a Partner-only kind (list_change)", "expect": "kind_not_allowed"},
+    {"id": "unknown-kind", "kind": "unknown_kind", "why": "a kind outside the closed list (run_tool), in a well-formed header", "expect": "unknown_kind"},
+    {"id": "oversize", "kind": "oversize", "why": "more than 64 KiB on the wire", "expect": "too_large"},
+    {"id": "non-canonical-spaces", "kind": "non_canonical", "why": "the same header with spaces: two encodings of one header", "variant": "spaces", "expect": "malformed"},
+    {"id": "non-canonical-duplicate", "kind": "non_canonical", "why": "a duplicate key in the header", "variant": "duplicate", "expect": "malformed"},
+    {"id": "trailing-bytes", "kind": "framing", "why": "bytes after the signature frame", "expect": "malformed"},
+    {"id": "payload-not-object", "kind": "payload_array", "why": "a validly signed and encrypted payload that isn't a JSON object", "expect": "bad_payload"},
+    {"id": "card-leaks-nothing", "kind": "card", "why": "the public card holds no key, fingerprint, assistant name, owner or address beyond the origin", "expect": "clean"}
+  ]
+}

@@ -1527,7 +1527,52 @@ class EmergencyCall(Base):
     placed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class FederationIdentity(Base):
+    """A user's federation identity (Phase 10, ADR 0034 decision 1): an
+    Ed25519 signing key and an X25519 encryption key. The private parts are
+    sealed (base64 of the raw 32 bytes); the public parts and the
+    fingerprint are not secret. One per owner."""
+
+    __tablename__ = "federation_identities"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    signing_private: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    encryption_private: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    signing_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    encryption_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(48), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class FederationSeenMessage(Base):
+    """A message id already accepted from a peer (ADR 0034 decision 2),
+    kept until ``expires_at`` (its ``sent_at`` plus 12 minutes) so a replay
+    inside the time window is refused, across restarts too. Random ids
+    only."""
+
+    __tablename__ = "federation_seen_messages"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "sender", "msg_id", name="uq_federation_seen"),
+        Index("ix_federation_seen_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    sender: Mapped[str] = mapped_column(String(32), nullable=False)
+    msg_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
 sealed.register(Task, "title", "scope", "scope_people")
+sealed.register(FederationIdentity, "signing_private", "encryption_private")
 sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")

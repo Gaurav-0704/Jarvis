@@ -190,6 +190,10 @@ class Settings(BaseSettings):
     # Must be on one of JARVIS_ALLOWED_ORIGINS and end in /google-callback,
     # e.g. https://app.example.com/app/google-callback.
     google_redirect_uri: str | None = None
+    # --- Federation (Phase 10, ADR 0034). Off unless set: the origin peers
+    # reach this instance at (https://<host>, no path). The public agent card
+    # is served only while it is set.
+    federation_origin: str | None = None
     # First sync: this many days of INBOX, at most this many messages.
     gmail_initial_days: int = Field(default=14, ge=1, le=90)
     gmail_initial_max: int = Field(default=200, ge=1, le=2000)
@@ -217,6 +221,7 @@ class Settings(BaseSettings):
         "google_client_id",
         "google_client_secret",
         "google_redirect_uri",
+        "federation_origin",
         "model_router",
         "model_ceo",
         "model_department",
@@ -358,6 +363,13 @@ class Settings(BaseSettings):
             check_no_anthropic_env()
         self.role_models()  # raises ValueError for an unpriced or empty model
         self._check_google()
+        if self.federation_origin is not None:
+            from jarvis_federation.card import check_origin
+
+            try:
+                check_origin(self.federation_origin)
+            except ValueError as exc:
+                raise RuntimeError(f"JARVIS_FEDERATION_ORIGIN: {exc}") from None
 
     def google_configured(self) -> bool:
         """Whether the Gmail connection can be offered (all three set)."""

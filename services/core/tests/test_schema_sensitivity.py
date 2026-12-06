@@ -36,6 +36,10 @@ NOT_SENSITIVE: dict[str, str] = {
     "device_links.match_code": "six random digits the owner compares on two "
     "screens (#45); worthless after the link ends and gives no access",
     "device_links.status": "a fixed state of the link flow (open, verified, ...)",
+    "federation_identities.fingerprint": "a hash of the user's public keys "
+    "(ADR 0034), shown to peers at pairing; not a secret",
+    "federation_seen_messages.sender": "a random per-pairing handle (128 bits)",
+    "federation_seen_messages.msg_id": "a random message id (128 bits, hex)",
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,

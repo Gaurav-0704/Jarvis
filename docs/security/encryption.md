@@ -32,6 +32,7 @@ Staging and production refuse to start without a valid keyring.
 | `person_facts` | `text` |
 | `tasks` | `title`, `scope`, `scope_people` (migration 0016, #58) |
 | `push_subscriptions` | `data_enc` (Phase 1) |
+| `federation_identities` | `signing_private`, `encryption_private` (Phase 10, migration 0035, ADR 0034): a user's federation private keys. The public keys and the fingerprint stay plain |
 
 - **Binding:** the associated data for these columns is `jarvis/sealed/v1:<table>:<column>:<owner_id>:<row_id>`.
 - **How it's applied:** `jarvis_core.db.sealed` encrypts on ORM writes and decrypts on ORM loads. Core-level SQL on these columns isn't allowed (`tests/repo/test_sealed_columns.py`).

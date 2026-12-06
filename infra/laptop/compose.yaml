@@ -91,6 +91,8 @@ services:
       # https://jarvis.<tailnet>.ts.net/app/google-callback.
       JARVIS_GOOGLE_CLIENT_ID: ${JARVIS_GOOGLE_CLIENT_ID:-}
       JARVIS_GOOGLE_REDIRECT_URI: ${JARVIS_GOOGLE_REDIRECT_URI:-}
+      # Phase 10 (ADR 0034): unset = federation off and no agent card.
+      JARVIS_FEDERATION_ORIGIN: ${JARVIS_FEDERATION_ORIGIN:-}
       JARVIS_GOOGLE_CLIENT_SECRET_FILE: /run/secrets/google_client_secret
       JARVIS_DATABASE_URL_FILE: /run/secrets/database_url
       JARVIS_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
