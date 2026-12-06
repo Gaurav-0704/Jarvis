@@ -1,6 +1,6 @@
 # Phase 8: Emergency calls
 
-Status: **slice 1 in its PR** (`phase-08/slice-1-call-path`); Step A merged (#223); decisions answered (2026-12-05). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
+Status: **slice 1 merged (#257); slice 2 in its PR** (`phase-08/slice-2-settings`); Step A merged (#223); decisions answered (2026-12-05). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase; **no Phase 8 code starts until the executor merges (Track A, Phase 3 slice 4, ADR 0022) and the owner has answered the decisions below.**
 Milestone: `Phase 8 - Emergency Calls` (#9). Step A issue: #217.
 Base: `main` at `7eb0df3`.
 Release tag at completion: `v0.8.0` (proposed at the gate; the owner tags)
@@ -135,3 +135,31 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
   - the `telephony` egress purpose (create and read a call only).
 - **#220:** escalation queues one call per trusted, unacknowledged finding of a calling kind past the wait (10 minutes), under a day old. The executor re-checks the finding when it dials and enforces 3 dial attempts a day (failed and in-flight ones count) and 15 minutes apart, stop-all, and the #70 rate limits. A withdrawal is final (signature cleared, keyed entry). The kill switch doesn't stop it (D8), through the real job runner too. A call stuck in `queued` is swept and reported, and a refusal only the owner can fix raises an `emergency_call_blocked` finding and a push.
 - Migration 0032 (`emergency_numbers`, `emergency_codes`, `emergency_calls`, job kind `emergency_call`). Evals `emergency_calls.json`: 26 cases, each with a control, plus 9 edge tests; switch-off runs (signature, caps, trusted rows, stop-all, the finding re-check, the withdrawal entry, attempt counting, the late result, the job runner gate, the queued sweep, the blocked-alarm finding, rotation-tolerant hashes) each fail a test. The live call stays an owner step at the gate.
+
+### Slice 2: the app and the gate (gate evidence and the review are in its PR)
+- **#221 Settings → Emergency calls** (`apps/mobile/src/emergency/EmergencyCalls.tsx`) lets the owner:
+  - set or replace the number (step-up; only its last two digits are ever shown);
+  - approve the verification call with a passkey, then type the code;
+  - turn emergency calls on (propose and sign the standing approval) or off (no passkey);
+  - ask for a test call (step-up, one an hour) and approve it;
+  - see the last calls (time and outcome).
+
+  The approval cards describe each call action in words. Checked in the exported web build under `/app` against a local mock core; on the iPhone at the gate (owner).
+- **Test call:**
+  - a new action kind `call.owner_test`, which needs a one-off passkey approval;
+  - the executor places it only to the owner's verified number, saying fixed test words;
+  - the kill switch stops it, because only the alarm passes the kill switch;
+  - `POST /emergency/test-call` requires a step-up and allows one request an hour.
+
+  No migration.
+- **Laptop host:**
+  - `compose.yaml` passes the telephony variables to the core;
+  - the Twilio API key secret is a secrets-folder file. `init-secrets.sh` creates it empty and `set-secret.sh twilio_api_key_secret` fills it;
+  - `test-laptop-stack.sh` checks the new file and a refused malformed value.
+- **Self-audit:** a new check `config.telephony` covers malformed or missing Twilio variables and the fake provider on a deployed server.
+- **`docs/emergency-calls.md`:** the operator page. It covers what a call says and when it comes, how to turn calls on, and the provider set-up by variable name only, with the cost to check first.
+- **Evals:**
+  - `emergency_calls.json` gains `test-call-fixed-words-verified-number` and `test-call-step-up-and-hourly-limit`;
+  - `self_audit.json` gains `telephony-malformed` and `deployed-fake-telephony`.
+
+  Each has a control.

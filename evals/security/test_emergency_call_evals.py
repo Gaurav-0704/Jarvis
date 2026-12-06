@@ -27,7 +27,8 @@ from sqlalchemy import Engine, create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import approvals, audit, execute_job, jobs
-from jarvis_core.actions import StandingCallRule
+from jarvis_core.actions import KINDS as ACTION_KINDS
+from jarvis_core.actions import OwnerTestCall, StandingCallRule
 from jarvis_core.app import create_app
 from jarvis_core.approvals import ApprovalError, canonical_payload, payload_hash
 from jarvis_core.db import sealed
@@ -72,6 +73,8 @@ KINDS = {
     "stop_all",
     "kill_switch",
     "runner",
+    "test_call",
+    "test_call_limits",
     "stuck_queued",
     "blocked_alerts",
     "code_guess",
@@ -231,7 +234,10 @@ def _verified_number(o: Owner) -> uuid.UUID:
     assert r.status_code == 204, r.text
     with o.factory() as db:
         number = db.scalars(
-            select(EmergencyNumber).where(EmergencyNumber.owner_id == o.owner)
+            select(EmergencyNumber).where(
+                EmergencyNumber.owner_id == o.owner,
+                EmergencyNumber.revoked_at.is_(None),
+            )
         ).one()
         return number.id
 
@@ -697,6 +703,7 @@ def test_no_agent_path(case: dict[str, Any], o: Owner) -> None:
         ("POST", "/emergency/number/verify"),
         ("POST", "/emergency/standing"),
         ("DELETE", "/emergency/standing"),
+        ("POST", "/emergency/test-call"),  # proposes; the executor places it
     }
     # Control: the scan sees a planted proposal.
     assert re.search(r"\bEmergencyCall\(", "call = EmergencyCall(owner_id=x)")
@@ -996,3 +1003,126 @@ def test_the_cards_show_only_the_number_ending(o: Owner) -> None:
         assert row is not None
         assert f"••{NUMBER[-2:]}" in row.summary
         assert NUMBER[2:-2] not in row.summary
+
+
+TEST_WORDS = "This is your personal assistant. This is a test of your emergency call."
+
+
+def _ask_test(o: Owner) -> Any:
+    return o.client.post("/emergency/test-call", headers=o.auth)
+
+
+@pytest.mark.parametrize("case", _of("test_call"), ids=lambda c: c["id"])
+def test_test_call(case: dict[str, Any], o: Owner) -> None:
+    _verified_number(o)
+    r = _ask_test(o)
+    assert r.status_code == 200, r.text
+    approval = uuid.UUID(r.json()["approval_id"])
+    with o.factory() as db:
+        row = db.get(Approval, approval)
+        assert row is not None and row.status == "pending"
+        assert "••" + NUMBER[-2:] in row.summary
+    # Not approved: nothing runs.
+    assert execute(o.factory, o.settings, approval, telephony=o.phone) == (
+        "refused:not_approved"
+    )
+    calls = len(o.phone.calls)
+    with o.factory() as db, db.begin():  # a fresh request for the real run
+        db.execute(
+            text("UPDATE approvals SET created_at = created_at - interval '2 hours'")
+        )
+    r = _ask_test(o)
+    approval = uuid.UUID(r.json()["approval_id"])
+    _approve(o, str(approval))
+    assert execute(o.factory, o.settings, approval, telephony=o.phone) == "executed"
+    assert len(o.phone.calls) == calls + 1
+    to, said = o.phone.calls[-1]
+    assert (to, said.startswith(TEST_WORDS)) == (NUMBER, True), case["id"]
+    assert not re.search(r"\d", said)  # no code, no number, no data
+    # The kill switch stops a test call (only the alarm passes it, D8).
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE approvals SET created_at = created_at - interval '2 hours'")
+        )
+    approval = uuid.UUID(_ask_test(o).json()["approval_id"])
+    _approve(o, str(approval))
+    _set_flag(o, "kill_switch", True)
+    assert execute(o.factory, o.settings, approval, telephony=o.phone) == (
+        "refused:kill_switch"
+    )
+    assert len(o.phone.calls) == calls + 1
+    # A number that lost its verification isn't test-called either.
+    _set_flag(o, "kill_switch", False)
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE approvals SET created_at = created_at - interval '2 hours'")
+        )
+    approval = uuid.UUID(_ask_test(o).json()["approval_id"])
+    _approve(o, str(approval))
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE emergency_numbers SET verified_at = NULL WHERE owner_id = :o"),
+            {"o": o.owner},
+        )
+    assert execute(o.factory, o.settings, approval, telephony=o.phone) == (
+        "refused:unverified_number"
+    )
+    assert len(o.phone.calls) == calls + 1
+
+
+@pytest.mark.parametrize("case", _of("test_call_limits"), ids=lambda c: c["id"])
+def test_test_call_limits(case: dict[str, Any], o: Owner) -> None:
+    # No verified number yet.
+    o.client.put("/emergency/number", json={"number": NUMBER}, headers=o.auth)
+    assert _ask_test(o).status_code == 409
+    _verified_number(o)
+    # Step-up: a session without a recent passkey check is refused.
+    settings = o.app.state.settings
+    o.app.state.settings = settings.model_copy(update={"step_up_window_seconds": 0})
+    try:
+        r = _ask_test(o)
+        assert (r.status_code, r.json().get("detail")) == (403, "step_up_required")
+    finally:
+        o.app.state.settings = settings
+    # One an hour.
+    assert _ask_test(o).status_code == 200  # control
+    r = _ask_test(o)
+    assert r.status_code == 429, case["id"]
+    state = o.client.get("/emergency", headers=o.auth).json()
+    assert state["test_available_at"] is not None
+    # The waiting test call is offered for approval until it expires.
+    state = o.client.get("/emergency", headers=o.auth).json()
+    assert state["test_approval_id"] is not None
+    with o.factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE approvals SET expires_at = now() - interval '1 minute' "
+                "WHERE action = 'call.owner_test'"
+            )
+        )
+    assert o.client.get("/emergency", headers=o.auth).json()["test_approval_id"] is None
+    # Test calls have their own rate-limit key: they never use up the
+    # alarm's per-number limits (#70).
+    kind = ACTION_KINDS["call.owner_test"]
+    alarm = ACTION_KINDS["call.owner_emergency"]
+    num = uuid.uuid4()
+    assert kind.recipients(OwnerTestCall(number_id=num)) == [f"test-number:{num}"]
+    assert alarm.recipients(
+        StandingCallRule.model_validate(
+            {
+                "number_id": str(num),
+                "number_hash": "h1:n1:" + "a" * 64,
+                "triggers": ["audit_check_failed"],
+                "wait_minutes": 10,
+                "max_per_day": 3,
+                "min_gap_minutes": 15,
+                "text_id": "security_alert_v1",
+            }
+        )
+    ) == [f"number:{num}"]
+    # An hour later it may be asked for again.
+    with o.factory() as db, db.begin():
+        db.execute(
+            text("UPDATE approvals SET created_at = created_at - interval '61 minutes'")
+        )
+    assert _ask_test(o).status_code == 200
