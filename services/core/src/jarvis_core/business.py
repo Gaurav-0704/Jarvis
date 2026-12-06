@@ -563,11 +563,12 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        notes: list[str] = []
+        stopped = False
         for _, step in sorted(steps):
             # Each step stops on its own and the other request is still
             # answered in this pass, so a pending Board never fires later on
-            # an unrelated message (review of #329).
+            # an unrelated message (review of #329). Its note is posted at
+            # once, in order, so no later exit can lose it (review of #355).
             try:
                 if step == "work":
                     _work(run, task, today, time_zone, thread)
@@ -575,13 +576,16 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                     _board(run, task, today, time_zone, thread, pending_board)
             except _Stop as stop:
                 run.db.rollback()
+                run.add("system", _NOTES.get(stop.note, stop.note))
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
-                notes.append(_NOTES.get(stop.note, stop.note))
-        if notes:
-            # The turn still ends as stopped, with every step's note: the
-            # run stops after this pass, as for any stop (review of #329).
-            raise _Stop("\n\n".join(notes))
+                stopped = True
+        if stopped:
+            # The turn still ends as stopped: the run takes no further pass,
+            # as for any stop. The notes are already in the thread.
+            raise _Stop("", posted=True)
     except _Stop as stop:
+        if stop.posted:
+            raise
         raise _Stop(_NOTES.get(stop.note, stop.note)) from None
 
 

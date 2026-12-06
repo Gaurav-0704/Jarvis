@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -230,23 +231,45 @@ def clean_questions(raw: object) -> tuple[str, ...]:
 _FIGURE = re.compile(r"\d[\d.,]*")
 
 
-_MONEY_BEFORE = ("$", "\u00a3", "\u20ac")
-_MONEY_AFTER = re.compile(
-    r"\s*(?:%|percent\b|dollars?\b|euros?\b|pounds?\b|usd\b|eur\b|gbp\b|[km]\b)",
+_YEAR = re.compile(r"(?:19|20)\d\d")
+# Words that make a figure an amount, a rate or a count: never a time.
+_UNIT_WORDS = re.compile(
+    r"\s*(?:%|pct\b|per\s*cent\b|percent\b|bps\b|basis\s+points?\b|bn\b|mn\b"
+    r"|million\b|billion\b|thousand\b|[kmb]\b|dollars?\b|euros?\b|pounds?\b"
+    r"|yen\b|rupees?\b|francs?\b)",
     re.IGNORECASE,
 )
-_YEAR = re.compile(r"(?:19|20)\d\d")
+# An upper-case currency code after the figure (2026 CHF, 1999 USD).
+_CODE = re.compile(r"\s*[A-Z]{3}\b")
+# A year is a time only after one of these words, or after a quarter label.
+_TIME_BEFORE = re.compile(
+    r"(?:\b(?:in|by|for|of|since|during|until|before|after)|\bq[1-4])\s+$",
+    re.IGNORECASE,
+)
+
+
+def _symbol_next_to(before: str, after: str) -> bool:
+    """A currency symbol (Unicode Sc) or a letter right against the figure."""
+    left = before.rstrip()[-1:] if before.rstrip() else ""
+    right = after[:1]
+    return bool(
+        (left and unicodedata.category(left) == "Sc")
+        or (right and (unicodedata.category(right) == "Sc" or right.isalpha()))
+    )
 
 
 def _needs_source(question: str, start: int, end: int, figure: str) -> bool:
-    """A year (2027) or a quarter label (Q4) names a time, not a fact, so it
-    needs no source, unless it is money or a percentage (review of #329)."""
+    """Whether a figure in a question needs a source in the owner's words.
+    Exempt, as names of a time: a quarter label (Q4), and a year after
+    in/by/for/of/since/during/until/before/after or a quarter label ("in
+    2026", "by Q4 2026"). Anything with a currency symbol, a unit or a
+    letter attached is an amount and always needs one (review of #355)."""
     before, after = question[:start], question[end:]
-    if before.rstrip().endswith(_MONEY_BEFORE) or _MONEY_AFTER.match(after):
+    if _symbol_next_to(before, after) or _UNIT_WORDS.match(after) or _CODE.match(after):
         return True
-    if before.endswith(("Q", "q")) and len(figure) == 1:
+    if before[-1:] in ("Q", "q") and len(figure) == 1:
         return False
-    return not _YEAR.fullmatch(figure)
+    return not (_YEAR.fullmatch(figure) and _TIME_BEFORE.search(before))
 
 
 def sourced_questions(questions: Sequence[str], owner_text: str) -> tuple[str, ...]:
@@ -415,6 +438,7 @@ def parse_result(
         msg = "two options have the same name"
         raise AgentOutputError(msg)
     questions = clean_questions(data["questions"])
+    asked = len(data["questions"]) if isinstance(data["questions"], list) else 0
     if not (summary and (findings or options or questions)):
         msg = "result has no summary, findings, options or questions"
         raise AgentOutputError(msg)
@@ -424,6 +448,8 @@ def parse_result(
         options=options,
         questions=questions,
         pages=pages if pages_allowed else (),
+        # Statements posing as questions were dropped (#194).
+        dropped_questions=max(asked - len(questions), 0),
     )
 
 
@@ -484,7 +510,9 @@ async def run[R: Reservation](
         findings=result.findings,
         options=result.options,
         questions=questions,
-        dropped_questions=len(result.questions) - len(questions),
+        dropped_questions=result.dropped_questions
+        + len(result.questions)
+        - len(questions),
         request_id=response.request_id,
         prompt_ref=prompt.ref,
         pages=result.pages,

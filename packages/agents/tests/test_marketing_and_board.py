@@ -125,6 +125,7 @@ def test_review_194_a_statement_posing_as_a_question_is_dropped() -> None:
     )
     assert result.questions == ("Who is the audience?",)
     assert result.drafts  # the drafts are kept
+    assert result.dropped_questions == 1  # counted (review of #355)
 
 
 def test_content_prompt_has_no_way_out() -> None:

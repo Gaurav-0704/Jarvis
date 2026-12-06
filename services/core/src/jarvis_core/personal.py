@@ -145,11 +145,13 @@ class _Abandon(Exception):  # noqa: N818 - control flow, not an error
 
 
 class _Stop(Exception):  # noqa: N818 - control flow, not an error
-    """End the run early; ``note`` is the system message to leave."""
+    """End the run early; ``note`` is the system message to leave, unless
+    ``posted`` (the step already left its notes, in order)."""
 
-    def __init__(self, note: str) -> None:
+    def __init__(self, note: str, *, posted: bool = False) -> None:
         super().__init__(note)
         self.note = note
+        self.posted = posted
 
 
 def render_reply(reply: str, result: DepartmentResult) -> str:
@@ -789,7 +791,8 @@ def _one_pass(
         return False  # failed by the deadline or a sweep, which left the note
     except _Stop as stop:
         db.rollback()
-        run.add("system", stop.note)
+        if not stop.posted:
+            run.add("system", stop.note)
         db.commit()
         return False
     return True

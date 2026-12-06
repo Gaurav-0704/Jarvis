@@ -979,7 +979,13 @@ def test_review_329_a_failed_question_still_runs_the_board_now_not_later(
         ["Compare a mid tier too.", "Ask the board"],
     )
     assert script.seen.count("board") == 6  # ran now, after the failed question
-    assert business.BUSINESS_NOT_ACCEPTED in _bodies(migrated_engine, task.id)
+    bodies = _bodies(migrated_engine, task.id)
+    # The question's note comes first, then the Board's answer (review of #355).
+    note = bodies.index(business.BUSINESS_NOT_ACCEPTED)
+    board_at = next(
+        i for i, b in enumerate(bodies) if b.startswith(business.BOARD_HEADER)
+    )
+    assert note < board_at
     script.seen.clear()
     _messages_then_one_pass(client, migrated_engine, owner, task, ["Thanks."])
     assert "board" not in script.seen  # never fires on an unrelated message
@@ -1064,3 +1070,32 @@ def _all_routes(app: Any) -> set[tuple[str, str]]:
 
     walk(app.routes, "")
     return found
+
+
+def test_review_355_both_steps_stopped_leave_both_notes_in_order(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """A question whose research isn't accepted, then "Ask the board" with
+    no research to weigh: both stop, and both notes are posted, in order."""
+    reject = json.dumps({"verdict": "reject", "notes": "No.", "reply": "Not good."})
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan("none"), plan("strategy_research")],
+        research=[lambda c: research(c, 2)],
+        business_review=[reject],
+    )
+    _install(client, script)
+    owner, _h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, _h, NOTES)
+    _messages_then_one_pass(
+        client, migrated_engine, owner, task, ["Compare a mid tier.", "Ask the board"]
+    )
+    bodies = _bodies(migrated_engine, task.id)
+    first = bodies.index(business.BUSINESS_NOT_ACCEPTED)
+    second = bodies.index(business.BOARD_NO_RESEARCH)
+    assert first < second  # in the order the requests arrived
+    steps = [
+        e.details["step"]
+        for e in _audit(migrated_engine, owner, "business.step_stopped")
+    ]
+    assert steps == ["work", "board"]

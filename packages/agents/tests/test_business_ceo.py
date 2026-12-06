@@ -478,3 +478,39 @@ def test_review_329_years_and_quarters_pass_money_and_percentages_dont(
 
     owner = "We charge 30 dollars."
     assert (sourced_questions([question], owner) == (question,)) is kept
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Should we price it at 2026€?",
+        "Is 2026bn the market size?",
+        "Is ₹2026 a fair price?",
+        "Was it ¥1999 last year?",
+        "Can we charge 2026 CHF?",
+        "Is 2000 pct growth possible?",
+        "Is 2026 per cent too high?",
+        "Should we cut 2026 bps?",
+        "Should we target the 2000 customers?",
+    ],
+)
+def test_review_355_money_rates_and_counts_never_pass_as_years(question: str) -> None:
+    """The reviewer's probes: every one is an amount, a rate or a count."""
+    from jarvis_agents.strategy_research import sourced_questions
+
+    assert sourced_questions([question], "We charge 30 dollars.") == ()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Should we launch in 2026 and grow?",
+        "Can we ship by Q4 2026?",
+        "Has it changed since 1999?",
+        "Is Q3 too early?",
+    ],
+)
+def test_review_355_years_and_quarters_as_times_pass(question: str) -> None:
+    from jarvis_agents.strategy_research import sourced_questions
+
+    assert sourced_questions([question], "We charge 30 dollars.") == (question,)
