@@ -290,6 +290,20 @@ class _Run:
             raise _Abandon
         self.db.commit()
 
+    def time_left(self) -> timedelta | None:
+        """How long this run has before its deadline (None: no run row, as
+        in direct calls from tests)."""
+        if self.run_id is None:
+            return None
+        started = self.db.scalar(
+            select(TaskRun.started_at).where(TaskRun.id == self.run_id)
+        )
+        if started is None:
+            return timedelta(0)
+        now: datetime = self.db.execute(select(func.now())).scalar_one()
+        left: timedelta = started + RUN_DEADLINE - now
+        return left
+
     def record(self, actor: str, action: str, details: dict[str, Any]) -> None:
         audit.append(
             self.db,

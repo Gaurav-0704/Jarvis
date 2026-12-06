@@ -345,10 +345,14 @@ class Gateway[R: Reservation]:
         """Hold ``amount_usd`` up front for a multi-call step (the Board,
         #141), or raise :class:`BudgetExceededError`. Pass the result as
         ``ModelRequest.budget`` so each call's hold is drawn from it, and
-        :meth:`release_budget` it on every way out."""
-        return await self._guard.reserve(
-            owner_id, role, self._models.model_for(role), amount_usd
-        )
+        :meth:`release_budget` it on every way out. Shielded like a call's
+        hold: a cancellation that lands while the envelope is being written
+        waits for it, so it is never written but lost (review of #198)."""
+        with anyio.CancelScope(shield=True):
+            envelope = await self._guard.reserve(
+                owner_id, role, self._models.model_for(role), amount_usd
+            )
+        return envelope
 
     async def release_budget(self, envelope: R) -> None:
         """Release what is left of an envelope from :meth:`hold_budget`."""
