@@ -51,7 +51,7 @@ Steps:
 3. **Laptop:**
    - Add the four plain variables to `~/.jarvis/laptop.env`.
    - Run `bash infra/laptop/set-secret.sh twilio_api_key_secret` and paste the secret (hidden).
-   - Restart the core: `docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d core`.
+   - Restart the core: `docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d --force-recreate core` (it reads secrets only at start).
 4. **In Settings → Emergency calls:** the "no phone provider" notice disappears. Make a test call.
 
 The self-audit checks that the variables are well formed. The server reaches Twilio only through its egress allowlist: creating or reading a call at `api.twilio.com`, nothing else (no SMS).
