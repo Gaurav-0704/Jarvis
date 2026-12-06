@@ -8,6 +8,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Weekly full run: new advisories against unchanged dependencies (#309 review).
+  schedule:
+    - cron: "17 9 * * 1"
 
 permissions:
   contents: read
@@ -24,6 +27,52 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 
 jobs:
+  # Which parts a change touches (#308): jobs a change can't affect are
+  # skipped on pull requests to stay inside the Actions budget. Pushes to main
+  # run everything. Python tests, the secret scan and the migrations check
+  # always run (repo tests read the docs and CLAUDE.md).
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.areas.outputs.code }}
+      app: ${{ steps.areas.outputs.app }}
+      deps: ${{ steps.areas.outputs.deps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify changed files
+        id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            printf 'code=true\napp=true\ndeps=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # --no-renames: a code file moved into docs/ still counts as code.
+          git diff --name-only --no-renames "$BASE"..."$HEAD" > "$RUNNER_TEMP/changed.txt"
+          cat "$RUNNER_TEMP/changed.txt"
+          # grep reads the file directly (no pipe), so a long list can't trip
+          # SIGPIPE under pipefail and flip a result to false (#309 review).
+          # Docs-only: files under docs/ or a few top-level Markdown files.
+          # Prompts and any other .md under packages/ or services/ are code.
+          code=false
+          if grep -Evq '^(docs/.*|README\.md|CHANGELOG\.md|CONTRIBUTING\.md|SECURITY\.md|THIRD_PARTY_LICENSES\.md)$' "$RUNNER_TEMP/changed.txt"; then code=true; fi
+          app=false
+          if grep -q '^apps/mobile/' "$RUNNER_TEMP/changed.txt"; then app=true; fi
+          deps=false
+          if grep -Eq '(requirements[^/]*\.(txt|in)|pyproject\.toml|package(-lock)?\.json)$|^infra/requirements/|^infra/scripts/(lock\.py|install-dev\.sh)$' "$RUNNER_TEMP/changed.txt"; then deps=true; fi
+          # An empty list (should not happen) runs everything.
+          if [ ! -s "$RUNNER_TEMP/changed.txt" ]; then code=true; app=true; deps=true; fi
+          printf 'code=%s\napp=%s\ndeps=%s\n' "$code" "$app" "$deps" | tee -a "$GITHUB_OUTPUT"
+
   python:
     name: Python (ruff, mypy, pytest)
     runs-on: ubuntu-24.04
@@ -72,6 +121,8 @@ jobs:
         run: pytest
 
   smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The end-to-end smoke test (#96): the real core from source with the
     # scripted fake model, on a fresh database. No network beyond the runner,
     # no keys; it never calls a real model.
@@ -111,6 +162,8 @@ jobs:
         run: bash infra/scripts/smoke-ci.sh ci 8765
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Core image (build, run, probe)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -124,6 +177,8 @@ jobs:
         run: bash infra/scripts/probe-core.sh jarvis-core:ci
 
   typescript:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     name: TypeScript (eslint, tsc, jest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -191,6 +246,8 @@ jobs:
         run: python3 infra/scripts/check_migrations.py origin/main
 
   dependency-audit:
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     name: Dependency audit (pip-audit, npm audit)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -221,6 +278,8 @@ jobs:
         run: npm audit --audit-level=high
 
   security-evals:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Security evals
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -257,3 +316,28 @@ jobs:
           JARVIS_REQUIRE_DB: "1"
           JARVIS_STRICT_SKIPS: "1"
         run: pytest evals/security
+
+  # One result to read (#309 review): fails if the classifier failed, or any
+  # job failed or was cancelled. A job skipped because the change can't affect
+  # it is fine; a job skipped because "changes" broke is not.
+  ci-ok:
+    name: CI result
+    if: always()
+    needs: [changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check every job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -eu
+          printf '%s\n' "$RESULTS"
+          if printf '%s' "$RESULTS" | grep -Eq '"result": "(failure|cancelled)"'; then
+            echo "A job failed or was cancelled." >&2
+            exit 1
+          fi
+          if ! printf '%s' "$RESULTS" | grep -A1 '"changes"' | grep -q '"result": "success"'; then
+            echo "The change classifier did not succeed." >&2
+            exit 1
+          fi

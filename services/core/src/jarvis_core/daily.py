@@ -59,6 +59,7 @@ from jarvis_agents.daily_brief import Moment
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.output import AgentOutputError
 from jarvis_core import (
+    engineering_filing,
     execute_job,
     gate,
     jobs,
@@ -687,6 +688,7 @@ def tick(
         schedule_due(db, at)
         google_jobs.schedule_due(db, at, settings)
         web_research.schedule_due(db)
+        engineering_filing.sweep(db)
     return jobs.run_due(
         factory,
         {

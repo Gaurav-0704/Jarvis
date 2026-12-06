@@ -31,6 +31,7 @@ from jarvis_core import (
     daily,
     egress_events,
     execute_job,
+    federation,
     personal,
     settings_routes,
 )
@@ -90,6 +91,7 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/link/options"),
         ("POST", "/auth/link/verify"),
         ("POST", "/auth/link/claim"),
+<<<<<<< HEAD
         # Native passkey ceremonies in the browser sheet (#263, ADR 0023): the
         # page has no session (a one-time token in the URL fragment); the app
         # claims with its verifier and a proof from its key. Starting one
@@ -99,6 +101,11 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/handoff/verify"),
         ("POST", "/auth/handoff/link/verify"),
         ("POST", "/auth/handoff/claim"),
+=======
+        # The federation agent card (ADR 0034): fixed public metadata, 404
+        # unless JARVIS_FEDERATION_ORIGIN is set, rate-limited.
+        ("GET", "/.well-known/agent-card.json"),
+>>>>>>> origin/main
     }
 )
 
@@ -303,6 +310,7 @@ def include_api_routers(app: FastAPI) -> None:
     the rest, each behind a session (router-level dependency)."""
     # Public: health + passkey ceremonies only.
     app.include_router(health_router)
+    app.include_router(federation.router)
     app.include_router(auth_routes.public_router)
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)

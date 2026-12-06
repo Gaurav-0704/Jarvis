@@ -130,6 +130,13 @@ The owner answered "Yes, accept" (relayed by the coordinator, 2026-12-05) to the
 2. The owner runs every prompt and reviews every PR.
 3. CLAUDE.md rule 11 and CODEOWNERS hold the protected paths.
 
+## Owner decisions (2026-12-06, slice 2)
+The owner answered "all recommendations" (relayed by the coordinator) to the slice 2 design (shared design note; ADR 0040):
+1. **D1: only the instance operator files issues.** As built, the operator is the user named in `JARVIS_ENGINEERING_OPERATOR_ID`; unset means nobody can file (fails closed). Other users' items stay app-only.
+2. **D2: keep the executor's stricter limits**, 3 an hour and 10 a day per repository (the per-recipient limits, keyed `repo:<owner/name>`). These are below decision 7's 5 and 20; `limits.py` is unchanged.
+3. **D3: the token is in config only** (`JARVIS_GITHUB_TOKEN`): no Settings form, never stored in the database or shown. Settings shows only whether filing is set up, and the repository.
+4. **Slice 2 starts from main after #267** (it shares that slice's `scope=None` change; no duplication).
+
 ## Out of scope
 - Any repository read or write by the system: contents, branches, pull requests, comments, workflows, releases.
 - Running Claude Code, or anything on the owner's Max login (ADR 0008).
@@ -154,10 +161,10 @@ Every issue: the ten items of `docs/BUILD_PROMPT.md` section 2a, reported in its
 | 9 | Each slice: CI green, full tests and security evals with counts, smoke passes (fake model; slice 2 with a fake GitHub), a fresh-context review, no attribution lines | 1, 2 |
 
 ## Owner actions
-1. Decide items 1-8 above (through the coordinator).
+1. Decide items 1-8 above (through the coordinator). Done 2026-12-05; slice 2 answers 2026-12-06 (above).
 2. Review and merge the slice PRs; slice 2 touches protected paths.
 3. After slice 1 merges: on staging, ask for a small fix in chat, check the item and copy its prompt (steps in the slice 1 PR).
-4. Before slice 2: create the GitHub credential from decision 2 (steps in the slice 2 PR; names only, never the value in chat).
+4. Before using slice 2: create the GitHub credential from decision 2 and set three variables (steps in the slice 2 PR; names only, never the value in chat): `JARVIS_ENGINEERING_REPO` (owner/name), `JARVIS_GITHUB_TOKEN` (fine-grained, that repository only, "Issues: read and write" only, 90 days), `JARVIS_ENGINEERING_OPERATOR_ID` (your user id, shown by `GET /auth/me`).
 5. After slice 2 merges: approve one issue on the iPhone and check it appears on GitHub with the `from-assistant` label.
 
 ## Results

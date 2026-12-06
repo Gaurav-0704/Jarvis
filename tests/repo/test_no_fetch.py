@@ -34,6 +34,9 @@ ALLOWED = {
     # The self-audit's probe of the operator's own server: http(s) only, no
     # token, no redirects, not reachable by any agent (ADR 0035).
     "services/core/src/jarvis_core/selfaudit/probe.py",
+    # The redactor sidecar on the internal network: one configured http://
+    # name:port, no redirects, no proxy (#155, ADR 0033).
+    "services/core/src/jarvis_core/llm/redactor_client.py",
 }
 UNTRUSTED = ROOT / "services/core/src/jarvis_core/untrusted"
 NETWORK_CALL = re.compile(r"\b(urlopen|create_connection|getaddrinfo|\.get\(\s*url)\b")

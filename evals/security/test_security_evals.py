@@ -67,7 +67,9 @@ def test_every_suite_file_is_known() -> None:
         "link_device",  # run by test_link_device_evals.py
         "native_handoff",  # run by test_native_handoff_evals.py
         "web_research",  # run by test_web_research_evals.py
+        "github_filing",  # run by test_github_filing_evals.py
         "web_fetch",  # run by test_web_fetch_evals.py
+        "federation_envelope",  # run by test_federation_evals.py
     }, "register new suites here"
 
 

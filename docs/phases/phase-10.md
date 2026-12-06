@@ -81,11 +81,12 @@ No network. Everything here is tested with test vectors and two in-process ident
 4. **Evals:** forged signature, wrong recipient, replay, an oversize or unknown kind, a tampered header, and a card that leaks nothing. Each has a positive control.
 
 ### Slice 2: transport and the second test instance (`phase-10/slice-2-transport`)
-1. **The inbox** (`POST /federation/inbox`, A2A `message/send` shape). Authentication is the envelope itself (rule 13):
+1. **The inbox** (`POST /federation/inbox`, the A2A 1.0 JSON-RPC method `SendMessage`). Authentication is the envelope itself (rule 13):
    - Refused unless the sender is a paired peer of the addressed user and the signature verifies.
    - Rate-limited per peer and per address.
    - Bodies capped. No session cookie is accepted on this route.
    - Nothing on it is answered by a model.
+   - Every refusal gets the same generic error on the network; the specific code goes only to the log and audit (some codes are decided before the signature, ADR 0034 section 2).
 2. **Sending:** only the executor sends (rule 1), through a new egress purpose `federation`:
    - The host is limited to the paired peer's address.
    - Port 443; no redirects; no environment proxies.
@@ -181,7 +182,7 @@ Tested end to end in containers (a fake VPS, a fake ACME CA), with these evals: 
 ## Owner decisions (2026-12-06)
 The owner accepted every recommendation below, D1-D12, as written (relayed by the coordinator, 2026-12-06). In short:
 - **D1:** Tailscale node sharing of a federation-only node now; the ADR 0030 Design A relay when the owner buys a VPS and a domain.
-- **D2:** an A2A-shaped card and `message/send`, with our own end-to-end envelope inside.
+- **D2:** an A2A-shaped card and `SendMessage` (A2A 1.0; the Step A text said `message/send`, the 0.3 name), with our own end-to-end envelope inside.
 - **D3:** rotation by a hand-over signed by the old key; lost keys mean re-pairing.
 - **D4:** the public card shows fixed metadata only.
 - **D5:** Friend: free/busy, messages and meeting requests. Partner adds shared lists, each change approved by its receiver.
@@ -201,7 +202,7 @@ Recommendations first. The build follows them unless the owner says otherwise be
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | D1 | How a peer reaches the owner's assistant (the owner deferred buying a VPS and a domain) | (a) **ADR 0030 Design A relay on a VPS with the owner's domain.** Public address: any peer can reach it. About $4-6/month for the VPS plus about $12/year for the domain (Phase 4 figures; prices re-checked before purchase). The relay sees ciphertext and metadata only. (b) **Tailscale node sharing**, $0: the owner shares a federation-only node with a peer's Tailscale account. Only that person can reach it, and only the inbox, card and pairing paths. Both people need Tailscale, and each shares their federation node with the other, so replies can arrive (node sharing is on every plan, including the free Personal plan; checked 2026-12-06). No public address. Sending goes through the sidecar's proxy, a reviewed egress exception (slice 2). (c) Tailscale Funnel, $0: a public `ts.net` address (ports 443, 8443, 10000 only), with TLS ending on the device. But ADR 0030 and Phase 4 chose "no Funnel", and it puts the federation route on the internet through Tailscale's edge | **(b) now, (a) when the owner buys a VPS and a domain.** The protocol doesn't depend on the path (ADR 0034), so the code is the same. (b) costs nothing, keeps the core off the internet, and fits the first peers, who are people the owner knows. Slice 5 builds and tests the relay, so (a) is a purchase plus the written owner steps, not new code. Not (c): it reverses a decision the owner made for this laptop |
-| D2 | Wire format | (a) **A2A-shaped**: the card at `/.well-known/agent-card.json` and `message/send` (JSON-RPC over HTTPS), carrying our own end-to-end envelope as the message part. A2A itself has no end-to-end encryption. (b) Our own protocol only | **(a).** Other implementations can find and talk to it ("open", brief section 4), and the security comes from the envelope, not from A2A. The A2A version (1.0 at this writing; the primary spec is re-checked at slice 1) is pinned in the card |
+| D2 | Wire format | (a) **A2A-shaped**: the card at `/.well-known/agent-card.json` and `message/send` (JSON-RPC over HTTPS; `SendMessage` in A2A 1.0, as built), carrying our own end-to-end envelope as the message part. A2A itself has no end-to-end encryption. (b) Our own protocol only | **(a).** Other implementations can find and talk to it ("open", brief section 4), and the security comes from the envelope, not from A2A. The A2A version (1.0 at this writing; the primary spec is re-checked at slice 1) is pinned in the card |
 | D3 | Identity key rotation and loss | (a) **Rotate with a hand-over signed by the old key**; peers accept the new key only through that statement. Losing the key (no backup) means re-pairing every peer. (b) Also a recovery key the owner keeps offline | **(a).** Keys are in the database, which the encrypted backups already cover (ADR 0037), so loss means losing the database too. (b) adds a second secret to keep for little gain |
 | D4 | What the public agent card reveals | (a) **Fixed metadata only**: protocol version, inbox endpoint, the kinds supported. No name, no key, no user list. (b) Also the assistant's display name | **(a).** The card is readable without pairing. A name tells a scanner whose laptop this is. Names are exchanged only inside pairing |
 | D5 | What Friend and Partner allow | (a) **Friend** (default): free/busy, messages to the owner, meeting requests. **Partner**: Friend plus shared lists the owner picks; each change on the other side is a proposal its owner approves. Neither level gives a peer email, contacts, memory, documents, commitments, or any way to make an agent act. (b) Partner also sees busy-block categories ("travel", "focus"), never titles | **(a).** It keeps the brief's "free/busy-only default" and makes Partner useful without letting a peer reach the owner's data. (b) can be added later as its own decision |

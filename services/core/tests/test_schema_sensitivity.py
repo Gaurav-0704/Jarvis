@@ -42,6 +42,10 @@ NOT_SENSITIVE: dict[str, str] = {
     "native_handoffs.status": "a fixed state of the hand-off (open, done, ...)",
     "native_handoffs.verifier_hash": "the SHA-256 of the app's PKCE verifier "
     "(#263); the verifier itself never leaves the app until the claim",
+    "federation_identities.fingerprint": "a hash of the user's public keys "
+    "(ADR 0034), shown to peers at pairing; not a secret",
+    "federation_seen_messages.sender": "a random per-pairing handle (128 bits)",
+    "federation_seen_messages.msg_id": "a random message id (128 bits, hex)",
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,

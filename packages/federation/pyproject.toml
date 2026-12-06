@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-federation"
+version = "0.0.1"
+description = "Federation (Phase 10, ADR 0034): identity keys, the end-to-end envelope, the agent card."
+requires-python = ">=3.13"
+license = "MIT"
+# Already pinned in the core lock; no new third-party dependency.
+dependencies = [
+  "cryptography==50.0.2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_federation"]

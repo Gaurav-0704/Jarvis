@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import uuid
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
@@ -128,6 +129,14 @@ class Settings(BaseSettings):
     # Anthropic Console API key, passed explicitly to the provider adapter.
     # Never read from an unprefixed ANTHROPIC_API_KEY.
     anthropic_api_key: SecretStr | None = None
+    # The local redaction model sidecar (#155, ADR 0033): a second DLP layer
+    # after the regex filter. Both set, or neither. When set, a model call
+    # whose texts the sidecar can't redact is refused (fail closed).
+    redactor_url: str | None = None
+    redactor_token: SecretStr | None = None
+    # The laptop profile sets this: the core then refuses to start without
+    # the redactor settings, so the second layer can't be silently off.
+    require_redactor: bool = False
     # Per-role model overrides; unset means the default in jarvis_agents.roles.
     # Every model must be in the price table (jarvis_agents.pricing).
     model_router: str | None = None
@@ -149,6 +158,18 @@ class Settings(BaseSettings):
     # Days and months are counted in the owner's time zone (ADR 0010).
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
+
+    # --- Filing Engineering issues on GitHub (Phase 7 slice 2, ADR 0040) ---
+    # Owner decisions (phase-07.md): the repository is set per instance and a
+    # model never chooses it (decision 8); a fine-grained token for that one
+    # repository with "Issues: read and write" only, in config only, never
+    # stored or shown (decision 2, D3); only the instance operator files (D1).
+    # Filing is off unless all three are set.
+    engineering_repo: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$"
+    )
+    github_token: SecretStr | None = None
+    engineering_operator_id: uuid.UUID | None = None
 
     # --- Emergency calls (Phase 8, ADR 0038; owner decisions D4, D6) ---
     # "fake" records calls in memory (CI, evals, smoke); "twilio" places real
@@ -190,6 +211,10 @@ class Settings(BaseSettings):
     # Must be on one of JARVIS_ALLOWED_ORIGINS and end in /google-callback,
     # e.g. https://app.example.com/app/google-callback.
     google_redirect_uri: str | None = None
+    # --- Federation (Phase 10, ADR 0034). Off unless set: the origin peers
+    # reach this instance at (https://<host>, no path). The public agent card
+    # is served only while it is set.
+    federation_origin: str | None = None
     # First sync: this many days of INBOX, at most this many messages.
     gmail_initial_days: int = Field(default=14, ge=1, le=90)
     gmail_initial_max: int = Field(default=200, ge=1, le=2000)
@@ -204,6 +229,9 @@ class Settings(BaseSettings):
         "audit_keys",
         "audit_checkpoint_path",
         "telephony_provider",
+        "engineering_repo",
+        "github_token",
+        "engineering_operator_id",
         "twilio_account_sid",
         "twilio_api_key_sid",
         "twilio_api_key_secret",
@@ -214,9 +242,12 @@ class Settings(BaseSettings):
         "bootstrap_token",
         "vapid_private_key",
         "anthropic_api_key",
+        "redactor_url",
+        "redactor_token",
         "google_client_id",
         "google_client_secret",
         "google_redirect_uri",
+        "federation_origin",
         "model_router",
         "model_ceo",
         "model_department",
@@ -356,8 +387,24 @@ class Settings(BaseSettings):
         if self.anthropic_api_key is not None or self.is_deployed():
             # The SDK reads ANTHROPIC_* variables on its own (ADR 0007).
             check_no_anthropic_env()
+        self._check_redactor()
         self.role_models()  # raises ValueError for an unpriced or empty model
         self._check_google()
+        if self.federation_origin is not None:
+            from jarvis_federation.card import check_origin
+
+            try:
+                check_origin(self.federation_origin)
+            except ValueError as exc:
+                raise RuntimeError(f"JARVIS_FEDERATION_ORIGIN: {exc}") from None
+
+    def github_configured(self) -> bool:
+        """Whether Engineering items can be filed (repo, token, operator)."""
+        return (
+            self.engineering_repo is not None
+            and self.github_token is not None
+            and self.engineering_operator_id is not None
+        )
 
     def google_configured(self) -> bool:
         """Whether the Gmail connection can be offered (all three set)."""
@@ -398,6 +445,26 @@ class Settings(BaseSettings):
         if self.is_deployed() and parts.scheme != "https":
             msg = "JARVIS_GOOGLE_REDIRECT_URI must be https:// when deployed"
             raise RuntimeError(msg)
+
+    def _check_redactor(self) -> None:
+        """Both redactor settings or neither (both when required); a usable
+        URL; a long token."""
+        if self.require_redactor and self.redactor_url is None:
+            msg = "JARVIS_REQUIRE_REDACTOR is set: JARVIS_REDACTOR_URL is needed"
+            raise RuntimeError(msg)
+        if (self.redactor_url is None) != (self.redactor_token is None):
+            msg = "JARVIS_REDACTOR_URL and JARVIS_REDACTOR_TOKEN go together"
+            raise RuntimeError(msg)
+        if self.redactor_url is not None and self.redactor_token is not None:
+            from jarvis_core.llm.redactor_client import check_url
+
+            try:
+                check_url(self.redactor_url)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from None
+            if len(self.redactor_token.get_secret_value()) < 32:
+                msg = "JARVIS_REDACTOR_TOKEN must be at least 32 characters"
+                raise RuntimeError(msg)
 
     def role_models(self) -> RoleModels:
         """Model and output cap for every role: defaults plus any overrides."""
