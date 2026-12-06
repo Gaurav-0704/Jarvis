@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
+import { ThemedText as Text } from '@/components/ThemedText';
+import { currentPhoneKind, type PhoneKind } from '@/offline/device';
+import { useTheme } from '@/theme';
 
 import { useAuth } from './AuthContext';
 
@@ -15,6 +18,21 @@ export function linkCodeFromHash(hash: string | undefined): string | null {
   const code = params.get('link');
   return code && /^[A-Za-z0-9 -]{1,40}$/.test(code) ? code : null;
 }
+
+/** What the owner typed or pasted: a code, or the whole link from the
+ * signed-in device (`https://…/app/#link=<code>`), from which only the code
+ * is taken (#270: the iPhone Home Screen app can't be reached by scanning). */
+export function linkCodeFromInput(text: string): string {
+  const trimmed = text.trim();
+  const at = trimmed.indexOf('#');
+  if (at >= 0) return linkCodeFromHash(trimmed.slice(at)) ?? '';
+  // Only something shaped like a code is sent, as from a link.
+  return /^[A-Za-z0-9 -]{1,40}$/.test(trimmed) ? trimmed : '';
+}
+
+/** Shown in Safari on an iPhone: linking here signs in Safari only (#270). */
+export const IOS_SAFARI_LINK_HINT =
+  "You're in Safari. If you use the app from your Home Screen, link it there instead: open the Home Screen app, choose “I have a link code” and type this code. The Home Screen app keeps its own sign-in, separate from Safari.";
 
 export function linkErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -47,8 +65,15 @@ type Step =
  * passkey here, then wait while the owner compares the match string and
  * confirms on a device that is already signed in.
  */
-export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
+export function LinkThisDevice({
+  initialCode = '',
+  phone = currentPhoneKind(),
+}: {
+  initialCode?: string;
+  phone?: PhoneKind;
+}) {
   const { startLink, claimLink } = useAuth();
+  const t = useTheme();
   const [step, setStep] = useState<Step>({ kind: 'enter' });
   const [code, setCode] = useState(initialCode);
   const [deviceName, setDeviceName] = useState('Phone');
@@ -111,23 +136,30 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
     );
   }
 
-  const ready = code.trim() && deviceName.trim();
+  const linkCode = linkCodeFromInput(code);
+  const ready = linkCode && deviceName.trim();
   return (
     <View style={styles.form}>
       <Text>
         On a device that is already signed in, open Settings, Devices, Link a new device. Enter the
-        code it shows (or scan its QR code), then create a passkey on this device.
+        code it shows, or paste its link, then create a passkey on this device.
       </Text>
+      {phone === 'ios-safari' && (
+        <Text accessibilityRole="alert" style={styles.hint}>
+          {IOS_SAFARI_LINK_HINT}
+        </Text>
+      )}
       <TextInput
-        accessibilityLabel="Link code"
-        placeholder="XXXX-XXXX-XXXX"
+        accessibilityLabel="Link code or link"
+        placeholder="XXXX-XXXX-XXXX or paste the link"
+        placeholderTextColor={t.muted}
         autoCapitalize="characters"
         autoComplete="off"
         autoCorrect={false}
         value={code}
-        maxLength={40}
+        maxLength={300}
         onChangeText={setCode}
-        style={styles.input}
+        style={[styles.input, { color: t.text }]}
       />
       <TextInput
         accessibilityLabel="Name for this device"
@@ -135,7 +167,8 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
         value={deviceName}
         onChangeText={setDeviceName}
         maxLength={64}
-        style={styles.input}
+        placeholderTextColor={t.muted}
+        style={[styles.input, { color: t.text }]}
       />
       <Pressable
         accessibilityRole="button"
@@ -145,7 +178,7 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
           setBusy(true);
           setError(null);
           try {
-            const { linkId, match } = await startLink({ code, deviceName: deviceName.trim() });
+            const { linkId, match } = await startLink({ code: linkCode, deviceName: deviceName.trim() });
             setCode(''); // spent: never kept once used
             setStep({ kind: 'waiting', linkId, match });
           } catch (err) {
@@ -159,7 +192,7 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
       </Pressable>
       {busy && <ActivityIndicator accessibilityLabel="Working" />}
       {error && (
-        <Text accessibilityRole="alert" style={styles.error}>
+        <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
           {error}
         </Text>
       )}
@@ -170,6 +203,7 @@ export function LinkThisDevice({ initialCode = '' }: { initialCode?: string }) {
 const styles = StyleSheet.create({
   form: { width: '100%', maxWidth: 360, gap: 8 },
   input: { borderWidth: 1, borderColor: '#999', borderRadius: 8, padding: 10 },
+  hint: { fontWeight: '600' },
   button: { backgroundColor: '#2f5cd6', borderRadius: 8, paddingVertical: 12, paddingHorizontal: 20 },
   buttonText: { color: '#fff', fontWeight: '600', textAlign: 'center' },
   disabled: { opacity: 0.5 },

@@ -1,12 +1,13 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { SignInScreen } from '@/auth/SignInScreen';
 import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
+import { ThemedText as Text } from '@/components/ThemedText';
 import { FALLBACK_ASSISTANT_NAME } from '@/config';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
