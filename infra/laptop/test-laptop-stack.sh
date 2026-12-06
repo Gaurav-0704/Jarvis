@@ -187,7 +187,8 @@ other=$(as_proxy $NET.2 100.101.1.7 1)
 [ "$other" != 429 ] || fail "another device was locked out by the flood"
 ok "per-device limits: the flooding device gets 429, another device still gets in ($other)"
 # Control: the same header from any other address is ignored (keyed by peer).
-spoof=$(as_proxy $NET.4 100.101.1.8 6)
+# .5: free on the /29 (.2 phone node, .3 core, .4 federation node: trusted).
+spoof=$(as_proxy $NET.5 100.101.1.8 6)
 [ "${spoof##* }" = 429 ] || fail "untrusted sender not limited by its own address: $spoof"
 fresh=$(as_proxy $NET.2 100.101.1.8 1)
 [ "$fresh" != 429 ] || fail "a header from an untrusted sender was believed"
