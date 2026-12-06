@@ -1,6 +1,6 @@
 # ADR 0028: Web research, the owner-approved fetch path
 
-Status: **proposed** (Phase 5 slice 3a, #147, #99). Owner decision 2 of 2026-12-05 (phase-05.md) chose option (a): web pages are fetched only from an owner-approved list, by the executor, through the egress allowlist, with no paid search API. The design points below that go beyond that decision were sent to the owner through the coordinator on 2026-12-06 and are marked **(asked)**. Protected paths: `packages/guardian/` (egress), `services/executor/`, approval kinds (`jarvis_core/actions.py`), and the executor's repo boundary test.
+Status: **accepted by the owner** ("all recommendations", relayed by the coordinator; recorded in phase-05.md, Owner decisions, slice 3a). Phase 5 slice 3a, #147, #99. Owner decision 2 of 2026-12-05 chose option (a): web pages are fetched only from an owner-approved list, by the executor, through the egress allowlist, with no paid search API. The points marked **(asked)** were put to the owner through the coordinator and accepted as proposed. Protected paths: `packages/guardian/` (egress), `services/executor/`, approval kinds (`jarvis_core/actions.py`), and the executor's repo boundary test.
 
 ## Context
 Strategy & Research works only from the owner's own material (slices 1-2). Web research is the only new outbound step in Phase 5. Three things make it different from the Google writes the executor already runs (ADR 0022):
@@ -22,8 +22,8 @@ Slice 3 is split. **3a (this ADR)** covers the fetch path, ending in stored, cle
 | 6 | **Who names pages (asked):** in 3a, the owner, in the Business task's "Web pages" panel (`POST /web/fetch`, session and DPoP). In 3b, also the Strategy & Research department, at most 5 per card and checked by the same rules. **A link found inside a fetched page never becomes a proposal** (#68 stays) | The owner signs every URL. Agent-named URLs come from the owner's own material, never from web text |
 | 7 | **The approval card lists every URL** the passkey signs, plus "Nothing is sent; links in them are not opened." | The card is the list the owner approves (decision 2) |
 
-## Open question for the owner (asked 2026-12-06)
-Decision 2 says "an owner-approved list of sites". 3a reads the signed card itself as that list: each card names its pages, and the egress set is exactly that card's hosts. The other reading is a **standing site allowlist** that the owner keeps in Settings (adding a site with step-up), where a card may only name pages on listed sites. That adds one step the first time a new site is used and gives a second check against a mistaken or injected URL. If the owner picks it, it is one table and one check in `WebFetch` and the executor, added before 3a merges.
+## The owner-approved list (answered)
+Decision 2 says "an owner-approved list of sites". The owner chose **per-card approval only**: the signed card is the list. Each card names its pages, and the egress set is exactly that card's hosts. There is no standing site allowlist in Settings.
 
 ## Consequences
 - Four protected areas change in one reviewed PR: egress, the executor, action kinds and the executor's boundary test.

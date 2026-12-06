@@ -146,6 +146,14 @@ The owner answered "All recommendations" to decisions 1-5 above (relayed by the 
 4. The Board runs only when the owner asks, on business tasks; no automatic high-stakes trigger yet. New role `board` on `claude-sonnet-5-5`, output cap 1536, overrides `JARVIS_MODEL_BOARD` and `JARVIS_MAX_TOKENS_BOARD`. Code decides the pick: an option two or more members pick after the rebuttal, else no pick.
 5. The other section 7 departments (Product & Engineering, Sales & Customers, Finance & Admin; Health & Routine and Learning) are not built in Phase 5.
 
+## Owner decisions (slice 3a, ADR 0028)
+The owner answered "all recommendations" (relayed by the coordinator) to ADR 0028's design points:
+1. **URL rules as proposed:** https on 443; no query string, fragment, user info, IP literal or internationalised host; no host another purpose uses; a short plain path.
+2. **Egress purpose `web_fetch`:** allowed hosts are exactly the signed card's, for that run only. GET only, redirects refused, no cookies or credentials.
+3. **Fetch limits:** 200 HTML or plain text only, 2 MB, a 15 s read timeout and a 30 s fetch deadline.
+4. **Who names pages:** the owner (3a) and the Strategy & Research department (3b). At most 5 pages per card. Links inside fetched pages never become proposals.
+5. **Per-card approval only, no standing site list.** The signed card is the "owner-approved list" of decision 2, which this refines.
+
 ## Out of scope
 - Posting, publishing, sending or scheduling content anywhere; social-media or publishing accounts and scopes.
 - Any fetch of a URL in slices 1-2. A paid search API unless decision 2 picks it.
