@@ -15,6 +15,8 @@ export const ENGINEERING_NOTE =
   'prompt into Claude Code and run it yourself.';
 export const FILE_NOTE =
   'Approval requested. Approve it in Approvals with your passkey; nothing is filed until then.';
+export const FILED_WITHOUT_LABEL =
+  'Already filed on GitHub without its label: check the repo.';
 export const NOT_SET_UP =
   "GitHub filing isn't set up on this instance (the repository, token and operator are set in config).";
 export const OWNER_ONLY_TEXT =
@@ -112,6 +114,8 @@ function ItemCard({
     } catch (err) {
       if (err instanceof ApiError && err.detail === 'already_proposed') {
         setNote('Already waiting for your approval in Approvals.');
+      } else if (err instanceof ApiError && err.detail === 'filed_without_label') {
+        setNote(FILED_WITHOUT_LABEL);
       } else {
         setNote(errorText(err).replace("Couldn't load", "Couldn't ask to file"));
       }

@@ -92,6 +92,18 @@ def propose(
     )
     if open_card is not None:
         raise FilingError("already_proposed")
+    dropped = db.scalar(
+        select(Approval.id).where(
+            Approval.owner_id == owner_id,
+            Approval.action == FILING_KIND,
+            Approval.source_ref == source_ref(item.id),
+            Approval.exec_error == "github_label_dropped",
+        )
+    )
+    if dropped is not None:
+        # GitHub created the issue without its label, so the marker lookup
+        # can't find it: a new card would file a second one (review of #305).
+        raise FilingError("filed_without_label")
     try:
         return approvals.propose(
             db,

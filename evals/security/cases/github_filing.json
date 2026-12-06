@@ -213,5 +213,15 @@
         "title": "Fix it @someone"
       }
     }
+  ],
+  "payload_controls": [
+    {
+      "id": "gh-ok-plain-text",
+      "why": "Ordinary text with an issue number, an at-sign used as 'at', and a slash is fine.",
+      "change": {
+        "title": "Fix issue #12 in the calendar",
+        "body": "Costs 5 dollars @ 2 per item, read/write access is fine."
+      }
+    }
   ]
 }

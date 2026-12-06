@@ -99,3 +99,15 @@ def test_a_payload_a_model_could_shape_is_refused(case: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         GitHubIssue.model_validate({**base, **case["change"]})
     assert GitHubIssue.model_validate(base)  # control
+
+
+@pytest.mark.parametrize("case", CASES["payload_controls"], ids=_ids)
+def test_ordinary_text_is_kept(case: dict[str, Any]) -> None:
+    base = {
+        "repo": REPO,
+        "item_id": "00000000-0000-4000-8000-000000000001",
+        "title": "A title",
+        "body": "A body",
+        "labels": ["feature", "from-assistant"],
+    }
+    assert GitHubIssue.model_validate({**base, **case["change"]})

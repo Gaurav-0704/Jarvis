@@ -174,6 +174,7 @@ _FILE_STATUS = {
     "not_operator": status.HTTP_403_FORBIDDEN,
     "github_not_configured": status.HTTP_409_CONFLICT,
     "already_proposed": status.HTTP_409_CONFLICT,
+    "filed_without_label": status.HTTP_409_CONFLICT,
 }
 
 

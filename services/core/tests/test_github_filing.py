@@ -457,3 +457,20 @@ def test_mentions_and_cross_repository_refs_are_refused(
     r = _file(owner, item_id)
     assert (r.status_code, r.json()["detail"]) == (400, "invalid_payload")
     assert _file(owner, _item(owner)).status_code == 200  # control
+
+
+def test_after_a_dropped_label_the_item_cannot_be_proposed_again(owner: Owner) -> None:
+    """The issue exists without its label, so the lookup can't find it: a
+    new card would file twice. Refused (review of #305)."""
+    gh = FakeGitHub(drop_labels=True)
+    item_id = _item(owner)
+    approval_id = _approved(owner, item_id)
+    assert _run(owner, gh, approval_id) == "failed:github_label_dropped"
+    r = _file(owner, item_id)
+    assert (r.status_code, r.json()["detail"]) == (409, "filed_without_label")
+    assert len(gh.posts()) == 1
+    # Control: a plain failure (GitHub refused) may be proposed again.
+    other = _item(owner)
+    failed = _approved(owner, other)
+    assert _run(owner, FakeGitHub(fail_post=502), failed) == "failed:github_502"
+    assert _file(owner, other).status_code == 200
