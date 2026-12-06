@@ -78,7 +78,10 @@ services:
       # X-Forwarded-For to the device's tailnet address; it is believed only
       # from the sidecar's fixed address below. Anyone else is keyed by peer.
       JARVIS_CLIENT_IP_SOURCE: proxy
-      JARVIS_TRUSTED_PROXIES: '["${JARVIS_TAILNET_PREFIX:-172.30.47}.2"]'
+      # Both tailnet sidecars (the phone node and the federation node, ADR 0034):
+      # each sets the caller's own tailnet address as the last X-Forwarded-For
+      # entry, so per-device and per-peer limits key on the real caller.
+      JARVIS_TRUSTED_PROXIES: '["${JARVIS_TAILNET_PREFIX:-172.30.47}.2", "${JARVIS_TAILNET_PREFIX:-172.30.47}.4"]'
       JARVIS_REQUIRE_APP_ROLE: "true"
       JARVIS_AUDIT_CHECKPOINT_PATH: /var/lib/jarvis/audit/checkpoints.jsonl
       # backup-cycle.sh's status file (#150): read-only, times and codes only.

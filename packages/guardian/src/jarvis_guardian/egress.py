@@ -172,6 +172,10 @@ _federation_hosts: contextvars.ContextVar[frozenset[str]] = contextvars.ContextV
 FEDERATION_PATHS = frozenset({"/federation/inbox"})
 TAILNET_SUFFIX = ".ts.net"
 _federation_proxy: list[str] = []  # set once at startup
+# A private network address only: not loopback, link-local or metadata.
+_RFC1918 = tuple(
+    ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
 
 
 @contextlib.contextmanager
@@ -206,7 +210,7 @@ def federation_proxy_url(url: str) -> str:
     if (
         parsed.scheme != "http"
         or not isinstance(ip, ipaddress.IPv4Address)
-        or not ip.is_private
+        or not any(ip in net for net in _RFC1918)
         or parsed.port is None
         or parsed.path not in ("", "/")
         or parsed.query

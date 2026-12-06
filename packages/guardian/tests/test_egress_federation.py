@@ -104,6 +104,8 @@ def test_a_public_peer_keeps_the_public_address_check(
         "http://172.30.47.2",
         "http://172.30.47.2:1055/path",
         "http://u:p@172.30.47.2:1055",
+        "http://127.0.0.1:1055",  # loopback: private, but not a network
+        "http://169.254.169.254:80",  # link-local: the metadata service
     ],
 )
 def test_the_proxy_must_be_a_private_ipv4_literal(url: str) -> None:

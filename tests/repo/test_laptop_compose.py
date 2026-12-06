@@ -107,9 +107,19 @@ def test_the_trusted_proxy_is_the_tailnet_sidecar_and_nothing_else() -> None:
     )
     assert sidecar and core
     default = "${JARVIS_TAILNET_PREFIX:-172.30.47}"
-    trusted = re.search(r"JARVIS_TRUSTED_PROXIES: '\[\"([^\"]+)\"\]'", TEXT)
-    assert trusted, "exactly one trusted proxy"
+    # Exactly the two sidecars (#233; Phase 10 adds the federation node, so
+    # peers aren't all one rate-limit bucket): nothing else is trusted.
+    trusted = re.search(
+        r"JARVIS_TRUSTED_PROXIES: '\[\"([^\"]+)\", \"([^\"]+)\"\]'", TEXT
+    )
+    assert trusted, "exactly the two tailnet sidecars"
     assert trusted.group(1) == sidecar.group(1)
+    fed = re.search(
+        r"^  tailscale-fed:\n(?:    .*\n|\n)*?\s+tailnet:\n\s+ipv4_address: (\S+)",
+        TEXT,
+        re.MULTILINE,
+    )
+    assert fed and trusted.group(2) == fed.group(1)
     assert sidecar.group(1).startswith(default)  # the same overridable prefix
     assert "JARVIS_CLIENT_IP_SOURCE: proxy" in _service("core")
     serve = json.loads((COMPOSE.parent / "tailscale" / "serve.json").read_text())
@@ -304,3 +314,37 @@ def test_the_federation_node_serves_only_the_federation_paths(tmp_path: Path) ->
         result = _check_fed("172.30.47", path)
         assert result.returncode == 1, json.dumps(bad)
         assert "refusing to start" in result.stderr
+
+
+def test_escaped_or_extra_entries_cant_slip_past_the_federation_check(
+    tmp_path: Path,
+) -> None:
+    """Review of slice 2: a raw TCP forward, a JSON-escaped catch-all, a
+    second host entry or a longer proxy target were let through by a
+    grep-based check. Each must be refused."""
+    text = SERVE_FED.read_text()
+    tcp_forward = text.replace(
+        '"443": { "HTTPS": true }',
+        '"443": { "HTTPS": true }, "8443": { "TCPForward": "172.30.47.3:8000" }',
+    )
+    escaped = text.replace(
+        '"/.well-known/agent-card.json"',
+        r'"\/": { "Proxy": "http://172.30.47.3:8000" }, '
+        '"/.well-known/agent-card.json"',
+    )
+    second_host = text.replace(
+        '"Web": {',
+        '"Web": { "${TS_CERT_DOMAIN}:8443": { "Handlers": { "/": '
+        '{ "Proxy": "http://172.30.47.3:8000" } } },',
+    )
+    longer = text.replace("8000/federation/inbox", "8000/federation/inbox/x", 1)
+    for bad in (tcp_forward, escaped, second_host, longer):
+        assert bad != text
+        path = tmp_path / "serve.json"
+        path.write_text(bad)
+        result = _check_fed("172.30.47", path)
+        assert result.returncode == 1, bad
+    # Control: the shipped file, reformatted, still passes.
+    path = tmp_path / "serve.json"
+    path.write_text(text.replace("\n", "\n\n").replace("  ", "\t"))
+    assert _check_fed("172.30.47", path).returncode == 0

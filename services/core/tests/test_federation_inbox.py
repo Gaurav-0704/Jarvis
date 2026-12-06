@@ -231,3 +231,18 @@ def test_one_peer_is_limited_per_hour(
     assert _post(world, _send(world)).status_code == 200
     r = _post(world, _send(world))
     assert r.status_code == 400 and r.json() == REFUSED
+
+
+def test_an_internal_failure_answers_like_any_refusal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of slice 2: a crash inside processing must not answer 500 (a
+    different answer would say something got further)."""
+    from jarvis_core import federation_inbox
+
+    def boom(*args: object) -> None:
+        raise RuntimeError("stored keys don't match")
+
+    monkeypatch.setattr(federation_inbox, "identity_for", boom)
+    r = _post(world, _send(world))
+    assert r.status_code == 400 and r.json() == REFUSED

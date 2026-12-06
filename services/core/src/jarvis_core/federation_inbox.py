@@ -147,7 +147,16 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
         opened: Opened = open_envelope(
             wire, recipient=recipient, peer=peer, now=int(now.timestamp())
         )
-        row = _peer_row(db, opened.header.recipient)
+        # Locked, so concurrent envelopes from one peer can't all pass the
+        # hourly count (review of slice 2).
+        row = db.scalar(
+            select(FederationPeer)
+            .where(
+                FederationPeer.my_handle == opened.header.recipient,
+                FederationPeer.status == "active",
+            )
+            .with_for_update()
+        )
         if row is None:  # unpaired between the check and now
             raise Refused("unknown_peer")
         text = _message_text(opened.payload)
@@ -241,6 +250,9 @@ async def inbox(request: Request) -> JSONResponse:
         await to_thread.run_sync(receive, factory, wire, datetime.now(UTC))
     except Refused as refused:
         return _refused(refused.code)
+    except Exception as exc:  # any failure looks the same on the network
+        logger.warning("federation inbox failed", extra={"error": type(exc).__name__})
+        return _refused("internal")
     return JSONResponse(
         {"jsonrpc": "2.0", "id": None, "result": {"status": "accepted"}}
     )

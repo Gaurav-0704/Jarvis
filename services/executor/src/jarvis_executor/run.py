@@ -51,6 +51,7 @@ from jarvis_core.db.models import (
     Approval,
     Device,
     EmergencyNumber,
+    FederationPeer,
     GoogleConnection,
     UserSettings,
 )
@@ -196,6 +197,13 @@ def prepare(
             return _refuse(db, row, "number_gone", at)
         if number.verified_at is None:
             return _refuse(db, row, "unverified_number", at)
+    if isinstance(typed, FederationMessage):
+        # Phase 10 (review of slice 2): another owner's peer, or one no
+        # longer active, is refused here, before execute.started and before
+        # the outbound limits are charged. The send step checks again.
+        peer = db.get(FederationPeer, typed.peer_id)
+        if peer is None or peer.owner_id != row.owner_id or peer.status != "active":
+            return _refuse(db, row, "no_peer", at)
     if kind.scope is not None:  # a Google write: the grant must allow it
         conn = db.scalar(
             select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)
@@ -326,7 +334,12 @@ def _perform(
     typed = parse_payload(plan.action, plan.payload)
     if isinstance(typed, FederationMessage):
         return (sender or FederationSender()).send_message(
-            factory, plan.owner_id, plan.approval_id, typed, datetime.now(UTC)
+            factory,
+            plan.owner_id,
+            plan.approval_id,
+            typed,
+            datetime.now(UTC),
+            own_origin=settings.federation_origin,
         )
     if isinstance(typed, WebFetch):
         return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)

@@ -263,7 +263,9 @@ def test_an_approved_message_is_sent_once(pair: Pair) -> None:
     assert len(pair.bridge.seen) == 1
 
 
-def test_a_replayed_envelope_is_refused_by_bob(pair: Pair) -> None:
+def test_a_replayed_envelope_is_refused_by_bob(
+    pair: Pair, caplog: pytest.LogCaptureFixture
+) -> None:
     approval_id = _approved(pair, "Hello")
     _run(pair, approval_id)
     (request,) = pair.bridge.seen
@@ -274,6 +276,8 @@ def test_a_replayed_envelope_is_refused_by_bob(pair: Pair) -> None:
     )
     assert again.status_code == 400
     assert _bob_messages(pair) == ["Hello"]
+    codes = [getattr(r, "code", None) for r in caplog.records]
+    assert "replay" in codes  # refused as a replay, not for another reason
 
 
 def test_nothing_is_sent_without_a_signed_approval(pair: Pair) -> None:
@@ -331,6 +335,24 @@ def test_a_message_to_someone_elses_peer_is_refused(pair: Pair) -> None:
     _run(pair, approval_id)
     with pair.factory() as db:
         row = db.get(Approval, approval_id)
-        assert row is not None and row.exec_status == "failed"
+        assert row is not None and row.exec_status == "refused"  # before anything ran
         assert row.exec_error == "no_peer"
     assert pair.bridge.seen == []
+
+
+def test_a_peer_on_the_owners_own_tailnet_is_refused(pair: Pair) -> None:
+    """Review of slice 2: the sidecar's proxy resolves every name on the
+    owner's own tailnet, so a peer origin there would reach the owner's own
+    devices. Refused before anything leaves; control: Bob's real origin."""
+    with pair.factory() as db, db.begin():
+        row = db.get(FederationPeer, pair.alice_peer)
+        assert row is not None
+        row.origin = "https://nas.tail1111.ts.net"  # Alice's own tailnet
+    _run(pair, _approved(pair, "To my own NAS?"))
+    assert pair.bridge.seen == [] and _bob_messages(pair) == []
+    with pair.factory() as db, db.begin():
+        row = db.get(FederationPeer, pair.alice_peer)
+        assert row is not None
+        row.origin = f"https://{BOB_HOST}"
+    _run(pair, _approved(pair, "Hi Bob"))
+    assert _bob_messages(pair) == ["Hi Bob"]

@@ -6,8 +6,14 @@ signed with the owner's identity, then POSTed as an A2A 1.0 ``SendMessage``
 to the peer's inbox through the ``federation`` egress purpose, which allows
 only that peer's host for the duration of the send.
 
-The message id is the approval id: a retry after a crash sends the same id,
-which the peer refuses as a replay, so a message is never delivered twice.
+The message id is the approval id, so one approval can't deliver a message
+twice. If the peer stored the message but its answer was lost, the approval
+ends ``failed`` (the peer's single generic refusal can't say "already
+delivered"); the owner sees that and decides whether to send again.
+
+A peer under the owner's **own** tailnet name is refused: the sidecar's
+proxy resolves every name on the owner's tailnet, so a peer origin there
+would reach the owner's own devices (review of slice 2).
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from jarvis_federation.keys import IdentityError, PublicIdentity
 from jarvis_guardian import egress
 
 TIMEOUT = 20.0
+MAX_ANSWER_BYTES = 4096
 Factory = Callable[[], Any]
 
 
@@ -52,6 +59,7 @@ class FederationSender:
         approval_id: uuid.UUID,
         typed: FederationMessage,
         now: datetime,
+        own_origin: str | None = None,
     ) -> str:
         """Send ``typed`` to its peer. Returns the message id; raises
         :class:`WriteError` with a short code on anything else."""
@@ -79,6 +87,8 @@ class FederationSender:
             msg_id=msg_id,
         )
         host = urlsplit(origin).hostname or ""
+        if _own_tailnet(host, own_origin):
+            raise WriteError("own_tailnet")
         body = _rpc(wire, msg_id)
         try:
             with egress.sending_to([host]), self._client() as client:
@@ -105,8 +115,19 @@ def _rpc(wire: bytes, msg_id: str) -> dict[str, Any]:
     }
 
 
+def _own_tailnet(host: str, own_origin: str | None) -> bool:
+    """Whether ``host`` is on this instance's own tailnet (the same
+    ``<tailnet>.ts.net`` domain as its federation origin)."""
+    own = (urlsplit(own_origin).hostname or "") if own_origin else ""
+    if not own.endswith(egress.TAILNET_SUFFIX) or own.count(".") < 2:
+        return False
+    domain = own.split(".", 1)[1]  # tail1234.ts.net
+    host = host.lower().rstrip(".")
+    return host == domain or host.endswith("." + domain)
+
+
 def _accepted(response: Any) -> bool:
-    if response.status_code != 200:
+    if response.status_code != 200 or len(response.content) > MAX_ANSWER_BYTES:
         return False
     try:
         body = response.json()
