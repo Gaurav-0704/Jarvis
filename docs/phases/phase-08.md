@@ -124,6 +124,23 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
   - D9: urgency feedback in a later phase.
 - **Aligned with ADR 0022 (accepted the same day, Track A slice 4):** the kill switch stops every executor action **except** the owner's own emergency call (D8), and stop-all outbound stops that too. The standing approval (D3) uses ADR 0022's signed-approval format (canonical hashing, WebAuthn assertion, re-verified by the executor). Track A has been told (coordinator).
 
+## Owner decisions (2026-12-06, no telephony)
+Relayed by the coordinator, 2026-12-06.
+- **No Twilio and no Google Voice for now.** The emergency alarm is **repeated push notifications**:
+  - When a trusted finding of a calling kind (D2) stays unacknowledged, the distinct `emergency_alert` push (high urgency, re-alerting) repeats at 5, 15 and 30 minutes after the finding, then every hour.
+  - The first push is the monitor's ordinary security alert.
+  - It stops when the owner marks the finding as seen, or once the finding is a day old.
+  - Caps: at most `JARVIS_EMERGENCY_PUSH_MAX_PER_DAY` repeats a day (default 24), one per pass.
+  - The kill switch doesn't stop the repeats (D8); stop-all outbound does, as it stops calls.
+  - Each repeat is a keyed audit entry written by code, counted only if trusted.
+- **Phone calls stay built but are off by default.** They are on only with `JARVIS_EMERGENCY_CALLS_ENABLED=true`:
+  - while off, no route proposes a verification call, test call or standing approval (409 `calls_disabled`);
+  - the escalation job queues nothing;
+  - the executor refuses any queued or approved call (`calls_disabled`);
+  - withdrawing still works.
+  - Settings shows "Phone calls: off" and says they can be turned on on request.
+- **iPhone Focus modes:** Settings explains how to let alerts through (Settings › Focus › each mode › Apps › add the Home Screen app). Apple's documentation for Home Screen web apps offers no "Time Sensitive" notifications (an option for App Store apps), so allowing the app in each Focus is the way to be sure; checked 2026-12-06 against WebKit's web push announcement and Apple's web push documentation.
+
 ## Results
 
 ### Slice 1: the call path (gate evidence, Definition of done tables and the review are in its PR)

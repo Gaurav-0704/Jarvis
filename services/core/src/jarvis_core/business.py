@@ -43,7 +43,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -153,6 +153,14 @@ BOARD_NO_BUDGET = (
     "The Board didn't start: the model budget left today doesn't cover its "
     "six calls. You can see spend in Settings."
 )
+BOARD_NO_TIME = (
+    "The Board didn't start: this run doesn't have enough time left for its "
+    "two rounds. Ask the board again."
+)
+# The most a Board pass can take: six member calls in two rounds, the
+# verifier and the review, each well under a minute in practice; a pass
+# that can't finish before the run's deadline doesn't start (#193).
+BOARD_MIN_TIME = timedelta(minutes=6)
 BOARD_NOT_VERIFIED = (
     "The Board's points didn't pass verification, so nothing is shown. "
     "You can ask the board again."
@@ -940,6 +948,11 @@ def _board(
             SYSTEM_ACTOR, "board.refused", {**asked, "reason": "too_few_options"}
         )
         raise _Stop(BOARD_TOO_FEW_OPTIONS)
+    left = run.time_left()
+    if left is not None and left < BOARD_MIN_TIME:
+        # A research pass and a Board pass in one run share its deadline.
+        run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "no_time"})
+        raise _Stop(BOARD_NO_TIME)
     seat = board_input(task.scope or task.title, thread, research)
     need = board_envelope_usd(run.gateway, name, seat, thread)
     run.db.commit()  # no transaction open while the envelope is held

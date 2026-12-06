@@ -1,0 +1,18 @@
+{
+  "suite": "native_handoff",
+  "description": "Native passkey ceremonies in the browser sheet (#263, ADR 0023). Each case attacks a hand-off on the real routes; it must be refused. Then a control runs: a correct hand-off for the same owner still works.",
+  "cases": [
+    {"id": "caught-code-other-key", "kind": "claim_other_key", "why": "another app caught the redirect's result code and claims with its own key"},
+    {"id": "caught-code-no-verifier", "kind": "claim_wrong_verifier", "why": "the result code with a guessed verifier (the app's PKCE verifier never left it)"},
+    {"id": "result-code-replay", "kind": "claim_replay", "why": "a result code claimed a second time"},
+    {"id": "page-token-reuse", "kind": "token_reuse", "why": "the ceremony URL's token used again after the ceremony finished"},
+    {"id": "expired-hand-off", "kind": "expired", "why": "a hand-off used after its 5 minutes"},
+    {"id": "start-without-session", "kind": "start_without_session", "why": "a step-up hand-off started with no session"},
+    {"id": "sign-in-hand-off", "kind": "sign_in_kind", "why": "a stand-alone sign-in hand-off (an attacker's key finished by the owner's passkey) does not exist"},
+    {"id": "other-owners-approval", "kind": "other_owners_approval", "why": "an approval hand-off started for another owner's approval"},
+    {"id": "proposal-changed-after-start", "kind": "changed_proposal", "why": "the proposal edited after the prompt opened: the signature no longer covers it"},
+    {"id": "browser-key-takes-link", "kind": "link_browser_key", "why": "the browser sheet's own key tries to take the linked session meant for the app's key"},
+    {"id": "page-learns-no-link-id", "kind": "link_page_secrets", "why": "the page must not learn the link id or the match number (only the claim gives them)"},
+    {"id": "revoked-app-session", "kind": "revoked_session", "why": "a step-up for an app session that was revoked meanwhile"}
+  ]
+}
