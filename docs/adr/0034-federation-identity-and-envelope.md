@@ -39,16 +39,16 @@ Every message between assistants is one envelope:
   2. framing;
   3. a canonical header;
   4. a kind on the closed list;
-  5. the addressed user exists;
-  6. the sender is that user's paired peer;
-  7. the kind is one the peer's level allows;
-  8. the time window;
-  9. the signature;
+  5. the time window (first of the checks that matter: it costs nothing and says nothing about pairings);
+  6. the addressed user exists;
+  7. the sender is that user's paired peer;
+  8. the kind is one the peer's level allows;
+  9. the signature: on an unknown handle (steps 6-8 failing) a signature check runs all the same, against a throwaway key, so paired and unknown handles cost the same work (review of #323);
   10. replay;
   11. decryption;
   12. a strict JSON object payload.
 
-  Steps 4-8 are cheap lookups decided **before** the signature, so their codes (`unknown_kind`, `not_for_me`, `unknown_peer`, `kind_not_allowed`, `bad_time`) would tell anyone holding an old envelope whether a pairing still exists and what its level allows. So **the inbox (slice 2) answers every refusal with one generic error** and keeps the specific code only in its own log and audit. Anything refused is never stored and never read by a model.
+  Steps 4-8 are decided **before** the signature, so their codes (`unknown_kind`, `not_for_me`, `unknown_peer`, `kind_not_allowed`, `bad_time`) would tell anyone holding an old envelope whether a pairing still exists and what its level allows. So **the inbox (slice 2) answers every refusal with one generic error** and keeps the specific code only in its own log and audit. Anything refused is never stored and never read by a model.
 - **Replay:**
   - `sent_at` must be within ±10 minutes of the receiver's clock;
   - a `msg_id` already seen from that peer is refused. Seen ids are kept in the database (they survive a restart) until `sent_at` plus 12 minutes, so every id that could still pass the time check is remembered.
@@ -67,6 +67,7 @@ Every message between assistants is one envelope:
   - The tailnet sidecar runs in userspace networking (ADR 0032), so the core reaches the tailnet only through the sidecar's outbound proxy.
 
   So, on this purpose only, `.ts.net` names the owner paired are a reviewed exception: they connect through that proxy at its fixed address, set in code. It is a named entry in `tests/repo/test_egress_boundary.py`, like the self-audit probe (ADR 0035).
+- **The federation node's serve config is checked at start only** (`check-serve-fed.sh`, Phase 10 slice 2): it must be exactly the expected config before Tailscale starts. A change made inside the running container isn't caught until the next start. As defence in depth, the core trusts the node's `X-Forwarded-For` only on the federation paths (`jarvis_core.auth.ratelimit.FEDERATION_PATHS`); any other route it forwarded is keyed by the node's own address.
 - **Peer origins are checked before any send**, including the first pairing call: `https` on port 443, and never the owner's own tailnet suffix or own instance. An invite can't point the executor into the owner's own network.
 - **The path is configuration, not protocol.** A peer address is an `https://` origin. It is either a Tailscale node the owner shares with that person (phase doc D1 (b)), or the owner's domain behind the ADR 0030 Design A relay (D1 (a)). The envelope is the same over both, and neither path can read it.
 

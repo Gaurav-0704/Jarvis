@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -339,6 +340,24 @@ async def test_a_draw_beyond_the_envelope_is_checked_against_the_budget() -> Non
     # Nothing left to draw: a further 0.20 needs new money, and there's 0.10.
     with pytest.raises(BudgetExceededError):
         await guard.reserve(OWNER, Role.BOARD, "m", Decimal("0.20"), within=envelope)
+
+
+@pytest.mark.anyio
+async def test_review_174_marketing_questions_cant_carry_unsourced_figures() -> None:
+    answer = content(questions=["Is 3 days the headline?", "Should we say 40% faster?"])
+    provider = FakeProvider(script=[json.dumps(answer)])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    result = await marketing_content.run(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        scope="A launch post.",
+        brief="Draft one post.",
+        thread=[ThreadMessage("message:a", "user", "We cut onboarding to 3 days.")],
+        today=date(2026, 12, 4),
+    )
+    assert result.questions == ("Is 3 days the headline?",)
+    assert result.dropped_questions == 1
 
 
 @pytest.mark.anyio

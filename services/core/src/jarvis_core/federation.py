@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core.auth.ratelimit import FEDERATION_CARD, rate_limited
 from jarvis_core.db.models import FederationIdentity, FederationSeenMessage
@@ -41,7 +41,7 @@ def agent_card_route(request: Request) -> JSONResponse:
     list (D4). 404 while federation has no origin, so an instance that never
     turned it on doesn't advertise anything."""
     settings: Settings = request.app.state.settings
-    if settings.federation_origin is None or not _on_federation_host(
+    if settings.federation_origin is None or not on_federation_host(
         request, settings.federation_origin
     ):
         # Not on the federation host (the app's own name, a direct address):
@@ -54,7 +54,7 @@ def agent_card_route(request: Request) -> JSONResponse:
     )
 
 
-def _on_federation_host(request: Request, origin: str) -> bool:
+def on_federation_host(request: Request, origin: str) -> bool:
     """Whether the request's Host header names the federation origin's host
     (port 443 or none), compared case-insensitively."""
     want = (urlsplit(origin).hostname or "").lower()
@@ -153,3 +153,9 @@ def purge_seen(db: Session, now: datetime) -> int:
         delete(FederationSeenMessage).where(FederationSeenMessage.expires_at <= now)
     )
     return int(result.rowcount or 0)
+
+
+def purge_expired_seen(factory: sessionmaker[Session]) -> int:
+    """The periodic sweep (#303): drop seen ids past their expiry."""
+    with factory() as db, db.begin():
+        return purge_seen(db, datetime.now(UTC))

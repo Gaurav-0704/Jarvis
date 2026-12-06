@@ -1641,8 +1641,74 @@ class FederationSeenMessage(Base):
     )
 
 
+FEDERATION_LEVELS = ("friend", "partner")
+FEDERATION_PEER_STATUSES = ("pending", "active")
+
+
+class FederationPeer(Base):
+    """A paired assistant (Phase 10 slice 2, ADR 0034). Rows come from
+    pairing (slice 3); until then only from the test seed.
+
+    ``my_handle`` is the handle this user is known by in this pairing (the
+    ``to`` of the peer's envelopes), random and globally unique, so the inbox
+    finds the addressed user from it alone. ``their_handle`` is the peer's
+    (``from``). The peer's origin and chosen name are sealed: they name
+    someone else's machine. Unpairing deletes the row and, by cascade, every
+    message from it (D10)."""
+
+    __tablename__ = "federation_peers"
+    __table_args__ = (
+        CheckConstraint(_in("level", FEDERATION_LEVELS), name="level_valid"),
+        CheckConstraint(_in("status", FEDERATION_PEER_STATUSES), name="status_valid"),
+        UniqueConstraint("owner_id", "their_handle", name="uq_federation_peer_theirs"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    my_handle: Mapped[str] = mapped_column(String(26), nullable=False, unique=True)
+    their_handle: Mapped[str] = mapped_column(String(26), nullable=False)
+    origin: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    display_name: Mapped[str | None] = mapped_column(Text)  # sealed
+    signing_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    encryption_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(48), nullable=False)
+    level: Mapped[str] = mapped_column(String(16), nullable=False, default="friend")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    created_at: Mapped[datetime] = _created_at()
+
+
+class PeerMessage(Base):
+    """A message received from a paired assistant: untrusted (rule 7). The
+    payload is sealed; only code-derived fields are plain. Its source ref is
+    ``peer_message:<id>``, which the verification desk treats as untrusted
+    (not in ``TRUSTED_KINDS``)."""
+
+    __tablename__ = "peer_messages"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "peer_id", "msg_id", name="uq_peer_message"),
+        Index("ix_peer_messages_owner_received", "owner_id", "received_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    peer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("federation_peers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    msg_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    received_at: Mapped[datetime] = _created_at()
+    body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(FederationIdentity, "signing_private", "encryption_private")
+sealed.register(FederationPeer, "origin", "display_name")
+sealed.register(PeerMessage, "body")
 sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
 sealed.register(User, "display_name")
