@@ -303,14 +303,37 @@ def _parts(board: BoardInput, round_no: int, others: Sequence[View]) -> list[str
     return parts
 
 
-def input_text(board: BoardInput, assistant_name: str) -> str:
-    """The largest prompt one board call sends (a round 2 call, with two
-    other views at their maximum size), for the budget pre-check."""
-    prompt = prompts.load(PROMPT).render(
-        assistant_name=clean_name(assistant_name), member=Member.ADVOCATE.label
+def worst_view(board: BoardInput, member: Member) -> View:
+    """The largest view a member can return: every point at full length,
+    in the characters JSON escapes to two (review of #198, #193), on the
+    longest option name."""
+    longest = max(board.options, key=len)
+    return View(
+        member=member,
+        round=1,
+        pick=longest,
+        points=tuple(
+            BoardPoint(
+                option=longest,
+                stance=Stance.AGAINST,
+                text='"' * MAX_TEXT_CHARS,
+                sources=(),
+            )
+            for _ in range(MAX_POINTS)
+        ),
     )
-    worst_view = "x" * (MAX_POINTS * (MAX_TEXT_CHARS + 200))
-    return prompt + "\n\n".join(_parts(board, ROUNDS, ())) + worst_view * 2
+
+
+def input_text(board: BoardInput, assistant_name: str) -> str:
+    """The largest prompt one board call sends: a round 2 call, rendered by
+    the same code as a real one, with the two other views at their worst
+    size. Used to size the Board's budget envelope."""
+    prompt = prompts.load(PROMPT).render(
+        assistant_name=clean_name(assistant_name),
+        member=max((m.label for m in Member), key=len),
+    )
+    others = [worst_view(board, m) for m in (Member.SKEPTIC, Member.OWNERS_LENS)]
+    return prompt + "\n\n".join(_parts(board, ROUNDS, others))
 
 
 async def view[R: Reservation](

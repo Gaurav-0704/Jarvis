@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -339,3 +340,46 @@ async def test_a_draw_beyond_the_envelope_is_checked_against_the_budget() -> Non
     # Nothing left to draw: a further 0.20 needs new money, and there's 0.10.
     with pytest.raises(BudgetExceededError):
         await guard.reserve(OWNER, Role.BOARD, "m", Decimal("0.20"), within=envelope)
+
+
+@pytest.mark.anyio
+async def test_review_174_marketing_questions_cant_carry_unsourced_figures() -> None:
+    answer = content(questions=["Is 3 days the headline?", "Should we say 40% faster?"])
+    provider = FakeProvider(script=[json.dumps(answer)])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    result = await marketing_content.run(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        scope="A launch post.",
+        brief="Draft one post.",
+        thread=[ThreadMessage("message:a", "user", "We cut onboarding to 3 days.")],
+        today=date(2026, 12, 4),
+    )
+    assert result.questions == ("Is 3 days the headline?",)
+    assert result.dropped_questions == 1
+
+
+@pytest.mark.anyio
+async def test_review_193_the_budget_estimate_covers_a_real_round_2_call() -> None:
+    """The envelope is sized from input_text: no real round 2 prompt, with
+    the other members' views at their worst, may be larger (#193)."""
+    from jarvis_agents.pricing import estimate_input_tokens
+
+    provider = FakeProvider(responder=StepScript(board=[view_json()] * 3))
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    estimate = estimate_input_tokens(board.input_text(seat(), "Friday"))
+    for member in Member:
+        others = [board.worst_view(seat(), m) for m in Member if m is not member]
+        await board.view(
+            gateway,
+            owner_id=OWNER,
+            assistant_name="Friday",
+            member=member,
+            round_no=2,
+            board=seat(),
+            others=others,
+        )
+        call = provider.calls[-1]
+        sent = call.system + "".join(m.content for m in call.messages)
+        assert estimate_input_tokens(sent) <= estimate, member

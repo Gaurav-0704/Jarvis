@@ -1,5 +1,7 @@
 # Emergency calls: operator guide
 
+> **Phone calls are off by default** (owner decision 2026-12-06). The emergency alarm is **repeated push notifications** (5, 15, 30 minutes, then hourly, until you mark the alert as seen; see Settings › Emergency alerts). Turn calls on only if you want them: set `JARVIS_EMERGENCY_CALLS_ENABLED=true` in `~/.jarvis/laptop.env`, set up Twilio as below, and restart the core.
+
 Phase 8 (ADR 0038). The server can phone **your own verified number** when a serious security alert stays unanswered. This page covers what a call says, when it comes, how to turn it on, and how to set up the phone provider. Variables are given **by name only**: never put a value in this repo, in chat or in a log.
 
 > **Existing laptop installs, once, whether or not you use calls:** run `bash infra/laptop/init-secrets.sh` before the next `up`. It adds the new, empty `twilio_api_key_secret` file and keeps every other secret. Without it the stack doesn't start ("secret file not found").

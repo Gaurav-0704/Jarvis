@@ -200,6 +200,11 @@ def prepare(
         return "missing"
     if call.status != "queued":
         return f"already:{call.status}"
+    if not settings.emergency_calls_enabled:
+        # Calls are off unless the operator turned them on (owner decision
+        # 2026-12-06): the alarm is repeated pushes. An expected stop, not a
+        # broken alarm, so no emergency.call.blocked.
+        return _refuse(db, call, "calls_disabled", at)
     row = db.scalar(
         select(Approval).where(Approval.id == call.approval_id).with_for_update()
     )

@@ -189,6 +189,11 @@ class Settings(BaseSettings):
     emergency_wait_minutes: int = Field(default=10, ge=1, le=24 * 60)
     emergency_max_per_day: int = Field(default=3, ge=1, le=10)
     emergency_min_gap_minutes: int = Field(default=15, ge=1, le=24 * 60)
+    # Owner decision 2026-12-06 ("no telephony"): the alarm is repeated
+    # pushes; phone calls stay built but are off unless turned on here.
+    emergency_calls_enabled: bool = False
+    # Repeated emergency pushes a day, per owner (5, 15, 30 min, then hourly).
+    emergency_push_max_per_day: int = Field(default=24, ge=1, le=48)
 
     # --- Backups (#150, ADR 0037). Unset: not monitored (e.g. staging). ---
     # status.json written by infra/laptop/backup-cycle.sh, mounted read-only.
@@ -220,6 +225,9 @@ class Settings(BaseSettings):
     # reach this instance at (https://<host>, no path). The public agent card
     # is served only while it is set.
     federation_origin: str | None = None
+    # The tailnet sidecar's outbound proxy (http://<private IPv4>:<port>):
+    # the only route to a .ts.net peer. Unset = tailnet peers unreachable.
+    federation_proxy: str | None = None
     # First sync: this many days of INBOX, at most this many messages.
     gmail_initial_days: int = Field(default=14, ge=1, le=90)
     gmail_initial_max: int = Field(default=200, ge=1, le=2000)
@@ -253,6 +261,7 @@ class Settings(BaseSettings):
         "google_client_secret",
         "google_redirect_uri",
         "federation_origin",
+        "federation_proxy",
         "model_router",
         "model_ceo",
         "model_department",
@@ -268,11 +277,17 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("llm_monthly_budget_usd", "llm_daily_budget_usd", mode="before")
+    @field_validator(
+        "llm_monthly_budget_usd",
+        "llm_daily_budget_usd",
+        "emergency_calls_enabled",
+        "emergency_push_max_per_day",
+        mode="before",
+    )
     @classmethod
     def _empty_budget_is_default(cls, value: object, info: ValidationInfo) -> object:
         """``VAR=`` (empty, as Compose passes an unset variable) keeps the
-        default cap (#291), never zero and never an error."""
+        default (#291): never zero, never on, never an error."""
         if isinstance(value, str) and not value.strip():
             return cls.model_fields[info.field_name or ""].default
         return value
@@ -402,6 +417,13 @@ class Settings(BaseSettings):
                 check_origin(self.federation_origin)
             except ValueError as exc:
                 raise RuntimeError(f"JARVIS_FEDERATION_ORIGIN: {exc}") from None
+        if self.federation_proxy is not None:
+            from jarvis_guardian import egress
+
+            try:
+                egress.federation_proxy_url(self.federation_proxy)
+            except ValueError as exc:
+                raise RuntimeError(f"JARVIS_FEDERATION_PROXY: {exc}") from None
 
     def github_configured(self) -> bool:
         """Whether Engineering items can be filed (repo, token, operator)."""

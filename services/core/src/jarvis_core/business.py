@@ -43,7 +43,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -153,6 +153,14 @@ BOARD_NO_BUDGET = (
     "The Board didn't start: the model budget left today doesn't cover its "
     "six calls. You can see spend in Settings."
 )
+BOARD_NO_TIME = (
+    "The Board didn't start: this run doesn't have enough time left for its "
+    "two rounds. Ask the board again."
+)
+# The most a Board pass can take: six member calls in two rounds, the
+# verifier and the review, each well under a minute in practice; a pass
+# that can't finish before the run's deadline doesn't start (#193).
+BOARD_MIN_TIME = timedelta(minutes=6)
 BOARD_NOT_VERIFIED = (
     "The Board's points didn't pass verification, so nothing is shown. "
     "You can ask the board again."
@@ -357,6 +365,7 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
         "findings": len(result.findings),
         "options": len(result.options),
         "points": sum(len(o.points) for o in result.options),
+        "questions_dropped": result.dropped_questions,
     }
 
 
@@ -445,6 +454,7 @@ def _content_details(result: ContentResult) -> dict[str, Any]:
     return {
         "drafts": len(result.drafts),
         "facts": sum(len(d.facts) for d in result.drafts),
+        "questions_dropped": result.dropped_questions,
     }
 
 
@@ -526,18 +536,63 @@ def render_reply(reply: str, questions: Sequence[str]) -> str:
 
 
 def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
-    """One Business CEO turn on ``task``. Stop notes name the Business CEO."""
+    """One Business CEO turn on ``task``. Stop notes name the Business CEO.
+
+    A pass answers, in the order they arrived, the newest owner message the
+    department hasn't answered yet and the newest "Ask the board" that
+    hasn't started a Board (#192). So a question followed quickly by "Ask
+    the board" gets both, and "Ask the board" followed by a question still
+    runs the Board the reply promised. A request is answered at most once.
+    """
     try:
         thread = _thread(run.db, task)
         owner = [m for m in thread if m.role == "user"]
         if not owner:
             return
-        if board.is_board_request(owner[-1].text):
-            _board(run, task, today, time_zone, thread, owner[-1])
-        else:
-            _work(run, task, today, time_zone, thread)
+        asks = [m for m in owner if board.is_board_request(m.text)]
+        others = [m for m in owner if not board.is_board_request(m.text)]
+        pending_board = asks[-1] if asks and not _answered(run, asks[-1]) else None
+        # Pages read since the last answer are new material: research
+        # resumes with them (ADR 0029).
+        read = len(web_research.web_sources(run.db, run.owner_id, task.id))
+        pending_work = (
+            others[-1] if others and not _work_answered(run, others[-1], read) else None
+        )
+        steps: list[tuple[int, str]] = []
+        if pending_work is not None:
+            steps.append((owner.index(pending_work), "work"))
+        if pending_board is not None:
+            steps.append((owner.index(pending_board), "board"))
+        for _, step in sorted(steps):
+            # Each step stops on its own: its note is kept and the other
+            # request is still answered in this pass, so a pending Board
+            # never fires later on an unrelated message (review of #329).
+            try:
+                if step == "work":
+                    _work(run, task, today, time_zone, thread)
+                elif pending_board is not None:
+                    _board(run, task, today, time_zone, thread, pending_board)
+            except _Stop as stop:
+                run.db.rollback()
+                run.add("system", _NOTES.get(stop.note, stop.note))
+                run.db.commit()
     except _Stop as stop:
         raise _Stop(_NOTES.get(stop.note, stop.note)) from None
+
+
+def _work_answered(run: _Run, message: ThreadMessage, web_pages: int) -> bool:
+    """Whether a department turn already planned with ``message`` as the
+    newest owner question and with at least ``web_pages`` read pages
+    (recorded on ``agent.plan``, #192)."""
+    seen = run.db.scalars(
+        select(AuditLogEntry.details).where(
+            AuditLogEntry.owner_id == run.owner_id,
+            AuditLogEntry.target == run.target,
+            AuditLogEntry.action == "agent.plan",
+            AuditLogEntry.details["answers"].astext == message.source_id,
+        )
+    ).all()
+    return any(int(d.get("web_pages") or 0) >= web_pages for d in seen)
 
 
 def _work(
@@ -559,6 +614,9 @@ def _work(
     )
     # The plan's reply is the CEO's own text, unchecked: marked as such.
     run.add("assistant", f"{plan.reply}\n\n{REPLY_NOT_VERIFIED}")
+    questions = [
+        m for m in thread if m.role == "user" and not board.is_board_request(m.text)
+    ]
     run.record(
         BUSINESS_CEO_ACTOR,
         "agent.plan",
@@ -566,6 +624,10 @@ def _work(
             "department": plan.department.value if plan.department else "none",
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
+            # The owner message this turn answers, and how many read pages
+            # it had (#192): ids and counts only.
+            "answers": Ref(questions[-1].source_id) if questions else None,
+            "web_pages": len(web_research.web_sources(run.db, run.owner_id, task.id)),
         },
     )
     if plan.department is None:
@@ -886,6 +948,11 @@ def _board(
             SYSTEM_ACTOR, "board.refused", {**asked, "reason": "too_few_options"}
         )
         raise _Stop(BOARD_TOO_FEW_OPTIONS)
+    left = run.time_left()
+    if left is not None and left < BOARD_MIN_TIME:
+        # A research pass and a Board pass in one run share its deadline.
+        run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "no_time"})
+        raise _Stop(BOARD_NO_TIME)
     seat = board_input(task.scope or task.title, thread, research)
     need = board_envelope_usd(run.gateway, name, seat, thread)
     run.db.commit()  # no transaction open while the envelope is held

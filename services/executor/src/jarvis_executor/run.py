@@ -40,6 +40,7 @@ from jarvis_core.actions import (
     SPOKEN_TEXT,
     CalendarEventDraft,
     EmailDraft,
+    FederationMessage,
     GitHubIssue,
     OwnerTestCall,
     OwnerVerifyCall,
@@ -51,6 +52,7 @@ from jarvis_core.db.models import (
     Approval,
     Device,
     EmergencyNumber,
+    FederationPeer,
     GoogleConnection,
     UserSettings,
 )
@@ -60,6 +62,7 @@ from jarvis_core.google.connection import access_token, lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
 from jarvis_executor import limits
+from jarvis_executor.federation_send import FederationSender
 from jarvis_executor.github_write import GitHubWriter
 from jarvis_executor.google_write import GoogleWriter, WriteError
 from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
@@ -186,6 +189,11 @@ def prepare(
         return _refuse(db, row, "invalid_payload", at)
     if _dlp_findings(payload):
         return _refuse(db, row, "dlp_finding", at)
+    if (
+        isinstance(typed, (OwnerVerifyCall, OwnerTestCall))
+        and not settings.emergency_calls_enabled
+    ):
+        return _refuse(db, row, "calls_disabled", at)  # off by default (2026-12-06)
     if isinstance(typed, GitHubIssue):
         # ADR 0040: only the instance's configured repository, and only with
         # a token in config. A repository changed since approval is refused.
@@ -208,6 +216,13 @@ def prepare(
             return _refuse(db, row, "number_gone", at)
         if number.verified_at is None:
             return _refuse(db, row, "unverified_number", at)
+    if isinstance(typed, FederationMessage):
+        # Phase 10 (review of slice 2): another owner's peer, or one no
+        # longer active, is refused here, before execute.started and before
+        # the outbound limits are charged. The send step checks again.
+        peer = db.get(FederationPeer, typed.peer_id)
+        if peer is None or peer.owner_id != row.owner_id or peer.status != "active":
+            return _refuse(db, row, "no_peer", at)
     if kind.scope is not None:  # a Google write: the grant must allow it
         conn = db.scalar(
             select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)
@@ -331,11 +346,21 @@ def _perform(
     reader: GoogleClient,
     fetcher: PageFetcher,
     telephony: Telephony | None = None,
+    sender: FederationSender | None = None,
     github: GitHubWriter | None = None,
 ) -> str:
     """Step 2: the outbound call (Google, telephony, or the pages of a
     ``web.fetch``). No transaction is open."""
     typed = parse_payload(plan.action, plan.payload)
+    if isinstance(typed, FederationMessage):
+        return (sender or FederationSender()).send_message(
+            factory,
+            plan.owner_id,
+            plan.approval_id,
+            typed,
+            datetime.now(UTC),
+            own_origin=settings.federation_origin,
+        )
     if isinstance(typed, WebFetch):
         return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)
     if isinstance(typed, GitHubIssue):
@@ -370,6 +395,7 @@ def execute(
     reader: GoogleClient | None = None,
     fetcher: PageFetcher | None = None,
     telephony: Telephony | None = None,
+    sender: FederationSender | None = None,
     github: GitHubWriter | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
@@ -388,6 +414,7 @@ def execute(
                 reader or GoogleClient(),
                 fetcher or PageFetcher(),
                 telephony,
+                sender,
                 github,
             )
     except Exception as exc:

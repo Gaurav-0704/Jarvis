@@ -196,6 +196,12 @@ The owner accepted every recommendation below, D1-D12, as written (relayed by th
 
 ADR 0034 is accepted with them.
 
+### Placement changes (coordinator, 2026-12-06; no scope cut)
+Moved between slices before slice 2 was built, nothing dropped:
+1. **Slice 2 adds the executor kind `federation.message`.** It carries the owner's own text, under a signed approval, with DLP at proposal and at execution and the #70 limits per peer. It also adds the `federation_peers` table, filled only by tests until slice 3's pairing. Without them, slice 2 would have nothing real to send between two instances. Slice 4 builds drafting, the messages screen, free/busy and meetings on top.
+2. **The quarantined model reader moves from slice 2 to slice 4**, where the messages screen uses it. Slice 2 stores each peer message sealed, with code-derived fields only (kind, times, word count) and the untrusted `peer_message:` ref. No agent reads peer text before slice 4 (rule 7).
+3. **The second test instance in CI is an in-process two-instance test** in the existing pytest job, with no new CI job. Two apps with their own origins, users and keys exchange a passkey-signed message through the real executor, federation egress purpose and inbox. Only the network below the egress checks is a test bridge. **The two-Compose-project run (`test-federation.sh`, two tailnet nodes) moves to the slice 4 live gate**, which the owner runs (D9).
+
 ## Owner decisions needed (as proposed at Step A)
 Recommendations first. The build follows them unless the owner says otherwise before the slice that needs them (D2-D4 before slice 1; D1, D9 and D12 before slice 2; D5, D7 and D10 before slice 3; D6 and D8 before slice 4; D11 before slice 5).
 

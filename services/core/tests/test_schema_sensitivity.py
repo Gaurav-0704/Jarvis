@@ -36,10 +36,24 @@ NOT_SENSITIVE: dict[str, str] = {
     "device_links.match_code": "six random digits the owner compares on two "
     "screens (#45); worthless after the link ends and gives no access",
     "device_links.status": "a fixed state of the link flow (open, verified, ...)",
+    "native_handoffs.jkt": "the thumbprint of the native app's public key (#263), "
+    "a hash, not a secret: only the holder of the private key can use it",
+    "native_handoffs.kind": "a fixed ceremony kind (link, step_up, approve)",
+    "native_handoffs.status": "a fixed state of the hand-off (open, done, ...)",
+    "native_handoffs.verifier_hash": "the SHA-256 of the app's PKCE verifier "
+    "(#263); the verifier itself never leaves the app until the claim",
     "federation_identities.fingerprint": "a hash of the user's public keys "
     "(ADR 0034), shown to peers at pairing; not a secret",
     "federation_seen_messages.sender": "a random per-pairing handle (128 bits)",
     "federation_seen_messages.msg_id": "a random message id (128 bits, hex)",
+    "federation_peers.my_handle": "a random per-pairing handle (128 bits)",
+    "federation_peers.their_handle": "a random per-pairing handle (128 bits)",
+    "federation_peers.fingerprint": "a hash of a peer's public keys (ADR 0034)",
+    "federation_peers.level": CODE,
+    "federation_peers.status": CODE,
+    "peer_messages.msg_id": "the sender's message id (hex): random, or the "
+    "sender's approval id; no personal text",
+    "peer_messages.kind": CODE + " (the envelope kinds, ADR 0034)",
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,

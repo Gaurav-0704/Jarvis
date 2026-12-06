@@ -162,11 +162,17 @@ def test_payloads_are_fixed_and_contentless() -> None:
         "security_report",
         "egress_blocked",
         "google_disconnected",
+        "emergency_alert",
     }
     for kind in service.Kind:
         body = json.loads(service.payload(kind))
-        assert set(body) == {"title", "body", "url"}
+        # A fixed tag only on the repeated emergency alert (2026-12-06).
+        tag = {"tag"} if kind is service.Kind.EMERGENCY_ALERT else set()
+        assert set(body) == {"title", "body", "url"} | tag
         assert body["url"].startswith("/")
+    assert json.loads(service.payload(service.Kind.EMERGENCY_ALERT))["tag"] == (
+        "emergency-alert"
+    )
 
 
 # --- API ------------------------------------------------------------------------
