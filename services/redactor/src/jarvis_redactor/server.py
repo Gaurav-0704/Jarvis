@@ -1,0 +1,154 @@
+"""The redactor sidecar's HTTP server (#155, ADR 0033).
+
+* ``POST /redact`` ``{"texts": [...]}`` -> ``{"texts": [...], "kinds": [[...]]}``
+* ``GET /health`` -> ``{"ok": true}``
+
+Every route needs ``Authorization: Bearer <token>`` (CLAUDE.md rule 13), the
+token compared in constant time. The container sits on an internal Docker
+network shared only with the core, with no route out and no published
+port. Bodies are capped; text is never logged (only method, path and
+status). Standard library only, so the image holds nothing but the model's
+runtime.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from jarvis_redactor.detector import Detect, apply
+
+logger = logging.getLogger("jarvis_redactor")
+
+# The core sends at most 32 texts and about 256 KiB of text per request;
+# JSON escaping can double that. The cap leaves room.
+MAX_BODY = 4 * 1024 * 1024
+MAX_TEXTS = 64
+# Seconds a connection may stay idle mid-request (slow headers, a body
+# shorter than its Content-Length): the thread is then freed.
+SOCKET_TIMEOUT = 15
+# Requests scored at once; others wait up to BUSY_WAIT seconds, then get 503
+# (the core then refuses the model call: fail closed).
+MAX_CONCURRENT = 2
+BUSY_WAIT = 15.0  # plus up to ~40 s of scoring: inside the core's 60 s
+# Past this, counted from arrival, the core has given up (its timeout is 60 s).
+WORK_DEADLINE = 58.0
+
+
+def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
+    """A request handler bound to ``token`` and ``detect``."""
+    if len(token) < 32:
+        msg = "the redactor token must be at least 32 characters"
+        raise ValueError(msg)
+    expected = f"Bearer {token}".encode()
+    slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "redactor"
+        sys_version = ""
+        timeout = SOCKET_TIMEOUT
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # Method, path and status only; never a body or a header.
+            return
+
+        def _send(self, status: HTTPStatus, body: dict[str, Any]) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            logger.info(
+                "request",
+                extra={
+                    "method": self.command,
+                    "path": self.path,
+                    "status": int(status),
+                },
+            )
+
+        def _authorised(self) -> bool:
+            given = (self.headers.get("Authorization") or "").encode()
+            if hmac.compare_digest(given, expected):
+                return True
+            self._send(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return False
+
+        def do_GET(self) -> None:
+            if not self._authorised():
+                return
+            if self.path != "/health":
+                self._send(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return
+            self._send(HTTPStatus.OK, {"ok": True})
+
+        def do_POST(self) -> None:
+            if not self._authorised():
+                return
+            if self.path != "/redact":
+                self._send(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "-1")
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too_large"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length))
+                texts = body["texts"]
+                if (
+                    not isinstance(texts, list)
+                    or len(texts) > MAX_TEXTS
+                    or not all(isinstance(t, str) for t in texts)
+                ):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                self._send(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+                return
+            out_texts: list[str] = []
+            out_kinds: list[list[str]] = []
+            arrived = time.monotonic()
+            if not slots.acquire(timeout=BUSY_WAIT):
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"})
+                return
+            try:
+                for text in texts:
+                    # The core gives up after 60 s: stop then and free the
+                    # slot for the next request (checked between texts; one
+                    # text is at most 30,000 words, about 40 s).
+                    if time.monotonic() - arrived > WORK_DEADLINE:
+                        self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "late"})
+                        return
+                    redacted, kinds = apply(text, detect(text))
+                    out_texts.append(redacted)
+                    out_kinds.append(kinds)
+            except Exception as exc:
+                logger.error("detect failed", extra={"error": type(exc).__name__})
+                self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detect_failed"})
+                return
+            finally:
+                slots.release()
+            self._send(HTTPStatus.OK, {"texts": out_texts, "kinds": out_kinds})
+
+        def do_PUT(self) -> None:
+            if self._authorised():
+                self._send(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "method"})
+
+        do_DELETE = do_PATCH = do_PUT  # noqa: N815
+
+    return Handler
+
+
+def serve(host: str, port: int, token: str, detect: Detect) -> ThreadingHTTPServer:
+    """A server ready to ``serve_forever()``."""
+    return ThreadingHTTPServer((host, port), make_handler(token, detect))

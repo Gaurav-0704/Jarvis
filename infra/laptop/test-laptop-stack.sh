@@ -33,6 +33,8 @@ export JARVIS_IMAGE=$IMAGE JARVIS_SECRETS_DIR=$TMP/secrets JARVIS_ENV_FILE=$TMP/
 export JARVIS_BACKUP_DIR=$TMP/backups JARVIS_BACKUP_LOCK=$TMP/backup.lock
 mkdir -p "$JARVIS_BACKUP_DIR"
 export JARVIS_COMPOSE_ARGS="-p $PROJECT"
+# Its own backup lock, not the live one in ~/.jarvis (Phase 6, #150).
+export JARVIS_BACKUP_LOCK=$TMP/backup.lock
 export AGE="docker run --rm -i -v $TMP:$TMP $AGE_IMAGE age"
 COMPOSE=(docker compose -f compose.yaml --env-file "$JARVIS_ENV_FILE" -p "$PROJECT")
 pass=0
@@ -74,8 +76,8 @@ modes=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE
   'for f in /s/*; do stat -c "%n %a %u" "$f"; done')
 echo "$modes" | grep -v " 400 " && fail "a secret file isn't 0400"
 echo "$modes" | grep -q "/s/postgres_password 400 999" || fail "postgres_password owner"
-[ "$(echo "$modes" | grep -c " 400 10001")" = 11 ] || fail "core secret owners"
-ok "12 secret files, 0400, owned by 10001 (postgres_password by 999)"
+[ "$(echo "$modes" | grep -c " 400 10001")" = 12 ] || fail "core secret owners"
+ok "13 secret files, 0400, owned by 10001 (postgres_password by 999)"
 sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c 'sha256sum /s/*'; }
 first=$(sums)
 bash init-secrets.sh </dev/null >/dev/null
@@ -122,6 +124,40 @@ echo "$tout" | grep -q "refusing to start" || { echo "$tout" | tail -3 >&2; fail
 "${COMPOSE[@]}" run --rm --no-deps -e JARVIS_TAILNET_PREFIX=172.30.47 -e TS_CHECK_ONLY=1 tailscale \
   2>&1 | grep -q "serve config matches" || fail "control: sidecar check with the default prefix"
 ok "sidecar refuses a prefix that disagrees with serve.json (control: default prefix matches)"
+
+# 3c. the redaction sidecar (#155, ADR 0033), when the model was fetched:
+# the core redacts through it with the token; without it, 401; no port is
+# published; and the sidecar can't reach the internet.
+MODELS=${JARVIS_MODELS_DIR:-$HOME/.jarvis/models}
+if [ -f "$MODELS/gliner-pii-edge/onnx/model_quint8.onnx" ]; then
+  export JARVIS_MODELS_DIR=$MODELS
+  "${COMPOSE[@]}" up -d --wait --wait-timeout 180 redactor >/dev/null 2>&1 || fail "redactor did not become healthy"
+  probe_redact='
+import http.client, json, pathlib, sys
+token = pathlib.Path("/run/secrets/redactor_token").read_text().strip()
+def call(auth):
+    c = http.client.HTTPConnection("redactor", 8080, timeout=10)
+    h = {"Content-Type": "application/json"}
+    if auth:
+        h["Authorization"] = "Bearer " + token
+    c.request("POST", "/redact", body=json.dumps({"texts": ["Her place is 14 Willow Lane, Springfield."]}), headers=h)
+    r = c.getresponse()
+    return r.status, r.read().decode()
+print(call(False)[0])
+status, body = call(True)
+print(status, "Willow Lane" not in body, "MODEL_STREET_ADDRESS" in body)
+'
+rout=$("${COMPOSE[@]}" exec -T core python -c "$probe_redact")
+[ "$(echo "$rout" | head -n 1)" = 401 ] || fail "redactor answered without the token: $rout"
+[ "$(echo "$rout" | tail -n 1)" = "200 True True" ] || fail "redactor didn't redact the address: $rout"
+[ -z "$(docker port "$PROJECT-redactor-1")" ] || fail "redactor has a published port"
+if "${COMPOSE[@]}" exec -T redactor python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=3)' >/dev/null 2>&1; then
+  fail "the redactor reached the internet"
+fi
+ok "redactor: redacts for the core with the token, 401 without, no port, no route out"
+else
+  echo "skip - redactor checks: model not fetched (bash infra/redactor/fetch-model.sh)"
+fi
 
 # 3b. per-device rate limits through the tailnet sidecar (#201). The sidecar
 # isn't started here (it would contact Tailscale); a stand-in container takes

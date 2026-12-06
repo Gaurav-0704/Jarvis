@@ -237,3 +237,31 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **Not in this PR (flagged):**
   - the third-party licence list and its check (scope item 9): its own PR, #294 (a repo test, no `.github/` change);
   - the laptop stack didn't pass the spend-cap variables to the core: fixed in #293 (#291), and the AI-key page says how to set them.
+
+### Slice 3: pre-publication checks (gate evidence and the review are in its PR)
+- **`infra/scripts/prepublish-scan.sh`** mirrors every ref, including `refs/pull/*` (or takes `--mirror PATH`), then runs:
+  - gitleaks at the pinned image digest over all of them;
+  - **`infra/scripts/prepublish_scan.py`** (standard library only), which checks:
+    - paths that should never be committed (`_import/`, `.env`, keys, credentials files), at **every** path a blob was committed at (an empty `.env` shares its blob with every empty file);
+    - personal data in files (UTF-16 included) and in commit and tag messages and ref names: emails outside reserved and no-reply domains, phone numbers in international and North American forms outside the 555 range, home paths (Windows in any case, macOS, Linux, WSL), tailnet names, Railway hosts;
+    - binary and large files listed by path (gitleaks still scans them);
+    - the owner's own values from a local, never-committed list.
+
+  It counts author emails by kind. It prints no matched value, only digests, paths and blob ids. The allowlist is local too (`~/.jarvis/prepublish-allow.txt`): a digest of a real email or number in a public file would let anyone confirm a guess.
+- **Tests:** `tests/repo/test_prepublish_scan.py` (20) plants each kind on a side branch: an empty `.env` sharing a blob, a UTF-16 file, a binary, a phone number only in a commit message, and the phone and home-path forms.
+  - Every kind is found, and the documented placeholders on `main` are not (control).
+  - No value is printed.
+  - The allowlist makes it pass, and `--paths-only` checks paths only.
+- **Scan of the real repository (2026-12-06), every ref:**
+  - no secrets;
+  - the `_import/` notes (commit `50b9762`) still reachable from a branch and PR #130's ref;
+  - only test fixtures as personal data (and GitHub's support address in Dependabot messages);
+  - the staging Railway hosts in four docs;
+  - one non-no-reply commit email (80 fields).
+
+  Each one, with the owner's step for it, is in `docs/self-hosting/going-public.md`.
+- **`docs/self-hosting/going-public.md`:** the owner's 16 steps.
+  - The scan with your own values, deleting the branch, and the D10 choice: flip, or a fresh repository.
+  - The no-reply email (D11), the visibility change, and the `main` ruleset with today's CI check names (`OWNER_ACTIONS.md` #1).
+  - Private vulnerability reporting, secret scanning, push protection, Dependabot, and GitHub Pages for the privacy policy (D9).
+- **No CI job:** the meaningful scan needs the owner's local lists. CI covers the scanner through its tests. A paths-only CI run would fail on PR #130's ref until the owner decides D10, so it isn't added.

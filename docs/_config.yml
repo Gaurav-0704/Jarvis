@@ -1,0 +1,18 @@
+# GitHub Pages for docs/ (Phase 11, D9): publish only the privacy policy.
+# Everything else in docs/ is read on GitHub itself; excluded here, it isn't
+# put through Jekyll's templating (which would blank `${{ ... }}` in deploy.md).
+exclude:
+  - adr
+  - phases
+  - security
+  - self-hosting
+  - native
+  - BUILD_PROMPT.md
+  - BUILD_STATE.md
+  - LESSONS.md
+  - OPERATING_MODEL.md
+  - OWNER_ACTIONS.md
+  - ROADMAP.md
+  - deploy.md
+  - emergency-calls.md
+  - master-brief.md

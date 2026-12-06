@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-redactor"
+version = "0.0.1"
+description = "Local redaction model sidecar: a second DLP layer, no egress, fail closed (#155, ADR 0033)."
+requires-python = ">=3.13"
+license = "MIT"
+# Direct dependencies, pinned. The lock is services/redactor/requirements.txt.
+dependencies = [
+  "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+  "tokenizers==0.23.3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_redactor"]
