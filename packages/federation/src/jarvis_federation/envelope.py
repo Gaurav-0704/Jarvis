@@ -44,6 +44,9 @@ VERSION = 1
 MAGIC = b"JFE1"
 MAX_ENVELOPE_BYTES = 64 * 1024
 MAX_PAYLOAD_BYTES = 32 * 1024
+# A well-formed header is about 150 bytes; anything far larger is refused
+# before it is parsed.
+MAX_HEADER_BYTES = 512
 # A message more than this far from the receiver's clock is refused.
 WINDOW_SECONDS = 10 * 60
 # Seen ids are kept until sent_at plus this, which covers the whole window
@@ -76,7 +79,13 @@ _SUITE = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_PO
 
 class Refused(Exception):  # noqa: N818  (a refusal, not an error)
     """An envelope was refused. ``code`` is one of a fixed set; it carries
-    nothing from the envelope itself."""
+    nothing from the envelope itself.
+
+    The codes are for the receiver's own log and audit. Several are decided
+    before the signature is checked (``not_for_me``, ``unknown_peer``,
+    ``kind_not_allowed``, ``bad_time``), so returning them to the network
+    would tell anyone holding an old envelope whether a pairing still exists.
+    The inbox (slice 2) answers every refusal with one generic error."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -113,6 +122,15 @@ class Peer:
 
     public: PublicIdentity
     kinds: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Recipient:
+    """The addressed user on this instance: their identity and their own
+    replay guard (seen ids are kept per owner)."""
+
+    identity: Identity
+    replay: ReplayGuard
 
 
 @dataclass(frozen=True)
@@ -160,8 +178,24 @@ def new_msg_id() -> str:
 
 def _canonical(obj: dict[str, Any]) -> bytes:
     return json.dumps(
-        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
     ).encode()
+
+
+def _no_constants(name: str) -> Any:
+    """NaN and Infinity aren't JSON: refuse them on the way in too."""
+    raise ValueError(name)
+
+
+def _loads(raw: bytes) -> Any:
+    """Strict JSON: no duplicate keys, no NaN or Infinity, and nesting so
+    deep it would exhaust the parser's stack is refused, not raised."""
+    try:
+        return json.loads(
+            raw, object_pairs_hook=_no_duplicates, parse_constant=_no_constants
+        )
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise Refused("malformed") from None
 
 
 def _lp(data: bytes) -> bytes:
@@ -239,10 +273,11 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def parse_header(raw: bytes) -> Header:
     """A header, only if ``raw`` is exactly its canonical form."""
-    try:
-        obj = json.loads(raw, object_pairs_hook=_no_duplicates)
-    except (ValueError, UnicodeDecodeError):
-        raise Refused("malformed") from None
+    # Size and first byte before any parsing: a deeply nested array can't
+    # reach the JSON parser.
+    if len(raw) > MAX_HEADER_BYTES or not raw.startswith(b'{"'):
+        raise Refused("malformed")
+    obj = _loads(raw)
     if (
         not isinstance(obj, dict)
         or set(obj) != {"v", "kind", "msg_id", "sent_at", "from", "to"}
@@ -267,16 +302,18 @@ def parse_header(raw: bytes) -> Header:
 def open_envelope(
     wire: bytes,
     *,
-    recipient: Callable[[str], Identity | None],
+    recipient: Callable[[str], Recipient | None],
     peer: Callable[[str, str], Peer | None],
-    replay: ReplayGuard,
     now: int,
 ) -> Opened:
     """Verify and decrypt ``wire``.
 
-    ``recipient(to_handle)`` gives the addressed user's identity, or None.
-    ``peer(to_handle, from_handle)`` gives that user's paired peer, or None.
-    Raises :class:`Refused` on anything else."""
+    ``recipient(to_handle)`` gives the addressed user's identity and their
+    replay guard, or None. ``peer(to_handle, from_handle)`` gives that
+    user's paired peer, or None. Raises :class:`Refused` on anything else.
+
+    The replay check comes right after the signature and before decryption,
+    so a captured envelope sent again costs one signature check only."""
     if len(wire) > MAX_ENVELOPE_BYTES:
         raise Refused("too_large")
     raw_header, ciphertext, signature = _split(wire)
@@ -297,20 +334,22 @@ def open_envelope(
         signature, _signed(raw_header, ciphertext)
     ):
         raise Refused("bad_signature")
+    if not me.replay.remember(
+        header.sender, header.msg_id, header.sent_at + SEEN_SECONDS
+    ):
+        raise Refused("replay")
     try:
         body = _SUITE.decrypt(
-            ciphertext, me.decryption_key(), info=HPKE_INFO + raw_header
+            ciphertext, me.identity.decryption_key(), info=HPKE_INFO + raw_header
         )
     except Exception:  # InvalidTag, or a malformed encapsulated key
         raise Refused("undecryptable") from None
-    if len(body) > MAX_PAYLOAD_BYTES:
+    if len(body) > MAX_PAYLOAD_BYTES or not body.startswith(b"{"):
         raise Refused("bad_payload")
     try:
-        payload = json.loads(body, object_pairs_hook=_no_duplicates)
-    except (ValueError, UnicodeDecodeError, Refused):
+        payload = _loads(body)
+    except Refused:
         raise Refused("bad_payload") from None
     if not isinstance(payload, dict):
         raise Refused("bad_payload")
-    if not replay.remember(header.sender, header.msg_id, header.sent_at + SEEN_SECONDS):
-        raise Refused("replay")
     return Opened(header, payload)

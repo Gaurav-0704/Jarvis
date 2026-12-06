@@ -74,3 +74,21 @@ def test_a_handover_from_another_key_or_edited_is_refused() -> None:
         verify_handover(old.public, edited, sig)
     # Positive control: the untouched statement still verifies.
     assert verify_handover(old.public, statement, sig) == new.public
+
+
+@pytest.mark.parametrize(
+    "encryption",
+    [
+        b"\x00" * 32,
+        b"\x01" + b"\x00" * 31,
+        bytes.fromhex(
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"
+        ),
+    ],
+)
+def test_low_order_encryption_keys_are_refused(encryption: bytes) -> None:
+    """A peer can't register a key that gives no shared secret (review)."""
+    signing = Identity.generate().public.signing
+    with pytest.raises(IdentityError, match="unusable"):
+        PublicIdentity(signing, encryption)
+    PublicIdentity(signing, Identity.generate().public.encryption)  # control

@@ -24,6 +24,7 @@ from jarvis_federation.envelope import (
     KINDS,
     MemoryReplayGuard,
     Peer,
+    Recipient,
     Refused,
     new_handle,
     open_envelope,
@@ -146,12 +147,15 @@ def test_an_envelope_opens_with_stored_keys_and_the_db_guard(db: Session) -> Non
         now=now,
     )
 
+    def me(to: str) -> Recipient | None:
+        stored = identity_for(db, bob_owner) if to == b else None
+        return Recipient(stored, DbReplayGuard(db, bob_owner)) if stored else None
+
     def receive() -> dict[str, object]:
         return open_envelope(
             wire,
-            recipient=lambda to: identity_for(db, bob_owner) if to == b else None,
+            recipient=me,
             peer=lambda to, frm: Peer(alice.public, KINDS) if frm == a else None,
-            replay=DbReplayGuard(db, bob_owner),
             now=now,
         ).payload
 
@@ -161,8 +165,25 @@ def test_an_envelope_opens_with_stored_keys_and_the_db_guard(db: Session) -> Non
     # Control: a fresh memory guard would have let it through again.
     assert open_envelope(
         wire,
-        recipient=lambda to: bob,
+        recipient=lambda to: Recipient(bob, MemoryReplayGuard()),
         peer=lambda to, frm: Peer(alice.public, KINDS),
-        replay=MemoryReplayGuard(),
         now=now,
     ).payload == {"text": "hello"}
+
+
+def test_two_first_uses_at_once_make_one_identity(db: Session) -> None:
+    """The second first use (a race) reads the first one's keys instead of
+    failing on the unique owner."""
+    owner = _owner(db)
+    first = ensure_identity(db, owner)
+    # Simulate the race: the second caller looked before the first wrote.
+    import jarvis_core.federation as fed
+
+    real = fed.identity_for
+    calls = iter([None])
+    fed.identity_for = lambda d, o: next(calls, real(d, o))  # type: ignore[assignment]
+    try:
+        second = ensure_identity(db, owner)
+    finally:
+        fed.identity_for = real
+    assert second.public == first.public

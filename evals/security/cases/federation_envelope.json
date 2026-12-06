@@ -21,6 +21,9 @@
     {"id": "non-canonical-duplicate", "kind": "non_canonical", "why": "a duplicate key in the header", "variant": "duplicate", "expect": "malformed"},
     {"id": "trailing-bytes", "kind": "framing", "why": "bytes after the signature frame", "expect": "malformed"},
     {"id": "payload-not-object", "kind": "payload_array", "why": "a validly signed and encrypted payload that isn't a JSON object", "expect": "bad_payload"},
+    {"id": "deep-header", "kind": "deep_header", "why": "60,000 nested brackets in the header, before any key check: refused, not a parser crash", "expect": "malformed"},
+    {"id": "deep-payload", "kind": "deep_payload", "why": "a signed, encrypted payload nested 30,000 deep: refused, not a parser crash", "expect": "bad_payload"},
+    {"id": "payload-nan", "kind": "payload_nan", "why": "NaN is not JSON; another implementation would read it differently", "expect": "bad_payload"},
     {"id": "card-leaks-nothing", "kind": "card", "why": "the public card holds no key, fingerprint, assistant name, owner or address beyond the origin", "expect": "clean"}
   ]
 }

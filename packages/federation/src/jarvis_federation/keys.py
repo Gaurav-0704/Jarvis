@@ -68,8 +68,15 @@ class PublicIdentity:
             msg = "public keys are 32 bytes each"
             raise IdentityError(msg)
         # Both must parse; a malformed key is refused here, not at use.
-        Ed25519PublicKey.from_public_bytes(self.signing)
-        X25519PublicKey.from_public_bytes(self.encryption)
+        try:
+            Ed25519PublicKey.from_public_bytes(self.signing)
+            encryption = X25519PublicKey.from_public_bytes(self.encryption)
+            # A low-order X25519 point (all zeros, ...) gives no shared
+            # secret: a trial exchange refuses it now, not at send time.
+            X25519PrivateKey.generate().exchange(encryption)
+        except ValueError as exc:
+            msg = "unusable public key"
+            raise IdentityError(msg) from exc
 
     @property
     def fingerprint(self) -> str:

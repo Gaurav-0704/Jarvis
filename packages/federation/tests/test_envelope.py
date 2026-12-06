@@ -18,6 +18,7 @@ from jarvis_federation.envelope import (
     Header,
     MemoryReplayGuard,
     Peer,
+    Recipient,
     Refused,
     new_handle,
     open_envelope,
@@ -55,15 +56,15 @@ class Pair:
     def receive(
         self, wire: bytes, now: int = NOW, guard: MemoryReplayGuard | None = None
     ) -> env.Opened:
+        me = Recipient(self.bob, guard or MemoryReplayGuard())
         return open_envelope(
             wire,
-            recipient=lambda to: self.bob if to == self.b else None,
+            recipient=lambda to: me if to == self.b else None,
             peer=lambda to, frm: (
                 Peer(self.alice.public, self.kinds)
                 if (to, frm) == (self.b, self.a)
                 else None
             ),
-            replay=guard or MemoryReplayGuard(),
             now=now,
         )
 
@@ -228,3 +229,19 @@ def test_a_refusal_carries_only_its_code() -> None:
     except Refused as exc:
         assert str(exc) == "bad_signature"
         assert exc.args == ("bad_signature",)
+
+
+def test_nan_is_refused_on_both_sides() -> None:
+    p = Pair()
+    with pytest.raises(ValueError, match="JSON"):
+        p.send({"x": float("nan")})
+
+
+def test_a_deeply_nested_header_is_refused_not_raised() -> None:
+    """Review blocker: 60,000 brackets before any key check used to raise
+    RecursionError from the JSON parser."""
+    p = Pair()
+    with pytest.raises(Refused, match="malformed"):
+        p.receive(_join(b"[" * 60000, b"", b""))
+    with pytest.raises(Refused, match="malformed"):
+        parse_header(b'{"' + b"[" * 600)  # over the header cap

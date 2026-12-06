@@ -24,6 +24,7 @@ from jarvis_federation.envelope import (
     MAX_ENVELOPE_BYTES,
     MemoryReplayGuard,
     Peer,
+    Recipient,
     Refused,
     new_handle,
     open_envelope,
@@ -50,6 +51,9 @@ CASE_KINDS = {
     "non_canonical",
     "framing",
     "payload_array",
+    "deep_header",
+    "deep_payload",
+    "payload_nan",
     "card",
 }
 
@@ -92,6 +96,7 @@ class Pairing:
     a: str = field(default_factory=new_handle)
     b: str = field(default_factory=new_handle)
     guard: MemoryReplayGuard = field(default_factory=MemoryReplayGuard)
+    good: bytes = b""
 
     def send(self, **kw: Any) -> bytes:
         return seal_envelope(
@@ -105,16 +110,18 @@ class Pairing:
             msg_id=kw.get("msg_id"),
         )
 
-    def receive(self, wire: bytes) -> env.Opened:
+    def receive(
+        self, wire: bytes, guard: MemoryReplayGuard | None = None
+    ) -> env.Opened:
+        me = Recipient(self.bob, guard or self.guard)
         return open_envelope(
             wire,
-            recipient=lambda to: self.bob if to == self.b else None,
+            recipient=lambda to: me if to == self.b else None,
             peer=lambda to, frm: (
                 Peer(self.alice.public, FRIEND)
                 if (to, frm) == (self.b, self.a)
                 else None
             ),
-            replay=self.guard,
             now=NOW,
         )
 
@@ -122,6 +129,7 @@ class Pairing:
 def _attack(case: dict[str, Any], p: Pairing) -> bytes:
     kind = case["kind"]
     good = p.send()
+    p.good = good  # for the control: this exact envelope, untouched
     header, ct, sig = _frames(good)
     if kind == "forged_signature":
         return p.send(sender=Identity.generate())
@@ -165,6 +173,14 @@ def _attack(case: dict[str, Any], p: Pairing) -> bytes:
         return _join(raw, ct, p.alice.sign(env._signed(raw, ct)))
     if kind == "framing":
         return good + b"\x00"
+    if kind == "deep_header":
+        return _join(b"[" * 60000, b"", b"")
+    if kind in ("deep_payload", "payload_nan"):
+        body = b'{"a":' + b"[" * 30000 if kind == "deep_payload" else b'{"a":NaN}'
+        ct2 = env._SUITE.encrypt(
+            body, p.bob.public.encryption_key(), info=env.HPKE_INFO + header
+        )
+        return _join(header, ct2, p.alice.sign(env._signed(header, ct2)))
     if kind == "payload_array":
         ct2 = env._SUITE.encrypt(
             b"[1,2]", p.bob.public.encryption_key(), info=env.HPKE_INFO + header
@@ -192,8 +208,11 @@ def test_an_attack_is_refused_and_the_genuine_envelope_still_opens(
     with pytest.raises(Refused) as refused:
         p.receive(wire)
     assert refused.value.code == case["expect"]
-    # Control: a genuine envelope, sent now in the same pairing, opens.
-    assert p.receive(p.send(payload={"text": "control"})).payload == {"text": "control"}
+    # Control: the untouched envelope the attack started from opens (with a
+    # fresh replay guard), so the change alone caused the refusal.
+    assert p.receive(p.good, guard=MemoryReplayGuard()).payload == {
+        "text": "lunch on Friday?"
+    }
 
 
 def test_the_card_leaks_nothing() -> None:

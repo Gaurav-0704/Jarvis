@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jarvis_core.auth.ratelimit import FEDERATION_CARD, rate_limited
@@ -72,23 +73,32 @@ def identity_for(db: Session, owner_id: uuid.UUID) -> Identity | None:
 
 
 def ensure_identity(db: Session, owner_id: uuid.UUID) -> Identity:
-    """The owner's identity, made on first use. The caller commits."""
+    """The owner's identity, made on first use. The caller commits.
+
+    Two first uses at once: the second insert hits the unique owner, its
+    savepoint is rolled back, and it returns the identity the first made."""
     existing = identity_for(db, owner_id)
     if existing is not None:
         return existing
     identity = Identity.generate()
     public = identity.public
-    db.add(
-        FederationIdentity(
-            owner_id=owner_id,
-            signing_private=_b64(identity.signing_private),
-            encryption_private=_b64(identity.encryption_private),
-            signing_public=public.signing,
-            encryption_public=public.encryption,
-            fingerprint=public.fingerprint,
-        )
-    )
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(
+                FederationIdentity(
+                    owner_id=owner_id,
+                    signing_private=_b64(identity.signing_private),
+                    encryption_private=_b64(identity.encryption_private),
+                    signing_public=public.signing,
+                    encryption_public=public.encryption,
+                    fingerprint=public.fingerprint,
+                )
+            )
+    except IntegrityError:
+        winner = identity_for(db, owner_id)
+        if winner is None:  # pragma: no cover - the conflict was something else
+            raise
+        return winner
     return identity
 
 
