@@ -66,12 +66,12 @@ describe('reachability', () => {
 
   it('the offline message uses the assistant name and holds no data', () => {
     const now = new Date(2026, 11, 5, 9, 0);
-    const text = offlineMessage('Friday', new Date(2026, 11, 4, 23, 1), now);
+    const text = offlineMessage('Friday', new Date(2026, 11, 4, 23, 1), now, false);
     expect(text).toBe(
       'Friday is offline: the laptop it runs on may be asleep or off. ' +
         'Last seen yesterday 23:01. Nothing is lost; it catches up when the laptop is back.',
     );
-    expect(offlineMessage('Friday', null, now)).not.toContain('Last seen');
+    expect(offlineMessage('Friday', null, now, false)).not.toContain('Last seen');
   });
 });
 
