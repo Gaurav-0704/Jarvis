@@ -5,7 +5,7 @@ the system browser sheet (link, step-up, approve). Only SHA-256 hashes of
 the ceremony token, the result code and the app's verifier are stored.
 
 Revision ID: 0036
-Revises: 0034
+Revises: 0035
 Create Date: 2026-12-06
 """
 
