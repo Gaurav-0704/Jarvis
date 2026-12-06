@@ -14,7 +14,13 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -224,6 +230,15 @@ class Settings(BaseSettings):
         """Treat ``VAR=`` (empty) like an unset variable."""
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("llm_monthly_budget_usd", "llm_daily_budget_usd", mode="before")
+    @classmethod
+    def _empty_budget_is_default(cls, value: object, info: ValidationInfo) -> object:
+        """``VAR=`` (empty, as Compose passes an unset variable) keeps the
+        default cap (#291), never zero and never an error."""
+        if isinstance(value, str) and not value.strip():
+            return cls.model_fields[info.field_name or ""].default
         return value
 
     @classmethod
