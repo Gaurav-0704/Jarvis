@@ -585,23 +585,13 @@ def _all_ok() -> str:
     )
 
 
-def test_ask_the_board_in_a_personal_task_goes_to_the_router(
+def test_ask_the_board_in_a_personal_task_goes_to_its_ceo(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
+    """Only a business task has a Board; in a personal task the words are a
+    follow-up for the Personal CEO (#324), never the Board."""
     script = StepScript(
-        router=[
-            json.dumps(
-                {
-                    "route": "reply",
-                    "reply": "Hello.",
-                    "task_title": "",
-                    "scope": "",
-                    "kinds": [],
-                    "people": [],
-                    "needs": [],
-                }
-            )
-        ]
+        plan=[json.dumps({"department": "none", "brief": "", "reply": "Noted."})]
     )
     _install(client, script)
     _, h = _owner(migrated_engine, app_settings)
@@ -610,7 +600,7 @@ def test_ask_the_board_in_a_personal_task_goes_to_the_router(
         f"/tasks/{task_id}/messages", headers=h, json={"body": "Ask the board"}
     )
     assert r.status_code == 201
-    assert script.seen == ["router"]
+    assert script.seen == ["plan"]
 
 
 def test_tasks_say_which_ceo_works_them(

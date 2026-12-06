@@ -50,6 +50,7 @@ from jarvis_core import audit, gate
 from jarvis_core.audit import ref
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, Message, Task, UserSettings
+from jarvis_core.thread_status import thread_status
 from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
@@ -59,7 +60,10 @@ NOT_CONNECTED = (
     "The assistant isn't connected yet. Your message is saved and will be "
     "answered once agents are switched on."
 )
-PAUSED = "The assistant is paused (kill switch is on). Your message is saved."
+PAUSED = (
+    "The assistant is paused (kill switch is on). Your message is saved but "
+    "won't be answered: send it again after you turn the kill switch off."
+)
 BUDGET_REACHED = (
     "The model budget is used up for now. Your message is saved. "
     "You can see spend in Settings."
@@ -188,6 +192,26 @@ def respond(
                 action="agent.route",
                 target=Ref.of("message", user_message.id),
                 details={"route": "board", "thread": thread},
+            )
+            return Turn([reply], run_task=task_id)
+
+    if task_id is not None:
+        # A follow-up in an open task's thread goes to the task's CEO, which
+        # sees the thread, its sources and its department, and whose answer
+        # is verified. No plain router reply: the router sees only message
+        # text, so it can't know what was verified or accepted (#324). The
+        # acknowledgement carries a status line written by code.
+        task = db.get(Task, task_id)
+        if task is not None and task.owner_id == owner_id and task.status == "open":
+            status = thread_status(db, owner_id, task_id)
+            reply = add("assistant", f"{TASK_REPLY} {status}" if status else TASK_REPLY)
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor="system",
+                action="agent.route",
+                target=Ref.of("message", user_message.id),
+                details={"route": "task_followup", "thread": thread},
             )
             return Turn([reply], run_task=task_id)
 

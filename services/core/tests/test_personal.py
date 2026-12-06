@@ -402,10 +402,10 @@ def test_message_in_a_task_thread_reaches_the_ceo_within_its_scope(
         f"/tasks/{task_id}/messages", headers=h, json={"body": "and book a flight"}
     )
     assert r.status_code == 201
-    assert script.seen == ["router", "plan"]
-    plan_text = provider.calls[1].messages[0].content
-    # A task made by hand has no stated scope; its title stands in. The
-    # router's wider restatement is never used.
+    # A follow-up goes straight to the task's CEO (#324): no router call.
+    assert script.seen == ["plan"]
+    plan_text = provider.calls[0].messages[0].content
+    # A task made by hand has no stated scope; its title stands in.
     assert "<scope>\nGift\n</scope>" in plan_text
     assert "book a flight" in plan_text  # the owner's own message, as data
     with Session(migrated_engine) as db:
@@ -1869,3 +1869,149 @@ def test_disconnect_deletes_a_reminder_that_cites_only_the_owner(
         assert (
             db.scalar(select(Commitment.id).where(Commitment.owner_id == owner)) is None
         )
+
+
+# --- #324: follow-ups in a task thread ------------------------------------
+
+
+def _worked_task(engine: Engine, owner: uuid.UUID) -> uuid.UUID:
+    """A task the department answered: a verified result on its message, one
+    suggestion accepted, one waiting, one dismissed."""
+    from jarvis_core.db.models import Commitment, Message, Verification
+
+    with Session(engine) as db, db.begin():
+        task = Task(owner_id=owner, title="Bills", scope="What bills are due?")
+        db.add(task)
+        db.flush()
+        answer = Message(
+            owner_id=owner, task_id=task.id, role="assistant", body="Here."
+        )
+        db.add(answer)
+        db.flush()
+        db.add(
+            Verification(
+                owner_id=owner,
+                task_id=task.id,
+                message_id=answer.id,
+                stakes="routine",
+                passed=True,
+                confidence="high",
+                levels=[],
+                subject="result",
+                l1_ran=True,
+                l1_reasons=[],
+                l1_flags=[],
+            )
+        )
+        for status in ("open", "suggested", "dismissed"):
+            db.add(
+                Commitment(
+                    owner_id=owner,
+                    task_id=task.id,
+                    who="me",
+                    what="Pay the bill",
+                    direction="by_me",
+                    status=status,
+                    source_ref="email_item:" + str(uuid.uuid4()),
+                )
+            )
+        return task.id
+
+
+def test_a_follow_up_goes_to_the_ceo_with_the_threads_real_status(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#324: "Check now" in a task thread got a plain router reply saying
+    the verified answer wasn't verified and nothing was saved. Now the
+    follow-up goes to the task's CEO, with no router call, and the
+    acknowledgement states what the records say, written by code."""
+    script = StepScript(plan=[plan(department="none", brief="", reply="Checked.")])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    r = client.post(f"/tasks/{task_id}/messages", headers=h, json={"body": "Check now"})
+    assert r.status_code == 201, r.text
+    ack = r.json()["messages"][-1]
+    assert ack["role"] == "assistant"
+    assert ack["body"] == (
+        "Working on it in this task. So far in this task: the last result was "
+        "verified (high confidence); suggestions: 1 accepted, 1 waiting for "
+        "you, 1 dismissed."
+    )
+    assert "router" not in script.seen and script.seen == ["plan"]
+
+
+def test_the_status_line_says_when_the_latest_run_did_not_pass(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Rejected rounds have no message. A later run that never passed must
+    not leave the line saying the last result was verified."""
+    from jarvis_core.db.models import Verification
+
+    script = StepScript(plan=[plan(department="none", brief="", reply="Ok.")])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            Verification(
+                owner_id=owner,
+                task_id=task_id,
+                stakes="routine",
+                passed=False,
+                confidence="low",
+                levels=[],
+                subject="result",
+                l1_ran=True,
+                l1_reasons=[],
+                l1_flags=[],
+            )
+        )
+    r = client.post(f"/tasks/{task_id}/messages", headers=h, json={"body": "Again"})
+    assert (
+        "the last result did not pass verification"
+        in (r.json()["messages"][-1]["body"])
+    )
+
+
+def test_a_follow_up_in_a_new_task_has_no_status_line(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    script = StepScript(plan=[plan(department="none", brief="", reply="Ok.")])
+    _install(client, FakeProvider(responder=script))
+    _, h = _owner(migrated_engine, app_settings)
+    task_id = client.post("/tasks", headers=h, json={"title": "Gift"}).json()["id"]
+    r = client.post(f"/tasks/{task_id}/messages", headers=h, json={"body": "Hi"})
+    assert r.json()["messages"][-1]["body"] == "Working on it in this task."
+
+
+def test_a_closed_task_still_gets_the_router(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Control: only an open task's thread skips the router."""
+    reply = json.dumps(
+        {
+            "route": "reply",
+            "reply": "That task is closed.",
+            "task_title": "",
+            "scope": "",
+            "kinds": [],
+            "people": [],
+            "needs": [],
+        }
+    )
+    script = StepScript(router=[reply])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _worked_task(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(update(Task).where(Task.id == task_id).values(status="done"))
+    r = client.post(f"/tasks/{task_id}/messages", headers=h, json={"body": "Hi"})
+    assert r.status_code == 201
+    assert script.seen == ["router"]
+
+
+def test_a_message_sent_while_paused_says_to_resend_it() -> None:
+    """#324: a message saved while the kill switch is on isn't answered
+    later, and the note says so."""
+    assert "send it again after you turn the kill switch off" in orchestrator.PAUSED

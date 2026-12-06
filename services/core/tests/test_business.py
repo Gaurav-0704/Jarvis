@@ -293,23 +293,11 @@ def test_a_personal_request_still_goes_to_the_personal_ceo(
 def test_a_follow_up_stays_with_the_tasks_ceo(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
-    """The router can't move a task: even a personal route in a business
-    task's thread is worked by the Business CEO."""
+    """A follow-up can't move a task: it goes straight to the task's CEO,
+    with no router call (#324), so a business task stays with the Business
+    CEO."""
     script = StepScript(
-        router=[
-            handoff(),
-            json.dumps(
-                {
-                    "route": "personal_ceo",
-                    "reply": "",
-                    "task_title": "Something else",
-                    "scope": "Remind me to call Sam.",
-                    "kinds": ["reminder"],
-                    "people": [],
-                    "needs": [],
-                }
-            ),
-        ],
+        router=[handoff()],
         business_plan=[
             plan(department="none", brief="", reply="Which product?"),
             plan(department="none", brief="", reply="Got it."),
@@ -320,7 +308,7 @@ def test_a_follow_up_stays_with_the_tasks_ceo(
         f"/tasks/{task.id}/messages", headers=h, json={"body": "The main product."}
     )
     assert r.status_code == 201, r.text
-    assert script.seen == ["router", "business_plan", "router", "business_plan"]
+    assert script.seen == ["router", "business_plan", "business_plan"]
     with Session(migrated_engine) as db:
         tasks = db.scalars(select(Task).where(Task.owner_id == owner)).all()
     assert [(t.id, t.ceo) for t in tasks] == [(task.id, "business")]
