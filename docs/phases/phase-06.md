@@ -55,6 +55,15 @@ Other brief text that names this work:
 
 ### Slice 3: backups (`phase-06/slice-3-backups`; waits on Phase 4's host design and decision D4)
 5. **#150 Backups and restore drill.** Encrypted backups of the laptop host's database and the audit checkpoint file (ADR 0017), a restore command into a fresh database that ends with the self-audit's audit-chain check passing, a restore drill in CI or the smoke test, retention per decision D4, backup runs and failures as audit entries and a fixed-text push on failure. ADR 0037 "Backups". Railway staging's own backups are out of scope (test data only).
+   **Implementation note (2026-12-06, ADR 0037; scope unchanged):** per D4 (settled with Phase 4 D8), the encrypted dump, the checkpoint copy and the tested restore came from Track C (#148, merged in #196). Slice 3 adds:
+   - the scheduled cycle (Windows Task Scheduler);
+   - 7-day retention;
+   - the off-site copy as a configured folder (**destination: owner decision D10 below; nothing leaves until it is set**);
+   - monitoring through a read-only status file, with findings and the fixed push;
+   - a self-audit check;
+   - a no-plaintext restore drill (`verify-backup.sh`, owner-run monthly).
+
+   "A restore drill in CI or the smoke test": the full backup-wipe-restore cycle is `infra/laptop/test-laptop-stack.sh` (#148). It isn't in CI yet; adding it is a `.github/` change, so it is shown to the owner (D11), not done here.
 
 ## Rules check (CLAUDE.md, all 13, against this phase's scope)
 | # | Rule | This phase |
@@ -118,6 +127,19 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ## Owner decisions (2026-12-04)
 - The roadmap (ADR 0019) starts this phase; Track D builds it. Backups wait on Phase 4's host design (coordinator brief, 2026-12-04).
 
+## Owner decisions needed for slice 3 (2026-12-06)
+| # | Decision | Options | Recommendation |
+|---|---|---|---|
+| D10 | Off-site destination for backups (D4 left it open) | A. A OneDrive folder (encrypted files only; $0). B. An external drive. C. S3-compatible storage with object lock (B2, R2; about $0-1 a month, an account and a key). D. None | **A**, set as `JARVIS_BACKUP_OFFSITE_DIR`; C later for immutability. Details in ADR 0037 |
+| D11 | Run the full backup-and-restore test (`test-laptop-stack.sh`) in CI | A. A CI job on every push touching `infra/laptop/` (a `.github/` change, protected). B. The owner runs it monthly with `verify-backup.sh` | **A**: it is the only end-to-end proof that a backup restores |
+
+## Owner decisions (2026-12-05, backups)
+The owner chose the recommendations (relayed by the coordinator, 2026-12-05):
+- **D10 = A:** the off-site copy goes to a OneDrive folder set as `JARVIS_BACKUP_OFFSITE_DIR`. Only the encrypted files are copied there. S3-compatible storage with object lock stays a later option.
+- **D11 = yes:** `infra/laptop/test-laptop-stack.sh` (the full backup, wipe and restore cycle) runs in CI on changes to `infra/laptop/`. This is a `.github/` change, so it comes as a separate small PR for the owner's review, after this one merges.
+- **D12 = yes:** the backup scripts join CLAUDE.md rule 11's protected paths and CODEOWNERS. The coordinator makes that PR.
+- **Retention stays 7 daily, 4 weekly, 3 monthly.** Deleted data can therefore survive in backups for up to about 4 months, plus about 30 days in OneDrive's recycle bin.
+
 ## Owner decisions (2026-12-05, #199)
 Refining D3 (the owner chose options (b) and (c), relayed by the coordinator):
 - **Critical kinds** (`audit_check_failed`, `self_audit_failed`) push for every finding, with **no daily limit**.
@@ -147,5 +169,13 @@ The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 
 - Evals: `guardian_monitor.json`, 22 cases each with a control (every rule, rescan, daily push limit, a failed push retried, events during an outage, forged finding, forged signal, forged acknowledgement, cross-owner, no action path, weekly push, daily self-audit). Switch-off runs: trust check off fails the 3 forged cases; rules off fails 18; daily limit off fails 1; dedupe off fails 3.
 - Owner checks: Settings, Security on the iPhone at the gate.
 
-### Slice 3: backups
-Not started: waits on Phase 4's dump and restore (D4).
+### Slice 3: backups (gate evidence, Definition of done tables and the review are in its PR)
+- **#150** (ADR 0037):
+  - `backup-cycle.sh`: `backup.sh`; a shrink guard (a much smaller dump pauses all pruning and raises `backup_suspect`); the copy to the off-site folder only if configured (checksums verified there; the upload itself isn't checked); retention on every run, locally and off-site (7 daily, 4 weekly, 3 monthly, always the newest, stale partial files); `status.json` with times and codes only. One backup, restore or check at a time (a shared lock).
+  - **Retention truth (coordinator review):** deleted data can survive in backups for up to about 4 months, plus OneDrive's recycle bin (about 30 days) if used, or longer while pruning is paused for a suspect backup. ADR 0037 states it for deletion receipts; **for the owner to confirm**.
+  - `schedule-backup.ps1`: a daily task, runs after a missed start, current user, no admin; the owner runs it once.
+  - `verify-backup.sh`: restore drill without plaintext.
+  - The core mounts the backup folder read-only. The Guardian raises `backup_failed` once per cycle and `backup_stale` daily while no good backup is newer than 36 h, both on the first owner's log.
+  - The self-audit has a `config.backups` check, and Settings, Security shows the last good backup and the off-site state.
+- Tests: `test_backup_cycle.py` (10, a fake backup step), `test_backups.py` (14, the strict reader), `guardian_monitor.json` backup cases, `self_audit.json` backup cases.
+- Decided 2026-12-05 (see Owner decisions, backups): D10 = OneDrive folder; D11 = the restore test in CI (its own `.github/` PR, next); D12 = the backup scripts become protected paths (coordinator's PR).

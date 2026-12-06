@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import type { SecurityFinding, SecurityReport as Report } from '@/api/client';
+import type { BackupSummary, SecurityFinding, SecurityReport as Report } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { formatDateTime } from '@/format';
@@ -23,6 +23,9 @@ export const FINDING_TEXT: Record<string, string> = {
   budget_stopped: 'Model calls stopped: the spend cap was reached.',
   audit_check_failed: 'The activity log check failed: it may have been changed.',
   self_audit_failed: 'The security self-audit found a problem with this server.',
+  backup_failed: 'The last backup failed (or its off-site copy did).',
+  backup_stale: 'No recent backup: the last good one is too old, or none exists.',
+  backup_suspect: 'The newest backup is much smaller than the ones kept. Was the database reset?',
 };
 
 const ADVICE = "If this wasn't you, revoke the device below, turn on the kill switch and check Activity.";
@@ -112,6 +115,7 @@ export function SecurityReport() {
           <Button label="Mark as seen" disabled={busy} onPress={() => void acknowledge(f)} />
         </View>
       ))}
+      {report.backup && <BackupLine backup={report.backup} />}
       {report.self_audit && (
         <View style={styles.finding} accessibilityLabel="Server self-audit">
           <Text style={{ color: report.self_audit.failed > 0 ? t.danger : t.text }}>
@@ -133,6 +137,35 @@ export function SecurityReport() {
       )}
     </View>
   );
+}
+
+/** Backups (#150): when the last good one was made and where copies go. */
+export function backupText(b: BackupSummary): { text: string; bad: boolean } {
+  if (!b.readable) return { text: 'Backups: the status file can’t be read.', bad: true };
+  if (!b.last_success) return { text: 'Backups: no good backup yet.', bad: true };
+  if (b.error === 'backup_suspect') {
+    return {
+      text: 'Backups: the newest is much smaller than the ones kept (was the database reset?). Old backups are being kept until you check.',
+      bad: true,
+    };
+  }
+  const offsite =
+    b.offsite === 'ok'
+      ? 'copied to the off-site folder (upload not checked)'
+      : b.offsite === 'failed'
+        ? 'copy to the off-site folder FAILED'
+        : 'kept on this laptop only';
+  const when = formatDateTime(b.last_success);
+  return {
+    text: `Backups: last good ${when}, ${offsite}.${b.stale ? ' This is too old.' : ''}`,
+    bad: b.stale || b.offsite === 'failed' || b.ok === false,
+  };
+}
+
+function BackupLine({ backup }: { backup: BackupSummary }) {
+  const t = useTheme();
+  const { text, bad } = backupText(backup);
+  return <Text style={{ color: bad ? t.danger : t.text }}>{text}</Text>;
 }
 
 const styles = StyleSheet.create({

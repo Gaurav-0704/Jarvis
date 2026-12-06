@@ -6,8 +6,12 @@ lines that matter, and a positive control proves each pattern matches.
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from jarvis_core.secret_files import secret_field_names
 from jarvis_core.settings import Settings
@@ -78,9 +82,98 @@ def test_no_secret_is_set_inline() -> None:
     assert "POSTGRES_PASSWORD:" not in TEXT
 
 
-def test_core_is_least_privilege_and_keys_rate_limits_on_the_peer() -> None:
+def test_core_is_least_privilege() -> None:
     core = _service("core")
     assert 'JARVIS_REQUIRE_APP_ROLE: "true"' in core
-    assert "JARVIS_CLIENT_IP_SOURCE: peer" in core
     assert "migration_database_url" not in core  # only the migrate step holds it
     assert "migration_database_url" in _service("migrate")  # control
+
+
+def test_the_trusted_proxy_is_the_tailnet_sidecar_and_nothing_else() -> None:
+    """#201: the core believes X-Forwarded-For only from the sidecar's fixed
+    address, and the sidecar proxies to the core's fixed address (by name it
+    could reach the core over another network, as an untrusted peer)."""
+    sidecar = re.search(
+        r"^  tailscale:\n(?:    .*\n|\n)*?\s+tailnet:\n\s+ipv4_address: (\S+)",
+        TEXT,
+        re.MULTILINE,
+    )
+    core = re.search(
+        r"^  core:\n(?:    .*\n|\n)*?\s+tailnet:\n\s+ipv4_address: (\S+)",
+        TEXT,
+        re.MULTILINE,
+    )
+    assert sidecar and core
+    default = "${JARVIS_TAILNET_PREFIX:-172.30.47}"
+    trusted = re.search(r"JARVIS_TRUSTED_PROXIES: '\[\"([^\"]+)\"\]'", TEXT)
+    assert trusted, "exactly one trusted proxy"
+    assert trusted.group(1) == sidecar.group(1)
+    assert sidecar.group(1).startswith(default)  # the same overridable prefix
+    assert "JARVIS_CLIENT_IP_SOURCE: proxy" in _service("core")
+    serve = json.loads((COMPOSE.parent / "tailscale" / "serve.json").read_text())
+    proxies = [
+        handler["Proxy"]
+        for site in serve["Web"].values()
+        for handler in site["Handlers"].values()
+    ]
+    core_at = core.group(1).replace(default, "172.30.47")
+    assert proxies == [f"http://{core_at}:8000"]
+    assert serve["TCP"] == {"443": {"HTTPS": True}}  # HTTPS only, on the tailnet
+    assert re.search(r"^  tailnet:\n    internal: true$", TEXT, re.MULTILINE), (
+        "the sidecar-to-core network has no route out"
+    )
+    assert "TS_AUTHKEY" not in TEXT  # signed in once by the owner, no key stored
+    assert "Funnel" not in json.dumps(serve) and "AllowFunnel" not in TEXT
+
+
+CHECK = COMPOSE.parent / "tailscale" / "check-serve.sh"
+SERVE = COMPOSE.parent / "tailscale" / "serve.json"
+
+
+def _check(prefix: str, serve: Path) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "JARVIS_TAILNET_PREFIX": prefix,
+        "TS_SERVE_CONFIG": str(serve),
+        "TS_CHECK_ONLY": "1",
+    }
+    return subprocess.run(  # noqa: S603 - a repo script, fixed arguments
+        ["/bin/sh", str(CHECK)], env=env, capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.skipif(not Path("/bin/sh").exists(), reason="needs a POSIX shell")
+def test_the_sidecar_refuses_a_prefix_that_disagrees_with_serve_json(
+    tmp_path: Path,
+) -> None:
+    """#233 re-review: JARVIS_TAILNET_PREFIX and serve.json must agree, or
+    the core trusts one address while the sidecar proxies to another."""
+    mismatch = _check("172.30.48", SERVE)
+    assert mismatch.returncode == 1
+    assert "refusing to start" in mismatch.stderr
+    # Control: the shipped serve.json and the default prefix agree.
+    match = _check("172.30.47", SERVE)
+    assert match.returncode == 0, match.stderr
+    # A reformatted file (other spacing) still matches; a dot isn't a wildcard.
+    spaced = tmp_path / "serve.json"
+    spaced.write_text(
+        '{"Web":{"x:443":{"Handlers":{"/":{"Proxy" :"http://172.30.47.3:8000"}}}}}'
+    )
+    assert _check("172.30.47", spaced).returncode == 0
+    lookalike = tmp_path / "lookalike.json"
+    lookalike.write_text('{"Proxy": "http://172x30x47x3:8000"}')
+    assert _check("172.30.47", lookalike).returncode == 1
+    # Funnel (public exposure) and a second Proxy handler are refused.
+    good = '"Proxy": "http://172.30.47.3:8000"'
+    funnel = tmp_path / "funnel.json"
+    funnel.write_text("{" + good + ', "AllowFunnel": {"x:443": true}}')
+    assert "Funnel" in _check("172.30.47", funnel).stderr
+    second = tmp_path / "second.json"
+    second.write_text("{" + good + ', "Proxy": "http://203.0.113.9:80"}')
+    assert "exactly one Proxy" in _check("172.30.47", second).stderr
+    # A prefix that isn't three dotted numbers is refused before any regex.
+    for bad in ("172.30.*", "172.30.47|1", "172.30", "a.b.c"):
+        out = _check(bad, SERVE)
+        assert out.returncode == 1 and "three dotted numbers" in out.stderr, bad
+    # The compose file runs the check as the sidecar's entrypoint.
+    assert 'entrypoint: ["/bin/sh", "/config/check-serve.sh"]' in _service("tailscale")

@@ -47,6 +47,7 @@ from jarvis_core.api import sources as sources_api
 from jarvis_core.api import suggestions as suggestions_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
+from jarvis_core.auth import link
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.auth.deps import purge_expired_proofs
@@ -81,6 +82,10 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/login/verify"),
         ("POST", "/auth/recover/options"),
         ("POST", "/auth/recover/verify"),
+        # Link a new device (#45): the new device has no session yet.
+        ("POST", "/auth/link/options"),
+        ("POST", "/auth/link/verify"),
+        ("POST", "/auth/link/claim"),
     }
 )
 
@@ -139,6 +144,7 @@ def _sweeps() -> tuple[tuple[str, Callable[[Any], object]], ...]:
         ("stale_runs", personal.fail_stale_runs),
         ("orphaned_holds", settle_orphaned_holds),
         ("expired_proofs", purge_expired_proofs),
+        ("ended_links", link.purge_ended),
         ("stuck_executions", execute_job.sweep),  # → failed (ADR 0022 D4)
         ("unbound_sessions", revoke_unbound_sessions),  # #117
     )

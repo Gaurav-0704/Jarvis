@@ -9,7 +9,8 @@ observes and tells (ADR 0036).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path as FsPath
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
 from pydantic import BaseModel
@@ -21,7 +22,8 @@ from jarvis_core.auth.deps import (
     require_principal,
 )
 from jarvis_core.llm.spend import Limits, current_spend
-from jarvis_core.security import report
+from jarvis_core.security import backups, monitor, report
+from jarvis_core.settings import Settings
 
 router = APIRouter(prefix="/security", dependencies=[Depends(require_principal)])
 
@@ -49,6 +51,66 @@ class SelfAuditOut(BaseModel):
     warned_checks: list[str]
 
 
+class BackupOut(BaseModel):
+    """The last backup cycle (#150; first owner only). Times and codes."""
+
+    readable: bool
+    last_attempt: datetime | None
+    ok: bool | None
+    error: str | None
+    last_success: datetime | None
+    offsite: str | None
+    last_offsite_success: datetime | None
+    kept: int | None
+    stale: bool
+
+
+def _backup(db: DbSession, owner_id: object, settings: Settings) -> BackupOut | None:
+    """None when backups aren't set up here, or for anyone but the first
+    owner (instance-wide results, decision D2)."""
+    if settings.backup_status_path is None or monitor.first_owner(db) != owner_id:
+        return None
+    now = datetime.now(UTC)
+    max_age = timedelta(hours=settings.backup_max_age_hours)
+    try:
+        s = backups.read_status(FsPath(settings.backup_status_path))
+    except backups.UnreadableStatusError:
+        return BackupOut(
+            readable=False,
+            last_attempt=None,
+            ok=None,
+            error=None,
+            last_success=None,
+            offsite=None,
+            last_offsite_success=None,
+            kept=None,
+            stale=True,
+        )
+    if s is None:
+        return BackupOut(
+            readable=True,
+            last_attempt=None,
+            ok=None,
+            error=None,
+            last_success=None,
+            offsite=None,
+            last_offsite_success=None,
+            kept=None,
+            stale=True,
+        )
+    return BackupOut(
+        readable=True,
+        last_attempt=s.last_attempt,
+        ok=s.ok,
+        error=s.error,
+        last_success=s.last_success,
+        offsite=s.offsite,
+        last_offsite_success=s.last_offsite_success,
+        kept=s.backups_kept,
+        stale=backups.stale(s, now, max_age),
+    )
+
+
 class ReportOut(BaseModel):
     """The owner's security report."""
 
@@ -66,6 +128,7 @@ class ReportOut(BaseModel):
     daily_limit_usd: str
     spent_this_month_usd: str
     monthly_limit_usd: str
+    backup: BackupOut | None
 
 
 @router.get("/report")
@@ -92,6 +155,7 @@ def get_report(
         daily_limit_usd=str(day.limit_usd),
         spent_this_month_usd=str(month.spent_usd),
         monthly_limit_usd=str(month.limit_usd),
+        backup=_backup(db, principal.user_id, settings),
     )
 
 

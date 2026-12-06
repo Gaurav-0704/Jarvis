@@ -28,9 +28,10 @@ from fastapi import (
     Response,
     status,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import select
 
-from jarvis_core.auth import dpop, recovery, service
+from jarvis_core.auth import dpop, link, recovery, service
 from jarvis_core.auth.deps import (
     UNAUTHORIZED,
     CurrentPrincipal,
@@ -41,9 +42,15 @@ from jarvis_core.auth.deps import (
     record_proof,
     require_principal,
 )
-from jarvis_core.auth.ratelimit import CEREMONY, RECOVERY, rate_limited
-from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, User, UserSettings
+from jarvis_core.auth.ratelimit import CEREMONY, LINK, LINK_POLL, RECOVERY, rate_limited
+from jarvis_core.db.models import (
+    DEFAULT_ASSISTANT_NAME,
+    DeviceLink,
+    User,
+    UserSettings,
+)
 from jarvis_core.settings import Settings
+from jarvis_core.settings_routes import ASSISTANT_NAME_PATTERN
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 protected_router = APIRouter(dependencies=[Depends(require_principal)])
@@ -51,6 +58,19 @@ protected_router = APIRouter(dependencies=[Depends(require_principal)])
 Name = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")]
 CeremonyLimit = [Depends(rate_limited(CEREMONY))]
 RecoveryLimit = [Depends(rate_limited(RECOVERY))]
+LinkLimit = [Depends(rate_limited(LINK))]
+LinkPollLimit = [Depends(rate_limited(LINK_POLL))]
+# The new device's name is shown on a signed-in device: untrusted text, so
+# the assistant-name character rules (letters, digits, marks, space . ' -).
+LinkDeviceName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=64,
+        pattern=ASSISTANT_NAME_PATTERN,
+    ),
+]
 
 
 class RecoverOptionsIn(BaseModel):
@@ -406,3 +426,204 @@ def step_up_verify(
     except service.AuthError:
         db.commit()  # keep the consumed challenge and the failure audit entry
         raise HTTPException(status.HTTP_403_FORBIDDEN, "step-up failed") from None
+
+
+# --- link a new device (#45, ADR 0032) -----------------------------------------
+
+
+class LinkOptionsIn(BaseModel):
+    """The new device redeems a link code and starts registering a passkey."""
+
+    # Loose shape here, checked in code, so a 422 never echoes a near-code.
+    code: Annotated[str, Field(max_length=64)]
+    device_name: LinkDeviceName
+
+
+class LinkVerifiedOut(BaseModel):
+    """The new device waits: the owner confirms on a signed-in device."""
+
+    link_id: uuid.UUID
+    match: str
+
+
+class LinkClaimIn(BaseModel):
+    """The new device asks whether the owner confirmed it."""
+
+    link_id: uuid.UUID
+
+
+class LinkWaitingOut(BaseModel):
+    """Not yet confirmed (202), or over (410): "ended" (refused, expired,
+    revoked) or "added" (confirmed, but the claim window passed: sign in
+    with the new passkey). ``detail`` repeats it for clients that read it."""
+
+    status: str
+    detail: str
+
+
+class LinkConfirmIn(BaseModel):
+    """The number the new device shows, typed on the signed-in device."""
+
+    match: Annotated[str, Field(min_length=6, max_length=11)]
+
+
+class LinkStartOut(BaseModel):
+    """A new link code: shown once, never stored."""
+
+    link_id: uuid.UUID
+    code: str
+    expires_at: datetime
+
+
+class LinkStatusOut(BaseModel):
+    """A link as the owner's signed-in device sees it."""
+
+    link_id: uuid.UUID
+    status: str
+    device_name: str | None
+    match: str | None
+    expires_at: datetime
+
+
+@public_router.post("/link/options", dependencies=LinkLimit)
+def link_options(
+    body: LinkOptionsIn, db: DbSession, settings: SettingsDep
+) -> CeremonyOut:
+    """New device, step 1: spend the link code, get a registration challenge.
+    Every refusal is the same 401, except a correct code that was already
+    used (409 ``code_already_used``): another device holds it, the waiting
+    link is closed, and nothing must be confirmed."""
+    try:
+        cid, options = link.redeem_options(
+            db, settings, code=body.code, device_name=body.device_name
+        )
+    except link.CodeReusedError:
+        db.commit()  # keep the closed link and the audit entry
+        raise HTTPException(status.HTTP_409_CONFLICT, "code_already_used") from None
+    except service.AuthError:
+        raise fail_unauthorized(db) from None
+    return _ceremony(cid, options)
+
+
+@public_router.post("/link/verify", dependencies=CeremonyLimit)
+def link_verify(
+    body: VerifyIn, request: Request, db: DbSession, settings: SettingsDep
+) -> LinkVerifiedOut:
+    """New device, step 2: register the passkey (pending until the owner
+    confirms) and commit to the key that signed this request's proof."""
+    proof = _binding_proof(request, settings)
+    try:
+        link_id, match = link.verify(
+            db,
+            settings,
+            challenge_id=body.challenge_id,
+            credential=body.credential,
+            jkt=proof.jkt,
+        )
+    except service.AuthError:
+        raise fail_unauthorized(db) from None
+    owner = db.scalar(select(DeviceLink.owner_id).where(DeviceLink.id == link_id))
+    if owner is None or not record_proof(db, owner, proof, datetime.now(UTC)):
+        db.rollback()  # a replayed proof commits nothing
+        raise UNAUTHORIZED
+    return LinkVerifiedOut(link_id=link_id, match=match)
+
+
+@public_router.post("/link/claim", dependencies=LinkPollLimit, response_model=None)
+def link_claim(
+    body: LinkClaimIn,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: SettingsDep,
+) -> SessionOut | LinkWaitingOut:
+    """New device, step 3: with a proof from the same key as step 2, a
+    session once the owner confirmed (202 while waiting, 410 when ended)."""
+    proof = _binding_proof(request, settings)
+    try:
+        result = link.claim(db, settings, link_id=body.link_id, jkt=proof.jkt)
+    except service.AuthError:
+        raise fail_unauthorized(db) from None
+    owner = db.scalar(select(DeviceLink.owner_id).where(DeviceLink.id == body.link_id))
+    if owner is None or not record_proof(db, owner, proof, datetime.now(UTC)):
+        db.rollback()
+        raise UNAUTHORIZED
+    if result.state == "signed_in" and result.session is not None:
+        response.headers["Cache-Control"] = "no-store"
+        return _session_out(result.session)
+    response.status_code = (
+        status.HTTP_202_ACCEPTED if result.state == "waiting" else status.HTTP_410_GONE
+    )
+    return LinkWaitingOut(status=result.state, detail=result.state)
+
+
+@protected_router.post("/auth/links")
+def start_link(
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+    response: Response,
+) -> LinkStartOut:
+    """Start linking a new device (step-up). The code is shown once."""
+    response.headers["Cache-Control"] = "no-store"
+    started = link.start(db, settings, principal)
+    return LinkStartOut(
+        link_id=started.link_id, code=started.code, expires_at=started.expires_at
+    )
+
+
+@protected_router.get("/auth/links/{link_id}")
+def link_status(
+    link_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> LinkStatusOut:
+    """Where a link stands: waiting for the code, for the passkey, or for you."""
+    try:
+        s = link.status(db, principal, link_id)
+    except LookupError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+    return LinkStatusOut(
+        link_id=s.link_id,
+        status=s.status,
+        device_name=s.device_name,
+        match=s.match,
+        expires_at=s.expires_at,
+    )
+
+
+@protected_router.post(
+    "/auth/links/{link_id}/confirm", status_code=status.HTTP_204_NO_CONTENT
+)
+def confirm_link(
+    link_id: uuid.UUID,
+    body: LinkConfirmIn,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> None:
+    """Add the new device (step-up), only with the number it shows typed in.
+    A wrong number is 400 ``match_wrong`` (tries left in the header); after
+    the last try the link closes."""
+    try:
+        link.confirm(db, settings, principal, link_id, typed_match=body.match)
+    except LookupError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+    except link.MatchMismatchError as exc:
+        db.commit()  # keep the counted try (and a closed link)
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "match_wrong",
+            headers={"X-Tries-Left": str(exc.tries_left)},
+        ) from None
+    except service.AuthError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "link_not_waiting") from None
+
+
+@protected_router.delete(
+    "/auth/links/{link_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+def reject_link(link_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> None:
+    """Refuse the new device and end the link (no step-up)."""
+    try:
+        link.reject(db, principal, link_id)
+    except LookupError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None

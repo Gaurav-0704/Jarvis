@@ -13,8 +13,18 @@ import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
 import { watchForNewVersion } from '@/refresh/appVersion';
 
+/** A link code (#45) in the address bar, if a signed-in browser opened a
+ * link QR code: the sign-in screen never reads it, so drop it here. */
+function useDropLinkCodeWhenSignedIn(signedIn: boolean) {
+  useEffect(() => {
+    if (!signedIn || typeof window === 'undefined' || !window.location?.hash.startsWith('#link=')) return;
+    window.history?.replaceState?.(null, '', window.location.pathname + window.location.search);
+  }, [signedIn]);
+}
+
 function Gate() {
   const { state, refresh } = useAuth();
+  useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
   if (state.status === 'loading') {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
