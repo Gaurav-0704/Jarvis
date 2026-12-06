@@ -39,6 +39,7 @@ def gmail_message(
     ms: int = 1_764_806_400_000,  # 2025-12-04T00:00:00Z
     attachment: bool = False,
     message_id: str | None = None,
+    labels: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """A ``format=full`` message as Gmail returns it."""
     parts: list[dict[str, Any]] = []
@@ -65,7 +66,7 @@ def gmail_message(
     return {
         "id": gmail_id,
         "threadId": "f" + gmail_id,
-        "labelIds": ["INBOX"],
+        "labelIds": ["INBOX", *labels],
         "internalDate": str(ms),
         "payload": {
             "mimeType": "multipart/alternative",

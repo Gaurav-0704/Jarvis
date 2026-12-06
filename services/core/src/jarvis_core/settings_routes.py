@@ -11,7 +11,13 @@ import zoneinfo
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import AfterValidator, BaseModel, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy import select
 
 from jarvis_core import audit
@@ -25,7 +31,9 @@ from jarvis_core.auth.deps import (
 from jarvis_core.auth.service import require_recent_auth
 from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
+    DEFAULT_EMAIL_DAILY_LIMIT,
     DEFAULT_TIME_ZONE,
+    MAX_EMAIL_DAILY_LIMIT,
     UserSettings,
 )
 
@@ -263,3 +271,78 @@ def set_outbound(
         details={"previous": previous, "device": ref(principal.device_id)},
     )
     return OutboundOut(stopped=row.outbound_stopped)
+
+
+# --- email reading limit (#351) --------------------------------------------------
+
+
+class EmailReadingOut(BaseModel):
+    """How many emails the reader may read per day. ``effective`` is the
+    owner's limit, never above the server's ceiling."""
+
+    daily_limit: int
+    server_cap: int
+    effective: int
+
+
+class EmailReadingIn(BaseModel):
+    """Set the daily limit: 0 pauses reading (mail waits, nothing is lost)."""
+
+    daily_limit: Annotated[int, Field(ge=0, le=MAX_EMAIL_DAILY_LIMIT)]
+
+
+def _email_reading(limit: int, settings: SettingsDep) -> EmailReadingOut:
+    return EmailReadingOut(
+        daily_limit=limit,
+        server_cap=settings.gmail_reader_daily_cap,
+        effective=settings.reader_cap(limit),
+    )
+
+
+@router.get("/email")
+def get_email_reading(
+    principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> EmailReadingOut:
+    """The owner's email reading limit. Never creates a row."""
+    limit = db.scalar(
+        select(UserSettings.email_daily_limit).where(
+            UserSettings.owner_id == principal.user_id
+        )
+    )
+    return _email_reading(
+        DEFAULT_EMAIL_DAILY_LIMIT if limit is None else limit, settings
+    )
+
+
+@router.put("/email")
+def set_email_reading(
+    body: EmailReadingIn,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> EmailReadingOut:
+    """Set how many emails the reader may read per day. Audited.
+
+    Raising it needs a recent passkey: each email is one model call, so a
+    stolen session could otherwise raise the owner's spend. Lowering it, or
+    pausing, never does: stopping things must be easy."""
+    row = _settings_row(db, principal)
+    previous = row.email_daily_limit
+    if body.daily_limit > previous:
+        require_recent_auth(settings, principal)
+    if body.daily_limit != previous:
+        row.email_daily_limit = body.daily_limit
+        db.flush()
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="settings.email_daily_limit",
+            target="settings:email_daily_limit",
+            details={
+                "from": previous,
+                "to": body.daily_limit,
+                "server_cap": settings.gmail_reader_daily_cap,
+            },
+        )
+    return _email_reading(row.email_daily_limit, settings)

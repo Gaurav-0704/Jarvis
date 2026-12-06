@@ -15,7 +15,7 @@ import uuid
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from email.utils import getaddresses
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -39,6 +39,7 @@ from jarvis_core.db.models import (
     GoogleConnection,
     UserSettings,
 )
+from jarvis_core.google import check as email_check
 from jarvis_core.google import oauth
 from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import (
@@ -491,3 +492,37 @@ def propose_event(
     except approvals.ApprovalError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.code) from None
     return ProposalOut(approval_id=proposal.id)
+
+
+class EmailCheckOut(BaseModel):
+    """What an email check on app open did (#349)."""
+
+    result: email_check.CheckResult | Literal["idle"]
+    checking: bool
+
+
+@router.post("/check")
+def google_check(
+    principal: CurrentPrincipal, db: DbSession, settings: SettingsDep
+) -> EmailCheckOut:
+    """The app came to the foreground: check this owner's email now (#349).
+    At most once every 2 minutes; never a second sync or read while one is
+    queued or running. Audited as ``email.check.requested``."""
+    result = email_check.request_check(
+        db,
+        settings,
+        principal.user_id,
+        actor=principal.actor,
+        now=datetime.now(UTC),
+    )
+    return EmailCheckOut(
+        result=result,
+        checking=email_check.checking(db, principal.user_id),
+    )
+
+
+@router.get("/check")
+def google_check_status(principal: CurrentPrincipal, db: DbSession) -> EmailCheckOut:
+    """Whether a check is still running, for the app's "Checking email…"."""
+    busy = email_check.checking(db, principal.user_id)
+    return EmailCheckOut(result="checking" if busy else "idle", checking=busy)

@@ -1,7 +1,7 @@
 """Run the quarantined inbox reader over synced emails (#163, ADR 0014).
 
-For each pending email (newest first, at most ``gmail_reader_daily_cap`` per
-owner per day in the owner's time zone, #345):
+For each pending email (newest first, at most the owner's daily limit per
+day in the owner's time zone; #345, #351):
 
 1. the policy gate is asked (``agent:inbox_reader`` / ``email.read``, marked
    as untrusted input; the kill switch stops it);
@@ -11,10 +11,22 @@ owner per day in the owner's time zone, #345):
 4. the items are stored and the email marked read, in a transaction that
    re-locks the connection (a disconnect in between wins).
 
-Older mail can't use up the day: emails received more than ``BACKLOG_AFTER``
-before the run may use at most half the cap, so a first sync's backlog
-doesn't hold back today's bill (#345). Older emails stay pending and are
-read, newest first, on later days with room; nothing is dropped.
+The daily limit is the owner's setting (``settings.email_daily_limit``,
+0-200, default 40; 0 pauses reading and leaves mail pending), never above
+the server's ``JARVIS_GMAIL_READER_DAILY_CAP`` (#351). Promotions and
+Social mail is stored as ``skipped`` at sync and never reaches here (#350).
+
+Older mail can't use up the day: emails that were more than
+``BACKLOG_AFTER`` old when read may use at most half the cap (at least
+one), so a first sync's backlog doesn't hold back today's bill (#345).
+Older emails stay pending and are read, newest first, on later days with
+room; nothing is dropped.
+
+Backlog starvation, by design: recent mail comes first, so on a day when
+recent mail alone fills the limit, no backlog is read that day. Backlog is
+read newest first because the newest old mail is the likeliest still to
+matter (a bill due next week, not a receipt from last month). An owner
+whose recent mail always fills the limit raises it in Settings > Email.
 
 A refused answer marks the email ``failed`` (nothing stored). A budget stop
 or provider error leaves it ``pending`` for a later run.
@@ -28,7 +40,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
 from sqlalchemy import func, select
@@ -40,7 +51,7 @@ from jarvis_agents.output import AgentOutputError
 from jarvis_core import audit, gate
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
-    DEFAULT_TIME_ZONE,
+    DEFAULT_EMAIL_DAILY_LIMIT,
     EmailItem,
     EmailMessage,
     GoogleConnection,
@@ -48,6 +59,7 @@ from jarvis_core.db.models import (
 )
 from jarvis_core.google.connection import lock_connection
 from jarvis_core.orchestrator import assistant_name
+from jarvis_core.owner_time import zone_named
 from jarvis_core.settings import Settings
 from jarvis_core.untrusted.links import links_as_data
 from jarvis_guardian.dlp import Ref
@@ -85,18 +97,26 @@ class _Pending:
 
 def start_of_day(at: datetime, zone: str | None) -> datetime:
     """Midnight of ``at``'s day in the owner's time zone (#345)."""
-    try:
-        tz = ZoneInfo(zone or DEFAULT_TIME_ZONE)
-    except (ZoneInfoNotFoundError, ValueError):
-        tz = ZoneInfo(DEFAULT_TIME_ZONE)
+    tz = zone_named(zone)
     return datetime.combine(at.astimezone(tz).date(), time(0), tzinfo=tz)
+
+
+def daily_cap(owner_limit: int | None, settings: Settings) -> int:
+    """Emails the owner's reader may read per day (#351): the owner's limit
+    (0 pauses reading), never above the server's
+    ``JARVIS_GMAIL_READER_DAILY_CAP``."""
+    return settings.reader_cap(
+        DEFAULT_EMAIL_DAILY_LIMIT if owner_limit is None else owner_limit
+    )
 
 
 def room_for(cap: int, used: int, backlog_used: int) -> tuple[int, int]:
     """(emails that may still be read today, of which backlog): backlog may
-    use at most half the cap, recent mail the rest."""
+    use at most half the cap (at least one email, so a cap of 1 still
+    reaches old mail), recent mail the rest."""
     room = max(cap - used, 0)
-    return room, min(room, max(cap // 2 - backlog_used, 0))
+    share = max(1, cap // 2) if cap > 0 else 0
+    return room, min(room, max(share - backlog_used, 0))
 
 
 def _take_batch(
@@ -111,9 +131,15 @@ def _take_batch(
         )
         if conn != "active":
             return [], ""
-        zone = db.scalar(
-            select(UserSettings.time_zone).where(UserSettings.owner_id == owner_id)
-        )
+        owner = db.execute(
+            select(UserSettings.time_zone, UserSettings.email_daily_limit).where(
+                UserSettings.owner_id == owner_id
+            )
+        ).first()
+        zone, limit = (owner[0], owner[1]) if owner is not None else (None, None)
+        cap = daily_cap(limit, settings)
+        if cap == 0:
+            return [], ""  # reading paused: mail stays pending, nothing lost
         backlog = at - BACKLOG_AFTER
         read_today = (
             select(func.count())
@@ -124,12 +150,16 @@ def _take_batch(
             )
         )
         used = db.scalar(read_today) or 0
+        # Backlog as it was when each email was read, not as of this run.
         backlog_used = (
-            db.scalar(read_today.where(EmailMessage.received_at < backlog)) or 0
+            db.scalar(
+                read_today.where(
+                    EmailMessage.received_at < EmailMessage.read_at - BACKLOG_AFTER
+                )
+            )
+            or 0
         )
-        room, backlog_room = room_for(
-            settings.gmail_reader_daily_cap, int(used), int(backlog_used)
-        )
+        room, backlog_room = room_for(cap, int(used), int(backlog_used))
         pending = select(EmailMessage).where(
             EmailMessage.owner_id == owner_id,
             EmailMessage.read_status == "pending",

@@ -147,6 +147,7 @@ def sync(
             )
         )
         stored = 0
+        to_read = 0
         for p in parsed:
             if p.gmail_id in existing:
                 continue
@@ -162,10 +163,13 @@ def sync(
                     body=p.body,
                     message_id=p.message_id,
                     flags=list(p.flags),
+                    # Promotions and Social are kept, never read (#350).
+                    read_status="skipped" if p.not_read else "pending",
                 )
             )
             existing.add(p.gmail_id)
             stored += 1
+            to_read += 0 if p.not_read else 1
         # A failed fetch must not be skipped for good: keep the history id
         # (and, for a first sync, stay "first") so the next pass asks again;
         # messages already stored are skipped then.
@@ -189,13 +193,14 @@ def sync(
                 details={
                     "mode": mode,
                     "stored": stored,
+                    "not_read": stored - to_read,  # Promotions, Social (#350)
                     "skipped": skipped,
                     "unfetched": unfetched,
                     "gone": gone,
                 },
                 now=at,
             )
-        if stored:
+        if to_read:  # Promotions and Social alone need no reader run
             jobs.enqueue(
                 db, owner_id=owner_id, kind="email_read", key=f"sync-{uuid.uuid4()}"
             )
