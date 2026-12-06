@@ -23,18 +23,13 @@ Release tag at completion: `v0.9.0` (proposed at the gate; the owner tags).
     - `packages/guardian/src/jarvis_guardian/egress.py` (the `push_fcm` purpose);
     - auth code: push tokens are removed on sign-out, device revoke and the #117 sweep.
   - Each PR says so at the top; the owner reviews.
-- **No store account.** Owner decision 2026-12-05 (#186): no App Store or Play enrollment or submission now. The gate is "ready to submit".
-- **What "iPhone first" means until enrollment.** A native iOS build can't be installed on an iPhone without an Apple Developer account, and the owner has no Mac. (Without a paid account, a device install needs Xcode on a Mac, and the build stops working after 7 days.) So:
-  - **The iPhone experience is the web app** added to the Home Screen, reached over the tailnet, with Web Push. Slice 1 polishes it and checks it fully on the owner's iPhone.
-  - **Native iOS is built and ready**: EAS profiles, bundle id, icons, permission texts, and the iOS code of the device-key module. It installs on the first day of enrollment.
+- **No store submission.** Owner decision 2026-12-05 (#186): no App Store or Play submission now. The gate is "ready to submit".
+- **Apple Developer Program: enrolled (owner decision 2026-12-06).** Enrollment is not publishing. It lets EAS cloud builds install on the owner's registered iPhone through internal distribution (ad hoc) or TestFlight: no Mac, no App Store review, nothing public. It also lets native iOS push (APNs) work. The owner's enrollment and EAS steps are in the coordinator's "Your checks" (Apple Developer app, individual; Expo two-factor; internal builds require sign-in; iPhone registered with `eas device:create`; a team App Store Connect API key kept only in EAS and the owner's password manager).
+- **What "iPhone first" means:**
+  - **Now (slice 1):** the iPhone experience is the web app added to the Home Screen, reached over the tailnet, with Web Push. Slice 1 polishes it and checks it fully on the owner's iPhone. It stays the fallback and the way to use the app on any other device.
+  - **From slice 2:** native iOS builds go to the owner's iPhone by EAS internal distribution. The iOS native checks (Secure Enclave key, browser-sheet ceremonies, linking, approvals, APNs push) are part of the gate, on the real phone.
   - **Android is tested last**, with a directly installed APK on the owner's Android phone, at the end of the gate.
-  - iOS native checks that need a device are listed at the gate as "waits for enrollment", never as passed.
-- **A faster path to native on the iPhone, if wanted (not decided, not needed now).** The Apple Developer Program (individual, about US$99 a year as Apple lists it; check Apple's site before paying) is enrollment, not publishing. With it, without a Mac:
-  - EAS builds in the cloud can be installed on the owner's registered iPhone (internal distribution) or through TestFlight, with no App Store review and nothing public;
-  - APNs (native iOS push) works;
-  - the Secure Enclave key and the browser-sheet passkeys can be tested on the real phone.
-
-  It would move the iOS native checks from "waits for enrollment" to the gate. The owner can decide this at any time; the build doesn't change either way.
+  - If enrollment isn't approved by the gate, the iOS native checks are listed as "waits for enrollment", never as passed.
 
 ## Goal
 The same app as the web app, as installable iOS and Android apps that keep every security property the web app has:
@@ -57,7 +52,7 @@ Other brief and roadmap text that names this work:
 | Text | Where | How this phase covers it |
 |---|---|---|
 | "App (Expo): web first, then iPhone, Android, desktop." | Brief section 5 | iPhone and Android: this phase. **Desktop: not in any slice; shown to the owner as D10** (recommendation: the web app installed as a desktop app, no wrapper) |
-| "push" | Brief section 10, item 1; moved here by the owner in Phase 1 (`docs/phases/phase-01.md`, "Phase 1 ships Web Push only. Native push moves to Phase 9"; ADR 0006) | Slice 3 (#265): Android through FCM now; iOS through APNs, written but switched on at enrollment (D5) |
+| "push" | Brief section 10, item 1; moved here by the owner in Phase 1 (`docs/phases/phase-01.md`, "Phase 1 ships Web Push only. Native push moves to Phase 9"; ADR 0006) | Slice 3 (#265): iOS through APNs first (the owner enrolled, 2026-12-06), then Android through FCM (D5) |
 | "Notifications: push; repeated for approvals; phone call only for emergencies." | Brief section 6 | Native push carries the same notification kinds and the same fixed, content-free text as Web Push (ADR 0006); approval reminders unchanged |
 | EAS build profiles, app icons, splash, bundle ids, permissions text, store listing text and screenshots, privacy policy, data-safety and privacy-label answers, a written submission checklist | `docs/ROADMAP.md`, owner decisions 2026-12-05 | #261 (profiles, icons, splash, bundle ids, permission texts) and #266 (the rest) |
 | "privacy policy" | Brief section 10, item 11 (Phase 11, Track D) | Slice 4 writes the app's privacy policy (stores require one); Phase 11 reuses it for the public release. The coordinator is told so the two tracks don't write two |
@@ -125,7 +120,7 @@ Until enrollment, this is the iPhone app. The web app already has the basics: a 
    - Tailscale off and on.
 
 ### Slice 2: native sign-in, pairing and build profiles (`phase-09/slice-2-native-core`)
-Tested on the Android emulator while building. On a device it is tested last, at the gate. The iOS code is built in the iOS profiles but can't run on a device before enrollment.
+Tested on the owner's iPhone through EAS internal distribution as soon as the enrollment and device registration are through (iPhone first), and on the Android emulator while building. The Android device is tested last, at the gate.
 6. **#261 Config and build profiles.**
    - Bundle id and Android package (D2). Display name "Assistant", as now: the assistant name is a user setting, never in the binary.
    - EAS profiles:
@@ -143,7 +138,7 @@ Tested on the Android emulator while building. On a device it is tested last, at
    - It makes a non-exportable P-256 key, returns its public JWK and signs proofs.
    - It plugs into the existing `Prover` interface, so `client.ts` (clock-skew retry included, #113) is unchanged.
    - A missing or broken key store means no proof and no session. No bearer fallback (ADR 0016).
-   - Tested on Android (emulator and the owner's device). The iOS code compiles in the iOS build, but can't run on a device before enrollment.
+   - Tested on the owner's iPhone (Secure Enclave) by internal distribution, then the Android emulator; the owner's Android device last, at the gate.
 8. **#263 Browser-sheet ceremonies** (ADR 0023, D1).
    - New core routes (protected path: auth and approvals):
      - **Hand-off start.**
@@ -181,7 +176,7 @@ Tested on the Android emulator while building. On a device it is tested last, at
      - `oauth2.googleapis.com` (token);
      - `fcm.googleapis.com` (send, the project's messages path only).
    - Same payload policy as Web Push: a fixed title and text per kind, no content, the app fetches details after opening.
-   - **APNs**: an adapter behind the same interface, off until enrollment (it needs an Apple key).
+   - **APNs**: an adapter behind the same interface, for the owner's iPhone (token-based, a `.p8` APNs key the owner creates in the Apple Developer portal and puts in the host's environment; egress purpose `push_apns`: `api.push.apple.com`). iPhone first: APNs is checked before FCM.
    - Android 13+ notification permission asked at the moment it is useful (Settings → Notifications), not at first launch.
    - Tests with a fake sender; one live push to the owner's Android device at the gate.
 
@@ -196,7 +191,7 @@ Tested on the Android emulator while building. On a device it is tested last, at
    - **a submission checklist**: enroll, create the app records, upload, answer forms, request review, one step per line in the "Your checks" format.
 13. Gate, in this order:
     1. the iPhone check list (slice 1) on the owner's iPhone;
-    2. the native iOS items listed as "waits for enrollment" (built, not installed);
+    2. the native iOS checks on the owner's iPhone, installed by EAS internal distribution: linking, step-up, an approval, APNs push (or "waits for enrollment" if Apple hasn't approved it by then);
     3. **last**, the Android APK installed on the owner's Android phone, with linking, step-up, an approval and push checked.
 
 ## Rules check (CLAUDE.md, all 13)
@@ -236,7 +231,7 @@ All accepted as recommended by the owner on 2026-12-05 (see "Owner decisions" be
 
 ## Out of scope for Phase 9
 - Enrolling in the Apple Developer Program or Google Play Console, creating store records, uploading or submitting (owner decision 2026-12-05).
-- Running the iOS app on a device (needs enrollment); iOS push in use (needs an APNs key).
+- Submitting to either store, TestFlight external testing, or any public listing.
 - In-app passkey prompts through association files (D1 (b)); a public endpoint of any kind.
 - A desktop wrapper (D10); a tablet layout beyond what the current screens give.
 - Google connect on native (D8); offline use beyond what the app already does.
@@ -255,7 +250,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | 6 | No secret in either native bundle (the same check as the web bundle); no over-the-air update channel configured; the iOS production and preview profiles build | 2 |
 | 7 | Push is sent through FCM only via its egress purpose, with the fixed text only; tokens are removed on sign-out and revoke (tests with a fake sender) | 3 |
 | 8 | `docs/native/` holds every store answer and a submission checklist an owner can follow without engineering; the privacy policy draft is shared with Phase 11 | 4 |
-| 9 | iOS items that need a device are listed at the gate as "waits for enrollment", not as passed | 4 |
+| 9 | The native iOS checks pass on the owner's iPhone by internal distribution (Secure Enclave key, linking through the browser sheet, step-up, an approval, APNs push); if enrollment isn't approved by the gate, they are listed as "waits for enrollment", not as passed | 2, 3, 4 (owner) |
 | 10 | **Last:** the Android APK installs on the owner's Android phone; linking it from a signed-in device, a step-up, an approval and a push work (owner, reported per step) | 4 (owner) |
 | 11 | CI green, full tests and security evals pass with counts, smoke passes, a fresh-context review per slice, no attribution lines | 1-4 |
 
@@ -263,7 +258,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 1. Slice 1: run the iPhone check list on your iPhone (Home Screen app, Tailscale on).
 2. Before slice 3: create a Firebase project and a service-account key for FCM, and put it in the host's environment (variable name in `docs/native/push.md`; never in chat). Free.
 3. At the gate, last: install the Android APK on your Android phone and run its checks.
-4. Any time you want native on the iPhone sooner: Apple Developer Program enrollment (about US$99 a year; see "A faster path" above). Not needed for this phase.
+4. Apple Developer Program enrollment and the EAS set-up (owner "Your checks", 2026-12-06). Before slice 3: an APNs key (`.p8`) from the Apple Developer portal, put in the host's environment (variable name only in `docs/native/push.md`).
 5. Later, at publishing (not this phase): the submission checklist in `docs/native/`.
 
 ## Owner decisions (2026-12-05)
@@ -283,6 +278,8 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
   - D12 provisional iOS screenshots;
   - D13 owner-only push now.
 - **iPhone first, Android last** (the owner, 2026-12-05). The owner has an Android phone but wants it tested last: the iPhone is the daily phone. Until enrollment, the iPhone is served by the Home Screen web app over the tailnet (slice 1, fully checked); native iOS is built ready and installs on the first day of enrollment.
+
+- **Apple Developer Program: yes** (the owner, relayed by the coordinator, 2026-12-06). Individual enrollment. iOS native checks move from "waits for enrollment" into the gate, by EAS internal distribution (or TestFlight) to the owner's iPhone; native iOS push through APNs becomes possible and is checked first (iPhone first). No store submission (the 2026-12-05 decision stands). The App Store Connect API key is created by the owner and kept only in EAS and the owner's password manager. With a real iPhone build, D12's provisional iOS screenshots are replaced by screenshots from the internally distributed app.
 
 ## Results
 Written by slices 1-4.

@@ -109,7 +109,8 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
       <View style={styles.box}>
         <Text style={{ color: t.muted }}>
           Step 1: confirm it&apos;s you. Step 2: on the new device, open this app and choose &quot;I have a link
-          code&quot;, or scan the QR code. You confirm the new device here before it gets in.
+          code&quot;, or scan the QR code. You confirm the new device here before it gets in. For an iPhone
+          Home Screen app, type the code in that app: scanning opens Safari, which keeps its own sign-in.
         </Text>
         <Button
           label="Link a new device"
