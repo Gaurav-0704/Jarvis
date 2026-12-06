@@ -257,8 +257,8 @@ export default function SettingsScreen() {
         </Section>
 
         <Section
-          title="Emergency calls"
-          help="Your own phone number, called only when a serious security alert goes unanswered. Setting the number and test calls need a passkey check; every call needs your passkey approval."
+          title="Emergency alerts"
+          help="When a serious security alert goes unanswered, it is pushed again and again until you mark it as seen. Phone calls to your own number are optional and off unless turned on."
         >
           <EmergencyCalls />
         </Section>
