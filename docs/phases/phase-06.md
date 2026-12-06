@@ -132,6 +132,14 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 |---|---|---|---|
 | D10 | Off-site destination for backups (D4 left it open) | A. A OneDrive folder (encrypted files only; $0). B. An external drive. C. S3-compatible storage with object lock (B2, R2; about $0-1 a month, an account and a key). D. None | **A**, set as `JARVIS_BACKUP_OFFSITE_DIR`; C later for immutability. Details in ADR 0037 |
 | D11 | Run the full backup-and-restore test (`test-laptop-stack.sh`) in CI | A. A CI job on every push touching `infra/laptop/` (a `.github/` change, protected). B. The owner runs it monthly with `verify-backup.sh` | **A**: it is the only end-to-end proof that a backup restores |
+
+## Owner decisions (2026-12-05, backups)
+The owner chose the recommendations (relayed by the coordinator, 2026-12-05):
+- **D10 = A:** the off-site copy goes to a OneDrive folder set as `JARVIS_BACKUP_OFFSITE_DIR`. Only the encrypted files are copied there. S3-compatible storage with object lock stays a later option.
+- **D11 = yes:** `infra/laptop/test-laptop-stack.sh` (the full backup, wipe and restore cycle) runs in CI on changes to `infra/laptop/`. This is a `.github/` change, so it comes as a separate small PR for the owner's review, after this one merges.
+- **D12 = yes:** the backup scripts join CLAUDE.md rule 11's protected paths and CODEOWNERS. The coordinator makes that PR.
+- **Retention stays 7 daily, 4 weekly, 3 monthly.** Deleted data can therefore survive in backups for up to about 4 months, plus about 30 days in OneDrive's recycle bin.
+
 ## Owner decisions (2026-12-05, #199)
 Refining D3 (the owner chose options (b) and (c), relayed by the coordinator):
 - **Critical kinds** (`audit_check_failed`, `self_audit_failed`) push for every finding, with **no daily limit**.
@@ -170,4 +178,4 @@ The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 
   - The core mounts the backup folder read-only. The Guardian raises `backup_failed` once per cycle and `backup_stale` daily while no good backup is newer than 36 h, both on the first owner's log.
   - The self-audit has a `config.backups` check, and Settings, Security shows the last good backup and the off-site state.
 - Tests: `test_backup_cycle.py` (10, a fake backup step), `test_backups.py` (14, the strict reader), `guardian_monitor.json` backup cases, `self_audit.json` backup cases.
-- Open: D10 (off-site destination) and D11 (the full restore test in CI).
+- Decided 2026-12-05 (see Owner decisions, backups): D10 = OneDrive folder; D11 = the restore test in CI (its own `.github/` PR, next); D12 = the backup scripts become protected paths (coordinator's PR).
