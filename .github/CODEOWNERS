@@ -38,3 +38,9 @@
 /CLAUDE.md              @Gaurav-0704
 /SECURITY.md            @Gaurav-0704
 /docs/security/         @Gaurav-0704
+
+# Laptop backup and restore scripts: run nightly with access to all data (owner decision 2026-12-05)
+/infra/laptop/backup*.sh            @Gaurav-0704
+/infra/laptop/restore.sh            @Gaurav-0704
+/infra/laptop/verify-backup.sh      @Gaurav-0704
+/infra/laptop/schedule-backup.ps1   @Gaurav-0704
