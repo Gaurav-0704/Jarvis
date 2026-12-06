@@ -436,7 +436,7 @@ export class ApiClient {
 
   /** Pages fetched for a task: metadata only, never page text. */
   webPages(taskId: string) {
-    return this.request<{ items: WebPage[] }>(
+    return this.request<{ items: WebPage[]; retention_days: number }>(
       'GET',
       `/web/pages?task_id=${encodeURIComponent(taskId)}`,
     );

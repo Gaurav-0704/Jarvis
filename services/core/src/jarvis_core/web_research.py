@@ -199,15 +199,16 @@ def _fail(
             row.read_status = "failed"
             row.read_error = reason
             row.read_at = at
-        audit.append(
-            db,
-            owner_id=owner_id,
-            actor=ACTOR,
-            action="web.read_failed",
-            target=Ref.of("approval", approval_id),
-            details={"reason": reason, "pages": len(rows)},
-            now=at,
-        )
+        if rows:  # nothing to record when no page was waiting
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action="web.read_failed",
+                target=Ref.of("approval", approval_id),
+                details={"reason": reason, "pages": len(rows)},
+                now=at,
+            )
         if rows and task_id is not None:
             db.add(
                 Message(
@@ -520,6 +521,8 @@ def purge_expired(db: Session, retention_days: int, at: datetime) -> int:
     for owner_id, owned in by_owner.items():
         count = purge(db, owned, at)
         total += count
+        if not count:
+            continue
         audit.append(
             db,
             owner_id=owner_id,

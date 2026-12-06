@@ -1434,6 +1434,12 @@ class WebPage(Base):
             "approval_id",
             postgresql_where=text("status = 'fetched' AND read_status = 'pending'"),
         ),
+        # The retention purge's query (#269).
+        Index(
+            "ix_web_pages_fetched_at",
+            "fetched_at",
+            postgresql_where=text("status = 'fetched'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

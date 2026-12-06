@@ -26,7 +26,12 @@ from sqlalchemy import select
 
 from jarvis_core import approvals, audit, web_research
 from jarvis_core.actions import MAX_WEB_PAGES, WebFetch
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
 from jarvis_core.db.models import Approval, Task, WebPage
 from jarvis_guardian.dlp import Ref
 
@@ -111,15 +116,18 @@ class PageOut(BaseModel):
 
 
 class PagesOut(BaseModel):
-    """The pages of one approval, in card order."""
+    """The pages of one approval, in card order, and how long page text is
+    kept (the instance's setting, #269)."""
 
     items: list[PageOut]
+    retention_days: int
 
 
 @router.get("/pages")
 def list_pages(
     principal: CurrentPrincipal,
     db: DbSession,
+    settings: SettingsDep,
     approval_id: Annotated[uuid.UUID | None, Query()] = None,
     task_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> PagesOut:
@@ -142,7 +150,10 @@ def list_pages(
             WebPage.approval_id, WebPage.position
         )
     rows = db.scalars(stmt.limit(50)).all()
-    return PagesOut(items=[PageOut.model_validate(r) for r in rows])
+    return PagesOut(
+        items=[PageOut.model_validate(r) for r in rows],
+        retention_days=settings.web_page_retention_days,
+    )
 
 
 class PurgeIn(BaseModel):
@@ -182,12 +193,13 @@ def purge_pages(body: PurgeIn, principal: CurrentPrincipal, db: DbSession) -> Pu
         target = Ref.of("task", task.id)
     rows = db.scalars(stmt.with_for_update()).all()
     count = web_research.purge(db, rows, datetime.now(UTC))
-    audit.append(
-        db,
-        owner_id=principal.user_id,
-        actor=principal.actor,
-        action="web.pages_purged",
-        target=target,
-        details={"pages": count, "reason": "owner"},
-    )
+    if count:  # no entry when nothing was deleted
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="web.pages_purged",
+            target=target,
+            details={"pages": count, "reason": "owner"},
+        )
     return PurgeOut(purged=count)

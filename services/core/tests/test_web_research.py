@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import business, web_research
+from jarvis_core import approvals, business, web_research
 from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
@@ -645,10 +645,34 @@ def test_the_owner_deletes_a_tasks_page_text(
     )
     assert _read(client, owner, card.id) == "read:1"
     assert client.post("/web/pages/purge", headers=h, json={}).status_code == 422
-    other = client.post(
-        "/web/pages/purge", headers=h, json={"task_id": str(uuid.uuid4())}
+    # A real second owner's task and card (review of #326): 404, untouched.
+    other_owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        theirs = Task(
+            owner_id=other_owner, title="Theirs", status="open", ceo="business"
+        )
+        db.add(theirs)
+        db.flush()
+        their_card = approvals.propose(
+            db,
+            owner_id=other_owner,
+            actor="user:other",
+            action="web.fetch",
+            payload={"urls": ["https://vendor.example/other"]},
+            summary="Theirs",
+            target="vendor.example",
+            source_ref=None,
+            task_id=theirs.id,
+        )
+        their_card.status = "approved"
+        their_task_id, their_card_id = theirs.id, their_card.id
+    (their_page,) = _fetched(
+        migrated_engine, their_card_id, [("https://vendor.example/other", PAGE)]
     )
-    assert other.status_code == 404
+    for body in ({"task_id": str(their_task_id)}, {"approval_id": str(their_card_id)}):
+        r = client.post("/web/pages/purge", headers=h, json=body)
+        assert r.status_code == 404, body
+    assert _page(migrated_engine, their_page).status == "fetched"
     r = client.post("/web/pages/purge", headers=h, json={"task_id": str(task.id)})
     assert r.json() == {"purged": 1}
     page = _page(migrated_engine, page_id)
@@ -669,8 +693,33 @@ def test_the_owner_deletes_a_tasks_page_text(
             )
         ).all()
     assert entry.details == {"pages": 1, "reason": "owner"}
-    listed = client.get(f"/web/pages?task_id={task.id}", headers=h).json()["items"]
-    assert listed[0]["status"] == "purged"
+    listed = client.get(f"/web/pages?task_id={task.id}", headers=h).json()
+    assert listed["items"][0]["status"] == "purged"
+    assert listed["retention_days"] == 30
+    # Nothing left to delete: no audit entry for zero pages.
+    again = client.post(
+        "/web/pages/purge", headers=h, json={"approval_id": str(card.id)}
+    )
+    assert again.json() == {"purged": 0}
+    with Session(migrated_engine) as db:
+        entries = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "web.pages_purged",
+            )
+        ).all()
+    assert len(entries) == 1
+
+
+def test_the_owner_deletes_one_cards_page_text(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    _owner_id, h, _task, card, page_id = _card_with_page(
+        client, migrated_engine, app_settings
+    )
+    r = client.post("/web/pages/purge", headers=h, json={"approval_id": str(card.id)})
+    assert r.json() == {"purged": 1}
+    assert _page(migrated_engine, page_id).status == "purged"
 
 
 def test_pages_older_than_the_retention_period_are_purged(
@@ -694,7 +743,24 @@ def test_pages_older_than_the_retention_period_are_purged(
         )
     with Session(migrated_engine) as db, db.begin():
         assert web_research.purge_expired(db, 30, now) == 1
-    assert _page(migrated_engine, page_id).text is None
+    page = _page(migrated_engine, page_id)
+    assert (page.status, page.read_status, page.text, page.reading) == (
+        "purged",
+        "purged",
+        None,
+        None,
+    )
+    with Session(migrated_engine) as db, db.begin():
+        assert web_research.purge_expired(db, 30, now) == 0  # nothing again
+        details = [
+            e.details
+            for e in db.scalars(
+                select(AuditLogEntry).where(AuditLogEntry.action == "web.pages_purged")
+            )
+        ]
+    assert [d for d in details if d.get("reason") == "retention"] == [
+        {"pages": 1, "reason": "retention", "days": 30}
+    ]
     raw = None
     with Session(migrated_engine) as db:
         raw = db.execute(
