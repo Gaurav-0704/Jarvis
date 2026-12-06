@@ -68,9 +68,12 @@ LINK_POLL = "link_poll"
 # The public federation agent card (Phase 10, ADR 0034): fixed text, but
 # served without a session, so it is limited like a ceremony.
 FEDERATION_CARD = "federation_card"
+# The federation inbox: peers send a few envelopes a minute at most.
+FEDERATION_INBOX = "federation_inbox"
 
 LIMITS: dict[str, Limit] = {
     FEDERATION_CARD: Limit(per_ip=30, global_=1500, window_seconds=60),
+    FEDERATION_INBOX: Limit(per_ip=60, global_=3000, window_seconds=60),
     CEREMONY: Limit(per_ip=30, global_=1500, window_seconds=60),
     RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
     LINK: Limit(per_ip=5, global_=250, window_seconds=15 * 60),

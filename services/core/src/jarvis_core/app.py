@@ -32,6 +32,7 @@ from jarvis_core import (
     egress_events,
     execute_job,
     federation,
+    federation_inbox,
     personal,
     settings_routes,
 )
@@ -94,6 +95,9 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # The federation agent card (ADR 0034): fixed public metadata, 404
         # unless JARVIS_FEDERATION_ORIGIN is set, rate-limited.
         ("GET", "/.well-known/agent-card.json"),
+        # The federation inbox (ADR 0034): authenticated by the envelope (a
+        # paired peer's signature), never by a session; one generic refusal.
+        ("POST", "/federation/inbox"),
     }
 )
 
@@ -155,6 +159,7 @@ def _sweeps() -> tuple[tuple[str, Callable[[Any], object]], ...]:
         ("ended_links", link.purge_ended),
         ("stuck_executions", execute_job.sweep),  # → failed (ADR 0022 D4)
         ("unbound_sessions", revoke_unbound_sessions),  # #117
+        ("federation_seen_ids", federation.purge_expired_seen),  # #303
     )
 
 
@@ -298,6 +303,7 @@ def include_api_routers(app: FastAPI) -> None:
     # Public: health + passkey ceremonies only.
     app.include_router(health_router)
     app.include_router(federation.router)
+    app.include_router(federation_inbox.router)
     app.include_router(auth_routes.public_router)
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)

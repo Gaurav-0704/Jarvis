@@ -40,6 +40,13 @@ NOT_SENSITIVE: dict[str, str] = {
     "(ADR 0034), shown to peers at pairing; not a secret",
     "federation_seen_messages.sender": "a random per-pairing handle (128 bits)",
     "federation_seen_messages.msg_id": "a random message id (128 bits, hex)",
+    "federation_peers.my_handle": "a random per-pairing handle (128 bits)",
+    "federation_peers.their_handle": "a random per-pairing handle (128 bits)",
+    "federation_peers.fingerprint": "a hash of a peer's public keys (ADR 0034)",
+    "federation_peers.level": CODE,
+    "federation_peers.status": CODE,
+    "peer_messages.msg_id": "a random message id (128 bits, hex)",
+    "peer_messages.kind": CODE + " (the envelope kinds, ADR 0034)",
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,
