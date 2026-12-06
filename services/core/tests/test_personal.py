@@ -1696,3 +1696,127 @@ def test_career_uses_its_own_prompt_and_actor(
     entries = _audit(migrated_engine, owner)
     assert entries[1].actor == "agent:career"
     assert entries[1].details["prompt"] == "career@1"
+
+
+def _finance_two_items(call: ProviderCall) -> str:
+    """A reminder citing the owner's message AND a fact (path a), and a note
+    that repeats the bill (path c, or a held item when notes are out of
+    scope: path d)."""
+    owner_ref = _OWNER_ID.findall(call.messages[0].content)[:1]
+    fact = re.findall(r"\[(F\d+)\] ", call.messages[0].content)[:1]
+    item = {"due": "", "who": "", "direction": "none"}
+    return json.dumps(
+        {
+            "summary": "One bill.",
+            "items": [
+                item
+                | {
+                    "kind": "reminder",
+                    "text": "Pay the power bill, USD 84.20",
+                    "sources": owner_ref + fact,
+                },
+                item
+                | {
+                    "kind": "note",
+                    "text": "Power bill USD 84.20 from power.example",
+                    "sources": fact,
+                },
+            ],
+            "questions": [],
+        }
+    )
+
+
+@pytest.mark.parametrize("kinds", [["reminder", "note"], ["reminder"]])
+def test_disconnect_redacts_every_inbox_derived_trace(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    kinds: list[str],
+) -> None:
+    """Coordinator re-review of #247, paths (a)-(d). With notes in scope the
+    note is shown in chat (c); without, it is held back (d). The CEO's reply
+    repeats the amount and domain (b). The reminder cites the owner's
+    message first and a fact second (a)."""
+    from jarvis_core.db.models import Commitment, GoogleConnection, HeldItem
+    from jarvis_core.google.client import GoogleClient
+    from jarvis_core.google.disconnect import disconnect
+
+    script = StepScript(
+        router=[handoff(scope="Tell me which bills are coming up.", kinds=kinds)],
+        plan=[plan(department="personal_finance", brief="List upcoming bills.")],
+        work=[_finance_two_items],
+        review=[review(reply="Your power.example bill is USD 84.20.")],
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    _bill(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            GoogleConnection(
+                owner_id=owner,
+                account_email="o@example.com",
+                refresh_token="1//r",  # noqa: S106 - a test value
+                scope="https://www.googleapis.com/auth/gmail.readonly",
+            )
+        )
+    client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
+
+    def traces() -> tuple[str, int, int]:
+        with Session(migrated_engine) as db:
+            text_ = "\n".join(
+                m.body
+                for m in db.scalars(
+                    select(Message).where(
+                        Message.owner_id == owner, Message.role == "assistant"
+                    )
+                )
+            )
+            commitments = db.scalars(
+                select(Commitment.id).where(Commitment.owner_id == owner)
+            ).all()
+            held = db.scalars(
+                select(HeldItem.id).where(HeldItem.owner_id == owner)
+            ).all()
+            return text_, len(commitments), len(held)
+
+    text_, stored, held = traces()
+    assert "84.20" in text_ and stored == 1  # controls: the traces exist
+    assert held == (1 if kinds == ["reminder"] else 0)
+    with Session(migrated_engine) as db:
+        commitment = db.scalars(
+            select(Commitment).where(Commitment.owner_id == owner)
+        ).one()
+        assert commitment.source_ref.startswith("email_item:")  # (a) inbox first
+    factory = client.app.state.session_factory  # type: ignore[attr-defined]
+    receipt = disconnect(
+        factory, app_settings, GoogleClient(), owner_id=owner, actor="user:t"
+    )
+    text_, stored, held = traces()
+    for trace in ("84.20", "power.example", "Power bill"):
+        assert trace not in text_  # (b) reply, (c) note, the suggestions
+    assert (stored, held) == (0, 0)  # (a) suggestion and (d) held item gone
+    assert receipt.counts["inbox_task_messages_redacted"] >= 2
+    assert receipt.counts["held_items"] == (1 if kinds == ["reminder"] else 0)
+
+
+def test_the_task_is_marked_when_inbox_facts_are_used(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    from jarvis_core.personal_marks import FACTS_USED
+
+    script = StepScript(
+        router=[
+            handoff(scope="Tell me which bills are coming up.", kinds=["reminder"])
+        ],
+        plan=[plan(department="personal_finance", brief="List upcoming bills.")],
+        work=[_finance_work],
+        review=[review()],
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    _bill(migrated_engine, owner)
+    client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
+    marks = [e for e in _audit_all(migrated_engine, owner) if e.action == FACTS_USED]
+    assert len(marks) == 1 and marks[0].target.startswith("task:")
+    assert marks[0].details == {"facts": 1}

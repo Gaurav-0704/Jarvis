@@ -81,6 +81,7 @@ from jarvis_core.orchestrator import (
     Clock,
     assistant_name,
 )
+from jarvis_core.personal_marks import FACTS_USED
 from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
@@ -332,6 +333,21 @@ class _Run:
         return result
 
 
+def inbox_first(result: DepartmentResult) -> DepartmentResult:
+    """Put an item's ``email_item:`` source first, so the stored suggestion's
+    ``source_ref`` says it came from the inbox (disconnect finds it)."""
+    items = tuple(
+        replace(
+            i,
+            sources=tuple(
+                sorted(i.sources, key=lambda s: not s.startswith("email_item:"))
+            ),
+        )
+        for i in result.items
+    )
+    return replace(result, items=items)
+
+
 # What each Personal CEO department may suggest (slice 5). Personal Finance
 # only reminds the owner (no promises or people facts from inbox data);
 # Career may also record a promise; Life Admin keeps every kind.
@@ -387,6 +403,11 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         else []
     )
     allowed = ALLOWED_KINDS.get(plan.department)
+    if facts:
+        # A code-written marker: this task saw inbox-derived facts, so a
+        # Google disconnect redacts it whole (replies, items, held items).
+        run.record(spec.actor, FACTS_USED, {"facts": len(facts)})
+        run.db.commit()
     notes = ""
     for round_no in range(MAX_REVISIONS + 1):
         result = run.call(
@@ -492,6 +513,8 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             },
         )
         if review.verdict is Verdict.ACCEPT:
+            if facts:
+                result = inbox_first(result)
             # Commitment items become suggestions for the owner to accept
             # (#52); same transaction as the message that shows them.
             # Wants and dates become suggested facts on people cards (#53).

@@ -32,18 +32,22 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_core import audit
 from jarvis_core.daily import email_item_line
 from jarvis_core.db.models import (
+    AuditLogEntry,
     ChecklistItem,
     Commitment,
     DeletionReceipt,
     EmailItem,
     EmailMessage,
     GoogleConnection,
+    HeldItem,
     Job,
     Message,
     OAuthState,
+    UserSettings,
 )
 from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import NotConnectedError, lock_connection
+from jarvis_core.personal_marks import FACTS_USED
 from jarvis_core.settings import Settings
 from jarvis_guardian import egress
 from jarvis_guardian.dlp import Ref
@@ -131,12 +135,53 @@ def _inbox_commitments(db: Session, owner_id: uuid.UUID) -> list[Commitment]:
     )
 
 
+def _inbox_tasks(db: Session, owner_id: uuid.UUID) -> list[uuid.UUID]:
+    """Tasks a department ran on with inbox facts (the code-written
+    ``agent.facts_used`` audit marker, Personal Finance)."""
+    targets = db.scalars(
+        select(AuditLogEntry.target).where(
+            AuditLogEntry.owner_id == owner_id,
+            AuditLogEntry.action == FACTS_USED,
+        )
+    ).all()
+    out: list[uuid.UUID] = []
+    for target in dict.fromkeys(targets):
+        kind, _, raw = target.partition(":")
+        if kind == "task":
+            try:
+                out.append(uuid.UUID(raw))
+            except ValueError:
+                continue
+    return out
+
+
+def _redact_inbox_tasks(
+    db: Session, owner_id: uuid.UUID, tasks: list[uuid.UUID]
+) -> int:
+    """Every assistant message in a task that used inbox facts is replaced
+    whole by the marker: replies, suggestions and notes can all carry
+    inbox-derived text. Returns how many changed."""
+    if not tasks:
+        return 0
+    changed = 0
+    for message in db.scalars(
+        select(Message).where(
+            Message.owner_id == owner_id,
+            Message.task_id.in_(tasks),
+            Message.role == "assistant",
+        )
+    ):
+        if message.body != REMOVED_LINE:
+            message.body = REMOVED_LINE
+            changed += 1
+    return changed
+
+
 def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
-    """Assistant messages quote inbox-derived text: email-item lines in
-    briefs and nudges (rendered by code), and Personal Finance suggestions
-    in task threads. Replace each such text with a fixed marker in every
-    assistant message of the owner; return how many messages changed. Must
-    run before the items and suggestions are deleted."""
+    """Briefs and nudges in the Daily thread quote email-item lines and
+    inbox-derived reminders (rendered by code). Replace each such line with
+    the marker there; return how many messages changed. Must run before the
+    items and suggestions are deleted."""
     lines = [
         email_item_line(item, email)
         for item, email in db.execute(
@@ -145,13 +190,16 @@ def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
             .where(EmailItem.owner_id == owner_id)
         )
     ]
-    lines += [c.what for c in _inbox_commitments(db, owner_id) if len(c.what) >= 8]
-    if not lines:
+    lines += [c.what for c in _inbox_commitments(db, owner_id) if c.what]
+    task_id = db.scalar(
+        select(UserSettings.daily_task_id).where(UserSettings.owner_id == owner_id)
+    )
+    if not lines or task_id is None:
         return 0
     ordered = sorted(set(lines), key=len, reverse=True)
     changed = 0
     for message in db.scalars(
-        select(Message).where(Message.owner_id == owner_id, Message.role == "assistant")
+        select(Message).where(Message.owner_id == owner_id, Message.task_id == task_id)
     ):
         body = message.body
         for line in ordered:
@@ -181,9 +229,17 @@ def _delete_all(
 ) -> DeletionReceipt:
     connection_id = row.id
     at = now
+    tasks = _inbox_tasks(db, owner_id)
     counts = {
         "brief_messages_redacted": _redact_briefs(db, owner_id),
         "inbox_suggestions": _delete_inbox_commitments(db, owner_id),
+        "inbox_task_messages_redacted": _redact_inbox_tasks(db, owner_id, tasks),
+        "held_items": _count_delete(
+            db,
+            HeldItem,
+            HeldItem.owner_id == owner_id,
+            HeldItem.task_id.in_(tasks),
+        ),
         "checklist_items": _count_delete(
             db,
             ChecklistItem,
