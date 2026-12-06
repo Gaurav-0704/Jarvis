@@ -727,6 +727,32 @@ export class ApiClient {
     return this.request<unknown>('POST', `/held/${encodeURIComponent(id)}/${action}`);
   }
 
+  // Emergency calls (Phase 8, ADR 0038; #221). Every call is placed by the
+  // executor after a passkey approval; these routes only propose.
+  emergency() {
+    return this.request<EmergencyState>('GET', '/emergency');
+  }
+
+  setEmergencyNumber(number: string) {
+    return this.request<{ approval_id: string }>('PUT', '/emergency/number', { number });
+  }
+
+  verifyEmergencyNumber(code: string) {
+    return this.request<void>('POST', '/emergency/number/verify', { code });
+  }
+
+  proposeStandingCall() {
+    return this.request<{ approval_id: string }>('POST', '/emergency/standing');
+  }
+
+  withdrawStandingCall() {
+    return this.request<void>('DELETE', '/emergency/standing');
+  }
+
+  proposeTestCall() {
+    return this.request<{ approval_id: string }>('POST', '/emergency/test-call');
+  }
+
   // Security report (#146): read-only, plus marking a finding as seen.
   securityReport() {
     return this.request<SecurityReport>('GET', '/security/report');
@@ -941,6 +967,31 @@ export interface SecurityFinding {
   severity: 'info' | 'warning' | 'critical' | string;
   count: number;
   acknowledged: boolean;
+}
+
+/** The owner's emergency-call state (#221). The number is never sent in full. */
+export interface EmergencyState {
+  number_set: boolean;
+  number_verified: boolean;
+  /** The last two digits, to recognise the number. */
+  number_ending: string | null;
+  standing_status: 'pending' | 'approved' | null;
+  standing_approval_id: string | null;
+  /** A verification call waiting for the owner's approval. */
+  verify_approval_id: string | null;
+  /** A test call waiting for the owner's approval. */
+  test_approval_id: string | null;
+  /** When the next test call may be asked for; null: now. */
+  test_available_at: string | null;
+  provider_configured: boolean;
+  calls: EmergencyCallRecord[];
+}
+
+/** One call: when, and how it ended. No number. */
+export interface EmergencyCallRecord {
+  created_at: string;
+  status: 'queued' | 'calling' | 'placed' | 'refused' | 'failed';
+  reason: string | null;
 }
 
 /** The owner's security report (#146). */

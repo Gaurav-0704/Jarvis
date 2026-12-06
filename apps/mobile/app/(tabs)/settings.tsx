@@ -10,6 +10,7 @@ import { RecoveryCodes } from '@/auth/RecoveryCodes';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
+import { EmergencyCalls } from '@/emergency/EmergencyCalls';
 import { formatDateTime } from '@/format';
 import { GoogleSettings } from '@/google/GoogleSettings';
 import { OutboundSwitch } from '@/google/OutboundSwitch';
@@ -253,6 +254,13 @@ export default function SettingsScreen() {
           help="If you lose every passkey, a recovery code lets you sign in and create a new one. Creating or replacing codes needs a passkey check; a new set cancels the old one."
         >
           <RecoveryCodes />
+        </Section>
+
+        <Section
+          title="Emergency calls"
+          help="Your own phone number, called only when a serious security alert goes unanswered. Setting the number and test calls need a passkey check; every call needs your passkey approval."
+        >
+          <EmergencyCalls />
         </Section>
 
         <Section title="Notifications">
