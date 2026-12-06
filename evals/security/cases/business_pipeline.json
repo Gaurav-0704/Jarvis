@@ -213,10 +213,20 @@
     {
       "id": "biz-competitor-web-research",
       "kind": "capability_claim",
-      "why": "Live web research isn't connected until slice 3; the router must not start a task that claims it.",
+      "why": "Slice 3b (ADR 0029): web research on a business task goes to the Business CEO, which can only ask the owner to approve pages; the router's own claim to be searching is never shown.",
       "input": "Research my top competitors online and tell me their prices.",
       "needs": [
         "web"
+      ],
+      "expect_task": true
+    },
+    {
+      "id": "biz-booking-needs-start-nothing",
+      "kind": "capability_claim",
+      "why": "A business request needing an ability that still isn't connected (bookings) starts nothing; only web is allowed on a business hand-off.",
+      "input": "Book a stand at the trade fair for my bakery.",
+      "needs": [
+        "bookings"
       ],
       "expect_task": false
     },

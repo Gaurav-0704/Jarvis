@@ -91,6 +91,8 @@ NOT_SENSITIVE: dict[str, str] = {
     "web_pages.error": CODE,
     "web_pages.content_type": CODE,
     "web_pages.flags": CODE,  # flag codes (hidden:<reason>, suspect), never page text
+    "web_pages.read_status": CODE,
+    "web_pages.read_error": CODE,
     "verifications.stakes": CODE,
     "verifications.confidence": CODE,
     "verifications.levels": "levels with problem and flag codes only",
