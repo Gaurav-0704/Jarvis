@@ -48,7 +48,7 @@ from jarvis_core.google.connection import (
     mark_needs_reconnect,
     requested_scope,
 )
-from jarvis_core.google.disconnect import disconnect
+from jarvis_core.google.disconnect import DisconnectBusyError, disconnect
 from jarvis_guardian import egress
 
 router = APIRouter(
@@ -295,6 +295,13 @@ def google_disconnect(
         )
     except NotConnectedError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_connected") from None
+    except DisconnectBusyError:
+        # Reconnects kept racing in; nothing was deleted (#189).
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "disconnect_busy",
+            headers={"Retry-After": "5"},
+        ) from None
     return ReceiptOut.of(receipt)
 
 

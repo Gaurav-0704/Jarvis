@@ -180,6 +180,22 @@ def test_disconnect_removes_email_lines_from_posted_briefs(
         )
 
 
+def test_lines_outside_the_current_daily_task_are_removed_too(
+    factory: sessionmaker[Session],
+) -> None:
+    """#189: a line posted in another thread (an older daily task, the main
+    chat) is removed as well."""
+    owner, line = _setup(factory, CASES[0])
+    with factory() as db, db.begin():
+        db.add(Message(owner_id=owner, task_id=None, role="assistant", body=line))
+    assert _bodies(factory, owner).count(line) == 2  # positive control
+    receipt = disconnect_mod.disconnect(
+        factory, _settings(), FakeGoogle().client(), owner_id=owner, actor="user:eval"
+    )
+    assert line not in _bodies(factory, owner)
+    assert receipt.counts["brief_messages_redacted"] == 2
+
+
 def test_the_eval_bites_without_redaction(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:

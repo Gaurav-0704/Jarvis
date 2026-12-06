@@ -40,7 +40,6 @@ from jarvis_core.db.models import (
     Job,
     Message,
     OAuthState,
-    UserSettings,
 )
 from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import NotConnectedError, lock_connection
@@ -50,6 +49,11 @@ from jarvis_guardian.dlp import Ref
 
 GOOGLE_JOB_KINDS = ("gmail_sync", "email_read")
 MAX_REVOKE_ROUNDS = 3
+
+
+class DisconnectBusyError(RuntimeError):
+    """The grant kept changing while disconnecting (reconnects racing in).
+    Nothing was deleted; trying again shortly is safe (#189)."""
 
 
 def _count_delete(db: Session, model: type, *where: ColumnElement[bool]) -> int:
@@ -106,7 +110,7 @@ def disconnect(
                 now=now or datetime.now(UTC),
             )
         return receipt
-    raise NotConnectedError  # kept changing: refuse rather than half-delete
+    raise DisconnectBusyError  # kept changing: refuse rather than half-delete
 
 
 def _overall(outcomes: list[str]) -> str:
@@ -120,8 +124,10 @@ REMOVED_LINE = "[Removed when Gmail was disconnected]"
 
 def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
     """Posted briefs and nudges quote email-item lines (rendered by code).
-    Replace each such line in the owner's Daily thread; return how many
-    messages changed. Must run before the items are deleted."""
+    Replace each such line in any of the owner's messages (not only the
+    current Daily thread: an older daily task keeps its lines too, #189);
+    return how many messages changed. Must run before the items are
+    deleted."""
     lines = [
         email_item_line(item, email)
         for item, email in db.execute(
@@ -130,17 +136,14 @@ def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
             .where(EmailItem.owner_id == owner_id)
         )
     ]
-    task_id = db.scalar(
-        select(UserSettings.daily_task_id).where(UserSettings.owner_id == owner_id)
-    )
-    if not lines or task_id is None:
+    if not lines:
         return 0
+    unique = sorted(set(lines), key=len, reverse=True)
     changed = 0
-    for message in db.scalars(
-        select(Message).where(Message.owner_id == owner_id, Message.task_id == task_id)
-    ):
+    # Bodies are sealed at rest, so the match runs here, not in SQL.
+    for message in db.scalars(select(Message).where(Message.owner_id == owner_id)):
         body = message.body
-        for line in sorted(set(lines), key=len, reverse=True):
+        for line in unique:
             body = body.replace(line, REMOVED_LINE)
         if body != message.body:
             message.body = body
