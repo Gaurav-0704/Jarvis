@@ -635,3 +635,117 @@ def test_raising_a_level_needs_step_up_lowering_does_not(two: Two) -> None:
         assert r.status_code == 200 and _peer(two.alice).level == "friend"
     finally:
         two.alice.app.state.settings = settings
+
+
+# --- review of slice 3 ---------------------------------------------------------------
+
+
+def test_a_rotation_survives_a_failed_send_and_reuses_its_staged_keys(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new keys are stored before any peer is told; a send that fails
+    with anything doesn't stop the swap; a retry reuses the same keys."""
+    from jarvis_core.federation import identity_for, stage_next_identity
+    from jarvis_executor import federation_send
+
+    _pair(two)
+    with two.alice.factory() as db, db.begin():
+        staged = stage_next_identity(db, two.alice.owner)
+        again = stage_next_identity(db, two.alice.owner)
+    assert staged.public == again.public  # reused, not regenerated
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise ValueError("not a WriteError")
+
+    monkeypatch.setattr(federation_send, "_send_envelope", broken)
+    r = two.alice.client.post("/federation/identity/rotate", headers=two.alice.auth)
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    row = _run(two, two.alice, approval_id)
+    assert row.exec_status == "executed" and row.exec_ref == "sent:0/1"
+    with two.alice.factory() as db:
+        now_keys = identity_for(db, two.alice.owner)
+        assert now_keys is not None and now_keys.public == staged.public
+
+
+def test_rotation_is_refused_while_a_pairing_is_pending(two: Two) -> None:
+    _invite(two)
+    _redeem(two, _invite(two))
+    r = two.alice.client.post("/federation/identity/rotate", headers=two.alice.auth)
+    assert r.status_code == 409 and r.json()["detail"] == "pairings_pending"
+
+
+def test_an_expired_pairing_cant_be_accepted(two: Two) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    _redeem(two, _invite(two))
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    with two.alice.factory() as db, db.begin():
+        peer = db.scalar(
+            select(FederationPeer).where(FederationPeer.owner_id == two.alice.owner)
+        )
+        assert peer is not None
+        peer.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    row = _run(two, two.alice, approval_id)
+    assert row.exec_status == "refused" and row.exec_error == "no_pairing"
+    assert _pending(two.bob)[0]["number"]  # Bob is still pending: nothing sent
+
+
+def test_an_oversize_pairing_request_is_refused_before_reading(two: Two) -> None:
+    r = two.alice.client.post(
+        "/federation/pair",
+        content=b"x" * 10_000,
+        headers={"Host": ALICE_HOST, "X-Pair-MAC": "0" * 64},
+    )
+    assert r.status_code == 400 and r.json() == REFUSED
+
+
+def test_a_non_ascii_number_is_refused_not_a_crash(two: Two) -> None:
+    _redeem(two, _invite(two))
+    r = _confirm(two, "Ff11Ff12Ff13Ff14Ff15Ff16")  # full-width digits
+    assert r.status_code == 422
+
+
+def test_an_unknown_lookup_still_does_the_mac_work(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timing floor hides most of it; this checks the work itself, so
+    removing the dummy MAC would fail here."""
+    from jarvis_core import federation_pairing
+
+    calls: list[bytes] = []
+    from jarvis_federation.pairing import mac_matches as real
+
+    def counting(key: bytes, body: bytes, mac: str) -> bool:
+        calls.append(key)
+        return real(key, body, mac)
+
+    monkeypatch.setattr(federation_pairing, "mac_matches", counting)
+    body = json.dumps({"step": "commit", "lookup": "ZZZZ"}).encode()
+    r = two.alice.client.post(
+        "/federation/pair",
+        content=body,
+        headers={"Host": ALICE_HOST, "X-Pair-MAC": "0" * 64},
+    )
+    assert r.status_code == 400 and len(calls) == 1
+
+
+def test_four_wrong_macs_leave_the_invite_usable(two: Two) -> None:
+    """Control for the five-tries test: four wrong, then the right code."""
+    from jarvis_federation.pairing import invite_key, request_mac
+
+    invite = parse_invite(_invite(two))
+    body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
+    for _ in range(4):
+        two.alice.client.post(
+            "/federation/pair",
+            content=body,
+            headers={
+                "Host": ALICE_HOST,
+                "X-Pair-MAC": request_mac(invite_key("ABCDEFGH"), body),
+            },
+        )
+    assert _redeem(two, invite.to_string()).exec_status == "executed"

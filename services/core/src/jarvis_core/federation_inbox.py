@@ -135,7 +135,7 @@ def _allowed(row: FederationPeer) -> frozenset[str]:
     inviter's side (it confirms locally). Active: its level's kinds that
     this build handles."""
     if row.status == "pending":
-        return PENDING_KINDS if row.invite_id is None else frozenset()
+        return PENDING_KINDS if row.role == "redeemer" else frozenset()
     return LEVEL_KINDS[row.level] & IMPLEMENTED_KINDS
 
 

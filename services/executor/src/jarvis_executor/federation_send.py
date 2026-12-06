@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -36,11 +37,17 @@ from jarvis_core.actions import (
     FederationUnpairNotice,
 )
 from jarvis_core.db.models import FederationInvite, FederationPeer
-from jarvis_core.federation import ensure_identity, identity_for, replace_identity
+from jarvis_core.federation import (
+    ensure_identity,
+    identity_for,
+    replace_identity,
+    stage_next_identity,
+)
 from jarvis_core.federation_pairing import (
     PAIR_PATH,
     PENDING_TTL,
     peer_origin_problem,
+    pending_pairings,
 )
 from jarvis_executor.google_write import WriteError
 from jarvis_federation.card import INBOX_PATH, check_origin
@@ -58,6 +65,7 @@ from jarvis_federation.pairing import (
 )
 from jarvis_guardian import egress
 
+logger = logging.getLogger(__name__)
 TIMEOUT = 20.0
 MAX_ANSWER_BYTES = 4096
 Factory = Callable[[], Any]
@@ -316,6 +324,7 @@ def pair(
             fingerprint=theirs.fingerprint,
             level=typed.level,
             status="pending",
+            role="redeemer",
             verification_number=number,
             expires_at=now + PENDING_TTL,
         )
@@ -339,8 +348,10 @@ def accept(
             peer is None
             or peer.owner_id != owner_id
             or peer.status != "pending"
-            or peer.invite_id is None
+            or peer.role != "inviter"
             or peer.n_b is None
+            or peer.expires_at is None
+            or peer.expires_at <= now
         ):
             raise WriteError("no_pairing")
         me = identity_for(db, owner_id)
@@ -401,11 +412,15 @@ def rotate(
     signatures: the owner sees ``sent:<ok>/<all>`` and can re-pair it. The
     keys are swapped even then: a rotation may be because the old key was
     exposed."""
-    new = Identity.generate()
-    with factory() as db:
+    with factory() as db, db.begin():
         me = identity_for(db, owner_id)
         if me is None:
             raise WriteError("no_identity")
+        if pending_pairings(db, owner_id):
+            raise WriteError("pairings_pending")
+        # Stored (sealed) before any peer is told: a retry reuses it.
+        new = stage_next_identity(db, owner_id)
+    with factory() as db:
         peers = list(
             db.scalars(
                 select(FederationPeer).where(
@@ -426,8 +441,11 @@ def rotate(
                 client_factory, peer, me, "key_rotation", payload, msg_id, now
             )
             sent += 1
-        except WriteError:
-            continue
+        except Exception as exc:  # one peer's failure mustn't stop the swap
+            logger.warning(
+                "key rotation not delivered to a peer",
+                extra={"error": type(exc).__name__},
+            )
     with factory() as db, db.begin():
         replace_identity(db, owner_id, new)
     return f"sent:{sent}/{len(peers)}"

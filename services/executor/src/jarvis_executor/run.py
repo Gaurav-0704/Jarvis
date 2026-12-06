@@ -225,8 +225,10 @@ def prepare(
             peer is None
             or peer.owner_id != row.owner_id
             or peer.status != "pending"
-            or peer.invite_id is None
+            or peer.role != "inviter"
             or peer.n_b is None
+            or peer.expires_at is None
+            or peer.expires_at <= at
         ):
             return _refuse(db, row, "no_pairing", at)
     if isinstance(typed, FederationUnpairNotice):

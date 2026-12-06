@@ -260,6 +260,18 @@ class FederationPair(BaseModel):
     level: str = "friend"
     name: str | None = None
 
+    @field_validator("invite")
+    @classmethod
+    def _invite(cls, value: str) -> str:
+        # The DLP exemption for this field holds only for a real invite.
+        from jarvis_federation.pairing import InviteError, parse_invite
+
+        try:
+            return parse_invite(value).to_string()
+        except InviteError:
+            msg = "not an invite"
+            raise ValueError(msg) from None
+
     @field_validator("level")
     @classmethod
     def _level(cls, value: str) -> str:

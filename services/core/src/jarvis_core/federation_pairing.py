@@ -171,7 +171,9 @@ def _invite_for(db: Session, lookup: object) -> FederationInvite | None:
     return db.scalar(
         select(FederationInvite)
         .where(FederationInvite.lookup_hash == lookup_hash(lookup.upper()))
-        .with_for_update()
+        # A row locked by a redeem in progress is treated as missing: no
+        # waiting on the lock, so the timing doesn't say it exists.
+        .with_for_update(skip_locked=True)
     )
 
 
@@ -268,6 +270,7 @@ def _commit(
         fingerprint=theirs.fingerprint,
         level="friend",
         status="pending",
+        role="inviter",
         invite_id=invite.id,
         n_a=n_a,
         b_commit=commit,
@@ -316,7 +319,10 @@ async def pair_route(request: Request) -> JSONResponse:
     settings: Settings = request.app.state.settings
     code = "not_federation_host"
     answer: dict[str, Any] | None = None
-    if settings.federation_origin is not None and on_federation_host(
+    declared = request.headers.get("content-length", "")
+    if not declared.isdigit() or int(declared) > MAX_PAIR_BODY:
+        code = "too_large"  # refused before the body is read (review)
+    elif settings.federation_origin is not None and on_federation_host(
         request, settings.federation_origin
     ):
         raw = await request.body()
@@ -379,7 +385,7 @@ class RedeemIn(BaseModel):
 
 class ConfirmIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    number: str = Field(min_length=6, max_length=6)
+    number: str = Field(pattern=r"^[0-9]{6}$")
     level: str = "friend"
     name: str | None = None
 
@@ -471,6 +477,7 @@ def confirm_route(
     now = datetime.now(UTC)
     if (
         peer.status != "pending"
+        or peer.role != "inviter"
         or peer.invite_id is None
         or peer.n_a is None
         or peer.n_b is None
@@ -524,10 +531,10 @@ def pairings_route(principal: CurrentPrincipal, db: DbSession) -> list[dict[str,
             "id": str(r.id),
             "fingerprint": r.fingerprint,
             "name": r.display_name,
-            "role": "inviter" if r.invite_id is not None else "redeemer",
+            "role": r.role,
             # The redeemer's owner reads this to the inviter's owner.
             "number": r.verification_number,
-            "ready_to_confirm": r.invite_id is not None and r.n_b is not None,
+            "ready_to_confirm": r.role == "inviter" and r.n_b is not None,
             "expires_at": r.expires_at.isoformat() if r.expires_at else None,
         }
         for r in rows
@@ -627,6 +634,9 @@ def rotate_route(
     require_recent_auth(settings, principal)
     if identity_for(db, principal.user_id) is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no_identity")
+    if pending_pairings(db, principal.user_id):
+        # A pairing in progress holds the old keys on both sides (review).
+        raise HTTPException(status.HTTP_409_CONFLICT, "pairings_pending")
     return ApprovalOut(
         approval_id=_propose(
             db,
@@ -635,6 +645,18 @@ def rotate_route(
             {"rotate": True},
             "Rotate your federation keys and tell your paired assistants",
         )
+    )
+
+
+def pending_pairings(db: Session, owner_id: uuid.UUID) -> int:
+    """How many pairings of this owner are in progress."""
+    return len(
+        db.scalars(
+            select(FederationPeer.id).where(
+                FederationPeer.owner_id == owner_id,
+                FederationPeer.status == "pending",
+            )
+        ).all()
     )
 
 

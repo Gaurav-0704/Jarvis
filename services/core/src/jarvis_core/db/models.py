@@ -1568,6 +1568,10 @@ class FederationIdentity(Base):
     encryption_public: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     fingerprint: Mapped[str] = mapped_column(String(48), nullable=False)
     created_at: Mapped[datetime] = _created_at()
+    # A rotation in progress (#302): the new keys, sealed, stored before any
+    # peer is told, so a crash can't lose them after peers switched.
+    next_signing_private: Mapped[str | None] = mapped_column(Text)  # sealed
+    next_encryption_private: Mapped[str | None] = mapped_column(Text)  # sealed
 
 
 class FederationSeenMessage(Base):
@@ -1609,6 +1613,9 @@ class FederationPeer(Base):
     __tablename__ = "federation_peers"
     __table_args__ = (
         CheckConstraint(_in("level", FEDERATION_LEVELS), name="level_valid"),
+        CheckConstraint(
+            "role IS NULL OR role IN ('inviter', 'redeemer')", name="role_valid"
+        ),
         CheckConstraint(_in("status", FEDERATION_PEER_STATUSES), name="status_valid"),
         UniqueConstraint("owner_id", "their_handle", name="uq_federation_peer_theirs"),
     )
@@ -1626,6 +1633,8 @@ class FederationPeer(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     created_at: Mapped[datetime] = _created_at()
     # --- pairing (slice 3, ADR 0034 decision 4) ---
+    # Which side this owner is on while pending: never inferred.
+    role: Mapped[str | None] = mapped_column(String(16))  # inviter or redeemer
     # Inviter side: the invite this pending pairing came from.
     invite_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("federation_invites.id", ondelete="SET NULL")
@@ -1722,7 +1731,13 @@ class PeerMessage(Base):
 
 
 sealed.register(Task, "title", "scope", "scope_people")
-sealed.register(FederationIdentity, "signing_private", "encryption_private")
+sealed.register(
+    FederationIdentity,
+    "signing_private",
+    "encryption_private",
+    "next_signing_private",
+    "next_encryption_private",
+)
 sealed.register(FederationPeer, "origin", "display_name")
 sealed.register(PeerMessage, "body")
 sealed.register(FederationInvite, "key")

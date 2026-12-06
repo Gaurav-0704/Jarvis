@@ -58,6 +58,16 @@ def upgrade() -> None:
         "federation_peers",
         sa.Column("invite_id", postgresql.UUID(as_uuid=True), nullable=True),
     )
+    op.add_column("federation_peers", sa.Column("role", sa.String(16)))
+    op.create_check_constraint(
+        "ck_federation_peers_role_valid",
+        "federation_peers",
+        "role IS NULL OR role IN ('inviter', 'redeemer')",
+    )
+    op.add_column("federation_identities", sa.Column("next_signing_private", sa.Text()))
+    op.add_column(
+        "federation_identities", sa.Column("next_encryption_private", sa.Text())
+    )
     op.create_foreign_key(
         "fk_federation_peers_invite_id_federation_invites",
         "federation_peers",
@@ -134,5 +144,11 @@ def downgrade() -> None:
         type_="foreignkey",
     )
     op.drop_column("federation_peers", "invite_id")
+    op.drop_constraint(
+        "ck_federation_peers_role_valid", "federation_peers", type_="check"
+    )
+    op.drop_column("federation_peers", "role")
+    op.drop_column("federation_identities", "next_encryption_private")
+    op.drop_column("federation_identities", "next_signing_private")
     op.drop_index("ix_federation_invites_owner_id", "federation_invites")
     op.drop_table("federation_invites")
