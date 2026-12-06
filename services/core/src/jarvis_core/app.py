@@ -11,7 +11,7 @@ OpenAPI routes are disabled because they'd be served without auth.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +53,7 @@ from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
 from jarvis_core.auth.deps import purge_expired_proofs
 from jarvis_core.auth.ratelimit import RateLimiter
+from jarvis_core.auth.unbound import revoke_unbound_sessions
 from jarvis_core.db import sealed
 from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core.db.roles import check_app_role
@@ -133,23 +134,39 @@ def _add_cors(app: FastAPI, settings: Settings) -> None:
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "DPoP", "X-Bootstrap-Token"],
+        # The clock 401 carries the server's time for the app to read (#113).
+        expose_headers=["Server-Time"],
         max_age=600,
     )
 
 
+def _sweeps() -> tuple[tuple[str, Callable[[Any], object]], ...]:
+    return (
+        ("stale_runs", personal.fail_stale_runs),
+        ("orphaned_holds", settle_orphaned_holds),
+        ("expired_proofs", purge_expired_proofs),
+        ("ended_links", link.purge_ended),
+        ("stuck_executions", execute_job.sweep),  # → failed (ADR 0022 D4)
+        ("unbound_sessions", revoke_unbound_sessions),  # #117
+    )
+
+
 def _sweep_once(factory: Any) -> None:
-    try:
-        personal.fail_stale_runs(factory)
-        settle_orphaned_holds(factory)
-        purge_expired_proofs(factory)
-        link.purge_ended(factory)
-        execute_job.sweep(factory)  # stuck executions → failed (ADR 0022 D4)
-    except SQLAlchemyError as exc:
-        # No schema yet (local dev before migrating). Deployed apps refuse
-        # to start without the schema, so this doesn't hide a real failure.
-        logger.warning("stale run sweep skipped", extra={"error": type(exc).__name__})
-    except Exception as exc:
-        logger.error("stale run sweep failed", extra={"error": type(exc).__name__})
+    # Each sweep has its own try, so one failing doesn't hold up the rest
+    # until the next tick (#242).
+    for name, sweep in _sweeps():
+        try:
+            sweep(factory)
+        except SQLAlchemyError as exc:
+            # No schema yet (local dev before migrating). Deployed apps refuse
+            # to start without the schema, so this doesn't hide a real failure.
+            logger.warning(
+                "sweep skipped", extra={"sweep": name, "error": type(exc).__name__}
+            )
+        except Exception as exc:
+            logger.error(
+                "sweep failed", extra={"sweep": name, "error": type(exc).__name__}
+            )
 
 
 async def _sweep_forever(factory: Any) -> None:

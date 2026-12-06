@@ -23,14 +23,16 @@ Google itself keeps, and text the owner wrote themselves.
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit
-from jarvis_core.daily import email_item_line
+from jarvis_core.daily import DAILY_SCOPE, DAILY_TITLE, email_item_line
 from jarvis_core.db.models import (
     AuditLogEntry,
     ChecklistItem,
@@ -43,6 +45,7 @@ from jarvis_core.db.models import (
     Job,
     Message,
     OAuthState,
+    Task,
     UserSettings,
 )
 from jarvis_core.google.client import GoogleClient
@@ -54,6 +57,11 @@ from jarvis_guardian.dlp import Ref
 
 GOOGLE_JOB_KINDS = ("gmail_sync", "email_read")
 MAX_REVOKE_ROUNDS = 3
+
+
+class DisconnectBusyError(RuntimeError):
+    """The grant kept changing while disconnecting (reconnects racing in).
+    Nothing was deleted; trying again shortly is safe (#189)."""
 
 
 def _count_delete(db: Session, model: type, *where: ColumnElement[bool]) -> int:
@@ -110,7 +118,7 @@ def disconnect(
                 now=now or datetime.now(UTC),
             )
         return receipt
-    raise NotConnectedError  # kept changing: refuse rather than half-delete
+    raise DisconnectBusyError  # kept changing: refuse rather than half-delete
 
 
 def _overall(outcomes: list[str]) -> str:
@@ -183,11 +191,48 @@ def _redact_inbox_tasks(
     return changed
 
 
+# A line in a brief or nudge: an optional bullet, an optional fixed label
+# ("Do first: "), then the item's own text.
+_BRIEF_LINE = re.compile(r"^(?P<bullet>\s*[-*]\s+)?(?:[A-Z][A-Za-z ]{0,24}:\s+)?")
+# Shorter texts are not matched: too likely to be an ordinary line.
+MIN_REDACT_CHARS = 6
+
+
+def _is_item_line(content: str, needles: Sequence[str]) -> bool:
+    """The line shows one of ``needles`` as its whole text, or as its start
+    followed by the suffix code adds to reminders (" (from Sam)",
+    ", due today")."""
+    return any(
+        content == n or content.startswith((n + " (", n + ", ")) for n in needles
+    )
+
+
+def _daily_tasks(db: Session, owner_id: uuid.UUID) -> list[uuid.UUID]:
+    """The owner's Daily threads: the current one and any older one (if
+    ``daily_task_id`` ever changed, #189). Titles and scopes are sealed, so
+    they're compared here."""
+    current = db.scalar(
+        select(UserSettings.daily_task_id).where(UserSettings.owner_id == owner_id)
+    )
+    out = [] if current is None else [current]
+    for task in db.scalars(select(Task).where(Task.owner_id == owner_id)):
+        if (
+            task.id not in out
+            and task.title == DAILY_TITLE
+            and task.scope == DAILY_SCOPE
+        ):
+            out.append(task.id)
+    return out
+
+
 def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
-    """Briefs and nudges in the Daily thread quote email-item lines and
-    inbox-derived reminders (rendered by code). Replace each such line with
-    the marker there; return how many messages changed. Must run before the
-    items and suggestions are deleted."""
+    """Briefs and nudges quote email-item lines and inbox-derived reminders
+    (rendered by code). In the owner's Daily threads (the current one and
+    older ones, #189), each code-written line that shows one is replaced
+    whole by the marker (its bullet kept); nothing else in a message is
+    touched. Tasks that used inbox facts are handled whole by
+    :func:`_redact_inbox_tasks`. Returns how many messages changed. Must
+    run before the items and suggestions are deleted."""
     lines = [
         email_item_line(item, email)
         for item, email in db.execute(
@@ -197,19 +242,33 @@ def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
         )
     ]
     lines += [c.what for c in _inbox_commitments(db, owner_id) if c.what]
-    task_id = db.scalar(
-        select(UserSettings.daily_task_id).where(UserSettings.owner_id == owner_id)
+    needles = sorted(
+        {n.strip() for n in lines if len(n.strip()) >= MIN_REDACT_CHARS},
+        key=len,
+        reverse=True,
     )
-    if not lines or task_id is None:
+    tasks = _daily_tasks(db, owner_id)
+    if not needles or not tasks:
         return 0
-    ordered = sorted(set(lines), key=len, reverse=True)
     changed = 0
+    # Bodies are sealed at rest, so the match runs here, not in SQL. Only
+    # code-written messages: the owner's own words are left as they are.
     for message in db.scalars(
-        select(Message).where(Message.owner_id == owner_id, Message.task_id == task_id)
+        select(Message).where(
+            Message.owner_id == owner_id,
+            Message.task_id.in_(tasks),
+            Message.role.in_(("assistant", "system")),
+        )
     ):
-        body = message.body
-        for line in ordered:
-            body = body.replace(line, REMOVED_LINE)
+        out = []
+        for line in message.body.split("\n"):
+            m = _BRIEF_LINE.match(line)
+            prefix = m.group(0) if m else ""
+            if _is_item_line(line[len(prefix) :].strip(), needles):
+                bullet = (m.group("bullet") or "") if m else ""
+                line = bullet + REMOVED_LINE
+            out.append(line)
+        body = "\n".join(out)
         if body != message.body:
             message.body = body
             changed += 1

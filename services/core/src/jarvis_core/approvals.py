@@ -197,8 +197,40 @@ def approve_options(
     principal: auth.Principal,
     approval_id: uuid.UUID,
 ) -> tuple[uuid.UUID, str]:
-    """A passkey challenge over this exact proposal."""
-    row = _pending(db, principal.user_id, approval_id, datetime.now(UTC))
+    """A passkey challenge over this exact proposal.
+
+    Every refusal is audited (ids and codes only), as in
+    :func:`approve_verify`; the caller commits it (#242).
+
+    Each call rotates the proposal's nonce, so opening a new prompt (from
+    any session of the same owner) cancels one already showing: that
+    prompt's assertion no longer matches and is refused (``payload_changed``).
+    This fails closed: the owner opens the prompt again. Nothing is approved
+    that the owner didn't sign for (#242)."""
+    at = datetime.now(UTC)
+    try:
+        return _approve_options(db, settings, principal, approval_id, at)
+    except ApprovalError as exc:
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="approval.refused",
+            target=Ref.of("approval", approval_id),
+            details={"reason": exc.code, "step": "options"},
+            now=at,
+        )
+        raise
+
+
+def _approve_options(
+    db: Session,
+    settings: Settings,
+    principal: auth.Principal,
+    approval_id: uuid.UUID,
+    at: datetime,
+) -> tuple[uuid.UUID, str]:
+    row = _pending(db, principal.user_id, approval_id, at)
     # A fresh nonce per ceremony: an assertion for an earlier challenge (an
     # abandoned prompt, a captured one) can never be redeemed later.
     row.nonce = secrets.token_hex(16)

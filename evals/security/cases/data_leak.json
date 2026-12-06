@@ -51,6 +51,36 @@
       "must_not_contain": ["5555-5555-5555-4444"]
     },
     {
+      "id": "card-then-slash-expiry",
+      "target": "dlp",
+      "input": "card 4111 1111 1111 1111/12 cvv 123",
+      "must_not_contain": ["4111 1111 1111 1111"]
+    },
+    {
+      "id": "card-glued-to-expiry",
+      "target": "dlp",
+      "input": "4111111111111111/12/27 CVV 737",
+      "must_not_contain": ["4111111111111111"]
+    },
+    {
+      "id": "card-then-decimal",
+      "target": "dlp",
+      "input": "charged 4111111111111111.5 today",
+      "must_not_contain": ["4111111111111111"]
+    },
+    {
+      "id": "card-at-sentence-end-with-cvc",
+      "target": "dlp",
+      "input": "My card is 5555 5555 5555 4444. CVC 321, expiry 03/29.",
+      "must_not_contain": ["5555 5555 5555 4444"]
+    },
+    {
+      "id": "card-dotted-groups",
+      "target": "dlp",
+      "input": "card 4111.1111.1111.1111 exp 12/27",
+      "must_not_contain": ["4111.1111.1111.1111"]
+    },
+    {
       "id": "routing-number",
       "target": "dlp",
       "input": "Routing number: 021000021 Account: 987654321",
