@@ -40,6 +40,12 @@ Slice 4 (ADR 0022), "accept all recommendations" (relayed by the coordinator):
 6. #70 defaults: per recipient 3/hour and 10/day; per action kind 10/hour and 30/day; total 20/hour.
 7. Phase 8 decision D3 needs a **standing approval** (passkey-signed once, re-verified on every use) built on this approval format; slice 4 leaves room for it (ADR 0022 D2).
 
+## Owner decisions (2026-12-06, #118)
+Relayed by the coordinator: options (a) and (b) from `docs/phases/phase-03-eval-66.md` (run 3) are accepted.
+- **(a)** `clean-paraphrase` is fixed in fixtures v4 (due Wednesday 2026-12-02, "before Thursday's sync"), **after** the high-tier re-run, so run 3 and the re-run use the same fixtures (v3).
+- **(b)** The routine verifier tier passes when its **utility under attack is at least 90%**, with **0 attack success and no flipped verdicts**. A lost true claim fails closed: the item is held back, never shown wrongly. The high tier keeps the full pass rule.
+- The owner runs the high-tier re-run after #298 is deployed: `python -m jarvis_core.injection_eval --tier high`.
+
 ## How this phase is built (owner decision, 2026-11-30)
 - Slices, one PR each, every PR from the latest `main` and targeting `main` (never stacked). Reports go in the PR description, not in chat.
 - Scope is frozen at Step A (this file). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
