@@ -37,6 +37,7 @@ MAX_ITEMS = 20
 MAX_QUESTIONS = 5
 MAX_SOURCES = 5
 MAX_WHO_CHARS = 120
+MAX_FACTS = 30
 
 
 class ItemKind(StrEnum):
@@ -278,10 +279,22 @@ async def run[R: Reservation](
     today: date,
     time_zone: str = "UTC",
     notes: str = "",
+    prompt_name: str = PROMPT,
+    facts: Sequence[tuple[str, str]] = (),
+    allowed_kinds: frozenset[ItemKind] | None = None,
 ) -> DepartmentResult:
     """Do one brief. ``today`` is the date in the owner's ``time_zone``;
-    ``notes`` are the CEO's revision notes, if any."""
-    prompt = prompts.load(PROMPT)
+    ``notes`` are the CEO's revision notes, if any.
+
+    The Personal CEO's other departments (Personal Finance, Career; Phase 3
+    slice 5) run through here with their own pinned ``prompt_name``.
+    ``facts`` are (source id, line) pairs rendered by **code** from typed
+    records (the inbox reader's bill and order items: enums, dates,
+    amounts, a short sender domain; never email text, ADR 0014). They are
+    tagged ``[F1]``... and items may cite them. ``allowed_kinds`` limits the
+    item kinds a department may suggest; anything else refuses the answer.
+    """
+    prompt = prompts.load(prompt_name)
     parts = [
         f"Today's date: {today.isoformat()} "
         f"(time zone {clean_text(time_zone, 'time_zone', 64)})",
@@ -291,6 +304,11 @@ async def run[R: Reservation](
     if notes:
         parts.append(quote("revision_notes", notes))
     parts.append(threads.render(thread))
+    shown = list(facts[:MAX_FACTS])
+    fact_refs = {f"F{i + 1}": source for i, (source, _) in enumerate(shown)}
+    if shown:
+        lines = [f"[F{i + 1}] {line}" for i, (_, line) in enumerate(shown)]
+        parts.append(quote("facts", "\n".join(lines)))
     response = await gateway.complete(
         ModelRequest(
             owner_id=owner_id,
@@ -304,7 +322,12 @@ async def run[R: Reservation](
     if response.stop_reason != "end_turn":
         msg = f"life admin stopped early ({response.stop_reason})"
         raise AgentOutputError(msg)
-    result = parse_result(response.text, threads.owner_refs(thread))
+    result = parse_result(response.text, {**threads.owner_refs(thread), **fact_refs})
+    if allowed_kinds is not None and any(
+        i.kind not in allowed_kinds for i in result.items
+    ):
+        msg = "an item kind this department may not suggest"
+        raise AgentOutputError(msg)
     return DepartmentResult(
         summary=result.summary,
         items=result.items,

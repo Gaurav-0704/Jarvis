@@ -50,7 +50,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import departments, life_admin, personal_ceo
-from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo
+from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
@@ -59,6 +59,7 @@ from jarvis_agents.thread import ThreadMessage
 from jarvis_core import (
     audit,
     commitments,
+    finance,
     gate,
     people,
     scope_guard,
@@ -328,6 +329,19 @@ class _Run:
         return result
 
 
+# What each Personal CEO department may suggest (slice 5). Personal Finance
+# only reminds the owner (no promises or people facts from inbox data);
+# Career may also record a promise; Life Admin keeps every kind.
+ALLOWED_KINDS: dict[Department, frozenset[ItemKind]] = {
+    Department.PERSONAL_FINANCE: frozenset(
+        {ItemKind.REMINDER, ItemKind.CHECKLIST, ItemKind.NOTE}
+    ),
+    Department.CAREER: frozenset(
+        {ItemKind.REMINDER, ItemKind.CHECKLIST, ItemKind.NOTE, ItemKind.COMMITMENT}
+    ),
+}
+
+
 def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
@@ -361,6 +375,15 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         return
 
     spec = departments.spec(plan.department)
+    # Personal Finance sees code-rendered bill and order lines from the
+    # inbox reader (never email text); Career and Life Admin see the thread
+    # only (Phase 3 slice 5).
+    facts = (
+        finance.email_facts(run.db, run.owner_id, today)
+        if plan.department is Department.PERSONAL_FINANCE
+        else []
+    )
+    allowed = ALLOWED_KINDS.get(plan.department)
     notes = ""
     for round_no in range(MAX_REVISIONS + 1):
         result = run.call(
@@ -376,6 +399,9 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 today=today,
                 time_zone=time_zone,
                 notes=notes,
+                prompt_name=spec.prompt,
+                facts=facts,
+                allowed_kinds=allowed,
             ),
         )
         run.record(
@@ -420,7 +446,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             result = replace(result, items=tuple(kept))
         # Verification desk (#56): L0 and L1 in code, then the independent
         # L2 verifier; any failure goes back to the department as notes.
-        checks = _verify(run, name, today, ZoneInfo(time_zone), thread, result)
+        checks = _verify(run, name, today, ZoneInfo(time_zone), thread, result, facts)
         claims = verification.claims_from_items(result.items)
         desk = report(STAKES, *checks)
         run.record(
@@ -539,10 +565,12 @@ def _verify(
     zone: ZoneInfo,
     thread: list[ThreadMessage],
     result: DepartmentResult,
+    facts: Sequence[tuple[str, str]] = (),
 ) -> list[Check]:
-    """L0, L1 and, if they pass, L2 for one department result."""
+    """L0, L1 and, if they pass, L2 for one department result. ``facts``
+    (source id, code-rendered line) are sources too (Personal Finance)."""
     claims = verification.claims_from_items(result.items)
-    texts = verification.source_text(thread)
+    texts = {**verification.source_text(thread), **dict(facts)}
     grounding = l1(claims, texts, today=today, owner_zone=zone)
     checks = [
         l0(claims, owns=verification.owner_sources(run.db, run.owner_id), today=today),

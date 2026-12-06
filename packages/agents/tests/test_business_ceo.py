@@ -207,7 +207,11 @@ async def test_an_assistant_message_is_not_a_source() -> None:
 
 
 def test_each_ceo_has_only_its_own_departments() -> None:
-    assert of(Ceo.PERSONAL) == (Department.LIFE_ADMIN,)
+    assert of(Ceo.PERSONAL) == (
+        Department.LIFE_ADMIN,
+        Department.PERSONAL_FINANCE,
+        Department.CAREER,
+    )
     assert of(Ceo.BUSINESS) == (
         Department.STRATEGY_RESEARCH,
         Department.MARKETING_CONTENT,
