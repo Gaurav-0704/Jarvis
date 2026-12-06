@@ -722,6 +722,7 @@ JOB_KINDS = (
     "email_read",
     "execute",
     "emergency_call",
+    "web_read",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -1446,6 +1447,8 @@ class EngineeringItem(Base):
 
 WEB_PAGE_STATUSES = ("fetched", "failed")
 WEB_PAGE_TYPES = ("html", "text")
+# The quarantined reader's pass over a fetched page (slice 3b, ADR 0029).
+WEB_READ_STATUSES = ("pending", "read", "refused", "skipped", "failed")
 
 
 class WebPage(Base):
@@ -1467,6 +1470,12 @@ class WebPage(Base):
             "(status = 'fetched') = (text IS NOT NULL)", name="text_iff_fetched"
         ),
         UniqueConstraint("approval_id", "position", name="uq_web_pages_approval_pos"),
+        CheckConstraint(
+            _in("read_status", WEB_READ_STATUSES), name="read_status_valid"
+        ),
+        CheckConstraint(
+            "(read_status = 'read') = (reading IS NOT NULL)", name="reading_iff_read"
+        ),
         Index("ix_web_pages_owner_fetched", "owner_id", "fetched_at"),
     )
 
@@ -1489,6 +1498,16 @@ class WebPage(Base):
     chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     fetched_at: Mapped[datetime] = _created_at()
+    # The reader's checked claims and quotes as JSON (sealed), written by
+    # service code after the reader's answer passed every check (ADR 0029).
+    # A failed page is ``skipped``; a refused answer keeps nothing.
+    read_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    reading: Mapped[str | None] = mapped_column(Text)  # sealed
+    # Why the reader never ran (denied, budget, provider), when failed.
+    read_error: Mapped[str | None] = mapped_column(String(32))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
@@ -1592,7 +1611,7 @@ sealed.register(Capture, "body")
 sealed.register(EngineeringItem, "title", "issue_body", "prompt")
 sealed.register(ContentDraft, "title", "audience", "channel", "body")
 sealed.register(BusinessResult, "body")
-sealed.register(WebPage, "url", "text")
+sealed.register(WebPage, "url", "text", "reading")
 sealed.register(Commitment, "who", "what")
 sealed.register(Person, "name")
 sealed.register(PersonFact, "text")

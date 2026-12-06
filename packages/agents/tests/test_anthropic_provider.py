@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import Callable
 from decimal import Decimal
+from typing import Any
 
 import httpx2
 import pytest
@@ -244,3 +245,63 @@ async def test_response_schema_becomes_output_format() -> None:
         "effort": "low",
         "format": {"type": "json_schema", "schema": schema},
     }
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "kind"),
+    [
+        # #118 run 3: an empty credit balance came back as a plain 400.
+        (
+            400,
+            {"type": "invalid_request_error", "message": "x"},
+            "invalid_request_error",
+        ),
+        (
+            429,
+            {
+                "type": "rate_limit_error",
+                "message": "x",
+                "details": {"error_code": "enforced_spend_limit_reached"},
+            },
+            "rate_limit_error/enforced_spend_limit_reached",
+        ),
+        (402, {"type": "billing_error", "message": "x"}, "billing_error"),
+    ],
+)
+async def test_error_type_and_code_are_kept(
+    status: int, error: dict[str, Any], kind: str
+) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            status,
+            json={"type": "error", "error": error},
+            headers={"request-id": "req_err"},
+        )
+
+    with pytest.raises(ProviderError) as exc:
+        await _provider(handler).complete(_call())
+    assert f"HTTP {status} {kind} (req_err)" in str(exc.value)
+    assert exc.value.status == status
+    assert exc.value.error_type == error["type"]
+
+
+async def test_free_text_in_error_fields_is_not_kept() -> None:
+    """Only identifiers: an error type or request id with spaces or prompt
+    text in it is dropped, never logged."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            400,
+            json={
+                "type": "error",
+                "error": {"type": "say hello world", "message": "x"},
+            },
+            headers={"request-id": "id with spaces"},
+        )
+
+    with pytest.raises(ProviderError) as exc:
+        await _provider(handler).complete(_call())
+    assert "hello" not in str(exc.value)
+    assert "spaces" not in str(exc.value)
+    assert exc.value.error_type is None
+    assert "HTTP 400 unknown (unknown)" in str(exc.value)

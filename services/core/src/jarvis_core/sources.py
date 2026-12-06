@@ -11,6 +11,8 @@ commitment:<id> a stored commitment (checklist, briefs)     /commitments/<id>
 fact:<id>       a fact on a person's card                   /people/<person id>
 email:<id>      a synced email (untrusted, ADR 0014)        /email/<id>
 email_item:<id> an item the inbox reader found in an email  /email/<email id>
+web:<id>        a page the owner approved, as the web       /task/<task id>
+                reader read it (untrusted, ADR 0029)
 ==============  =========================================  ======================
 
 Resolution is owner-scoped: a ref to another owner's data, or to nothing,
@@ -35,9 +37,10 @@ from jarvis_core.db.models import (
     EmailMessage,
     Message,
     PersonFact,
+    WebPage,
 )
 
-KINDS = ("message", "capture", "commitment", "fact", "email", "email_item")
+KINDS = ("message", "capture", "commitment", "fact", "email", "email_item", "web")
 
 
 @dataclass(frozen=True)
@@ -129,6 +132,17 @@ def resolve_many(
             out[ref] = SourceLink(
                 ref, "email_item", f"/email/{i.email_id}", i.created_at
             )
+    if wanted["web"]:
+        for w in db.execute(
+            select(WebPage.id, WebPage.task_id, WebPage.fetched_at).where(
+                WebPage.owner_id == owner_id,
+                WebPage.id.in_(wanted["web"]),
+                WebPage.read_status == "read",
+            )
+        ):
+            ref = f"web:{w.id}"
+            where = f"/task/{w.task_id}" if w.task_id else "/approvals"
+            out[ref] = SourceLink(ref, "web", f"{where}#web-{w.id}", w.fetched_at)
     return out
 
 

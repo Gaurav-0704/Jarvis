@@ -18,7 +18,7 @@ import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { Thread } from '@/chat/Thread';
 import { verificationLabel } from '@/chat/VerificationBadge';
-import { routeFor } from '@/sources';
+import { routeFor, sourceLabel } from '@/sources';
 import { money, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { HeldItems } from '@/tasks/HeldItems';
 import { rateLine, VerifierEval } from '@/verifier/VerifierEval';
@@ -102,6 +102,10 @@ describe('sources and verification', () => {
     expect(routeFor('/people/p1#fact-f1')).toEqual({ pathname: '/person/[id]', params: { id: 'p1' } });
     expect(routeFor(null)).toBeNull();
     expect(routeFor('/elsewhere')).toBeNull();
+    // A web page the owner approved (ADR 0029): the task, labelled as the site's words.
+    expect(routeFor('/task/t1#web-w1')).toEqual({ pathname: '/task/[id]', params: { id: 't1' } });
+    expect(routeFor('/approvals#web-w1')).toEqual({ pathname: '/approvals' });
+    expect(sourceLabel('web')).toBe("Web page (the site's words)");
   });
 
   it('labels a result by its levels and confidence', () => {

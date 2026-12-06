@@ -175,7 +175,7 @@ async def test_the_department_sees_the_thread_and_cites_refs() -> None:
         today=date(2026, 12, 4),
     )
     assert result.findings[0].sources == ("message:a",)
-    assert result.prompt_ref == "strategy_research@2"
+    assert result.prompt_ref == "strategy_research@3"
     (call,) = provider.calls
     assert call.response_schema is RESULT_SCHEMA
     assert "[S1] owner: Churn was 4% last quarter." in call.messages[0].content
@@ -340,10 +340,27 @@ def test_kind_sets_dont_overlap() -> None:
     assert not set(PERSONAL_KINDS) & set(BUSINESS_KINDS)
 
 
-def test_a_business_request_needing_the_web_starts_nothing() -> None:
-    decision = parse_decision(_route(needs=["web"]))
-    assert decision.route is Route.REPLY
-    assert decision.task_title == "" and decision.kinds == ()
+def test_a_business_request_needing_the_web_goes_to_the_business_ceo() -> None:
+    """Slice 3b (ADR 0029): research reads pages the owner approves."""
+    assert parse_decision(_route(needs=["web"])).route is Route.BUSINESS_CEO
+
+
+def test_review_296_web_is_for_research_hand_offs_only() -> None:
+    """Drafts (Marketing & Content) can't use web pages: "can't yet"."""
+    for kinds in (["draft"], ["finding", "draft"]):
+        decision = parse_decision(_route(needs=["web"], kinds=kinds))
+        assert decision.route is Route.REPLY
+    assert (
+        parse_decision(_route(needs=["web"], kinds=["option"])).route
+        is Route.BUSINESS_CEO
+    )  # control
+
+
+def test_a_business_request_needing_anything_else_starts_nothing() -> None:
+    for need in (["bookings"], ["web", "email"]):
+        decision = parse_decision(_route(needs=need))
+        assert decision.route is Route.REPLY
+        assert decision.task_title == "" and decision.kinds == ()
 
 
 def test_the_prompt_describes_both_ceos() -> None:
@@ -388,4 +405,4 @@ def test_a_follow_up_in_a_task_drops_scope_fields_instead_of_refusing() -> None:
             (),
         )
     # A need still answers "can't yet" in a task thread.
-    assert parse_decision(_route(needs=["web"]), in_task=True).route is Route.REPLY
+    assert parse_decision(_route(needs=["bookings"]), in_task=True).route is Route.REPLY

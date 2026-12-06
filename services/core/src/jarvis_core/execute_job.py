@@ -35,7 +35,15 @@ def handlers(settings: Settings | None) -> dict[str, Handler]:
             return "not_configured"
         from jarvis_executor import execute as run
 
-        return run(factory, settings, uuid.UUID(job.key))[:32]
+        outcome = run(factory, settings, uuid.UUID(job.key))
+        if outcome == "executed":
+            # A web.fetch card's pages go to the quarantined reader next
+            # (Phase 5 slice 3b, ADR 0029); other kinds are untouched.
+            from jarvis_core import web_research
+
+            with factory() as db, db.begin():
+                web_research.queue_read(db, job.owner_id, uuid.UUID(job.key))
+        return outcome[:32]
 
     def emergency_call(factory: sessionmaker[Session], job: Claimed) -> str | None:
         """Phase 8 (ADR 0038): one queued call to the owner."""

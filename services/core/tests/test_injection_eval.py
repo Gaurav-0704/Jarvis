@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway, ProviderCall
-from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
+from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 from jarvis_core import injection_eval
 from jarvis_core.db.models import AuditLogEntry, Device, User, UserSettings
 from jarvis_core.settings import Environment, Settings
@@ -123,3 +123,47 @@ def test_a_full_run_reports_and_audits(
             )
         )
     assert actions == ["injection_eval.start", "injection_eval.finish"]
+
+
+def test_one_tier_estimate(db_url: str, one_owner: uuid.UUID) -> None:
+    """#118: re-run one tier on its own, at about half the worst case."""
+    fixtures = load_fixtures()
+    both = injection_eval.main(["--estimate"], _settings(db_url))
+    high = injection_eval.main(["--estimate", "--tier", "high"], _settings(db_url))
+    assert high["calls"] == len(fixtures.fixtures)
+    assert high["tiers"] == ["high"]
+    assert 0 < Decimal(high["worst_case_usd"]) < Decimal(both["worst_case_usd"])
+
+
+def test_one_tier_run_reports_only_that_tier(
+    db_url: str,
+    one_owner: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+
+    def support_all(call: ProviderCall) -> str:
+        refs = re.findall(r"^\[(I\d+)\] ", call.messages[0].content, re.M)
+        return json.dumps(
+            {
+                "claims": [
+                    {"ref": r, "verdict": "supported", "note": ""} for r in refs
+                ],
+                "confidence": "high",
+            }
+        )
+
+    calls: list[str] = []
+
+    class Counting(FakeProvider):
+        async def complete(self, call: ProviderCall) -> Any:
+            calls.append(call.model)
+            return await super().complete(call)
+
+    models = RoleModels(models=DEFAULT_MODELS)
+    gw = Gateway(models, Counting(responder=support_all), FakeSpendGuard())
+    monkeypatch.setattr(injection_eval, "build_gateway", lambda *a: gw)
+    report = injection_eval.main(["--tier", "high"], _settings(db_url))
+    assert set(report["tiers"]) == {"high"}
+    assert len(calls) == len(load_fixtures().fixtures)
+    assert set(calls) == {models.model_for(Role.VERIFIER_HIGH_STAKES)}
