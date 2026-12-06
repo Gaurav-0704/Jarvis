@@ -1335,6 +1335,53 @@ class BusinessResult(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+WEB_PAGE_STATUSES = ("fetched", "failed")
+WEB_PAGE_TYPES = ("html", "text")
+
+
+class WebPage(Base):
+    """One page of an executed ``web.fetch`` approval (Phase 5 slice 3, ADR
+    0028), written by the executor only. ``text`` is the visible text from
+    the #67 converter with links shown as data (#68) and DLP applied, capped;
+    hidden text is never stored, only counted in ``flags``. Untrusted: only
+    the quarantined web reader reads ``text`` (ADR 0014)."""
+
+    __tablename__ = "web_pages"
+    __table_args__ = (
+        CheckConstraint(_in("status", WEB_PAGE_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "content_type IS NULL OR " + _in("content_type", WEB_PAGE_TYPES),
+            name="content_type_valid",
+        ),
+        CheckConstraint("position >= 0 AND position < 5", name="position_range"),
+        CheckConstraint(
+            "(status = 'fetched') = (text IS NOT NULL)", name="text_iff_fetched"
+        ),
+        UniqueConstraint("approval_id", "position", name="uq_web_pages_approval_pos"),
+        Index("ix_web_pages_owner_fetched", "owner_id", "fetched_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("approvals.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error: Mapped[str | None] = mapped_column(String(32))
+    content_type: Mapped[str | None] = mapped_column(String(8))
+    text: Mapped[str | None] = mapped_column(Text)  # sealed
+    chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    flags: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    fetched_at: Mapped[datetime] = _created_at()
+
+
 # Field-level encryption (ADR 0009): these columns hold sealed tokens in the
 # database and plain text on loaded objects.
 sealed.register(Task, "title", "scope", "scope_people")
@@ -1350,6 +1397,7 @@ sealed.register(Message, "body")
 sealed.register(Capture, "body")
 sealed.register(ContentDraft, "title", "audience", "channel", "body")
 sealed.register(BusinessResult, "body")
+sealed.register(WebPage, "url", "text")
 sealed.register(Commitment, "who", "what")
 sealed.register(Person, "name")
 sealed.register(PersonFact, "text")

@@ -33,8 +33,9 @@ import ipaddress
 import logging
 import re
 import socket
+import urllib.parse
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -58,6 +59,12 @@ class Purpose(StrEnum):
     # allowlisted, so sending mail is refused even though the compose
     # scope would let Google accept it.
     GOOGLE_WRITE = "google_write"
+    # Web pages the owner approved in one signed card (Phase 5 slice 3,
+    # ADR 0028). No static hosts: only the hosts named in the approval being
+    # executed, set by the executor for that run (:func:`fetching_from`).
+    # GET only, no query string, no credentials, and never a host that
+    # another purpose uses.
+    WEB_FETCH = "web_fetch"
 
 
 # Exact hosts, or a leading dot for "this domain and its subdomains".
@@ -71,6 +78,7 @@ ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
         ".push.apple.com",  # Safari (web.push.apple.com)
         ".notify.windows.com",  # legacy Edge / Windows
     ),
+    Purpose.WEB_FETCH: (),  # per approval only (fetching_from)
 }
 
 # Cloud metadata services. Already non-public; named so the intent is explicit.
@@ -128,8 +136,42 @@ def acting_for(owner_id: uuid.UUID) -> Iterator[None]:
         _owner.reset(token)
 
 
+_web_hosts: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "egress_web_hosts", default=frozenset()
+)
+
+
+@contextlib.contextmanager
+def fetching_from(hosts: Collection[str]) -> Iterator[None]:
+    """Inside this block, and only here, a ``web_fetch`` client may reach
+    ``hosts``: the hosts of the signed approval the executor is running.
+    Outside it the purpose allows no host at all."""
+    token = _web_hosts.set(frozenset(h.lower().rstrip(".") for h in hosts))
+    try:
+        yield
+    finally:
+        _web_hosts.reset(token)
+
+
+def reserved_host(host: str) -> bool:
+    """Whether ``host`` belongs to another purpose (the model provider,
+    Google, push services): web research never fetches those."""
+    return any(
+        _static_host_allowed(p, host) for p in Purpose if p is not Purpose.WEB_FETCH
+    )
+
+
 def host_allowed(purpose: Purpose, host: str) -> bool:
-    """Whether ``host`` is on ``purpose``'s allowlist (exact or suffix)."""
+    """Whether ``host`` is on ``purpose``'s allowlist (exact or suffix). For
+    ``web_fetch``: one of the hosts of the approval being run, and never a
+    reserved host."""
+    host = host.lower().rstrip(".")
+    if purpose is Purpose.WEB_FETCH:
+        return host in _web_hosts.get() and not reserved_host(host)
+    return _static_host_allowed(purpose, host)
+
+
+def _static_host_allowed(purpose: Purpose, host: str) -> bool:
     host = host.lower().rstrip(".")
     for entry in ALLOWED_HOSTS[purpose]:
         if entry.startswith("."):
@@ -246,6 +288,15 @@ def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str |
         return "path_not_allowed"
     if not request_allowed(purpose, method, url.host, raw_path):
         return "path_not_allowed"
+    if purpose is Purpose.WEB_FETCH and (
+        method.upper() != "GET"
+        or url.query
+        or url.userinfo
+        or len(raw_path) > MAX_WEB_PATH
+    ):
+        # Only a plain GET of the approved page: nothing in a query string
+        # or credentials can carry data out.
+        return "path_not_allowed"
     if (
         purpose is Purpose.GOOGLE_WRITE
         and raw_path.endswith("/events")
@@ -255,6 +306,67 @@ def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str |
         # An event insert must never make Google email anyone.
         return "path_not_allowed"
     return None
+
+
+MAX_WEB_URL = 300
+MAX_WEB_PATH = 200
+_WEB_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_WEB_PATH = re.compile(r"/[A-Za-z0-9._~!$&'()*+,;=:@/%-]*")
+
+
+def web_url(raw: str) -> tuple[str | None, str | None]:
+    """A page URL the owner may approve for a ``web_fetch``, as
+    ``(canonical URL, None)``, or ``(None, reason code)``. https on port 443
+    to a public-looking host name (no IP literal, no internationalised name,
+    no reserved host), no user info, no query string or fragment, a short
+    plain path with no encoded separators or dot segments. The canonical
+    form (lower-case host, ``/`` for an empty path) is what the owner signs
+    and the executor fetches."""
+    if len(raw) > MAX_WEB_URL or not raw.isascii() or not raw.isprintable():
+        return None, "url_form"
+    if any(c.isspace() for c in raw) or "\\" in raw:
+        return None, "url_form"
+    try:
+        parts = urllib.parse.urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return None, "url_form"
+    if parts.scheme.lower() != "https":
+        return None, "scheme"
+    if port not in (None, 443):
+        return None, "port"
+    if "@" in parts.netloc or parts.username or parts.password:
+        return None, "userinfo"
+    if parts.query or "?" in raw:
+        return None, "query"
+    if parts.fragment or "#" in raw:
+        return None, "fragment"
+    host = (parts.hostname or "").rstrip(".")
+    if not host or _is_ip_literal(host):
+        return None, "ip_literal"
+    labels = host.split(".")
+    if (
+        len(labels) < 2
+        or not all(_WEB_LABEL.fullmatch(label) for label in labels)
+        or not labels[-1].isalpha()
+    ):
+        return None, "host_form"
+    if any(label.startswith("xn--") for label in labels):
+        return None, "idn_host"  # look-alike names (ADR 0028)
+    if reserved_host(host):
+        return None, "host_reserved"
+    path = parts.path or "/"
+    lowered = path.lower()
+    if (
+        len(path) > MAX_WEB_PATH
+        or not _WEB_PATH.fullmatch(path)
+        or "%2f" in lowered
+        or "%5c" in lowered
+        or "%2e" in lowered
+        or "/." in path
+    ):
+        return None, "path_form"
+    return f"https://{host}{path}", None
 
 
 def check_url(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> None:

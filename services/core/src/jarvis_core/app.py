@@ -47,6 +47,7 @@ from jarvis_core.api import sources as sources_api
 from jarvis_core.api import suggestions as suggestions_api
 from jarvis_core.api import tasks as tasks_api
 from jarvis_core.api import verifications as verifications_api
+from jarvis_core.api import web as web_api
 from jarvis_core.auth import link
 from jarvis_core.auth import routes as auth_routes
 from jarvis_core.auth import service as auth_service
@@ -281,6 +282,7 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(security_routes.router)
     app.include_router(google_api.router)
     app.include_router(google_api.email_router)
+    app.include_router(web_api.router)
 
 
 def api_routes() -> list[tuple[str, str]]:
