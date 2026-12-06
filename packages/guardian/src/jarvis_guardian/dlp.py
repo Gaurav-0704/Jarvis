@@ -215,6 +215,7 @@ _MARKER = re.compile(r"\[REDACTED(?::[A-Z_]+)?\]")
 # Code words after which a year-shaped value may still be a code.
 _CODE_WORD = re.compile(r"(?i)(?:code|otp|pin|passcode)\b")
 _CODE_NOUN = re.compile(r"(?i)\b(?:code|pin|combination)\b")
+_CODE_NOUN_ANY = re.compile(r"(?i)\b(?:code|otp|pin|passcode|password)\b")
 
 
 def _is_marker(value: str) -> bool:
@@ -259,13 +260,49 @@ _NOT_ACCOUNT_CONTEXT = re.compile(
 _INTL_PREFIX = re.compile(r"\+\d{1,3}[ -]?$")
 
 
+# Amounts and quantities, not account numbers: "transfer 25000000 shares",
+# "a deposit of $25000000", "wire 15000000 USD".
+_QUANTITY_AFTER = re.compile(
+    r"(?i)\s*(?:shares?|units?|stocks?|options?|dollars?|usd|eur|euros?|gbp"
+    r"|pounds?|inr|rupees?|rs\.?|yen|jpy|aud|cad|chf|cents?|items?|people"
+    r"|steps?|words?|points?|miles?|km|kg|tons?|times|users?|records?|rows?"
+    r"|bytes?|transactions?|payments?|customers?)\b"
+)
+_AMOUNT_BEFORE = re.compile(r"(?i)(?:[$€£₹¥]|\b(?:of|amount|total|sum|worth))\s*$")
+_CODE_VERB = re.compile(r"(?i)(?:verification|verify|enter|type|disarm|keypad)\b")
+_GROUPED = re.compile(r"\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}")
+
+
+def _grouped_code(m: re.Match[str]) -> bool:
+    """The grouped-code rule's check. After a code noun (code, OTP, PIN,
+    passcode) any 4-8 digits; after a verb (enter, verify, type, disarm,
+    keypad) only a code-shaped group ("Enter 381-204 on the page") or a code
+    noun in between, so "verify the 15000 invoice" and "enter 5000 steps"
+    stay. A year only after a code noun (birth years are common PINs)."""
+    value = m.group(1)
+    if len(_digits(m, 1)) < 4 or _code_of_another_kind(m):
+        return False
+    between = m.string[m.start() : m.start(1)]
+    if _CODE_VERB.match(between) and not (
+        _GROUPED.fullmatch(value) or _CODE_NOUN_ANY.search(between)
+    ):
+        return False
+    return _not_year(value) or _CODE_WORD.match(between) is not None
+
+
 def _bank_run_is_account(m: re.Match[str]) -> bool:
     """Whether the digit run in a banking sentence is an account number."""
     value = m.group(1)
     if _DATE_RUN.fullmatch(value) or _PHONE_RUN.fullmatch(value):
         return False
+    if _QUANTITY_AFTER.match(m.string, m.end(1)):
+        return False
     before = m.string[max(m.start(), m.start(1) - 40) : m.start(1)]
-    return not (_NOT_ACCOUNT_CONTEXT.search(before) or _INTL_PREFIX.search(before))
+    return not (
+        _NOT_ACCOUNT_CONTEXT.search(before)
+        or _INTL_PREFIX.search(before)
+        or _AMOUNT_BEFORE.search(before)
+    )
 
 
 # Codes that are not secrets: "postal code 10115", "error code 404".
@@ -500,17 +537,12 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"(?i)\b(?:code|otp|pin|passcode|verification|verify|enter|type"
             r"|disarm|keypad)\b[^\n.\d]{0,25}?"
             r"(?<![\d-])(\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}|\d{4,8})"
-            r"(?![\d-])"
+            # Not the start of a longer grouped number: "code 555 123 4567"
+            # is a phone number, not "555 123".
+            r"(?![\d-]|[ ]\d)"
         ),
         1,
-        # A year after "enter", "type" or "verify" is not a code ("Enter
-        # 2026 ..."); after code, PIN, OTP or passcode it may be one (birth
-        # years are common PINs).
-        lambda m: (
-            len(_digits(m, 1)) >= 4
-            and (_not_year(m.group(1)) or _CODE_WORD.match(m.group(0)) is not None)
-            and not _code_of_another_kind(m)
-        ),
+        lambda m: _grouped_code(m),
     ),
     (
         # #155: "use 908172 to approve", "type 7719 in the app": only with

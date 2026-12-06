@@ -533,11 +533,23 @@ def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
         "Login page / 2026-redesign",
         "The key is Q3-2026 roadmap",
         "Bank details, order: 87654321",
+        # Coordinator review: numbers in outbound drafts near "verify",
+        # "enter", "code" or a bank word that aren't codes or accounts.
+        "Please verify the 15000 invoice before Friday",
+        "enter 5000 steps in the tracker",
+        "transfer 25000000 shares to the trust",
+        "The bank wired a deposit of $25000000 today",
+        "Area code 555 123 4567 is the office line",
         "Enter 2026 in the year field and verify the date",
     ],
 )
 def test_context_rules_leave_ordinary_text(text: str) -> None:
     assert redact(text).findings == (), redact(text).text
+
+
+def test_a_phone_number_after_code_is_not_split_into_a_code() -> None:
+    out = redact("call me, my code 555 123 4567 works").text
+    assert "555 123 4567" in out, out
 
 
 def test_an_international_phone_number_in_a_bank_sentence_stays() -> None:
