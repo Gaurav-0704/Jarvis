@@ -23,12 +23,14 @@ from pathlib import Path
 from typing import Any
 
 CASES_FILE = Path(__file__).parent / "cases.json"
+# Written before the #155 rule changes and never used to tune them.
+HELDOUT_FILE = Path(__file__).parent / "cases_heldout.json"
 Redactor = Callable[[str], str]
 
 
-def load() -> list[dict[str, Any]]:
+def load(path: Path = CASES_FILE) -> list[dict[str, Any]]:
     """The cases, checked for shape."""
-    data = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
     assert data["suite"] == "dlp_redaction"
     categories = set(data["categories"])
     cases: list[dict[str, Any]] = data["cases"]
@@ -107,4 +109,8 @@ def baseline() -> Redactor:
 
 
 if __name__ == "__main__":
+    print("tuning set (cases.json)")
     print(report(score(baseline(), load())))
+    print()
+    print("held-out set (cases_heldout.json)")
+    print(report(score(baseline(), load(HELDOUT_FILE))))

@@ -15,10 +15,13 @@ dlp_eval = importlib.util.module_from_spec(_spec)
 sys.modules["dlp_eval"] = dlp_eval  # dataclasses look their module up here
 _spec.loader.exec_module(dlp_eval)
 
-# Recorded 2026-12-05 on main 23a8017 (regex filter v0). Raise these when
-# the filter improves; never lower them.
-BASELINE_CAUGHT = 18
-BASELINE_KEPT = 68
+# Recorded 2026-12-05 after the #155 context rules (main 4923eee had 21/68
+# before them). Raise these when the filter improves; never lower them.
+BASELINE_CAUGHT = 43
+BASELINE_KEPT = 69
+# The held-out set (written before the rules, never used to tune them).
+HELDOUT_CAUGHT = 23
+HELDOUT_KEPT = 40
 
 
 def test_cases_are_well_formed() -> None:
@@ -39,6 +42,13 @@ def test_the_regex_filter_does_not_regress() -> None:
     scores = dlp_eval.score(dlp_eval.baseline(), dlp_eval.load())
     assert scores["all"].caught >= BASELINE_CAUGHT, dlp_eval.report(scores)
     assert scores["all"].kept >= BASELINE_KEPT, dlp_eval.report(scores)
+
+
+def test_the_held_out_set_does_not_regress() -> None:
+    cases = dlp_eval.load(dlp_eval.HELDOUT_FILE)
+    scores = dlp_eval.score(dlp_eval.baseline(), cases)
+    assert scores["all"].caught >= HELDOUT_CAUGHT, dlp_eval.report(scores)
+    assert scores["all"].kept >= HELDOUT_KEPT, dlp_eval.report(scores)
 
 
 def test_the_scorer_counts_both_ways() -> None:

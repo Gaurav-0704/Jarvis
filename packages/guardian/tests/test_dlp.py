@@ -433,3 +433,67 @@ def test_account_numbers_without_a_keyword_are_a_known_gap() -> None:
     waits for the local redaction model (Phase 4); long digit runs in email
     are mostly order and tracking numbers. Pinned so a change is deliberate."""
     assert redact("Send it to 12345678901 today").findings == ()
+
+
+# --- #155: context rules before the local redaction model ----------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "kind"),
+    [
+        ("PIN number 1234 for the card", "1234", "PASSWORD"),
+        ("my password was changed to Sunset#2026", "Sunset#2026", "PASSWORD"),
+        ("router login: admin / Tr0ub4dor&3", "Tr0ub4dor&3", "PASSWORD"),
+        ("creds for staging: user deploy, pw K9!vx77qp", "K9!vx77qp", "PASSWORD"),
+        ("the laptop unlocks with mia1987rocks", "mia1987rocks", "PASSWORD"),
+        (
+            "use 'correct horse battery' as the passphrase",
+            "correct horse battery",
+            "PASSWORD",
+        ),
+        ("Security answer for the bank is Rexie", "Rexie", "PASSWORD"),
+        ("Your code: 552 913.", "552 913", "OTP"),
+        ("Alarm disarm code: 4-4-1-9", "4-4-1-9", "OTP"),
+        ("use 908172 to approve", "908172", "OTP"),
+        ("Door code is 2580", "2580", "OTP"),
+        ("Visa ending 1881, cvv 737", "737", "CVV"),
+        ("checking 4400-1234-5678", "4400-1234-5678", "ACCOUNT"),
+        ("Send the deposit to 3301 4422 9917 today", "3301 4422 9917", "ACCOUNT"),
+        (
+            "iban: fr14 2004 1010 0505 0001 3m02 606",
+            "fr14 2004 1010 0505 0001 3m02 606",
+            "IBAN",
+        ),
+        ("passport no. X12345678, expires 2031", "X12345678", "GOV_ID"),
+        ("My SSN is 123 45 6789 for the form", "123 45 6789", "GOV_ID"),
+        ("Driver's licence D1234-56789-01234", "D1234-56789-01234", "GOV_ID"),
+        ("UK NI number QQ 12 34 56 C", "QQ 12 34 56 C", "GOV_ID"),
+        ("PAN ABCDE1234F", "ABCDE1234F", "GOV_ID"),
+    ],
+)
+def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
+    result = redact(text)
+    assert secret not in result.text, result.text
+    assert kind in {f.kind for f in result.findings}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Positive controls for the rules above: the same words, no secret.
+        "The password reset email never arrived.",
+        "Ask the password manager later.",
+        "PIN pad demo at the bank on Friday",
+        "Postal code 10115 Berlin",
+        "Error code 404 again",
+        "I'll pass on the party.",
+        "The answer is yes, see you Tuesday.",
+        "Send it to 12345678901 today",
+        "Route 66 trip in July",
+        "Use the code review checklist.",
+        "My SSN form is at home",
+        "Passport photos at 3pm",
+    ],
+)
+def test_context_rules_leave_ordinary_text(text: str) -> None:
+    assert redact(text).findings == (), redact(text).text
