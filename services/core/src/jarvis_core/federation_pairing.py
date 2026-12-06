@@ -413,13 +413,13 @@ def redeem_route(
         invite = parse_invite(body.invite)
     except InviteError:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "bad_invite"
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_invite"
         ) from None
     if settings.federation_origin is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "federation_off")
     problem = peer_origin_problem(f"https://{invite.host}", settings.federation_origin)
     if problem is not None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problem)
     return ApprovalOut(
         approval_id=_propose(
             db,
@@ -446,7 +446,7 @@ def _propose(
             source_ref=None,
         )
     except approvals.ApprovalError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     return card.id
 
 
@@ -495,9 +495,9 @@ def confirm_route(
             db.commit()
             raise HTTPException(status.HTTP_409_CONFLICT, "pairing_ended")
         db.commit()
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "wrong_number")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "wrong_number")
     if body.level not in FEDERATION_LEVELS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "bad_level")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_level")
     return ApprovalOut(
         approval_id=_propose(
             db,
@@ -564,7 +564,7 @@ def level_route(
     """Change a peer's level. Raising it (friend to partner) needs step-up;
     lowering it needs only the session."""
     if body.level not in FEDERATION_LEVELS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "bad_level")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_level")
     peer = _own_peer(db, principal.user_id, peer_id)
     if peer.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "not_active")

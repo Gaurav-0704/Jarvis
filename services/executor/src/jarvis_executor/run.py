@@ -117,6 +117,7 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             # The pasted invite (Phase 10): a code for the inviter's pairing
             # route, never sent itself; only HMACs derived from it leave.
             "invite",
+            "peer_id",  # an id (Phase 10)
             "repo",  # matched exactly against config (ADR 0040)
             "item_id",
         ):
