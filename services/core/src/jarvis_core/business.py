@@ -41,7 +41,7 @@ only; never message, result or draft text.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -76,7 +76,7 @@ from jarvis_agents.strategy_research import (
 )
 from jarvis_agents.thread import ThreadMessage
 from jarvis_agents.thread import render as threads_render
-from jarvis_core import audit, verification
+from jarvis_core import audit, verification, web_research
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -110,6 +110,14 @@ BOARD_ACTOR = "agent:board"
 MAX_POINT_DATA_CHARS = 80 + 400 + 5 * 12 + 120
 ALL_KINDS = frozenset(k.value for k in ResearchKind)
 FINDINGS_HEADER = "Findings (from what you gave me; nothing was looked up):"
+WEB_FINDINGS_HEADER = (
+    "Findings (from what you gave me and the pages you approved; what a site "
+    "says is marked as the site's):"
+)
+PAGES_OFFER = (
+    "To answer this well I'd like to read {n} web page{s}. Nothing is read "
+    "until you approve the card in Approvals with your passkey:"
+)
 OPTIONS_HEADER = "Options:"
 DRAFTS_HEADER = "Drafts (kept under Drafts; nothing is posted or sent):"
 BOARD_HEADER = "The Board's view (three fixed members; you decide):"
@@ -252,8 +260,12 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
     sources the app links."""
     lines: list[str] = []
     n = 0
+    cited = {s for f in result.findings for s in f.sources} | {
+        s for o in result.options for p in o.points for s in p.sources
+    }
     if result.findings:
-        lines.append(FINDINGS_HEADER)
+        web = any(s.startswith("web:") for s in cited)
+        lines.append(WEB_FINDINGS_HEADER if web else FINDINGS_HEADER)
         for f in result.findings:
             n += 1
             lines.append(f"- {f.text} [I{n}]")
@@ -474,6 +486,34 @@ DEPTS: dict[Department, _Dept] = {
 }
 
 
+def _offer_pages(run: _Run, task: Task, result: Any, extra: dict[str, Any]) -> None:
+    """Pages the department named become one ``web.fetch`` card, only when
+    pages were allowed (no web text in the task yet, #68). Shown by code."""
+    pages = getattr(result, "pages", ())
+    if not pages or not extra.get("pages_allowed"):
+        return
+    card, urls, dropped = web_research.propose_pages(
+        run.db, run.owner_id, task.id, pages
+    )
+    run.record(
+        web_research.DEPARTMENT_ACTOR,
+        "web.pages_proposed",
+        {
+            "approval": Ref.of("approval", card.id) if card else None,
+            "pages": len(urls),
+            "dropped": dropped,
+        },
+    )
+    if card is None:
+        return
+    n = len(urls)
+    lines = [
+        PAGES_OFFER.format(n=n, s="" if n == 1 else "s"),
+        *(f"- {u}" for u in urls),
+    ]
+    run.add("assistant", "\n".join(lines))
+
+
 def render_reply(reply: str, questions: Sequence[str]) -> str:
     """The CEO's reply and the department's questions, marked as not
     verified; posted apart from the verified result."""
@@ -535,6 +575,19 @@ def _work(
         raise _Stop(NO_USABLE_RESULT)
 
     spec = departments.spec(plan.department)
+    extra: dict[str, Any] = {}
+    web_texts: dict[str, str] = {}
+    if plan.department is Department.STRATEGY_RESEARCH:
+        # Slice 3b (ADR 0029): the task's read pages as web findings, and
+        # pages may be named only while no web text is in the task.
+        web = web_research.web_sources(run.db, run.owner_id, task.id)
+        extra = {
+            "web": web,
+            "pages_allowed": not web_research.has_web_text(
+                run.db, run.owner_id, task.id
+            ),
+        }
+        web_texts = web_research.source_text(web)
     notes = ""
     for round_no in range(MAX_REVISIONS + 1):
         result = run.call(
@@ -550,6 +603,7 @@ def _work(
                 today=today,
                 time_zone=time_zone,
                 notes=notes,
+                **extra,
             ),
         )
         run.record(
@@ -582,10 +636,18 @@ def _work(
             if held:
                 lines += ["", _held_line(held)]
             run.add("assistant", render_reply("\n".join(lines), result.questions))
+            _offer_pages(run, task, result, extra)
             run.db.commit()
             return
         checks = _verify(
-            run, name, today, ZoneInfo(time_zone), thread, claims, claim_kinds(kinds)
+            run,
+            name,
+            today,
+            ZoneInfo(time_zone),
+            thread,
+            claims,
+            claim_kinds(kinds),
+            extra_sources=web_texts,
         )
         desk = report(STAKES, *checks)
         run.record(
@@ -641,6 +703,7 @@ def _work(
                 claims=claims,
             )
             dept.keep(run, result, shown)
+            _offer_pages(run, task, result, extra)
             run.db.commit()
             return
         l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
@@ -981,10 +1044,13 @@ def _verify(
     claims: Sequence[Claim],
     allowed_kinds: frozenset[str],
     budget: Any = None,
+    extra_sources: Mapping[str, str] | None = None,
 ) -> list[Check]:
     """L0, L1 and, if they pass, L2 for one result's claims. L0 checks the
-    claim kinds again, behind the scope guard."""
-    texts = verification.source_text(thread)
+    claim kinds again, behind the scope guard. ``extra_sources`` are web
+    pages' quoted words (untrusted, shown in the verifier's untrusted
+    block)."""
+    texts = {**verification.source_text(thread), **(extra_sources or {})}
     grounding = l1(claims, texts, today=today, owner_zone=zone)
     checks = [
         l0(

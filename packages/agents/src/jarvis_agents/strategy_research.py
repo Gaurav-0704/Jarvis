@@ -8,8 +8,16 @@ Its result is typed and checked here:
   from (rule 6);
 * **options**: choices the owner is weighing, each a short name and pro
   and con **points**, every point citing its sources;
-* **questions** for the owner, including what would need live web research
-  (not available until Phase 5 slice 3).
+* **questions** for the owner;
+* **pages** (Phase 5 slice 3b, ADR 0029): at most five web pages the
+  department would like to read, only while no web text has entered the
+  task. Code checks each against the fetch rules and makes one approval
+  card; nothing is fetched unless the owner signs it.
+
+Web findings (claims the quarantined web reader took from pages the owner
+approved, each with an exact quote) are shown as data, cited as ``W1``...
+and mapped to ``web:<page id>`` sources: statements by a site, never by
+the owner.
 
 Any unknown field, a finding or point with no source, a source that isn't
 an owner message in this thread, or oversize text refuses the whole answer
@@ -49,6 +57,8 @@ MAX_POINTS = 6
 MAX_QUESTIONS = 5
 MAX_QUESTION_CHARS = 200
 MAX_SOURCES = 5
+MAX_PAGES = 5
+MAX_PAGE_CHARS = 300
 
 
 class ResearchKind(StrEnum):
@@ -113,6 +123,8 @@ RESULT_SCHEMA: dict[str, Any] = {
             },
         },
         "questions": _STRINGS,
+        # Optional (slice 3b): pages to ask the owner to approve reading.
+        "pages": _STRINGS,
     },
     "required": ["summary", "findings", "options", "questions"],
     "additionalProperties": False,
@@ -155,6 +167,9 @@ class ResearchResult:
     questions: tuple[str, ...]
     request_id: uuid.UUID | None = None
     prompt_ref: str = ""
+    # Pages the department asks to read (unchecked strings; the core checks
+    # them with the fetch rules). Empty unless pages were allowed.
+    pages: tuple[str, ...] = ()
 
     def as_data(self, refs: Mapping[str, str] | None = None) -> str:
         """The result as JSON, for the CEO's review (code-serialised).
@@ -275,14 +290,55 @@ def _option(raw: object, known: Mapping[str, str]) -> Option:
     return Option(name=name, points=points)
 
 
-def parse_result(text: str, known_sources: Mapping[str, str]) -> ResearchResult:
+@dataclass(frozen=True)
+class WebSource:
+    """One read page as the department sees it: its ref (``W1``), source
+    id (``web:<page id>``), site and the reader's checked claims, each with
+    its exact quote."""
+
+    label: str
+    source_id: str
+    host: str
+    claims: tuple[tuple[str, str], ...]
+
+
+def render_web(web: Sequence[WebSource]) -> str:
+    """The web findings as a data block (code-written lines)."""
+    lines: list[str] = []
+    for w in web:
+        lines.append(f"[{w.label}] from the site {w.host} (not the owner)")
+        lines += [f'  - {text} (quote: "{words}")' for text, words in w.claims]
+    return quote("web_findings", "\n".join(lines))
+
+
+def _pages(raw: object) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            clean_text(p, "page", MAX_PAGE_CHARS)
+            for p in clean_list(raw, "pages", MAX_PAGES)
+        )
+    )
+
+
+def parse_result(
+    text: str, known_sources: Mapping[str, str], *, pages_allowed: bool = False
+) -> ResearchResult:
     """Check the department's JSON answer.
 
-    ``known_sources`` maps the refs of the owner messages the department
-    was shown to their source ids. Findings and points come back citing
-    source ids; anything citing something else is refused (rule 6).
+    ``known_sources`` maps the refs the department was shown (owner
+    messages, web findings) to their source ids. Findings and points come
+    back citing source ids; anything citing something else is refused
+    (rule 6). ``pages`` is optional; it is kept only when ``pages_allowed``
+    (no web text in the task yet), else dropped.
     """
-    data = load_object(text, RESULT_SCHEMA["required"], "strategy research")
+    try:
+        data = load_object(
+            text, [*RESULT_SCHEMA["required"], "pages"], "strategy research"
+        )
+    except AgentOutputError:
+        data = load_object(text, RESULT_SCHEMA["required"], "strategy research")
+        data["pages"] = []
+    pages = _pages(data["pages"])
     summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
     findings = tuple(
         _finding(f, known_sources)
@@ -304,7 +360,11 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> ResearchResult:
         msg = "result has no summary, findings, options or questions"
         raise AgentOutputError(msg)
     return ResearchResult(
-        summary=summary, findings=findings, options=options, questions=questions
+        summary=summary,
+        findings=findings,
+        options=options,
+        questions=questions,
+        pages=pages if pages_allowed else (),
     )
 
 
@@ -319,9 +379,13 @@ async def run[R: Reservation](
     today: date,
     time_zone: str = "UTC",
     notes: str = "",
+    web: Sequence[WebSource] = (),
+    pages_allowed: bool = False,
 ) -> ResearchResult:
     """Do one brief. ``today`` is the date in the owner's ``time_zone``;
-    ``notes`` are the CEO's or the desk's revision notes, if any."""
+    ``notes`` are the CEO's or the desk's revision notes, if any; ``web``
+    are the task's read pages; ``pages_allowed`` says the department may
+    ask to read pages (no web text in the task yet)."""
     prompt = prompts.load(PROMPT)
     parts = [
         f"Today's date: {today.isoformat()} "
@@ -332,6 +396,13 @@ async def run[R: Reservation](
     if notes:
         parts.append(quote("revision_notes", notes))
     parts.append(threads.render(thread))
+    if web:
+        parts.append(render_web(web))
+    parts.append(
+        "Pages: you may name up to 5 web pages to read."
+        if pages_allowed
+        else "Pages: leave pages empty."
+    )
     response = await gateway.complete(
         ModelRequest(
             owner_id=owner_id,
@@ -345,7 +416,8 @@ async def run[R: Reservation](
     if response.stop_reason != "end_turn":
         msg = f"strategy research stopped early ({response.stop_reason})"
         raise AgentOutputError(msg)
-    result = parse_result(response.text, threads.owner_refs(thread))
+    known = {**threads.owner_refs(thread), **{w.label: w.source_id for w in web}}
+    result = parse_result(response.text, known, pages_allowed=pages_allowed)
     return ResearchResult(
         summary=result.summary,
         findings=result.findings,
@@ -353,4 +425,5 @@ async def run[R: Reservation](
         questions=result.questions,
         request_id=response.request_id,
         prompt_ref=prompt.ref,
+        pages=result.pages,
     )

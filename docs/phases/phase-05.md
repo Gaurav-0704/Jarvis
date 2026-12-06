@@ -81,7 +81,14 @@ Starts only after decision 2, Track A slice 3's egress allowlist (#69) and, if t
 
 **Built in two PRs (ADR 0028):**
 - **3a, the fetch path** (item 8 and #99, `phase-05/slice-3a-web-fetch`): the `web.fetch` action kind (up to 5 URLs, one passkey); URL rules (https, no query string, fragment, credentials, IP literal or internationalised host, short plain path); a `web_fetch` egress purpose whose hosts are exactly the signed card's for that run; the executor's page fetcher (200, HTML or plain text, 2 MB, 15 s); `web_pages` storage (visible text, links as data, DLP, sealed; migration 0033); the Business task's "Web pages" panel and the card. No model reads page text in 3a. Known gap: no retention limit or owner delete for `web_pages` yet (#269).
-- **3b, the reader and research** (items 9-10): the quarantined web reader, `web:` sources, the department naming pages, the router's `web` connected, and the injection evals.
+- **3b, the reader and research** (items 9-10, `phase-05/slice-3b-web-reader`, ADR 0029):
+  - the quarantined web reader: no tools, at most 6 claims, each with an exact quote that code checks against the page, no web addresses;
+  - the `web_read` job after an executed card, with readings stored sealed (migration 0034);
+  - research resumes by itself, with the read pages as `web:` sources (untrusted; the verifier sees the pages' quoted words);
+  - the department may name up to 5 pages as one card, only before any web text is in the task;
+  - a Business hand-off may carry the `web` need;
+  - the injection evals (#152).
+  The real-model reader run is asked of the coordinator.
 8. **Web fetch path** (#147), as the owner decides (decision 2). The recommendation: the department or the owner names pages; the owner approves the fetch list in one card; only the executor fetches (#99), through the egress allowlist (#69); pages go through the visible-text converter (#67) and DLP; links in them are never followed (#68).
 9. **Quarantined web reader** (#149). The only model that reads page text: no tools, returns typed fields (claims with the page's `web:` ref and a quote span) validated by code (ADR 0014). Page sources are untrusted kind `web:`; the verifier reads them in its untrusted block. Strategy & Research, the Business CEO and the Board see the typed fields only.
 10. **Web research evals** (#152): injection in page text (visible and hidden), pages that claim to be the owner, a page that tells the reader to fetch another URL, and look-alike sources. The #66 harness gets web fixtures; the real-model run is asked of the coordinator.

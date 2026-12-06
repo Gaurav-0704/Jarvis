@@ -58,7 +58,14 @@ from jarvis_agents import daily_brief
 from jarvis_agents.daily_brief import Moment
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.output import AgentOutputError
-from jarvis_core import execute_job, gate, jobs, verification, verifier_eval
+from jarvis_core import (
+    execute_job,
+    gate,
+    jobs,
+    verification,
+    verifier_eval,
+    web_research,
+)
 from jarvis_core.db.models import (
     DEFAULT_TIME_ZONE,
     ChecklistItem,
@@ -685,5 +692,6 @@ def tick(
             **handlers(gateway, settings),
             **google_jobs.handlers(gateway, settings),
             **execute_job.handlers(settings),
+            **web_research.handlers(gateway),
         },
     )
