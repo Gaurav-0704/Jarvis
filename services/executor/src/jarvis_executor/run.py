@@ -40,6 +40,7 @@ from jarvis_core.actions import (
     SPOKEN_TEXT,
     CalendarEventDraft,
     EmailDraft,
+    FederationMessage,
     OwnerTestCall,
     OwnerVerifyCall,
     WebFetch,
@@ -59,6 +60,7 @@ from jarvis_core.google.connection import access_token, lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
 from jarvis_executor import limits
+from jarvis_executor.federation_send import FederationSender
 from jarvis_executor.google_write import GoogleWriter, WriteError
 from jarvis_executor.telephony import Telephony, TelephonyError, from_settings
 from jarvis_executor.verify import SignatureError, verify_approval
@@ -317,10 +319,15 @@ def _perform(
     reader: GoogleClient,
     fetcher: PageFetcher,
     telephony: Telephony | None = None,
+    sender: FederationSender | None = None,
 ) -> str:
     """Step 2: the outbound call (Google, telephony, or the pages of a
     ``web.fetch``). No transaction is open."""
     typed = parse_payload(plan.action, plan.payload)
+    if isinstance(typed, FederationMessage):
+        return (sender or FederationSender()).send_message(
+            factory, plan.owner_id, plan.approval_id, typed, datetime.now(UTC)
+        )
     if isinstance(typed, WebFetch):
         return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)
     if isinstance(typed, (OwnerVerifyCall, OwnerTestCall)):
@@ -349,6 +356,7 @@ def execute(
     reader: GoogleClient | None = None,
     fetcher: PageFetcher | None = None,
     telephony: Telephony | None = None,
+    sender: FederationSender | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
     """Run one approved action. Returns an outcome code for the job."""
@@ -366,6 +374,7 @@ def execute(
                 reader or GoogleClient(),
                 fetcher or PageFetcher(),
                 telephony,
+                sender,
             )
     except Exception as exc:
         code = exc.code if isinstance(exc, WriteError) else type(exc).__name__

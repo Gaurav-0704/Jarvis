@@ -202,6 +202,9 @@ class Settings(BaseSettings):
     # reach this instance at (https://<host>, no path). The public agent card
     # is served only while it is set.
     federation_origin: str | None = None
+    # The tailnet sidecar's outbound proxy (http://<private IPv4>:<port>):
+    # the only route to a .ts.net peer. Unset = tailnet peers unreachable.
+    federation_proxy: str | None = None
     # First sync: this many days of INBOX, at most this many messages.
     gmail_initial_days: int = Field(default=14, ge=1, le=90)
     gmail_initial_max: int = Field(default=200, ge=1, le=2000)
@@ -232,6 +235,7 @@ class Settings(BaseSettings):
         "google_client_secret",
         "google_redirect_uri",
         "federation_origin",
+        "federation_proxy",
         "model_router",
         "model_ceo",
         "model_department",
@@ -381,6 +385,13 @@ class Settings(BaseSettings):
                 check_origin(self.federation_origin)
             except ValueError as exc:
                 raise RuntimeError(f"JARVIS_FEDERATION_ORIGIN: {exc}") from None
+        if self.federation_proxy is not None:
+            from jarvis_guardian import egress
+
+            try:
+                egress.federation_proxy_url(self.federation_proxy)
+            except ValueError as exc:
+                raise RuntimeError(f"JARVIS_FEDERATION_PROXY: {exc}") from None
 
     def google_configured(self) -> bool:
         """Whether the Gmail connection can be offered (all three set)."""

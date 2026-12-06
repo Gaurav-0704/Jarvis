@@ -191,8 +191,13 @@ def configure_federation_proxy(url: str | None) -> None:
     literal>:<port>``, nothing else), or clear it. Without it a ``.ts.net``
     peer can't be reached at all."""
     _federation_proxy.clear()
-    if url is None:
-        return
+    if url is not None:
+        _federation_proxy.append(federation_proxy_url(url))
+
+
+def federation_proxy_url(url: str) -> str:
+    """``url`` normalised, or ValueError unless it is ``http://<private
+    IPv4 literal>:<port>`` with nothing else."""
     parsed = httpx2.URL(url)
     try:
         ip = ipaddress.ip_address(parsed.host)
@@ -209,7 +214,7 @@ def configure_federation_proxy(url: str | None) -> None:
     ):
         msg = "the federation proxy must be http://<private IPv4>:<port>"
         raise ValueError(msg)
-    _federation_proxy.append(f"http://{ip}:{parsed.port}")
+    return f"http://{ip}:{parsed.port}"
 
 
 def reserved_host(host: str) -> bool:

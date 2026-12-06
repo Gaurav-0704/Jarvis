@@ -397,6 +397,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.session_factory, push_notifier(settings)
             )
         )
+        # A tailnet peer is reached only through the sidecar's proxy (ADR 0034).
+        egress.configure_federation_proxy(settings.federation_proxy)
     app.state.gateway = build_gateway(
         settings, getattr(app.state, "session_factory", None)
     )
