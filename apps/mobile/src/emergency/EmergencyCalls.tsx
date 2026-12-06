@@ -20,7 +20,7 @@ import { formatDateTime } from "@/format";
 import { useRefreshOnFocus } from "@/refresh/useRefreshOnFocus";
 import { useTheme } from "@/theme";
 
-const E164 = /^\+[1-9]\d{7,14}$/;
+const E164 = /^\+[1-9]\d{6,14}$/; // as the server's E164
 const CODE = /^\d{6}$/;
 
 const ERRORS: Record<string, string> = {
