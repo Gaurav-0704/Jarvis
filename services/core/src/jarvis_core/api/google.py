@@ -459,7 +459,9 @@ def propose_event(
     try:
         zone = ZoneInfo(zone_name)
     except (ZoneInfoNotFoundError, ValueError):
-        zone_name, zone = "UTC", ZoneInfo("UTC")
+        # Refuse rather than quietly propose the event in UTC (#242): the
+        # owner fixes the zone in settings and proposes again.
+        raise HTTPException(status.HTTP_409_CONFLICT, "unknown_time_zone") from None
     start = datetime.combine(item.on_date, time(hours, minutes), zone)
     source = short_domain(email.sender_domain) if email is not None else "email"
     title = f"Meeting ({source})"
