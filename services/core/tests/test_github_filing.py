@@ -53,16 +53,30 @@ class FakeGitHub:
     issues: list[dict[str, Any]] = field(default_factory=list)
     seen: list[httpx2.Request] = field(default_factory=list)
     fail_post: int | None = None
+    # GitHub created the issue but the answer never arrived (review of #305).
+    lose_answer: bool = False
+    # GitHub dropped a label it didn't know (review of #305).
+    drop_labels: bool = False
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         self.seen.append(request)
         if request.method == "GET":
-            return httpx2.Response(200, json=list(reversed(self.issues)))
+            # Honours the lookup's label filter, as GitHub does.
+            wanted = request.url.params.get("labels")
+            shown = [
+                i
+                for i in reversed(self.issues)
+                if wanted is None or wanted in [x["name"] for x in i["labels"]]
+            ]
+            return httpx2.Response(200, json=shown)
         if self.fail_post is not None:
             return httpx2.Response(self.fail_post, json={"message": "secret detail"})
         body = json.loads(request.content)
-        issue = {"number": len(self.issues) + 1, **body}
+        labels = [] if self.drop_labels else [{"name": n} for n in body["labels"]]
+        issue = {"number": len(self.issues) + 1, **body, "labels": labels}
         self.issues.append(issue)
+        if self.lose_answer:
+            raise httpx2.ReadTimeout("no answer", request=request)
         return httpx2.Response(201, json=issue)
 
     def writer(self) -> GitHubWriter:
@@ -208,6 +222,7 @@ def test_an_item_is_filed_once_after_a_passkey_approval(
     assert card["action"] == "github.issue.create"
     assert card["payload"] == {
         "repo": REPO,
+        "item_id": str(item_id),
         "title": "Show the week on the calendar screen",
         "body": "## Feature\n\n## Problem\nThe calendar shows one day.",
         "labels": ["feature", "from-assistant"],
@@ -227,7 +242,7 @@ def test_an_item_is_filed_once_after_a_passkey_approval(
     assert post.headers["authorization"] == f"Bearer {TOKEN}"
     sent = json.loads(post.content)
     assert sent["labels"] == ["feature", "from-assistant"]
-    assert sent["body"].endswith(marker(approval_id))
+    assert sent["body"].endswith(marker(item_id))
     assert "PROMPT-TEXT-NEVER-FILED" not in post.content.decode()  # never filed
 
     row = _approval(owner, approval_id)
@@ -264,10 +279,16 @@ def test_an_owner_only_item_is_labelled_for_owner_review(owner: Owner) -> None:
 
 def test_a_retry_after_a_crash_adopts_the_filed_issue(owner: Owner) -> None:
     gh = FakeGitHub()
-    approval_id = _approved(owner, _item(owner))
+    item_id = _item(owner)
+    approval_id = _approved(owner, item_id)
     # A run that filed the issue and then crashed before recording it.
     gh.issues.append(
-        {"number": 7, "title": "x", "body": f"text\n\n{marker(approval_id)}"}
+        {
+            "number": 7,
+            "title": "x",
+            "body": f"text\n\n{marker(item_id)}",
+            "labels": [{"name": "from-assistant"}],
+        }
     )
     assert _run(owner, gh, approval_id) == "executed"
     assert gh.posts() == []  # adopted, not filed twice
@@ -372,3 +393,67 @@ def test_the_sweep_marks_a_filed_item(owner: Owner) -> None:
         assert engineering_filing.sweep(db) == 0
         item = db.get(EngineeringItem, item_id)
         assert item is not None and item.status == "filed"
+
+
+# --- review of #305 -----------------------------------------------------------------
+
+
+def test_a_lost_answer_then_a_new_card_adopts_the_issue(owner: Owner) -> None:
+    """GitHub filed it but the answer timed out: the run fails, the owner
+    proposes again, and the new card finds the item's marker: one issue."""
+    gh = FakeGitHub(lose_answer=True)
+    item_id = _item(owner)
+    first = _approved(owner, item_id)
+    assert _run(owner, gh, first) == "failed:unreachable"
+    assert len(gh.issues) == 1  # GitHub did file it
+    gh.lose_answer = False
+    second = _approved(owner, item_id)  # allowed: the first card failed
+    assert _run(owner, gh, second) == "executed"
+    assert len(gh.posts()) == 1  # adopted, not filed again
+    assert _approval(owner, second).exec_ref == "1"
+
+
+def test_an_issue_without_the_label_is_a_loud_failure(owner: Owner) -> None:
+    gh = FakeGitHub(drop_labels=True)
+    approval_id = _approved(owner, _item(owner))
+    assert _run(owner, gh, approval_id) == "failed:github_label_dropped"
+
+
+def test_a_card_from_a_former_operator_is_refused(owner: Owner) -> None:
+    gh = FakeGitHub()
+    approval_id = _approved(owner, _item(owner))
+    owner.app.state.settings = owner.settings.model_copy(
+        update={"engineering_operator_id": uuid.uuid4()}
+    )
+    assert _run(owner, gh, approval_id) == "refused:not_operator"
+    assert gh.seen == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ask @someone to review it.",
+        "Ping @org/team about it.",
+        "Same as other/repo#12.",
+    ],
+)
+def test_mentions_and_cross_repository_refs_are_refused(
+    owner: Owner, text: str
+) -> None:
+    with owner.factory() as db, db.begin():
+        row = EngineeringItem(
+            owner_id=owner.owner,
+            kind="fix",
+            title="Fix the date",
+            issue_body=f"## Problem\n{text}",
+            prompt=None,
+            owner_only=True,
+            labels=["fix"],
+            status="draft",
+        )
+        db.add(row)
+        db.flush()
+        item_id = row.id
+    r = _file(owner, item_id)
+    assert (r.status_code, r.json()["detail"]) == (400, "invalid_payload")
+    assert _file(owner, _item(owner)).status_code == 200  # control

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
 from jarvis_core import approvals, audit
@@ -100,6 +100,7 @@ def propose(
             action=FILING_KIND,
             payload={
                 "repo": settings.engineering_repo,
+                "item_id": str(item.id),
                 "title": item.title,
                 "body": item.issue_body,
                 "labels": labels_for(item),
@@ -153,10 +154,16 @@ def mark_filed(db: Session, approval_id: uuid.UUID) -> bool:
 
 
 def sweep(db: Session) -> int:
-    """Mark filed every draft item whose filing approval has run."""
+    """Mark filed every draft item whose filing approval has run (only
+    items still in draft are looked at)."""
+    drafts = select(
+        func.concat("engineering_item:", cast(EngineeringItem.id, String))
+    ).where(EngineeringItem.status == "draft")
     rows = db.scalars(
         select(Approval.id).where(
-            Approval.action == FILING_KIND, Approval.exec_status == "executed"
+            Approval.action == FILING_KIND,
+            Approval.exec_status == "executed",
+            Approval.source_ref.in_(drafts),
         )
     ).all()
     return sum(int(mark_filed(db, approval_id)) for approval_id in rows)

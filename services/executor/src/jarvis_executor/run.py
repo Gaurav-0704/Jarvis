@@ -107,6 +107,8 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             "in_reply_to",
             "number_id",
             "number_hash",
+            "repo",  # matched exactly against config (ADR 0040)
+            "item_id",
         ):
             continue
         values = value if isinstance(value, list) else [value]
@@ -191,6 +193,9 @@ def prepare(
             return _refuse(db, row, "not_configured", at)
         if typed.repo != settings.engineering_repo:
             return _refuse(db, row, "repo_changed", at)
+        if settings.engineering_operator_id != row.owner_id:
+            # A card approved before the operator changed can't file (D1).
+            return _refuse(db, row, "not_operator", at)
     if isinstance(typed, OwnerTestCall):
         # #221: refused here, before execute.started, not after; the call
         # step checks again (the number may change in between).

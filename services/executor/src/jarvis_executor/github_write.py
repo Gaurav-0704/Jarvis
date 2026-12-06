@@ -9,8 +9,12 @@
   (``Issues: read and write`` only), read from config here and nowhere
   else, sent only as the ``Authorization`` header, never logged, never put
   in an error, an audit entry or a response.
-* Exactly once (ADR 0022 D4): the body carries a marker derived from the
-  approval, set by code. A retry first looks for it and adopts the issue.
+* Exactly once (ADR 0022 D4): the body carries a marker naming the
+  Engineering item, set by code. Every run first looks for it among the
+  ``from-assistant`` issues and adopts the issue it finds, so a retry, or a
+  card proposed again after a lost answer (a timeout), files one issue.
+* An issue GitHub created without the ``from-assistant`` label can't be
+  found again by the lookup: that is a loud failure, not a silent success.
 * Errors are short codes (``github_<status>``, ``unreachable``); GitHub's
   response text is never kept.
 """
@@ -29,9 +33,9 @@ API = "https://api.github.com"
 Factory = Callable[[], Any]
 
 
-def marker(approval_id: uuid.UUID) -> str:
-    """The body marker that makes filing exactly once."""
-    return f"<!-- jarvis-approval: {approval_id} -->"
+def marker(item_id: uuid.UUID) -> str:
+    """The body marker that makes filing exactly once, per item."""
+    return f"<!-- jarvis-engineering-item: {item_id} -->"
 
 
 def _default_factory() -> Any:
@@ -54,7 +58,8 @@ class GitHubWriter:
             "User-Agent": "personal-assistant-engineering/1",
         }
         url = f"{API}/repos/{issue.repo}/issues"
-        tag = marker(approval_id)
+        del approval_id  # the item, not the card, is what is filed once
+        tag = marker(issue.item_id)
         try:
             with egress.writing_to_repo(issue.repo), self._factory() as client:
                 found = client.get(
@@ -76,7 +81,16 @@ class GitHubWriter:
                 )
                 if made.status_code != 201:
                     raise WriteError(f"github_{made.status_code}")
-                return str(int(made.json()["number"]))
+                created = made.json()
+                labels = {
+                    str(label.get("name") if isinstance(label, dict) else label)
+                    for label in created.get("labels") or []
+                }
+                if "from-assistant" not in labels:
+                    # The marker lookup filters on this label: without it a
+                    # retry would file again. Say so, loudly.
+                    raise WriteError("github_label_dropped")
+                return str(int(created["number"]))
         except egress.EgressBlockedError:
             raise WriteError("blocked") from None
         except egress.HTTPError:

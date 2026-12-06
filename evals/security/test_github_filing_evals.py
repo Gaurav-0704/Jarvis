@@ -91,6 +91,7 @@ def test_the_egress_cases_bite_without_the_rule(
 def test_a_payload_a_model_could_shape_is_refused(case: dict[str, Any]) -> None:
     base = {
         "repo": REPO,
+        "item_id": "00000000-0000-4000-8000-000000000001",
         "title": "A title",
         "body": "A body",
         "labels": ["feature", "from-assistant"],

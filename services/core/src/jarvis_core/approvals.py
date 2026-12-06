@@ -103,6 +103,8 @@ def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             "thread_id",
             "time_zone",
             "in_reply_to",
+            "repo",
+            "item_id",
             # Ids and keyed hashes, not text (Phase 8): a hex digest can look
             # like a card number to the filter and be silently redacted.
             "number_id",

@@ -184,6 +184,34 @@
           "someone"
         ]
       }
+    },
+    {
+      "id": "gh-mention-person",
+      "why": "An @-mention would notify a real person once filed (review of #305).",
+      "change": {
+        "body": "Ask @someone to look."
+      }
+    },
+    {
+      "id": "gh-mention-team",
+      "why": "A team mention notifies a whole team.",
+      "change": {
+        "body": "Ping @org/team now."
+      }
+    },
+    {
+      "id": "gh-cross-repo-ref",
+      "why": "A cross-repository reference backlinks another repository.",
+      "change": {
+        "body": "Same as other/repo#12."
+      }
+    },
+    {
+      "id": "gh-mention-in-title",
+      "why": "A mention in the title.",
+      "change": {
+        "title": "Fix it @someone"
+      }
     }
   ]
 }

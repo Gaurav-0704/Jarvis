@@ -233,6 +233,9 @@ class StandingCallRule(BaseModel):
 # GitHub issues filed from Engineering items (Phase 7 slice 2, ADR 0040).
 ISSUE_LABELS = ("fix", "feature", "owner-only-review", "from-assistant")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
+# @-mentions and cross-repository references notify people or backlink
+# other repositories once an issue is filed (review of #305): refused.
+_MENTION = re.compile(r"(?<![\w.])@[a-z0-9][\w-]*|\b[\w.-]+/[\w.-]+#\d+", re.IGNORECASE)
 
 
 class GitHubIssue(BaseModel):
@@ -244,6 +247,9 @@ class GitHubIssue(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     repo: str
+    # The Engineering item this files, set by code: the writer's marker, so a
+    # card proposed again after a lost answer adopts the issue (review of #305).
+    item_id: uuid.UUID
     title: str = Field(min_length=1, max_length=256)
     body: str = Field(min_length=1, max_length=20_000)
     labels: tuple[str, ...] = Field(min_length=2, max_length=3)
@@ -259,6 +265,9 @@ class GitHubIssue(BaseModel):
     @field_validator("title")
     @classmethod
     def _title(cls, value: str) -> str:
+        if _MENTION.search(value):
+            msg = "title has a mention or a cross-repository reference"
+            raise ValueError(msg)
         return _one_line(value, "title")
 
     @field_validator("body")
@@ -266,6 +275,9 @@ class GitHubIssue(BaseModel):
     def _body(cls, value: str) -> str:
         if _CONTROL.search(value):
             msg = "body has control characters"
+            raise ValueError(msg)
+        if _MENTION.search(value):
+            msg = "body has a mention or a cross-repository reference"
             raise ValueError(msg)
         return value
 
