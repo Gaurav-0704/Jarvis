@@ -24,6 +24,47 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 
 jobs:
+  # Which parts a change touches (#308): jobs a change can't affect are
+  # skipped on pull requests to stay inside the Actions budget. Pushes to main
+  # run everything. Python tests, the secret scan and the migrations check
+  # always run (repo tests read the docs and CLAUDE.md).
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.areas.outputs.code }}
+      app: ${{ steps.areas.outputs.app }}
+      deps: ${{ steps.areas.outputs.deps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify changed files
+        id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            printf 'code=true\napp=true\ndeps=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE"..."$HEAD")
+          printf '%s\n' "$files"
+          # Code: anything but docs/ and Markdown, except CLAUDE.md (evals read it).
+          code=false
+          if printf '%s\n' "$files" | grep -Ev '^(docs/|.*\.md$)' | grep -q . \
+             || printf '%s\n' "$files" | grep -qx 'CLAUDE.md'; then code=true; fi
+          app=false
+          if printf '%s\n' "$files" | grep -q '^apps/mobile/'; then app=true; fi
+          deps=false
+          if printf '%s\n' "$files" | grep -Eq '(requirements[^/]*\.txt|pyproject\.toml|package(-lock)?\.json)$|^infra/requirements/'; then deps=true; fi
+          printf 'code=%s\napp=%s\ndeps=%s\n' "$code" "$app" "$deps" | tee -a "$GITHUB_OUTPUT"
+
   python:
     name: Python (ruff, mypy, pytest)
     runs-on: ubuntu-24.04
@@ -72,6 +113,8 @@ jobs:
         run: pytest
 
   smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The end-to-end smoke test (#96): the real core from source with the
     # scripted fake model, on a fresh database. No network beyond the runner,
     # no keys; it never calls a real model.
@@ -111,6 +154,8 @@ jobs:
         run: bash infra/scripts/smoke-ci.sh ci 8765
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Core image (build, run, probe)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -124,6 +169,8 @@ jobs:
         run: bash infra/scripts/probe-core.sh jarvis-core:ci
 
   typescript:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     name: TypeScript (eslint, tsc, jest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -191,6 +238,8 @@ jobs:
         run: python3 infra/scripts/check_migrations.py origin/main
 
   dependency-audit:
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     name: Dependency audit (pip-audit, npm audit)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -221,6 +270,8 @@ jobs:
         run: npm audit --audit-level=high
 
   security-evals:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: Security evals
     runs-on: ubuntu-24.04
     timeout-minutes: 15
