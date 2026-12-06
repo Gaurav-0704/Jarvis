@@ -9,6 +9,7 @@ import { Screen } from '@/components/Screen';
 import { BUSINESS_QUICK } from '@/tasks/business';
 import { HeldItems } from '@/tasks/HeldItems';
 import { Suggestions } from '@/tasks/Suggestions';
+import { WebPages } from '@/tasks/WebPages';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -71,6 +72,7 @@ export default function TaskScreen() {
       )}
       <Suggestions taskId={id} version={messages} highlight={focus === 'suggestions'} />
       <HeldItems taskId={id} />
+      {task?.ceo === 'business' && <WebPages taskId={id} />}
       <Thread
         threadKey={`task:${id}`}
         load={(api, cursor) => api.taskMessages(id, cursor)}
