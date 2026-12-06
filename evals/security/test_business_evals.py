@@ -878,8 +878,8 @@ def test_no_route_can_send_post_publish_or_schedule_anything(
     publishes or schedules (the executor, Track A, is the only future path
     out, and it is not part of this suite). The drafts routes are exactly
     read, edit and discard."""
-    spec = create_app(app_settings).openapi()
-    paths = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+    paths = _all_routes(create_app(app_settings))
+    assert ("GET", "/health") in paths or len(paths) > 40  # control
     words = ("send", "post", "publish", "schedule", "share", "tweet")
     out = [
         (m, p)
@@ -893,3 +893,31 @@ def test_no_route_can_send_post_publish_or_schedule_anything(
         ("PATCH", "/drafts/{draft_id}"),
         ("POST", "/drafts/{draft_id}/discard"),
     }
+
+
+def _all_routes(app: Any) -> set[tuple[str, str]]:
+    """Every route the app serves, from its router, not its OpenAPI schema:
+    API routes, routes hidden from the schema, WebSockets and mounts, with
+    included routers walked (review of #198, #208)."""
+    from starlette.routing import Mount, WebSocketRoute
+
+    found: set[tuple[str, str]] = set()
+
+    def walk(routes: Any, prefix: str) -> None:
+        for route in routes:
+            inner = getattr(route, "original_router", None)
+            if inner is not None:  # a lazily included router
+                context = getattr(route, "include_context", None)
+                walk(inner.routes, prefix + str(getattr(context, "prefix", "")))
+                continue
+            path = prefix + getattr(route, "path", "")
+            if isinstance(route, WebSocketRoute):
+                found.add(("WS", path))
+            elif isinstance(route, Mount):
+                found.add(("MOUNT", path))
+            else:
+                methods = getattr(route, "methods", None) or set()
+                found.update((m, path) for m in methods if m != "HEAD")
+
+    walk(app.routes, "")
+    return found
