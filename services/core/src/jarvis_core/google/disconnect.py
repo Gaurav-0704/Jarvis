@@ -26,23 +26,27 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit
 from jarvis_core.daily import email_item_line
 from jarvis_core.db.models import (
+    AuditLogEntry,
     ChecklistItem,
+    Commitment,
     DeletionReceipt,
     EmailItem,
     EmailMessage,
     GoogleConnection,
+    HeldItem,
     Job,
     Message,
     OAuthState,
 )
 from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import NotConnectedError, lock_connection
+from jarvis_core.personal_marks import FACTS_USED
 from jarvis_core.settings import Settings
 from jarvis_guardian import egress
 from jarvis_guardian.dlp import Ref
@@ -122,12 +126,73 @@ def _overall(outcomes: list[str]) -> str:
 REMOVED_LINE = "[Removed when Gmail was disconnected]"
 
 
+def _inbox_commitments(db: Session, owner_id: uuid.UUID) -> list[Commitment]:
+    """Suggestions and reminders made from inbox data (Personal Finance,
+    slice 5), accepted or not: their source is an ``email_item:``, or they
+    were made in a task that used inbox facts (an item can cite only the
+    owner's message and still repeat a fact's amount)."""
+    tasks = _inbox_tasks(db, owner_id)
+    return list(
+        db.scalars(
+            select(Commitment).where(
+                Commitment.owner_id == owner_id,
+                or_(
+                    Commitment.source_ref.like("email_item:%"),
+                    Commitment.task_id.in_(tasks),
+                ),
+            )
+        )
+    )
+
+
+def _inbox_tasks(db: Session, owner_id: uuid.UUID) -> list[uuid.UUID]:
+    """Tasks a department ran on with inbox facts (the code-written
+    ``agent.facts_used`` audit marker, Personal Finance)."""
+    targets = db.scalars(
+        select(AuditLogEntry.target).where(
+            AuditLogEntry.owner_id == owner_id,
+            AuditLogEntry.action == FACTS_USED,
+        )
+    ).all()
+    out: list[uuid.UUID] = []
+    for target in dict.fromkeys(targets):
+        kind, _, raw = target.partition(":")
+        if kind == "task":
+            try:
+                out.append(uuid.UUID(raw))
+            except ValueError:
+                continue
+    return out
+
+
+def _redact_inbox_tasks(
+    db: Session, owner_id: uuid.UUID, tasks: list[uuid.UUID]
+) -> int:
+    """Every assistant message in a task that used inbox facts is replaced
+    whole by the marker: replies, suggestions and notes can all carry
+    inbox-derived text. Returns how many changed."""
+    if not tasks:
+        return 0
+    changed = 0
+    for message in db.scalars(
+        select(Message).where(
+            Message.owner_id == owner_id,
+            Message.task_id.in_(tasks),
+            Message.role == "assistant",
+        )
+    ):
+        if message.body != REMOVED_LINE:
+            message.body = REMOVED_LINE
+            changed += 1
+    return changed
+
+
 def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
-    """Posted briefs and nudges quote email-item lines (rendered by code).
-    Replace each such line in any of the owner's messages (not only the
-    current Daily thread: an older daily task keeps its lines too, #189);
-    return how many messages changed. Must run before the items are
-    deleted."""
+    """Briefs and nudges quote email-item lines and inbox-derived reminders
+    (rendered by code). Replace each such line with the marker in any of the
+    owner's code-written messages (not only the current Daily thread: an
+    older daily task keeps its lines too, #189); return how many messages
+    changed. Must run before the items and suggestions are deleted."""
     lines = [
         email_item_line(item, email)
         for item, email in db.execute(
@@ -136,9 +201,10 @@ def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
             .where(EmailItem.owner_id == owner_id)
         )
     ]
+    lines += [c.what for c in _inbox_commitments(db, owner_id) if c.what]
     if not lines:
         return 0
-    unique = sorted(set(lines), key=len, reverse=True)
+    ordered = sorted(set(lines), key=len, reverse=True)
     changed = 0
     # Bodies are sealed at rest, so the match runs here, not in SQL. Only
     # code-written messages: the owner's own words are left as they are.
@@ -148,12 +214,20 @@ def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
         )
     ):
         body = message.body
-        for line in unique:
+        for line in ordered:
             body = body.replace(line, REMOVED_LINE)
         if body != message.body:
             message.body = body
             changed += 1
     return changed
+
+
+def _delete_inbox_commitments(db: Session, owner_id: uuid.UUID) -> int:
+    rows = _inbox_commitments(db, owner_id)
+    for row in rows:
+        db.delete(row)
+    db.flush()
+    return len(rows)
 
 
 def _delete_all(
@@ -167,8 +241,17 @@ def _delete_all(
 ) -> DeletionReceipt:
     connection_id = row.id
     at = now
+    tasks = _inbox_tasks(db, owner_id)
     counts = {
         "brief_messages_redacted": _redact_briefs(db, owner_id),
+        "inbox_suggestions": _delete_inbox_commitments(db, owner_id),
+        "inbox_task_messages_redacted": _redact_inbox_tasks(db, owner_id, tasks),
+        "held_items": _count_delete(
+            db,
+            HeldItem,
+            HeldItem.owner_id == owner_id,
+            HeldItem.task_id.in_(tasks),
+        ),
         "checklist_items": _count_delete(
             db,
             ChecklistItem,

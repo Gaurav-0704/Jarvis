@@ -24,6 +24,8 @@ class Department(StrEnum):
     """Departments that exist in this phase."""
 
     LIFE_ADMIN = "life_admin"
+    PERSONAL_FINANCE = "personal_finance"  # Phase 3 slice 5: bills, orders
+    CAREER = "career"  # Phase 3 slice 5: job search, applications
     STRATEGY_RESEARCH = "strategy_research"
     MARKETING_CONTENT = "marketing_content"
 
@@ -47,6 +49,18 @@ DEPARTMENTS: dict[Department, DepartmentSpec] = {
         department=Department.LIFE_ADMIN,
         actor="agent:life_admin",
         prompt="life_admin",
+        ceo_actor=PERSONAL_CEO_ACTOR,
+    ),
+    Department.PERSONAL_FINANCE: DepartmentSpec(
+        department=Department.PERSONAL_FINANCE,
+        actor="agent:personal_finance",
+        prompt="personal_finance",
+        ceo_actor=PERSONAL_CEO_ACTOR,
+    ),
+    Department.CAREER: DepartmentSpec(
+        department=Department.CAREER,
+        actor="agent:career",
+        prompt="career",
         ceo_actor=PERSONAL_CEO_ACTOR,
     ),
     Department.STRATEGY_RESEARCH: DepartmentSpec(
