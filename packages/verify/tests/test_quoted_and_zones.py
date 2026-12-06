@@ -434,6 +434,13 @@ def test_own_and_quoted_text_share_one_cap() -> None:
         ("call at 9 a.m. G.M.T. on Dec 4", time(9), "2026-12-04 04:00", True),
         ("call at 3 PM Eastern on Dec 4", time(15), "2026-12-04 15:00", True),
         ("call at 10am Pacific on Dec 4", time(10), "2026-12-04 13:00", True),
+        (
+            "call at 5 PM Central European Time on Dec 4",
+            time(17),
+            "2026-12-04 11:00",
+            True,
+        ),
+        ("call at 9am Eastern, Dec 4", time(9), "2026-12-04 09:00", True),
     ],
 )
 def test_more_iso_and_written_forms_are_converted(
@@ -456,6 +463,9 @@ def test_more_iso_and_written_forms_are_converted(
         "Eastern Europe trip in May",  # a zone word with no clock
         "I'm central to this at 3",  # no meridiem, no clock
         "version 1.2.3 utc-free",
+        "meet at 10am in central London",
+        "3pm mountain view office",
+        "lunch at 1pm, pacific rim restaurant",
     ],
 )
 def test_new_forms_cause_no_false_conversions(text: str) -> None:

@@ -14,13 +14,15 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from jarvis_core import audit
 from jarvis_core.db.models import AuthSession
 from jarvis_guardian.dlp import Ref
 
 ACTION = "auth.sessions.revoke_unbound"
+# Empty counts as unbound too, as in authenticate() (`not session.jkt`).
+_UNBOUND = or_(AuthSession.jkt.is_(None), AuthSession.jkt == "")
 REASON = "no key bound (made before session binding)"
 
 
@@ -34,7 +36,7 @@ def revoke_unbound_sessions(
         owners = list(
             db.scalars(
                 select(AuthSession.owner_id)
-                .where(AuthSession.jkt.is_(None), AuthSession.revoked_at.is_(None))
+                .where(_UNBOUND, AuthSession.revoked_at.is_(None))
                 .distinct()
             )
         )
@@ -48,7 +50,7 @@ def revoke_unbound_sessions(
                     update(AuthSession)
                     .where(
                         AuthSession.owner_id == owner_id,
-                        AuthSession.jkt.is_(None),
+                        _UNBOUND,
                         AuthSession.revoked_at.is_(None),
                     )
                     .values(revoked_at=at)

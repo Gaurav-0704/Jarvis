@@ -140,8 +140,13 @@ def _redact_briefs(db: Session, owner_id: uuid.UUID) -> int:
         return 0
     unique = sorted(set(lines), key=len, reverse=True)
     changed = 0
-    # Bodies are sealed at rest, so the match runs here, not in SQL.
-    for message in db.scalars(select(Message).where(Message.owner_id == owner_id)):
+    # Bodies are sealed at rest, so the match runs here, not in SQL. Only
+    # code-written messages: the owner's own words are left as they are.
+    for message in db.scalars(
+        select(Message).where(
+            Message.owner_id == owner_id, Message.role.in_(("assistant", "system"))
+        )
+    ):
         body = message.body
         for line in unique:
             body = body.replace(line, REMOVED_LINE)

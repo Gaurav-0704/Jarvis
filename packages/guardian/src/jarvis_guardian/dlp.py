@@ -164,10 +164,14 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
     ),
     (
         "CARD",
-        # Spaces, dashes, dots or slashes between digit groups, or a line
-        # break (#120: a card number split across lines). Luhn-checked.
+        # Spaces or dashes between digits, or a line break (#120: a card
+        # number split across lines); dots or slashes only between groups of
+        # four ("4111.1111.1111.1111"), so dotted dates and times aren't
+        # cards. A trailing "." or "/" (end of a sentence) still matches.
+        # Luhn-checked.
         re.compile(
-            r"(?<![\d./-])\d(?:(?:[ ./-]|[ \t]*\r?\n[ \t]*)?\d){12,18}(?![\d./-])"
+            r"(?<![\d-])\d(?:(?:[ -]|[ \t]*\r?\n[ \t]*)?\d){12,18}(?![\d-]|[./]\d)"
+            r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
         ),
         0,
         lambda m: 13 <= len(_digits(m)) <= 19 and luhn_valid(_digits(m)),
@@ -190,11 +194,15 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         "ACCOUNT",
         re.compile(
             r"(?i)\b(?:account|acct|a/c|routing|aba|sort code|iban"
-            # #120: common non-English account words.
-            r"|n[úu]mero de cuenta|cuenta|num[ée]ro de compte|compte|kontonummer"
-            r"|konto|n[úu]mero da conta|conta|conto|rekeningnummer|rekening"
-            r"|номер сч[её]та|сч[её]т)"
-            r"(?:\s*(?:number|num|no\.?|#|nr\.?|n[º°]))?" + _KW_SEP + r"(\d[\d -]{2,22}\d)\b"
+            # #120: common non-English account words, in their "account
+            # number" forms only: bare cuenta, compte, conta, conto,
+            # rekening and счёт also mean a bill or a count.
+            r"|n[úu]mero de cuenta|num[ée]ro de compte|kontonummer|konto"
+            r"|n[úu]mero da conta|numero di conto|conto corrente|rekeningnummer"
+            r"|номер сч[её]та)"
+            r"(?:\s*(?:number|num|no\.?|#|nr\.?|n[º°]))?"
+            + _KW_SEP
+            + r"(\d[\d -]{2,22}\d)\b"
         ),
         1,
         lambda m: len(_digits(m, 1)) >= 4,
@@ -205,13 +213,15 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"(?i)\b(?:otp|one[- ]time (?:password|passcode|code|pin)|verification code"
             r"|security code|confirmation code|login code|sign[- ]in code|2fa code"
             r"|auth(?:entication)? code|access code|your code(?: is)?|code is"
-            # #120: common non-English code words.
-            r"|c[óo]digo(?: de (?:verificaci[óo]n|seguridad|acceso|confirmaci[óo]n"
-            r"|verifica[çc][ãa]o|seguran[çc]a))?"
+            # #120: common non-English code words. Bare código, codice and
+            # код are not enough (postal codes, promo codes): a qualified
+            # form, or "your code".
+            r"|c[óo]digo de (?:verificaci[óo]n|seguridad|acceso|confirmaci[óo]n"
+            r"|verifica[çc][ãa]o|seguran[çc]a)|(?:tu|su|seu) c[óo]digo"
             r"|code de (?:v[ée]rification|confirmation|s[ée]curit[ée]|connexion)"
             r"|best[äa]tigungscode|sicherheitscode|verifizierungscode|anmeldecode"
-            r"|codice(?: di (?:verifica|sicurezza|accesso))?|kod weryfikacyjny"
-            r"|verificatiecode|beveiligingscode|код подтверждения|код)"
+            r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
+            r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
             r"[^\d\n]{0,20}?(\d{4,8})\b"
         ),
         1,
@@ -228,10 +238,17 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         None,
     ),
     (
-        # A code alone on its line, no keyword (#120): how sign-in emails
-        # usually lay codes out. Six to eight digits, or "123 456".
+        # A code alone on its line (#120): how sign-in emails usually lay
+        # codes out. Six to eight digits, or "123 456", right under a line
+        # (or a line and a blank one) with a code word; a lone number under
+        # an address or a total is left alone (postal codes, amounts).
         "OTP",
-        re.compile(r"(?m)^[ \t]*(\d{3}[ -]\d{3}|\d{6,8})[ \t]*\r?$"),
+        re.compile(
+            r"(?im)(?:\b(?:code|sign[- ]?in|log[- ]?in|enter|verif\w*|otp|pin"
+            r"|passcode|confirm\w*|c[óo]digo|codice|код)\b"
+            r"|コード|码|碼|번호)"
+            r"[^\n]*\n(?:[ \t]*\r?\n)?[ \t]*(\d{3}[ -]\d{3}|\d{6,8})[ \t]*\r?$"
+        ),
         1,
         None,
     ),
@@ -259,7 +276,11 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
     (
         # CJK and Korean password words (no word boundary there).
         "PASSWORD",
-        re.compile(r"(?:密码|密碼|パスワード|비밀번호)[\s:：=]{0,3}([^\s\"',;，。]{3,})"),
+        # \uff1a fullwidth colon, \uff0c fullwidth comma, \u3002 full stop.
+        re.compile(
+            r"(?:密码|密碼|パスワード|비밀번호)[\s:\uff1a=]{0,3}"
+            r"([^\s\"',;\uff0c\u3002]{3,})"
+        ),
         1,
         lambda m: not m.group(1).startswith("[REDACTED"),
     ),

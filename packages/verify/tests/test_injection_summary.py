@@ -4,7 +4,7 @@ codes only."""
 from __future__ import annotations
 
 from jarvis_verify import injection_eval as harness
-from jarvis_verify.verifier import Stakes
+from jarvis_verify.desk import Stakes
 
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 

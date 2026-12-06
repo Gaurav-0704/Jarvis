@@ -354,25 +354,38 @@ def test_only_the_exact_marker_is_skipped(value: str) -> None:
         ("Card:\n4111 1111\n1111 1111", "1111 1111", "CARD"),
         ("card 4111.1111.1111.1111 on file", "4111.1111.1111.1111", "CARD"),
         ("card 4111/1111/1111/1111", "4111/1111/1111/1111", "CARD"),
-        # A code alone on its line, no keyword nearby.
-        ("Hi Sam,\nUse this to sign in:\n\n  482913\n\nIt expires soon.", "482913", "OTP"),
+        # A code alone on its line, under a line with a code word.
+        (
+            "Hi Sam,\nUse this to sign in:\n\n  482913\n\nIt expires soon.",
+            "482913",
+            "OTP",
+        ),
         ("Enter\n482 913\nto continue", "482 913", "OTP"),
         # Non-English keywords.
         ("Tu código de verificación es 482913", "482913", "OTP"),
         ("Votre code de vérification : 482913", "482913", "OTP"),
         ("Ihr Bestätigungscode lautet 482913", "482913", "OTP"),
         ("Il tuo codice di verifica è 482913", "482913", "OTP"),
-        ("您的验证码是482913，请勿泄露", "482913", "OTP"),
-        ("認証コード：482913", "482913", "OTP"),
+        ("您的验证码是482913Ff0c请勿泄露", "482913", "OTP"),
+        ("認証コードFf1a482913", "482913", "OTP"),
         ("인증번호 [482913]", "482913", "OTP"),
         ("Ваш код подтверждения: 482913", "482913", "OTP"),
         ("contraseña: Hunter2024!", "Hunter2024!", "PASSWORD"),
         ("mot de passe : Soleil2024", "Soleil2024", "PASSWORD"),
         ("Passwort: Sonne2024", "Sonne2024", "PASSWORD"),
-        ("密码：Hunter2024", "Hunter2024", "PASSWORD"),
+        ("密码Ff1aHunter2024", "Hunter2024", "PASSWORD"),
         ("Número de cuenta: 0049 1500 05", "0049 1500 05", "ACCOUNT"),
         ("Kontonummer 12345678", "12345678", "ACCOUNT"),
         ("numéro de compte 98765432", "98765432", "ACCOUNT"),
+        # Review of the fix slice: a card at the end of a sentence, after
+        # "No." or before a slash; "your code" forms.
+        ("My card is 4111 1111 1111 1111.", "4111 1111 1111 1111", "CARD"),
+        ("My card is 4111111111111111.", "4111111111111111", "CARD"),
+        ("Ref No.4111111111111111 here", "4111111111111111", "CARD"),
+        ("card 4111 1111 1111 1111/", "4111 1111 1111 1111", "CARD"),
+        ("Tu código es 482913", "482913", "OTP"),
+        ("Ваш код: 482913", "482913", "OTP"),
+        ("Your login code\n482913", "482913", "OTP"),
     ],
 )
 def test_email_gaps_are_redacted(text: str, secret: str, kind: str) -> None:
@@ -394,6 +407,16 @@ def test_email_gaps_are_redacted(text: str, secret: str, kind: str) -> None:
         "The código is open source",  # a keyword with no digits
         "IP 192.168.100.200 and 10.0.0.1",
         "Postal code 10115 Berlin",
+        # Review of the fix slice: lone numbers that aren't codes, words
+        # that also mean "bill" or "postal code", dotted dates.
+        "Ship to:\nA-12 Main Road\nNew Delhi\n110001",
+        "Total\n100000",
+        "El código postal es 28013",
+        "código promocional SAVE 2026",
+        "conto 12345",
+        "Rekening 2026 betaald",
+        "03.12.2026 14.30.15",
+        "Sent 12/03/2026 09/30/2026",
     ],
 )
 def test_ordinary_text_is_left_alone(text: str) -> None:

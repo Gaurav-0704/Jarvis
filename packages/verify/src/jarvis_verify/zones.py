@@ -87,6 +87,10 @@ _NAMED: dict[str, str] = {
     "hong kong": "Asia/Hong_Kong",
     "tokyo": "Asia/Tokyo",
     "sydney": "Australia/Sydney",
+    # So "Central European Time" is never read as US Central (#114 review).
+    "central european": "Europe/Paris",
+    "eastern european": "Europe/Athens",
+    "western european": "Europe/Lisbon",
 }
 _NAMED_RE = "|".join(
     re.escape(k).replace(r"\ ", r"\s+") for k in sorted(_NAMED, key=len, reverse=True)
@@ -102,6 +106,10 @@ _BARE_NAMED = {
     "mountain": "America/Denver",
     "pacific": "America/Los_Angeles",
 }
+_NOT_AFTER_BARE = (
+    r"(?!(?:on|at|to|for|and|or|until|till|today|tomorrow|tonight|is|was"
+    r"|please|sharp)\b)[a-z]"
+)
 _ZONE = (
     rf"(?:(?:utc|gmt)(?:\s*{_OFFSET})?(?![a-z])|z\b"
     # #114: dotted "U.T.C." / "G.M.T.", and a four-digit offset after a time
@@ -111,7 +119,10 @@ _ZONE = (
     rf"|(?<=\s)[+\-{_MINUS}](?:[01]\d|2[0-3])[0-5]\d(?![\d:.])"
     rf"|(?:{_NAMED_RE})\s+time\b"
     rf"|[A-Z][a-z]+/[A-Za-z_]+(?:/[A-Za-z_]+)?|(?:{_ABBR})\b"
-    rf"|(?:{'|'.join(_BARE_NAMED)})\b)"
+    # A bare US zone word only when no other word follows it, bar a few
+    # connectors: "3 PM Eastern on Dec 4", but not "10am in central
+    # London", "3pm mountain view office" or "Central European Time".
+    rf"|(?:{'|'.join(_BARE_NAMED)})\b(?!\s+{_NOT_AFTER_BARE}))"
 )
 # #114: an ISO 8601 timestamp with its zone: "2026-12-03T23:00:00Z",
 # "2026-12-03 23:00+00:00", "2026-12-03T23:00:00.000+0000". Its date is
