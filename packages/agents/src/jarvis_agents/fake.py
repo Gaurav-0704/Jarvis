@@ -158,6 +158,7 @@ class StepScript:
         from jarvis_agents import (
             board,
             business_ceo,
+            engineering,
             marketing_content,
             strategy_research,
         )
@@ -180,6 +181,8 @@ class StepScript:
             "research": strategy_research.RESULT_SCHEMA,
             "content": marketing_content.RESULT_SCHEMA,
             "board": board.VIEW_SCHEMA,
+            "engineering": engineering.RESULT_SCHEMA,
+            "engineering_review": engineering.REVIEW_SCHEMA,
         }
         try:  # the verifier lives in packages/verify, which depends on this one
             from jarvis_verify.verifier import VERIFIER_SCHEMA
