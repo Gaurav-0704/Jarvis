@@ -257,3 +257,16 @@ Fetch the model once (about 50 MB, checked against pinned SHA-256 values; the co
 bash infra/redactor/fetch-model.sh
 ```
 It lands in `~/.jarvis/models/gliner-pii-edge`, read-only. Then build and start as usual (`docker compose ... up -d --build`).
+
+## Federation: talking to a friend's assistant (Phase 10, ADR 0034)
+
+Off by default. When you turn it on, a second tailnet node, `jarvis-fed`, serves **only** the federation inbox and the public agent card; never the app or sign-in. That node is the one you share with a friend (Tailscale's "Share" in the admin console), so they can reach those two routes and nothing else. They share theirs with you, so replies can arrive. Pairing itself comes with Phase 10 slice 3.
+
+1. In `~/.jarvis/laptop.env`, set `JARVIS_FEDERATION_ORIGIN=https://jarvis-fed.<your tailnet>.ts.net`.
+2. Start with the federation profile:
+   ```bash
+   docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env --profile federation up -d
+   ```
+3. Sign `jarvis-fed` in once, from the login link in its log, and approve it in the admin console, as for the first node.
+
+Every message you send needs your passkey. Messages that arrive are kept sealed and treated as untrusted: no agent acts on them.

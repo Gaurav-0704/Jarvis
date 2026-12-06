@@ -317,3 +317,41 @@ def test_proxy_source_keys_tailnet_ipv6_per_device() -> None:
     # Control: a direct (not proxied) IPv6 peer is still keyed by its /64.
     direct = _request(Environment.LOCAL, {}, "2001:db8:1:2:3:4:5:6")
     assert client_key(direct) == "2001:db8:1:2::/64"
+
+
+FED_NODE = "172.30.47.4"
+
+
+def _via_fed_node(path: str) -> Request:
+    settings = Settings(
+        environment=Environment.LOCAL,
+        client_ip_source="proxy",
+        trusted_proxies=[PROXY, FED_NODE],
+        federation_proxy=f"http://{FED_NODE}:1055",
+    )
+    app = SimpleNamespace(state=SimpleNamespace(settings=settings))
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": path,
+        "headers": [(b"x-forwarded-for", b"100.101.1.50")],
+        "client": (FED_NODE, 1234),
+        "app": app,
+    }
+    return Request(scope)
+
+
+@pytest.mark.parametrize(
+    "path", ["/federation/inbox", "/federation/pair", "/.well-known/agent-card.json"]
+)
+def test_the_federation_node_is_trusted_on_its_own_paths(path: str) -> None:
+    """Review of #323: each peer gets its own bucket on the routes the
+    federation node serves."""
+    assert client_key(_via_fed_node(path)) == "100.101.1.50"
+
+
+@pytest.mark.parametrize("path", ["/auth/recover/options", "/app/", "/tasks"])
+def test_the_federation_node_is_not_trusted_anywhere_else(path: str) -> None:
+    """Defence in depth: if its serve config ever drifted, a forwarded header
+    from it on any other route is ignored (keyed by its own address)."""
+    assert client_key(_via_fed_node(path)) == FED_NODE

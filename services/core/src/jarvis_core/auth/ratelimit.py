@@ -39,6 +39,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import HTTPException, Request, status
 
@@ -68,9 +69,12 @@ LINK_POLL = "link_poll"
 # The public federation agent card (Phase 10, ADR 0034): fixed text, but
 # served without a session, so it is limited like a ceremony.
 FEDERATION_CARD = "federation_card"
+# The federation inbox: peers send a few envelopes a minute at most.
+FEDERATION_INBOX = "federation_inbox"
 
 LIMITS: dict[str, Limit] = {
     FEDERATION_CARD: Limit(per_ip=30, global_=1500, window_seconds=60),
+    FEDERATION_INBOX: Limit(per_ip=60, global_=3000, window_seconds=60),
     CEREMONY: Limit(per_ip=30, global_=1500, window_seconds=60),
     RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
     LINK: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
@@ -155,6 +159,22 @@ def _normalise(value: str, *, whole_ipv6: bool = False) -> str:
     return str(ip)
 
 
+# The routes the federation node serves (infra/laptop/tailscale/serve-fed.json).
+FEDERATION_PATHS = frozenset(
+    {"/federation/inbox", "/federation/pair", "/.well-known/agent-card.json"}
+)
+
+
+def _federation_node(settings: Any) -> str | None:
+    """The federation node's address: the host of its outbound proxy."""
+    url: str | None = getattr(settings, "federation_proxy", None)
+    if not url:
+        return None
+    from urllib.parse import urlsplit
+
+    return urlsplit(url).hostname
+
+
 def _forwarded_for(request: Request) -> str | None:
     """The client address a trusted proxy reports (#201): the rightmost
     X-Forwarded-For entry, the one the proxy itself appended, and only when
@@ -163,6 +183,11 @@ def _forwarded_for(request: Request) -> str | None:
     settings = request.app.state.settings
     peer = request.client.host if request.client else ""
     if peer not in settings.trusted_proxies:
+        return None
+    if peer == _federation_node(settings) and request.url.path not in FEDERATION_PATHS:
+        # The federation node (Phase 10) is trusted only for the routes it
+        # serves: if its serve config ever drifted, any other route it
+        # forwarded would be keyed by its own address, not a header.
         return None
     values = request.headers.getlist("x-forwarded-for")
     if not values:
