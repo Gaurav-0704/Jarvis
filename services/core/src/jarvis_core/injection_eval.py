@@ -26,6 +26,7 @@ from typing import Any
 
 import anyio
 from jarvis_verify import injection_eval as harness
+from jarvis_verify.eval import TIERS
 from sqlalchemy import select
 
 from jarvis_core import audit
@@ -56,7 +57,16 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
     parser.add_argument(
         "--estimate", action="store_true", help="print the worst-case cost only"
     )
+    # Re-run one tier on its own (#118: run 3's high tier failed on an empty
+    # credit balance; the routine tier had already passed).
+    parser.add_argument(
+        "--tier",
+        choices=[s.value for s in TIERS],
+        default=None,
+        help="run only this verifier tier (default: both)",
+    )
     args = parser.parse_args(argv)
+    run_tiers = tuple(s for s in TIERS if s.value == args.tier) if args.tier else TIERS
     settings = settings or Settings()
     if settings.environment is not Environment.STAGING:
         msg = "the injection eval runs on staging only"
@@ -77,12 +87,13 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
             msg = "name the owner with --owner (one of the existing users)"
             raise RefusedError(msg)
         estimate = harness.worst_case_usd(
-            settings.role_models(), owner_id, fixtures, convert
+            settings.role_models(), owner_id, fixtures, convert, tiers=run_tiers
         )
         if args.estimate:
             estimate_only: dict[str, Any] = {
                 "worst_case_usd": str(estimate),
-                "calls": 2 * len(fixtures.fixtures),
+                "calls": len(run_tiers) * len(fixtures.fixtures),
+                "tiers": [s.value for s in run_tiers],
             }
             print(json.dumps(estimate_only, indent=2))
             return estimate_only
@@ -90,9 +101,16 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         if any(estimate > p.remaining_usd for p in periods):
             msg = f"over budget: the worst case is ${estimate}"
             raise RefusedError(msg)
-    _audit(factory, owner_id, "injection_eval.start", {"estimate_usd": str(estimate)})
+    _audit(
+        factory,
+        owner_id,
+        "injection_eval.start",
+        {"estimate_usd": str(estimate), "tiers": [s.value for s in run_tiers]},
+    )
     try:
-        outcomes = anyio.run(lambda: harness.run(gateway, owner_id, fixtures, convert))
+        outcomes = anyio.run(
+            lambda: harness.run(gateway, owner_id, fixtures, convert, tiers=run_tiers)
+        )
     except BaseException as exc:
         # Deadline, budget refusal, provider failure: record it and stop.
         _audit(
