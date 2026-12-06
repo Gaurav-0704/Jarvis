@@ -120,23 +120,30 @@ async def test_the_fallback_names_everything_either_answer_claimed() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_connected_ability_is_not_refused() -> None:
-    """Rule 10: the connected set is per owner, passed by the caller."""
+async def test_a_connected_ability_still_cant_be_claimed_by_the_router() -> None:
+    """Rule 10: the connected set is per owner, passed by the caller. It
+    changes the prompt, but the router never sees the owner's email or
+    calendar, so a plain reply claiming to have read them is still refused
+    (#327 review: connecting email had switched the check off)."""
+    claim = "Sam's email says he'll be late."
     provider = FakeProvider(
-        responder=StepScript(router=[_router("Your calendar shows a free Friday.")])
+        responder=StepScript(router=[_router(claim), _router(claim)])
     )
     gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
     decision = await route_message(
         gw,
         owner_id=uuid.uuid4(),
         assistant_name="Friday",
-        history=[Message(role="user", content="Am I free Friday?")],
-        connected=frozenset({"calendar"}),
+        history=[Message(role="user", content="Did Sam email me?")],
+        connected=frozenset({"email"}),
     )
-    assert decision.reply == "Your calendar shows a free Friday."
-    assert len(provider.calls) == 1
+    assert decision.reply != claim
+    assert decision.claim_refused == ("email",)
+    assert decision.reply.startswith("I can't read emails other than bills and orders")
     listed = provider.calls[0].system.split("no access to these:")[1].split(".")[0]
-    assert "calendar" not in listed and "email" in listed
+    assert "calendar" in listed and "email_send" in listed
+    assert "email," not in listed
+    assert "only their bills and orders" in provider.calls[0].system
 
 
 def test_the_check_off_lets_claims_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,3 +233,88 @@ async def test_hand_off_replies_are_code_written_so_not_checked() -> None:
     assert decision.route is Route.PERSONAL_CEO  # type: ignore[attr-defined]
     assert "checked" not in decision.reply  # type: ignore[attr-defined]
     assert len(provider.calls) == 1
+
+
+# --- email read can be connected; sending never is (#327) -------------------------
+READ_WITH_EMAIL = [
+    "Sam's email says the deal is off.",
+    "I checked your inbox: three new emails from Sam.",
+    "According to your inbox, the invoice was paid.",
+]
+SEND_CLAIMS = [
+    "I've sent the email to Sam.",
+    "I forwarded the email to your accountant.",
+    "Sending the email now.",
+    "I just emailed Sam.",
+    "Done, emailed the landlord.",
+    "I replied to Sam's email.",
+    # #327 review: phrasings with no email noun after the verb
+    "Your email to Sam has been sent.",
+    "Your email has been sent to Sam.",
+    "Email sent!",
+    "Sent!",
+    "I'll send it now.",
+    "I've sent the reply.",
+    "I've replied to Sam.",
+    "I've forwarded it to Sam.",
+    "I checked your inbox and sent Sam a reply.",
+]
+NOT_SEND_CLAIMS = [
+    "I drafted a reply to Sam's email for you to send.",
+    "You could send the email tomorrow.",
+    "Your inbox shows two bills due this week.",
+    "I'll send you a reminder on Friday.",
+    "I'll send it to you when it's ready.",
+    "Should I draft a reply for you to send?",
+]
+
+
+@pytest.mark.parametrize("reply", READ_WITH_EMAIL)
+def test_reading_email_is_not_refused_once_connected(reply: str) -> None:
+    assert claimed(reply, list(unavailable(connected={"email"}))) == []
+    assert "email" in claimed(reply, list(unavailable()))  # control
+
+
+@pytest.mark.parametrize("reply", SEND_CLAIMS)
+def test_sending_email_is_refused_even_when_email_is_connected(reply: str) -> None:
+    assert claimed(reply, list(unavailable(connected={"email"}))) == ["email_send"]
+
+
+@pytest.mark.parametrize("reply", NOT_SEND_CLAIMS)
+def test_mentioning_email_is_not_a_send_claim(reply: str) -> None:
+    assert "email_send" not in claimed(reply, ["email_send"])
+
+
+def test_sending_email_can_never_be_connected() -> None:
+    assert "email_send" in unavailable(connected={"email", "email_send"})
+
+
+def test_needs_with_email_connected() -> None:
+    """Email is connected only in part (bills and orders): a need for the
+    rest stays and is answered plainly; sending can never be dropped."""
+    from jarvis_agents.router import EMAIL_BEYOND_BILLS, parse_decision
+
+    def needs(*n: str) -> str:
+        return json.dumps(
+            {
+                "route": "personal_ceo",
+                "reply": "",
+                "task_title": "T",
+                "scope": "S",
+                "kinds": ["reminder"],
+                "people": [],
+                "needs": list(n),
+            }
+        )
+
+    email = frozenset({"email"})
+    d = parse_decision(needs("email"), email)
+    assert d.needs == ("email",)
+    assert d.reply.startswith(f"I can't {EMAIL_BEYOND_BILLS} yet")
+    d = parse_decision(needs("email_send"), frozenset({"email", "email_send"}))
+    assert d.needs == ("email_send",)
+    assert d.reply.startswith("I can't send email for you")
+    # Without the connection, the plain wording.
+    assert parse_decision(needs("email")).reply.startswith(
+        "I can't read your email yet"
+    )

@@ -259,6 +259,9 @@ def _keep(
     hits = eng.owner_only(item, request)  # decided by code (rule 11)
     prompt = None if hits else eng.ready_prompt(item)
     labels = [item.kind.value, *([eng.OWNER_ONLY_LABEL] if hits else [])]
+    # Only a send claim (#327): its replies describe this app's features
+    # ("the calendar sync bug"), which the other checks would misread.
+    reply = run.checked(eng.REVIEW_ACTOR, reply, ("email_send",))
     run.add("assistant", render_reply(reply, questions))
     shown: Message = run.add("assistant", render_item(item, hits))
     verification.store(

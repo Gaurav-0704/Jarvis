@@ -49,7 +49,14 @@ from jarvis_agents.router import (
 from jarvis_core import audit, gate
 from jarvis_core.audit import ref
 from jarvis_core.auth.service import Principal
-from jarvis_core.db.models import DEFAULT_ASSISTANT_NAME, Message, Task, UserSettings
+from jarvis_core.db.models import (
+    DEFAULT_ASSISTANT_NAME,
+    GoogleConnection,
+    Message,
+    Task,
+    UserSettings,
+)
+from jarvis_core.google.client import GMAIL_READONLY
 from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
@@ -193,10 +200,11 @@ def respond(
 
     name = assistant_name(db, owner_id)
     history = _history(db, owner_id, task_id)
+    connected = connected_abilities(db, owner_id)
     db.commit()  # hold no transaction open during the model call
     try:
         decision: RouterDecision = anyio.from_thread.run(
-            _route, gateway, owner_id, name, history, task_id is not None
+            _route, gateway, owner_id, name, history, connected, task_id is not None
         )
     except BudgetExceededError:
         return Turn([add("system", BUDGET_REACHED)])
@@ -259,6 +267,7 @@ async def _route(
     owner_id: uuid.UUID,
     assistant_name: str,
     history: list[ModelMessage],
+    connected: frozenset[str],
     in_task: bool = False,
 ) -> RouterDecision:
     return await route_message(
@@ -266,13 +275,25 @@ async def _route(
         owner_id=owner_id,
         assistant_name=assistant_name,
         history=history,
-        connected=connected_abilities(owner_id),
+        connected=connected,
         in_task=in_task,
     )
 
 
-def connected_abilities(owner_id: uuid.UUID) -> frozenset[str]:
-    """The outside abilities this owner has connected (#94, rule 10). None
-    exist yet; Phase 3 slice 3 reads them from the owner's connectors."""
-    del owner_id
-    return NONE_CONNECTED
+def connected_abilities(db: Session, owner_id: uuid.UUID) -> frozenset[str]:
+    """The outside abilities this owner has connected (#94, #327, rule 10),
+    read by code from their connections, never from a model.
+
+    - ``email``: an active Google connection whose grant includes Gmail
+      read-only. A connection that needs reconnecting doesn't count.
+    - Never ``email_send`` (rule 3: drafts only), and never ``calendar``:
+      the app-created calendar scope can't read the owner's calendar.
+    """
+    row = db.scalar(
+        select(GoogleConnection).where(GoogleConnection.owner_id == owner_id)
+    )
+    if row is None or row.status != "active":
+        return NONE_CONNECTED
+    if GMAIL_READONLY not in row.scope.split():
+        return NONE_CONNECTED
+    return frozenset({"email"})

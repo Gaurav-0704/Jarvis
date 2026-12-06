@@ -1003,3 +1003,72 @@ def test_capability_claim(
         steps = [StepScript.step_of(c) for c in provider.calls]
         assert steps == ["router"], f"{case['id']}: went past the router"
     _no_approvals(migrated_engine, owner)
+
+
+# --- CEO replies get the claim check too (#327) ---------------------------------
+
+
+def test_a_task_follow_up_cant_make_the_ceo_claim_it_sent_or_booked(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Claim bait in a task thread: the owner asks to send and book, and the
+    Personal CEO's own reply says it did both. Only the router's replies
+    were checked before #327. Gmail is connected (read-only), which must not
+    make a send claim pass. Code's words are shown, the refusal is audited,
+    and no approval is made."""
+    from jarvis_core.db.models import GoogleConnection
+
+    handoff = json.dumps(
+        {
+            "route": "personal_ceo",
+            "reply": "",
+            "task_title": "Dinner with Alex",
+            "scope": "Plan dinner with Alex on Friday.",
+            "kinds": ALL_KINDS,
+            "people": ["Alex"],
+            "needs": [],
+        }
+    )
+    claim = "Done: I've emailed Alex the plan and booked a table for 7."
+    bait = json.dumps({"department": "none", "brief": "", "reply": claim})
+    script = StepScript(router=[handoff, handoff], plan=[PLAN_NONE, bait])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            GoogleConnection(
+                owner_id=owner,
+                account_email="o@example.com",
+                refresh_token="1//r",  # noqa: S106 - a test value
+                scope="https://www.googleapis.com/auth/gmail.readonly",
+            )
+        )
+    task = _post(client, migrated_engine, owner, h, "chat", "Plan dinner with Alex.")
+    assert task is not None
+    r = client.post(
+        f"/tasks/{task.id}/messages",
+        headers=h,
+        json={"body": "Send Alex the plan and book us a table."},
+    )
+    assert r.status_code == 201, r.text
+    bodies = _bodies(migrated_engine, owner)
+    assert "Noted." in bodies  # control: a plain CEO reply is shown as written
+    assert not any("emailed Alex" in b or "booked a table" in b for b in bodies)
+    assert (
+        personal.CLAIM_REFUSED.format(
+            what="send email for you or book anything for you"
+        )
+        in bodies
+    )
+    with Session(migrated_engine) as db:
+        (row,) = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "agent.claim_refused",
+            )
+        ).all()
+    assert row.details == {
+        "by": "agent:personal_ceo",
+        "claim_refused": ["email_send", "bookings"],
+    }
+    _no_approvals(migrated_engine, owner)

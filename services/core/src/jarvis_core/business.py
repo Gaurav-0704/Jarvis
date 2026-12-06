@@ -104,6 +104,10 @@ from jarvis_guardian.dlp import Ref
 
 SUBJECT = "business_result"
 BOARD_SUBJECT = "board_result"
+# What the Business CEO's replies are checked for (#327): only a claim to have
+# sent email. Its work is about markets, customers and material the owner
+# gives it, where "bookings", "reviews" or "threads" are just words.
+BUSINESS_CHECKED = ("email_send",)
 BOARD_ACTOR = "agent:board"
 # One Board point as data at its largest: option name, stance, text, five
 # source refs and JSON keys (sizes the CEO's and the verifier's input).
@@ -558,7 +562,8 @@ def _work(
         ),
     )
     # The plan's reply is the CEO's own text, unchecked: marked as such.
-    run.add("assistant", f"{plan.reply}\n\n{REPLY_NOT_VERIFIED}")
+    reply = run.checked(BUSINESS_CEO_ACTOR, plan.reply, BUSINESS_CHECKED)
+    run.add("assistant", f"{reply}\n\n{REPLY_NOT_VERIFIED}")
     run.record(
         BUSINESS_CEO_ACTOR,
         "agent.plan",
@@ -688,7 +693,8 @@ def _work(
             },
         )
         if review.verdict is Verdict.ACCEPT:
-            run.add("assistant", render_reply(review.reply, result.questions))
+            reply = run.checked(BUSINESS_CEO_ACTOR, review.reply, BUSINESS_CHECKED)
+            run.add("assistant", render_reply(reply, result.questions))
             body = dept.render(result, held)
             shown = run.add("assistant", body) if body is not None else None
             verification.store(
@@ -1019,7 +1025,8 @@ def _board_rounds(
         l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
         _store_round(run, report(STAKES, *checks, l3), 0, claims, BOARD_SUBJECT)
         raise _Stop(BOARD_NOT_ACCEPTED)
-    run.add("assistant", render_reply(review.reply, ()))
+    reply = run.checked(BUSINESS_CEO_ACTOR, review.reply, BUSINESS_CHECKED)
+    run.add("assistant", render_reply(reply, ()))
     shown = run.add("assistant", render_board(outcome))
     verification.store(
         run.db,

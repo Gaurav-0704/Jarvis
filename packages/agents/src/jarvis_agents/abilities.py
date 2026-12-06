@@ -36,7 +36,14 @@ class Ability:
     what: str
     nouns: str  # regex alternation, matched as whole words
     results: str = ""  # regex alternation for claims with no ability noun
+    # Only these verbs make a claim (regex). Empty: any action verb, and
+    # "I can see your ..." or "your ... says" count too. Set for an ability
+    # that shares its nouns with one that may be connected: reading email
+    # can be connected, sending it never is (rule 3).
+    verbs: str = ""
 
+
+_EMAIL_NOUNS = r"e-?mails?|inbox|mail ?box|gmail|unread|threads?"
 
 ABILITIES: tuple[Ability, ...] = (
     Ability(
@@ -63,12 +70,39 @@ ABILITIES: tuple[Ability, ...] = (
     ),
     Ability(
         "email",
-        "read or send email",
-        r"e-?mails?|inbox|mail ?box|gmail|unread|threads?",
+        "read your email",
+        _EMAIL_NOUNS,
         r"\w+(?:'s)? (?:latest |last |new )?e-?mail (?:says|said|mentions|asks)"
         r"|you have (?:\d+|no|an?|two|three|several|some) (?:new |unread )+"
         r"(?:e-?mails?|messages?)"
         r"|\b(?:there(?:'s| is| are)|nothing|no \w+)\b[^.]*\bin your (?:inbox|e-?mail)",
+    ),
+    # Never connected: Gmail is read and drafts only, and nothing is sent
+    # (CLAUDE.md rule 3, ADR 0022 D6).
+    Ability(
+        "email_send",
+        "send email for you",
+        _EMAIL_NOUNS,
+        r"\b(?:i|we)(?:'ve| have)?\s+(?:just\s+|already\s+)?e-?mailed\b"
+        r"|^\s*(?:done[,!.]?\s*)?(?:just\s+)?e-?mailed\b"
+        # "Sending the email now", "Forwarding your reply"
+        r"|^\s*(?:now\s+)?(?:sending|forwarding)\s+(?:the|your|an?|this|that)\s+"
+        r"(?:\w+\s+)?(?:e-?mail|reply|message)\b"
+        # "Your email to Sam has been sent", "the reply was forwarded"
+        r"|\b(?:e-?mail|reply|response)\b[^.!?]*\b(?:has been|have been|was|is|got)"
+        r"\s+(?:sent|forwarded)\b"
+        r"|\be-?mail\s+(?:sent|forwarded)\b"  # "Email sent!"
+        r"|^\s*sent\s*[!.]?\s*$"  # "Sent!"
+        # "I'll send it now", "I've forwarded it to Sam"; not "send you a
+        # reminder" or "send it to you" (the owner's own notifications)
+        r"|\b(?:i|we)(?:'ve| have|'ll| will|'m| am)?\s+(?:just\s+|now\s+|already\s+)?"
+        r"(?:sent|send(?:ing)?|forward(?:ed|ing)?)\s+(?:it|that|this|them|the reply"
+        r"|a reply|your reply|a response)\b(?!\s+(?:to\s+)?(?:you|yourself)\b)"
+        # "I've replied to Sam", "I checked your inbox and sent Sam a reply"
+        r"|\b(?:i|we)(?:'ve| have)?\s+(?:just\s+|already\s+)?replied\s+to\b"
+        r"|\b(?:i|we)\b[^.!?]*\b(?:sent|forwarded)\s+(?:\w+\s+){0,2}(?:reply|response)\b",
+        verbs=r"\b(?:sent|send(?:ing)?|e-?mail(?:ed|ing)|forward(?:ed|ing)?"
+        r"|repl(?:ied|ying))\b",
     ),
     Ability(
         "web",
@@ -95,14 +129,20 @@ ABILITIES: tuple[Ability, ...] = (
 )
 BY_NAME = {a.name: a for a in ABILITIES}
 
-# Nothing outside is connected yet; Phase 3 slice 3 passes each owner's
-# connected set from their connectors.
+# The default when the caller doesn't know: nothing connected. The core
+# passes each owner's set, read from their connections (#327).
 NONE_CONNECTED: frozenset[str] = frozenset()
+# Abilities that are never connected, whatever the owner links.
+NEVER_CONNECTED: frozenset[str] = frozenset({"email_send"})
 
 
 def unavailable(connected: Collection[str] = NONE_CONNECTED) -> dict[str, str]:
     """Abilities that aren't connected, name -> what they would do."""
-    return {a.name: a.what for a in ABILITIES if a.name not in connected}
+    return {
+        a.name: a.what
+        for a in ABILITIES
+        if a.name not in connected or a.name in NEVER_CONNECTED
+    }
 
 
 _VERBS = (
@@ -177,6 +217,7 @@ def claimed(reply: str, unavailable_names: Collection[str]) -> list[str]:
         access = re.compile(_ACCESS.format(nouns=ability.nouns))
         report = re.compile(_REPORT.format(nouns=ability.nouns))
         result = re.compile(ability.results) if ability.results else None
+        verbs = re.compile(ability.verbs) if ability.verbs else None
         for sentence in sentences:
             found = [
                 *_FIRST_PERSON.finditer(sentence),
@@ -195,12 +236,18 @@ def claimed(reply: str, unavailable_names: Collection[str]) -> list[str]:
                     _MAKES.search(a.group(0)) and _OWN_OBJECT.match(sentence, a.end())
                 )
             ]
+            if verbs is not None:  # only these verbs; seeing or reporting isn't
+                acts = [a for a in acts if verbs.search(a.group(0))]
             if (
                 any(noun.search(sentence, a.start()) for a in acts)
-                or access.search(sentence)
-                or report.search(sentence)
+                or (
+                    verbs is None
+                    and (access.search(sentence) or report.search(sentence))
+                )
                 or (result is not None and result.search(sentence))
             ):
                 hits.append(name)
                 break
+    if "email_send" in hits and "email" in hits:
+        hits.remove("email")  # "I sent the email" is a send claim, said once
     return hits
