@@ -12,7 +12,8 @@ COPY apps/mobile/ ./
 ENV EXPO_PUBLIC_API_URL=same-origin \
     EXPO_NO_TELEMETRY=1
 RUN npx --no-install expo export --platform web --output-dir /web/dist \
- && node scripts/check-bundle.mjs /web/dist --same-origin
+ && node scripts/check-bundle.mjs /web/dist --same-origin \
+ && node scripts/compress-web.mjs /web/dist
 
 # --- Stage 2: the core service.
 # Base image pinned by tag + digest. The tag keeps Dependabot on 3.13-slim

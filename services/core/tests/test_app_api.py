@@ -203,7 +203,8 @@ def test_approvals_are_read_only(
     route_paths: Any,
 ) -> None:
     """Rule 1: the approval itself can't be edited, and there is no execute
-    route: only approve (a passkey ceremony) and reject (ADR 0022). The
+    route: only approve (a passkey ceremony), reject (ADR 0022) and propose
+    again (#370). The
     executor runs approved actions from a job."""
     (a_id, a), _ = owners
     ids = _seed(migrated_engine, a_id)
@@ -219,6 +220,9 @@ def test_approvals_are_read_only(
         "/approvals/{approval_id}/approve/options",
         "/approvals/{approval_id}/approve/verify",
         "/approvals/{approval_id}/reject",
+        # A new proposal from a stop-switch refusal (#370); it needs its own
+        # passkey approval and changes nothing on the refused one.
+        "/approvals/{approval_id}/propose-again",
     }
     assert not [p for p in routes if "execute" in p]
 
