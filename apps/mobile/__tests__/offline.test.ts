@@ -246,8 +246,8 @@ describe('service worker offline shell', () => {
 
   describe('a slow network on load (#384)', () => {
     const SHELL = 'https://laptop.test/app/';
-    const STALE = 'https://laptop.test/app/__old-static';
     const asset = 'https://laptop.test/app/_expo/static/js/web/entry-aaa111.js';
+    const asset2 = 'https://laptop.test/app/_expo/static/js/web/entry-bbb222.js';
     const file = { ok: true, type: 'basic', clone() { return this; } };
     afterEach(() => jest.useRealTimers());
 
@@ -258,8 +258,8 @@ describe('service worker offline shell', () => {
       let release: () => void = () => undefined;
       let fail = false;
       const net = jest.fn(async (r: FakeRequest) => {
-        if (r.mode !== 'navigate') return file;
         if (fail) throw new TypeError('offline');
+        if (r.mode !== 'navigate') return file;
         if (hold) await new Promise<void>((resolve) => (release = resolve));
         return page;
       });
@@ -283,7 +283,24 @@ describe('service worker offline shell', () => {
       for (let i = 0; i < 20; i++) await Promise.resolve();
     }
 
-    it('serves the cached shell after the wait, and caches the new build for next time', async () => {
+    /** A load the network answers after the wait: the cached shell is served. */
+    async function slowLoad(w: ReturnType<typeof slowWorker>) {
+      w.slow();
+      const served = w.load().respondWith.mock.calls[0][0];
+      await settle();
+      jest.advanceTimersByTime(3000);
+      const page = await served;
+      w.release();
+      await settle();
+      w.fast();
+      return page;
+    }
+
+    function cachedShell(w: ReturnType<typeof slowWorker>): Promise<string> {
+      return (w.caches.get('shell-v1')!.get(SHELL) as { text(): Promise<string> }).text();
+    }
+
+    it('serves the cached shell after the wait; a late new build is not cached', async () => {
       const w = slowWorker(html('<html>build-1</html>'));
       await w.load().respondWith.mock.calls[0][0];
       await fire(w.handlers, asset).respondWith.mock.calls[0][0];
@@ -291,8 +308,7 @@ describe('service worker offline shell', () => {
       jest.useFakeTimers();
       w.slow();
       w.setPage(html('<html>build-2</html>'));
-      const event = w.load();
-      const served = event.respondWith.mock.calls[0][0];
+      const served = w.load().respondWith.mock.calls[0][0];
       await settle();
       jest.advanceTimersByTime(2999);
       await settle();
@@ -302,20 +318,54 @@ describe('service worker offline shell', () => {
       expect(done).toBe(false); // still waiting for the network
       jest.advanceTimersByTime(1);
       await expect(served).resolves.toBe(old);
-      // The network answers late: the new shell is cached for the next load,
-      // but the old build's files stay, because the old shell is on screen.
+      // The network answers late with a new build: nothing in the cache
+      // changes, so the cached shell still matches the cached files.
       w.release();
-      await event.waitUntil.mock.calls[0][0];
-      const next = w.caches.get('shell-v1')!.get(SHELL) as { text(): Promise<string> };
-      await expect(next.text()).resolves.toBe('<html>build-2</html>');
-      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(true);
+      await settle();
+      await expect(cachedShell(w)).resolves.toBe('<html>build-1</html>');
       expect(w.caches.get('static-v1')?.has(asset)).toBe(true);
-      // The next load the network answers in time clears them.
+      // The next load the network answers in time takes the new build and
+      // clears the old build's files.
       jest.useRealTimers();
       w.fast();
       await w.load().respondWith.mock.calls[0][0];
+      await expect(cachedShell(w)).resolves.toBe('<html>build-2</html>');
       expect(w.caches.has('static-v1')).toBe(false);
-      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(false);
+    });
+
+    it('offline after a slow load across a deploy: the cached build still opens (#407 review)', async () => {
+      const w = slowWorker(html('<html>build-1</html>'));
+      await w.load().respondWith.mock.calls[0][0];
+      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      jest.useFakeTimers();
+      w.setPage(html('<html>build-2</html>')); // a deploy
+      await slowLoad(w);
+      w.offline();
+      // The shell served offline and the entry bundle it loads are one build.
+      const page = (await w.load().respondWith.mock.calls[0][0]) as { text(): Promise<string> };
+      await expect(page.text()).resolves.toBe('<html>build-1</html>');
+      const entry = fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      await expect(entry).resolves.toBe(file);
+    });
+
+    it('the static cache holds one build however many slow loads and deploys come', async () => {
+      const w = slowWorker(html('<html>build-1</html>'));
+      await w.load().respondWith.mock.calls[0][0];
+      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      jest.useFakeTimers();
+      for (const build of ['build-2', 'build-3', 'build-4']) {
+        w.setPage(html(`<html>${build}</html>`));
+        await slowLoad(w);
+        // The page on screen is build 1 and loads build 1's files.
+        await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      }
+      expect([...w.caches.get('static-v1')!.keys()]).toEqual([asset]);
+      // On time again: build 4 takes over with only its own files.
+      jest.useRealTimers();
+      await w.load().respondWith.mock.calls[0][0];
+      await fire(w.handlers, asset2).respondWith.mock.calls[0][0];
+      expect([...w.caches.get('static-v1')!.keys()]).toEqual([asset2]);
+      await expect(cachedShell(w)).resolves.toBe('<html>build-4</html>');
     });
 
     it('a late answer with the same build changes nothing', async () => {
@@ -323,15 +373,8 @@ describe('service worker offline shell', () => {
       await w.load().respondWith.mock.calls[0][0];
       await fire(w.handlers, asset).respondWith.mock.calls[0][0];
       jest.useFakeTimers();
-      w.slow();
-      const event = w.load();
-      const served = event.respondWith.mock.calls[0][0];
-      await settle();
-      jest.advanceTimersByTime(3000);
-      await served;
-      w.release();
-      await event.waitUntil.mock.calls[0][0];
-      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(false);
+      await slowLoad(w);
+      await expect(cachedShell(w)).resolves.toBe('<html>build-1</html>');
       expect(w.caches.get('static-v1')?.has(asset)).toBe(true);
     });
 
@@ -350,7 +393,7 @@ describe('service worker offline shell', () => {
       w.release();
       await expect(served).resolves.toBe(fresh);
       expect(w.caches.has('static-v1')).toBe(false);
-      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(false);
+      await expect(cachedShell(w)).resolves.toBe('<html>build-2</html>');
     });
 
     it('offline: the cached shell at once, without waiting', async () => {

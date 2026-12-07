@@ -9,8 +9,8 @@
  * - the app shell (the HTML every /app/ page is), fetched from the network
  *   so a deploy shows up at once. If the network fails, or hasn't answered
  *   within SHELL_WAIT_MS (a sleeping laptop can leave a request hanging),
- *   the cached shell is served instead and the network answer still updates
- *   the cache for next time (#384);
+ *   the cached shell is served instead. A late answer is not cached, so the
+ *   cached shell always matches the cached files (#384);
  * - the hashed, immutable static files under /app/_expo/static/ of the
  *   current build, its content-hashed assets under /app/assets/ (the icon
  *   font, images: #381), and the status-bar script the shell loads (#282)
@@ -52,20 +52,20 @@ function isShell(response) {
   return response.ok && response.type === 'basic' && type.startsWith('text/html');
 }
 
-// Marks that a newer shell was cached while an older one was on screen:
-// that page still loads its own build's files (lazy route chunks), so the
-// old files are cleared on the next load the network answers instead.
-function staleKey() {
-  return new URL('__old-static', self.registration.scope).href;
-}
-
 /**
  * The shell for a page load: the network's if it answers within
- * SHELL_WAIT_MS, else the cached one (stale-while-revalidate). Which one is
- * served is decided once, with no await between the check and the claim, so
- * the files it needs are never cleared under it.
+ * SHELL_WAIT_MS, else the cached one. Which one is served is decided once,
+ * when the network answers or the wait ends, whichever is first.
+ *
+ * A late answer is not cached, even for a new build (#407 review). Its
+ * files (entry and route chunks) were never loaded, so caching its shell
+ * would leave a blank page offline. The cache only holds a shell whose page
+ * loaded from it, with its files; a new build takes over on the next load
+ * the network answers in time, which clears the old build's files as a set.
+ * So the static cache holds one build's files, however many slow loads and
+ * deploys come in between.
  */
-function shell(request, event) {
+function shell(request) {
   return (async () => {
     const cache = await caches.open(SHELL_CACHE);
     const key = self.registration.scope;
@@ -73,31 +73,19 @@ function shell(request, event) {
     let served = null; // 'network' or 'cache', set once
     const fresh = (async () => {
       const response = await fetch(request);
-      if (!isShell(response)) {
-        if (served === null) served = 'network';
-        return response;
-      }
+      if (served === null) served = 'network';
+      if (served !== 'network' || !isShell(response)) return response;
       const html = await response.clone().text();
       const old = await cache.match(key);
-      const changed = !old || (await old.text()) !== html;
-      const stale = Boolean(await cache.match(staleKey()));
-      if (served === null) served = 'network';
-      if (served === 'network') {
-        // This build's page loads now: an older build's files can go, as a
-        // set, so the cached shell never points at files the cache dropped.
-        if (changed || stale) await caches.delete(STATIC_CACHE);
-        if (stale) await cache.delete(staleKey());
-        if (changed) await cache.put(key, response.clone());
-      } else if (changed) {
-        // The cached (older) shell is on screen: keep its files for now.
+      if (!old || (await old.text()) !== html) {
+        // A new build: the old one's files go as a set, so the cached shell
+        // never points at files the cache dropped.
+        await caches.delete(STATIC_CACHE);
         await cache.put(key, response.clone());
-        await cache.put(staleKey(), new Response(''));
       }
       return response;
     })();
     if (!cached) return fresh;
-    // The network answer keeps updating the cache after the page is served.
-    event.waitUntil(fresh.catch(() => undefined));
     return new Promise((resolve, reject) => {
       const fallback = () => {
         served = 'cache';
@@ -141,7 +129,7 @@ self.addEventListener('fetch', (event) => {
   const base = scopePath();
   if (!url.pathname.startsWith(base)) return; // the API: never touched
   if (request.mode === 'navigate') {
-    event.respondWith(shell(request, event));
+    event.respondWith(shell(request));
   } else if (
     url.pathname.startsWith(`${base}_expo/static/`) ||
     (url.pathname.startsWith(`${base}assets/`) && HASHED_ASSET.test(url.pathname)) ||
