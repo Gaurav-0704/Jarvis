@@ -21,9 +21,12 @@ export const KIND_LABEL: Record<Draft['kind'], string> = {
 export const DRAFTS_NOTE =
   'Drafts stay here. Nothing is posted or sent: copy one out and use it yourself.';
 
+/** Asked before a draft is discarded (#368): it can't be brought back. */
+export const DISCARD_CONFIRM = 'Discard this draft? It can’t be brought back.';
+
 /**
- * Marketing & Content drafts (#138). Each can be edited, copied or
- * discarded. There is deliberately no send, post, publish or schedule
+ * Marketing & Content drafts (#138). Each can be edited (or the edit
+ * cancelled), copied or discarded, after a confirmation (#368). There is deliberately no send, post, publish or schedule
  * control (owner decision 2026-12-05).
  */
 export default function DraftsScreen() {
@@ -55,6 +58,7 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
   const { call } = useAuth();
   const [current, setCurrent] = useState(draft);
   const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [body, setBody] = useState(draft.body);
   const [note, setNote] = useState<string | null>(null);
   const where = [current.audience, current.channel].filter(Boolean).join(' · ');
@@ -69,7 +73,13 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
     }
   }
 
+  function cancel() {
+    setBody(current.body); // back to what's saved
+    setEditing(false);
+  }
+
   async function discard() {
+    setConfirming(false);
     try {
       await call((api) => api.discardDraft(current.id));
       onGone();
@@ -115,15 +125,30 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
           {current.body}
         </Text>
       )}
-      <View style={styles.row}>
-        {editing ? (
-          <Action label="Save" onPress={() => void save()} disabled={!body.trim()} />
-        ) : (
-          <Action label="Edit" onPress={() => setEditing(true)} />
-        )}
-        {Platform.OS === 'web' && <Action label="Copy" onPress={() => void copy()} />}
-        <Action label="Discard" onPress={() => void discard()} danger />
-      </View>
+      {confirming ? (
+        <View style={styles.confirm}>
+          <Text accessibilityRole="alert" style={{ color: t.text }}>
+            {DISCARD_CONFIRM}
+          </Text>
+          <View style={styles.row}>
+            <Action label="Yes, discard" onPress={() => void discard()} danger />
+            <Action label="Keep it" onPress={() => setConfirming(false)} />
+          </View>
+        </View>
+      ) : (
+        <View style={styles.row}>
+          {editing ? (
+            <>
+              <Action label="Save" onPress={() => void save()} disabled={!body.trim()} />
+              <Action label="Cancel" onPress={cancel} />
+            </>
+          ) : (
+            <Action label="Edit" onPress={() => setEditing(true)} />
+          )}
+          {Platform.OS === 'web' && <Action label="Copy" onPress={() => void copy()} />}
+          <Action label="Discard" onPress={() => setConfirming(true)} danger />
+        </View>
+      )}
       {note && (
         <Text accessibilityRole="alert" style={{ color: t.muted }}>
           {note}
@@ -161,6 +186,7 @@ function Action({
 const styles = StyleSheet.create({
   note: { marginBottom: 4 },
   row: { flexDirection: 'row', gap: 16, marginTop: 6 },
+  confirm: { gap: 4, marginTop: 6 },
   input: { borderWidth: 1, borderRadius: 10, padding: 8, minHeight: 120 },
   disabled: { opacity: 0.5 },
 });
