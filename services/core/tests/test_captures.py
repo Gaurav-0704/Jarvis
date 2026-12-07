@@ -28,6 +28,7 @@ from jarvis_core.db.models import (
     Device,
     Message,
     Task,
+    TaskRun,
     User,
     UserSettings,
 )
@@ -271,3 +272,95 @@ def test_every_route_needs_a_session(client: TestClient) -> None:
 )
 def test_capture_title(body: str, title: str) -> None:
     assert capture_title(body) == title
+
+
+def _turn(client: TestClient, h: dict[str, str], task_id: str) -> Any:
+    r = client.get(f"/tasks/{task_id}/turn", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_turn_is_done_once_the_run_ends_with_its_answer(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#361: the app asks the run, not the message order, whether filing is
+    over."""
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    _, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    assert _turn(client, h, cap["task_id"]) == {"state": "done", "note": None}
+
+
+def test_the_turn_is_working_while_the_run_is(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """An assistant line ("Asking Life Admin.") does not end the turn."""
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    owner, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    task_id = uuid.UUID(cap["task_id"])
+    with Session(migrated_engine) as db, db.begin():
+        db.add(TaskRun(owner_id=owner, task_id=task_id, status="running"))
+    assert _turn(client, h, cap["task_id"]) == {"state": "working", "note": None}
+
+
+def test_a_refused_turn_says_why(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    def cite_nothing(call: ProviderCall) -> str:
+        return _work(call, cite="S99")
+
+    _install(client, StepScript(plan=[PLAN], work=[cite_nothing]))
+    _, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    assert _turn(client, h, cap["task_id"]) == {
+        "state": "stopped",
+        "note": personal.NO_USABLE_RESULT,
+    }
+
+
+def test_without_a_model_the_turn_stops_with_the_note(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    app: Any = client.app
+    app.state.gateway = None
+    _, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    assert _turn(client, h, cap["task_id"]) == {
+        "state": "stopped",
+        "note": orchestrator.NOT_CONNECTED,
+    }
+
+
+def test_a_failed_turn_is_failed(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    owner, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    task_id = uuid.UUID(cap["task_id"])
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            text("UPDATE task_runs SET status = 'failed' WHERE task_id = :t"),
+            {"t": task_id},
+        )
+        db.add(
+            Message(
+                owner_id=owner, task_id=task_id, role="system", body=personal.FAILED
+            )
+        )
+    assert _turn(client, h, cap["task_id"]) == {
+        "state": "failed",
+        "note": personal.FAILED,
+    }
+
+
+def test_the_turn_is_per_owner(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    _, h = _owner(migrated_engine, app_settings)
+    _, other = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    r = client.get(f"/tasks/{cap['task_id']}/turn", headers=other)
+    assert r.status_code == 404
