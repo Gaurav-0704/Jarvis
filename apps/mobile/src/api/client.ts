@@ -493,6 +493,12 @@ export class ApiClient {
     return this.request<Approval>('POST', `/approvals/${encodeURIComponent(id)}/reject`);
   }
 
+  /** A fresh proposal for an action a stop switch refused (#370). It needs
+   * its own passkey approval; the refused one is never retried. */
+  proposeAgain(id: string) {
+    return this.request<Approval>('POST', `/approvals/${encodeURIComponent(id)}/propose-again`);
+  }
+
   /** "Stop all outbound" (#70). */
   outbound() {
     return this.request<{ stopped: boolean }>('GET', '/settings/outbound');
@@ -1210,6 +1216,8 @@ export interface Approval {
   exec_error?: string | null;
   /** False for record-only approvals made before signed approvals. */
   executable?: boolean;
+  /** "standing" (ADR 0038) never goes to the executor. */
+  mode?: 'once' | 'standing';
 }
 
 /** A page the executor fetched (ADR 0028). Its text is untrusted and is
