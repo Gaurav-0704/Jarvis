@@ -57,6 +57,7 @@ describe('Web pages on a Business task (ADR 0028)', () => {
     }));
     const webPages = jest.fn(async () => ({
       items: [page(), page({ id: 'p2', position: 1, url: 'https://x.example/', status: 'failed', error: 'http_404', chars: 0, flags: [], content_type: null })],
+      retention_days: 30,
     }));
     await mount(<WebPages taskId="t1" />, { proposeWebFetch, webPages });
 
@@ -79,7 +80,7 @@ describe('Web pages on a Business task (ADR 0028)', () => {
     const proposeWebFetch = jest.fn(async () => {
       throw new ApiError(422, 'url_query');
     });
-    const webPages = jest.fn(async () => ({ items: [] }));
+    const webPages = jest.fn(async () => ({ items: [], retention_days: 30 }));
     await mount(<WebPages taskId="t1" />, { proposeWebFetch, webPages });
 
     await screen.findByText(/Paste up to five/);
@@ -95,6 +96,40 @@ describe('Web pages on a Business task (ADR 0028)', () => {
     });
     expect(proposeWebFetch).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Paste between 1 and 5 links.')).toBeTruthy();
+  });
+});
+
+describe('deleting page text (#269)', () => {
+  it('deletes the page text of a task and shows it as deleted', async () => {
+    let purged = false;
+    const webPages = jest.fn(async () => ({
+      items: [page(purged ? { status: 'purged', chars: 1200 } : {})],
+      retention_days: 30,
+    }));
+    const purgeWebPages = jest.fn(async () => {
+      purged = true;
+      return { purged: 1 };
+    });
+    await mount(<WebPages taskId="t1" />, { webPages, purgeWebPages });
+    expect(await screen.findByText(/deleted after 30 days/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(await screen.findByLabelText('Delete page text'));
+    });
+    expect(purgeWebPages).not.toHaveBeenCalled(); // asks first
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Keep them'));
+    });
+    expect(purgeWebPages).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Delete page text'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Yes, delete'));
+    });
+    expect(purgeWebPages).toHaveBeenCalledWith('t1');
+    expect(await screen.findByText('Deleted the text of 1 page.')).toBeTruthy();
+    expect(await screen.findByText('text deleted')).toBeTruthy();
+    expect(screen.queryByLabelText('Delete page text')).toBeNull();
   });
 });
 

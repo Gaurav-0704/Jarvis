@@ -159,6 +159,11 @@ class Settings(BaseSettings):
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
 
+    # Fetched web pages' text and readings are dropped this many days after
+    # the fetch; the row (sealed URL, status, size) stays as the record
+    # (#269; privacy policy, "Keeping and deleting").
+    web_page_retention_days: int = Field(default=30, ge=1, le=3650)
+
     # --- Filing Engineering issues on GitHub (Phase 7 slice 2, ADR 0040) ---
     # Owner decisions (phase-07.md): the repository is set per instance and a
     # model never chooses it (decision 8); a fine-grained token for that one
