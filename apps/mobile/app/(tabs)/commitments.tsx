@@ -2,7 +2,7 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import type { Commitment, CommitmentStatus } from '@/api/client';
+import type { Commitment, CommitmentMove, CommitmentPatch, CommitmentStatus } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
@@ -25,8 +25,21 @@ export function promiseLine(c: Commitment): string {
 }
 
 /**
+ * A due date as typed: empty (no date) or a real YYYY-MM-DD date (#366).
+ * Returns the value to send, or undefined when it isn't a valid date.
+ */
+export function dueValue(text: string): string | null | undefined {
+  const d = text.trim();
+  if (!d) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return undefined;
+  const parsed = new Date(`${d}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === d ? d : undefined;
+}
+
+/**
  * Commitments (#52, #59): suggestions to accept, edit or dismiss, and open
- * promises and reminders (#74) to complete. Nothing counts until you accept it.
+ * promises and reminders (#74) to complete, and done ones to reopen (#366).
+ * Nothing counts until you accept it.
  */
 export default function CommitmentsScreen() {
   const t = useTheme();
@@ -38,7 +51,7 @@ export default function CommitmentsScreen() {
     return { items: page.items, next: page.next_cursor };
   });
 
-  async function act(c: Commitment, action: 'accept' | 'complete' | 'dismiss') {
+  async function act(c: Commitment, action: CommitmentMove) {
     try {
       await call((api) => api.moveCommitment(c.id, action));
       setError(null);
@@ -48,10 +61,12 @@ export default function CommitmentsScreen() {
     }
   }
 
-  async function save(c: Commitment, what: string, who: string) {
+  async function save(c: Commitment, what: string, who: string, due: string | null) {
     try {
-      // A reminder may name nobody; an empty who is left unchanged.
-      const patch = who ? { what, who } : { what };
+      // A reminder may name nobody; an empty who is left unchanged. The due
+      // date is sent only when it changed; empty clears it (#366).
+      const patch: CommitmentPatch = who ? { what, who } : { what };
+      if (due !== (c.due ?? null)) patch.due = due;
       const updated = await call((api) => api.editCommitment(c.id, patch));
       setError(null);
       list.replace((x) => x.id === c.id, updated);
@@ -103,14 +118,16 @@ function CommitmentCard({
   onSave,
 }: {
   c: Commitment;
-  onAct: (c: Commitment, action: 'accept' | 'complete' | 'dismiss') => void;
-  onSave: (c: Commitment, what: string, who: string) => void;
+  onAct: (c: Commitment, action: CommitmentMove) => void;
+  onSave: (c: Commitment, what: string, who: string, due: string | null) => void;
 }) {
   const t = useTheme();
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [what, setWhat] = useState(c.what);
   const [who, setWho] = useState(c.who);
+  const [due, setDue] = useState(c.due ?? '');
+  const dueOk = dueValue(due) !== undefined;
   const route = routeFor(c.source?.link ?? null);
 
   return (
@@ -131,6 +148,20 @@ function CommitmentCard({
             onChangeText={setWho}
             style={[styles.input, { color: t.text, borderColor: t.border }]}
           />
+          <TextInput
+            accessibilityLabel="Due date"
+            placeholder="Due date (YYYY-MM-DD), or empty for none"
+            placeholderTextColor={t.muted}
+            value={due}
+            maxLength={10}
+            onChangeText={setDue}
+            style={[styles.input, { color: t.text, borderColor: dueOk ? t.border : t.danger }]}
+          />
+          {!dueOk && (
+            <Text accessibilityRole="alert" style={{ color: t.danger, fontSize: 13 }}>
+              Use a date like 2026-12-31, or leave it empty.
+            </Text>
+          )}
         </View>
       ) : (
         <>
@@ -157,18 +188,28 @@ function CommitmentCard({
           <>
             <Action
               label="Save"
-              disabled={!what.trim() || (c.direction !== 'self' && !who.trim())}
+              disabled={!what.trim() || (c.direction !== 'self' && !who.trim()) || !dueOk}
               onPress={() => {
                 setEditing(false);
-                onSave(c, what.trim(), who.trim());
+                onSave(c, what.trim(), who.trim(), dueValue(due) ?? null);
               }}
             />
-            <Action label="Cancel" onPress={() => setEditing(false)} />
+            <Action
+              label="Cancel"
+              onPress={() => {
+                // Back to what's saved, so the next Edit starts clean.
+                setWhat(c.what);
+                setWho(c.who);
+                setDue(c.due ?? '');
+                setEditing(false);
+              }}
+            />
           </>
         ) : (
           <>
             {c.status === 'suggested' && <Action label="Accept" onPress={() => onAct(c, 'accept')} />}
             {c.status === 'open' && <Action label="Complete" onPress={() => onAct(c, 'complete')} />}
+            {c.status === 'done' && <Action label="Reopen" onPress={() => onAct(c, 'reopen')} />}
             {(c.status === 'suggested' || c.status === 'open') && (
               <>
                 <Action label="Edit" onPress={() => setEditing(true)} />

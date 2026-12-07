@@ -300,6 +300,10 @@ def test_accept_then_complete(
         ("dismissed", "accept", 409),
         ("suggested", "dismiss", 200),
         ("open", "dismiss", 200),
+        ("done", "reopen", 200),  # #366
+        ("open", "reopen", 409),
+        ("suggested", "reopen", 409),
+        ("dismissed", "reopen", 409),
     ],
 )
 def test_status_moves(
@@ -313,6 +317,30 @@ def test_status_moves(
     owner, h = _owner(migrated_engine, app_settings)
     cid = _seed(migrated_engine, owner, status)
     assert client.post(f"/commitments/{cid}/{action}", headers=h).status_code == code
+
+
+def test_a_done_commitment_can_be_reopened(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#366: a commitment completed by mistake goes back to open."""
+    owner, h = _owner(migrated_engine, app_settings)
+    cid = _seed(migrated_engine, owner)
+    client.post(f"/commitments/{cid}/accept", headers=h)
+    client.post(f"/commitments/{cid}/complete", headers=h)
+    r = client.post(f"/commitments/{cid}/reopen", headers=h)
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["completed_at"]) == ("open", None)
+    # Open again: it can be edited and completed again.
+    r = client.patch(f"/commitments/{cid}", headers=h, json={"due": "2026-12-20"})
+    assert (r.status_code, r.json()["due"]) == (200, "2026-12-20")
+    actions = [e.action for e in _audit(migrated_engine, owner, "commitment.")]
+    assert actions[-2:] == ["commitment.reopen", "commitment.edit"]
+    assert [e.details for e in _audit(migrated_engine, owner, "commitment.reopen")] == [
+        {"from": "done", "to": "open"}
+    ]
+    _, other = _owner(migrated_engine, app_settings)
+    assert client.post(f"/commitments/{cid}/reopen", headers=other).status_code == 404
+    assert client.post(f"/commitments/{cid}/reopen").status_code == 401
 
 
 def test_edit(

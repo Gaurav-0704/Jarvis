@@ -23,7 +23,7 @@ import { money, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { HeldItems } from '@/tasks/HeldItems';
 import { rateLine, VerifierEval } from '@/verifier/VerifierEval';
 
-import CommitmentsScreen, { promiseLine } from '../app/(tabs)/commitments';
+import CommitmentsScreen, { dueValue, promiseLine } from '../app/(tabs)/commitments';
 import PeopleScreen from '../app/(tabs)/people';
 import PersonScreen from '../app/person/[id]';
 
@@ -189,6 +189,71 @@ describe('Commitments', () => {
 
     await press('Dismiss');
     expect(moveCommitment).toHaveBeenLastCalledWith('c1', 'dismiss');
+  });
+
+  // #366: the due date can be edited, and a done commitment reopened.
+  it('reads a typed due date', () => {
+    expect(dueValue('')).toBeNull();
+    expect(dueValue(' 2026-12-31 ')).toBe('2026-12-31');
+    expect(dueValue('2026-02-30')).toBeUndefined(); // not a real day
+    expect(dueValue('31/12/2026')).toBeUndefined();
+  });
+
+  it('edits, clears and checks the due date', async () => {
+    const editCommitment = jest.fn(async (_id: string, patch: { due?: string | null }) =>
+      commitment({ due: patch.due ?? null }),
+    );
+    await mount(<CommitmentsScreen />, {
+      commitments: jest.fn(async () => ({ items: [commitment()], next_cursor: null })),
+      editCommitment,
+    });
+    await waitFor(() => expect(screen.getByText('Return the drill')).toBeTruthy());
+    await press('Edit');
+    expect(screen.getByLabelText('Due date').props.value).toBe('2026-11-28');
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Due date'), '2026-13-01');
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/Use a date like/);
+    expect(screen.getByLabelText('Save')).toBeDisabled();
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Due date'), '2026-12-05');
+    });
+    await press('Save');
+    expect(editCommitment).toHaveBeenLastCalledWith('c1', {
+      what: 'Return the drill',
+      who: 'Sam',
+      due: '2026-12-05',
+    });
+    expect(screen.getByText('You promised Sam, due 2026-12-05')).toBeTruthy();
+
+    await press('Edit');
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Due date'), '');
+    });
+    await press('Save');
+    expect(editCommitment).toHaveBeenLastCalledWith('c1', {
+      what: 'Return the drill',
+      who: 'Sam',
+      due: null,
+    });
+    expect(screen.getByText('You promised Sam')).toBeTruthy();
+  });
+
+  it('reopens a done commitment', async () => {
+    const commitments = jest.fn(async ({ status }: { status: string }) => ({
+      items: status === 'done' ? [commitment({ status: 'done', completed_at: '2026-12-01T00:00:00Z' })] : [],
+      next_cursor: null,
+    }));
+    const moveCommitment = jest.fn(async () => commitment({ status: 'open' }));
+    await mount(<CommitmentsScreen />, { commitments, moveCommitment });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('tab', { name: 'Done' }));
+    });
+    await waitFor(() => expect(screen.getByText('Return the drill')).toBeTruthy());
+    expect(screen.queryByLabelText('Edit')).toBeNull();
+    await press('Reopen');
+    expect(moveCommitment).toHaveBeenCalledWith('c1', 'reopen');
+    expect(screen.queryByText('Return the drill')).toBeNull(); // no longer done
   });
 });
 
