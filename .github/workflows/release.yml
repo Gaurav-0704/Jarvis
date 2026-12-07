@@ -27,6 +27,8 @@ concurrency:
 jobs:
   deploy-production:
     name: Deploy core to Railway production
+    # Hosted on purpose (#420 review): keeps the production token off the
+    # shared laptop runner. Releases are rare, so this stays in free minutes.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production
