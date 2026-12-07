@@ -7,6 +7,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { useBackFallback } from '@/components/BackFallback';
 import type { EmailView } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
@@ -43,6 +44,7 @@ export function itemLine(item: EmailView['items'][number]): string {
 export default function EmailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  const back = useBackFallback('/'); // after a reload, Back opens the thread (#380)
   const { call } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState<EmailView | null>(null);
@@ -85,7 +87,7 @@ export default function EmailScreen() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ headerShown: true, title: 'Email' }} />
+      <Stack.Screen options={{ headerShown: true, title: 'Email', ...back }} />
       <ScrollView contentContainerStyle={styles.content}>
         {error && (
           <Text accessibilityRole="alert" style={{ color: t.danger }}>

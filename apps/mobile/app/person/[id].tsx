@@ -2,6 +2,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { useBackFallback } from '@/components/BackFallback';
 import type { Fact, PersonCard } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
@@ -27,6 +28,7 @@ function factLine(f: Fact): string {
 export default function PersonScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  const back = useBackFallback('/people'); // after a reload, Back opens the tab (#380)
   const router = useRouter();
   const { call } = useAuth();
   const [card, setCard] = useState<PersonCard | null>(null);
@@ -61,6 +63,7 @@ export default function PersonScreen() {
         options={{
           headerShown: true,
           title: card?.person.name ?? 'Person',
+          ...back,
           headerStyle: { backgroundColor: t.surface },
           headerTintColor: t.text,
         }}

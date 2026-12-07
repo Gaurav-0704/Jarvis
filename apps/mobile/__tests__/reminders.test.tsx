@@ -22,7 +22,7 @@ import { REVIEW_HINT, Suggestions } from '@/tasks/Suggestions';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, back: jest.fn() }),
+  useRouter: () => ({ push: mockPush, back: jest.fn(), canGoBack: () => true }),
   useLocalSearchParams: () => ({ id: 't1' }),
   Stack: { Screen: () => null },
 }));
