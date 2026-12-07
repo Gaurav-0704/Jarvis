@@ -229,6 +229,23 @@ describe('service worker offline shell', () => {
     await expect(fire(handlers, url).respondWith.mock.calls[0][0]).resolves.toBe(file);
     expect(net).toHaveBeenCalledTimes(1);
   });
+  it('keeps content-hashed assets such as the icon font, so icons show offline (#381)', async () => {
+    let up = true;
+    const file = { ok: true, type: 'basic', clone() { return this; } };
+    const net = jest.fn(async () => {
+      if (!up) throw new TypeError('offline');
+      return file;
+    });
+    const { handlers } = loadWorker(net);
+    const font =
+      'https://laptop.test/app/assets/node_modules/@expo/vector-icons/Fonts/Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf';
+    await fire(handlers, font).respondWith.mock.calls[0][0];
+    up = false;
+    await expect(fire(handlers, font).respondWith.mock.calls[0][0]).resolves.toBe(file);
+    expect(net).toHaveBeenCalledTimes(1);
+    // An asset without a content hash is left to the browser.
+    expect(fire(handlers, 'https://laptop.test/app/assets/plain.ttf').respondWith).not.toHaveBeenCalled();
+  });
   it('keeps the status-bar script the shell loads, so it opens when the laptop is away (#282)', async () => {
     let up = true;
     const file = { ok: true, type: 'basic', clone() { return this; } };

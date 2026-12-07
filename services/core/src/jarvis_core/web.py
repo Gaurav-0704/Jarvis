@@ -11,6 +11,7 @@ Security headers (CSP and friends) go on **every** response, API included.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,21 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 APP_PREFIX = "/app"
+
+# Expo names every exported asset (fonts, images) after its content hash:
+# ``Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf``, with an optional
+# ``@2x`` density suffix. Such a name never changes content, so it is cached
+# for a year (#381). An asset without the hash is revalidated like the shell.
+_HASHED_ASSET = re.compile(
+    r"^assets/(?:[^/]+/)*[^/]+\.[0-9a-f]{32}(?:@\dx)?\.[A-Za-z0-9]+$"
+)
+
+
+def immutable(path: str) -> bool:
+    """Whether ``path`` (relative to ``/app/``) names a file whose content
+    can never change: a hashed bundle or a content-hashed asset."""
+    return path.startswith("_expo/static/") or bool(_HASHED_ASSET.match(path))
+
 
 # Public routes added only when the web app is mounted (rule 13 exception,
 # ADR 0005): the redirect to the app. The static files are a mount, not routes.
@@ -82,7 +98,8 @@ class SpaFiles(StaticFiles):
     Only extension-less paths fall back (``/app/tasks``, ``/app/task/<id>``).
     A missing asset (``/app/x.js``) stays a 404. Hashed bundles are cached
     for a year; the HTML shell, the service worker and the manifest are
-    always revalidated so updates reach clients.
+    always revalidated so updates reach clients. Content-hashed assets (the
+    icon font, images) are cached like the bundles (#381).
     """
 
     async def get_response(self, path: str, scope: Scope) -> Response:
@@ -92,7 +109,7 @@ class SpaFiles(StaticFiles):
             if exc.status_code != 404 or "." in Path(path).name:
                 raise
             response = await super().get_response("index.html", scope)
-        if path.startswith("_expo/static/"):
+        if immutable(path):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-cache"

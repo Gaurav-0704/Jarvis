@@ -15,6 +15,7 @@ from jarvis_core.web import CSP, WEB_PUBLIC_ROUTES
 
 UUID_STUB = "00000000-0000-0000-0000-000000000001"
 INDEX = "<!doctype html><html><body><div id=root></div></body></html>"
+FONT_HASH = "b4eb097d35f44ed943676fd56f6bdc51"
 
 
 @pytest.fixture
@@ -24,6 +25,10 @@ def web_dir(tmp_path: Path) -> Path:
     static = tmp_path / "_expo" / "static" / "js"
     static.mkdir(parents=True)
     (static / "entry-abc123.js").write_text("console.log(1)")
+    fonts = tmp_path / "assets" / "node_modules" / "icons" / "Fonts"
+    fonts.mkdir(parents=True)
+    (fonts / f"Ionicons.{FONT_HASH}.ttf").write_bytes(b"font-bytes")
+    (fonts / "plain.ttf").write_bytes(b"font-bytes")
     return tmp_path
 
 
@@ -57,6 +62,37 @@ def test_assets_cached_and_missing_assets_404(web_client: TestClient) -> None:
     assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
     assert web_client.get("/app/_expo/static/js/missing.js").status_code == 404
     assert web_client.get("/app/sw.js").headers["cache-control"] == "no-cache"
+
+
+def test_content_hashed_assets_are_cached_like_bundles(web_client: TestClient) -> None:
+    """#381: the icon font (390 KB) was sent no-cache, revalidated on every
+    open. A content-hashed asset is immutable; an unhashed one is not."""
+    base = "/app/assets/node_modules/icons/Fonts"
+    r = web_client.get(f"{base}/Ionicons.{FONT_HASH}.ttf")
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    # Control: the same folder without a content hash is revalidated.
+    assert web_client.get(f"{base}/plain.ttf").headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("_expo/static/js/web/entry-abc.js", True),
+        (f"assets/node_modules/a/Fonts/Ionicons.{FONT_HASH}.ttf", True),
+        (f"assets/node_modules/a/close-icon.{FONT_HASH}@2x.png", True),
+        ("assets/node_modules/a/plain.ttf", False),
+        (f"assets/x.{FONT_HASH[:31]}.ttf", False),  # too short to be a hash
+        (f"x.{FONT_HASH}.ttf", False),  # outside assets/
+        ("index.html", False),
+        ("sw.js", False),
+        ("manifest.json", False),
+    ],
+)
+def test_only_hashed_names_are_immutable(path: str, expected: bool) -> None:
+    from jarvis_core.web import immutable
+
+    assert immutable(path) is expected
 
 
 def test_no_path_traversal(web_client: TestClient) -> None:
