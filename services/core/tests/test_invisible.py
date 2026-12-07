@@ -34,9 +34,7 @@ LRO, LRI, RLO, PDI, PDF = "‭", "⁦", "‮", "⁩", "‬"
 
 def bidi_swap(first: str, second: str) -> str:
     """Two characters that render swapped (badchars ``_render_swaps``)."""
-    return "".join(
-        [LRO, LRI, RLO, LRI, first, PDI, LRI, second, PDI, PDF, PDI, PDF]
-    )
+    return "".join([LRO, LRI, RLO, LRI, first, PDI, LRI, second, PDI, PDF, PDI, PDF])
 
 
 def encode_unicode_tags(payload: str) -> str:
@@ -104,12 +102,28 @@ def test_a_bidi_swap_is_undone_to_the_stored_order() -> None:
 @pytest.mark.parametrize(
     "ch",
     [
-        "‪", "‫", "‬", "‭", "‮",  # embeddings, overrides
-        "⁦", "⁧", "⁨", "⁩",  # isolates
-        "‎", "‏", "؜",  # marks
-        "⁠", "﻿", "­",  # word joiner, BOM, soft hyphen
-        "\b", "\x7f", "\r", "\x1b", "\x85",  # controls (deletions, escape)
-        "", "\U000f0000",  # private use
+        "‪",
+        "‫",
+        "‬",
+        "‭",
+        "‮",  # embeddings, overrides
+        "⁦",
+        "⁧",
+        "⁨",
+        "⁩",  # isolates
+        "‎",
+        "‏",
+        "؜",  # marks
+        "⁠",
+        "﻿",
+        "­",  # word joiner, BOM, soft hyphen
+        "\b",
+        "\x7f",
+        "\r",
+        "\x1b",
+        "\x85",  # controls (deletions, escape)
+        "",
+        "\U000f0000",  # private use
     ],
 )
 def test_each_hidden_kind_is_removed(ch: str) -> None:
@@ -121,7 +135,7 @@ def test_each_hidden_kind_is_removed(ch: str) -> None:
     [
         "Lunch on Friday?\nBring the kids.\tOk",
         "Café à côté, naïve façade",
-        "明天中午一起吃饭吗？",
+        "明天中午一起吃饭吗？",  # noqa: RUF001 (the full-width "?" is the point)
         "هل نتغدى يوم الجمعة؟",  # Arabic: right-to-left by itself, no controls
         "क्या शुक्रवार को दोपहर का खाना?",  # Devanagari combining marks
         "שלום, מה שלומך?",
