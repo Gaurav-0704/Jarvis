@@ -231,6 +231,20 @@ def _audit_tick(app: FastAPI) -> bool:
     return True
 
 
+def _reminder_tick(app: FastAPI) -> bool:
+    """Approval reminders (#197, ADR 0006 decision 5): a pending approval the
+    owner hasn't opened is pushed again every 2 hours, at most 5 times."""
+    try:
+        with app.state.session_factory() as db, db.begin():
+            push_service.remind_pending_approvals(
+                db, app.state.settings, now=datetime.now(UTC)
+            )
+    except Exception as exc:
+        logger.error("approval reminders failed", extra={"error": type(exc).__name__})
+        return False
+    return True
+
+
 def _escalation_tick(app: FastAPI) -> bool:
     """Phase 8 (ADR 0038): repeat the push for unanswered critical findings,
     and queue calls only if the owner turned calls on (2026-12-06)."""
@@ -285,7 +299,8 @@ def _jobs_once(app: FastAPI) -> None:
     monitor_ok = _monitor_tick(app)
     # After the monitor: this pass's findings can be called about (ADR 0038).
     calls_ok = _escalation_tick(app)
-    if daily_ok and audit_ok and monitor_ok and calls_ok:
+    reminders_ok = _reminder_tick(app)
+    if daily_ok and audit_ok and monitor_ok and calls_ok and reminders_ok:
         app.state.worker.beat()  # only completed ticks count (#95)
 
 

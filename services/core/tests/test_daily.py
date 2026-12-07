@@ -27,6 +27,7 @@ from jarvis_core.db.models import (
     Job,
     Message,
     PersonFact,
+    Task,
     User,
     UserSettings,
 )
@@ -557,3 +558,25 @@ def test_wake_after_sleep_catches_up_once_and_drops_late_nudges(
     with factory() as db, db.begin():
         daily.schedule_due(db, datetime(2026, 11, 25, 10, 5, tzinfo=zone))
     assert ("nudge", "2026-11-25T10:00") in today()
+
+
+def test_a_daily_thread_marked_done_is_reopened_when_it_gets_a_post(
+    factory: sessionmaker[Session],
+    app_settings: Settings,
+    pushes: list[tuple[uuid.UUID, push.Kind]],
+) -> None:
+    """#344: briefs kept posting to a Daily thread the owner had marked
+    done, and Tasks (open by default) hid it."""
+    owner = _owner(factory)
+    _run(factory, owner, "morning_brief", None, app_settings)
+    with factory() as db, db.begin():
+        task_id = db.scalar(
+            select(UserSettings.daily_task_id).where(UserSettings.owner_id == owner)
+        )
+        db.execute(update(Task).where(Task.id == task_id).values(status="done"))
+    _run(factory, owner, "evening_wrap_up", None, app_settings)
+    with factory() as db:
+        task = db.get(Task, task_id)
+        assert task is not None and task.status == "open"
+        assert task.updated_at > task.created_at
+    assert _daily_messages(factory, owner) == [daily.NOTHING_TODAY] * 2
