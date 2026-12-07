@@ -1,7 +1,8 @@
-import { router, Stack } from 'expo-router';
+import { router, Stack, usePathname } from 'expo-router';
 import type { Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ComponentRef, RefObject } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
@@ -37,6 +38,17 @@ function openedRoute(): string | null {
   return (path || '/') + search;
 }
 
+/** Routes that act as soon as they open: the Google callback redeems a
+ * single-use code. They never mount before the core has accepted the
+ * session, and the app never returns to them after a failed check: a second
+ * mount would send the used code again and show an error although Gmail is
+ * connected (#404 review). */
+const ACTS_ON_OPEN = new Set(['/google-callback']);
+
+export function actsOnOpen(pathname: string | null): boolean {
+  return pathname !== null && ACTS_ON_OPEN.has(pathname.split('?')[0]!.replace(/\/+$/, '') || '/');
+}
+
 /** The screens mount while a saved session is checked (#384). If the check
  * ends in sign-in, offline or a clock error they unmount, and the router
  * moves the address to the app root. Once signed in again, go back to the
@@ -58,7 +70,7 @@ function useReturnAfterFailedCheck(state: AuthState) {
     }
     checking.current = false;
     const route = opened.current;
-    if (!failed.current || !route) return;
+    if (!failed.current || !route || actsOnOpen(route)) return;
     failed.current = false;
     if (route !== openedRoute()) router.replace(route as Href);
   }, [state]);
@@ -67,13 +79,20 @@ function useReturnAfterFailedCheck(state: AuthState) {
 /** Exported for tests (shell.test): the root layout wraps it in AuthProvider. */
 export function Gate() {
   const { state, refresh, call } = useAuth();
+  // The route the app opened at: a route that acts on open waits for the
+  // session check instead of loading behind it.
+  const pathname = usePathname();
+  const [preload] = useState(() => !actsOnOpen(pathname));
+  const screens = useRef<ComponentRef<typeof View>>(null);
+  const checking = state.status === 'loading';
+  useInertWhile(screens, checking);
   useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
   useReturnAfterFailedCheck(state);
   // Web: keep this device's notifications working (renewal).
   usePushRenewal(call, state.status === 'signedIn' ? state.me.user_id : null);
   // Check email now when the app opens or comes back (#349).
   const checkingEmail = useEmailCheckOnOpen(call, state.status === 'signedIn' ? state.me.user_id : null);
-  if (state.status === 'loading' && !state.resuming) return <Spinner />;
+  if (state.status === 'loading' && !(state.resuming && preload)) return <Spinner />;
   if (state.status === 'signedOut') return <SignInScreen />;
   if (state.status === 'clockWrong') {
     return (
@@ -97,12 +116,13 @@ export function Gate() {
   // parallel with `/auth/me` rather than after it (#384). Nothing shows until
   // the core has accepted the session; a 401 from any call signs out. The
   // Stack keeps its place in the tree, so it isn't remounted when shown.
-  const checking = state.status === 'loading';
+  // Hidden screens are also inert on web, so Tab can't reach their inputs.
   return (
     <View style={{ flex: 1 }}>
       {state.status === 'signedIn' && <OfflineBanner assistantName={state.me.assistant_name} />}
       {state.status === 'signedIn' && <EmailCheckBanner checking={checkingEmail} />}
       <View
+        ref={screens}
         // Laid out but invisible: `display: none` would give the navigator
         // no size, and it renders no screen until it has one.
         style={checking ? [StyleSheet.absoluteFill, { opacity: 0, pointerEvents: 'none' }] : { flex: 1 }}
@@ -114,6 +134,17 @@ export function Gate() {
       {checking && <Spinner />}
     </View>
   );
+}
+
+/** Web: the `inert` attribute on a view while `on` (react-native-web passes
+ * no such prop through), so hidden content takes no focus or input. Runs
+ * after every render: the view mounts some renders after `on` turns true. */
+function useInertWhile(ref: RefObject<ComponentRef<typeof View> | null>, on: boolean) {
+  useEffect(() => {
+    const node = ref.current as unknown as Partial<HTMLElement> | null;
+    if (Platform.OS !== 'web' || typeof node?.toggleAttribute !== 'function') return;
+    node.toggleAttribute('inert', on);
+  });
 }
 
 function Spinner() {

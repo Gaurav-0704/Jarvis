@@ -3,6 +3,10 @@ import { renderRouter } from 'expo-router/testing-library';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { useEffect } from 'react';
+import { Text } from 'react-native';
+
+import { UnauthorizedError } from '@/api/client';
 import type { ApiClient, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
@@ -17,7 +21,7 @@ import CommitmentsScreen from '../app/(tabs)/commitments';
 import DecisionsScreen from '../app/(tabs)/decisions';
 import ChatScreen from '../app/(tabs)/index';
 import TabsLayout from '../app/(tabs)/_layout';
-import { Gate } from '../app/_layout';
+import { actsOnOpen, Gate } from '../app/_layout';
 import MoreScreen from '../app/(tabs)/more';
 import PeopleScreen from '../app/(tabs)/people';
 import SettingsScreen from '../app/(tabs)/settings';
@@ -243,9 +247,95 @@ describe('screens load while the session is checked (#384)', () => {
       { initialUrl: '/tasks' },
     );
     await act(async () => {});
-    fireEvent.press(await screen.findByText('Retry'));
+    const retry = await screen.findByText('Retry');
+    await act(async () => fireEvent.press(retry));
     await act(async () => {});
     expect(screen).toHavePathname('/tasks');
     expect(screen.getByTestId('app-screens').props['aria-hidden']).toBe(false);
+  });
+
+  it('a 401 during the check ends on sign-in with no screen mounted', async () => {
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+    let reject: (e: unknown) => void = () => undefined;
+    const tasks = jest.fn(async () => EMPTY);
+    const api = {
+      me: jest.fn(() => new Promise<Me>((_, no) => (reject = no))),
+      setToken: jest.fn(),
+      forgetKey: jest.fn(async () => undefined),
+      tasks,
+      pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+      checkEmail: jest.fn(async () => ({ started: false })),
+    } as unknown as ApiClient;
+    function Root() {
+      return (
+        <AuthProvider store={store} makeClient={() => api}>
+          <Gate />
+        </AuthProvider>
+      );
+    }
+    await renderRouter(
+      { _layout: Root, '(tabs)/_layout': TabsLayout, '(tabs)/tasks': TasksScreen },
+      { initialUrl: '/tasks' },
+    );
+    await act(async () => {});
+    expect(await screen.findByTestId('app-screens', { includeHiddenElements: true })).toBeTruthy();
+    await act(async () => reject(new UnauthorizedError(401, 'unauthorized')));
+    // Sign-in, and nothing of the screens is left in the tree, hidden or not.
+    expect(await screen.findByText(/passkey/i)).toBeTruthy();
+    expect(screen.queryByTestId('app-screens', { includeHiddenElements: true })).toBeNull();
+    expect(screen.queryByText('Tasks', { includeHiddenElements: true })).toBeNull();
+  });
+
+  it('the Google callback waits for the check, and is sent once after a failed one (#404 review)', async () => {
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+    let fail: (e: unknown) => void = () => undefined;
+    const me = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise<Me>((_, no) => (fail = no)))
+      .mockImplementation(async () => ME);
+    const api = {
+      me,
+      setToken: jest.fn(),
+      pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+      checkEmail: jest.fn(async () => ({ started: false })),
+    } as unknown as ApiClient;
+    // Stands in for the callback page: it redeems its code when it mounts.
+    const redeem = jest.fn();
+    function Callback() {
+      useEffect(() => redeem(), []);
+      return <Text>Connecting Gmail…</Text>;
+    }
+    function Root() {
+      return (
+        <AuthProvider store={store} makeClient={() => api}>
+          <Gate />
+        </AuthProvider>
+      );
+    }
+    await renderRouter(
+      { _layout: Root, 'google-callback': Callback },
+      { initialUrl: '/google-callback?code=c1&state=s1' },
+    );
+    await act(async () => {});
+    // Checking: the callback isn't mounted, even hidden.
+    expect(await screen.findByLabelText('Loading')).toBeTruthy();
+    expect(screen.queryByTestId('app-screens', { includeHiddenElements: true })).toBeNull();
+    expect(redeem).not.toHaveBeenCalled();
+    // The check fails on a blip; Retry signs in and the code is sent once.
+    await act(async () => fail(new TypeError('offline')));
+    const retry = await screen.findByText('Retry');
+    await act(async () => fireEvent.press(retry));
+    await act(async () => {});
+    expect(screen.getByText('Connecting Gmail…')).toBeTruthy();
+    expect(redeem).toHaveBeenCalledTimes(1);
+  });
+
+  it('only the callback route acts on open', () => {
+    expect(actsOnOpen('/google-callback')).toBe(true);
+    expect(actsOnOpen('/google-callback?code=c&state=s')).toBe(true);
+    expect(actsOnOpen('/google-callback/')).toBe(true);
+    expect(actsOnOpen('/tasks')).toBe(false);
+    expect(actsOnOpen('/')).toBe(false);
+    expect(actsOnOpen(null)).toBe(false);
   });
 });
