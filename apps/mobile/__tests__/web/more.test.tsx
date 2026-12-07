@@ -19,6 +19,7 @@ import { MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../../app/(tabs)/activity';
 import DraftsScreen from '../../app/(tabs)/drafts';
+import InboxScreen from '../../app/(tabs)/inbox';
 import EngineeringScreen from '../../app/(tabs)/engineering';
 import ApprovalsScreen from '../../app/(tabs)/approvals';
 import CalendarScreen from '../../app/(tabs)/calendar';
@@ -53,6 +54,7 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     decisions: async () => EMPTY,
     activity: async () => EMPTY,
     drafts: async () => EMPTY,
+    emails: async () => EMPTY,
     engineeringItems: async () => EMPTY,
     calendarEvents: async () => [],
     settings: async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' }),
@@ -113,6 +115,7 @@ const ROUTES = {
   '(tabs)/approvals': ApprovalsScreen,
   '(tabs)/decisions': DecisionsScreen,
   '(tabs)/drafts': DraftsScreen,
+  '(tabs)/inbox': InboxScreen,
   '(tabs)/engineering': EngineeringScreen,
   '(tabs)/activity': ActivityScreen,
   '(tabs)/calendar': CalendarScreen,
@@ -150,6 +153,7 @@ const SHOWN: Record<string, string> = {
   people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  inbox: 'No emails yet',
   engineering: 'No engineering items yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',

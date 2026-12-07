@@ -101,6 +101,16 @@ export type EmailView = {
   }[];
 };
 
+/** One row of the Inbox (#391): no sender address and no body. */
+export type InboxEmail = {
+  id: string;
+  received_at: string;
+  sender_domain: string;
+  subject: string;
+  read_status: string;
+  items: EmailView['items'];
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -529,6 +539,11 @@ export class ApiClient {
   /** Raising the limit needs a passkey check (handled by `call`). */
   setEmailReading(dailyLimit: number) {
     return this.request<EmailReading>('PUT', '/settings/email', { daily_limit: dailyLimit });
+  }
+
+  /** Recent synced emails, newest first (#391). */
+  emails(cursor?: string | null) {
+    return this.request<Page<InboxEmail>>('GET', `/email${qs({ cursor })}`);
   }
 
   email(id: string) {

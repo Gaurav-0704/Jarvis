@@ -16,7 +16,8 @@ export interface Tab {
   phone: boolean;
 }
 
-/** The tabs from the master brief, plus Commitments and People (#59). The
+/** The tabs from the master brief, plus Commitments and People (#59) and the
+ * Inbox (#391). The
  * phone bar is Chat, Tasks, Approvals and Commitments; People is under More
  * (owner decision, #390). */
 export const TABS: Tab[] = [
@@ -37,6 +38,7 @@ export const TABS: Tab[] = [
     phone: true,
   },
   { name: 'people', title: 'People', short: 'People', icon: 'people-outline', phone: false },
+  { name: 'inbox', title: 'Inbox', short: 'Inbox', icon: 'mail-outline', phone: false },
   {
     name: 'decisions',
     title: 'Decision Log',

@@ -11,6 +11,7 @@ import { inBar, MORE, MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../app/(tabs)/activity';
 import DraftsScreen from '../app/(tabs)/drafts';
+import InboxScreen from '../app/(tabs)/inbox';
 import EngineeringScreen from '../app/(tabs)/engineering';
 import ApprovalsScreen from '../app/(tabs)/approvals';
 import CalendarScreen from '../app/(tabs)/calendar';
@@ -46,6 +47,7 @@ function signedInProvider() {
     decisions: jest.fn(async () => EMPTY),
     activity: jest.fn(async () => EMPTY),
     drafts: jest.fn(async () => EMPTY),
+    emails: jest.fn(async () => EMPTY),
     engineeringItems: jest.fn(async () => EMPTY),
     calendarEvents: jest.fn(async () => []),
     settings: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' })),
@@ -75,6 +77,7 @@ async function renderShell(initialUrl = '/') {
       '(tabs)/approvals': ApprovalsScreen,
       '(tabs)/decisions': DecisionsScreen,
       '(tabs)/drafts': DraftsScreen,
+      '(tabs)/inbox': InboxScreen,
       '(tabs)/engineering': EngineeringScreen,
       '(tabs)/activity': ActivityScreen,
       '(tabs)/calendar': CalendarScreen,
@@ -125,13 +128,14 @@ describe('Approvals badge (#390)', () => {
 });
 
 describe('tab shell', () => {
-  it('defines the tabs from the brief, plus Commitments, People and Drafts, in order', () => {
+  it('defines the tabs from the brief, plus Commitments, People, Inbox and Drafts, in order', () => {
     expect(TABS.map((t) => t.title)).toEqual([
       'Chat',
       'Tasks',
       'Approvals',
       'Commitments',
       'People',
+      'Inbox',
       'Decision Log',
       'Drafts',
       'Engineering',
@@ -171,6 +175,7 @@ const SHOWN: Record<string, string> = {
   people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  inbox: 'No emails yet',
   engineering: 'No engineering items yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
