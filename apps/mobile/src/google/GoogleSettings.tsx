@@ -16,6 +16,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { formatDateTime } from '@/format';
+import { onEmailChecked } from '@/google/emailCheck';
 import { useTheme } from '@/theme';
 
 const CONSENT_PREFIX = 'https://accounts.google.com/o/oauth2/v2/auth?';
@@ -85,6 +86,17 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
       active = false;
     };
   }, [fetchStatus]);
+
+  // A finished email check changes the counts and last sync (#371).
+  useEffect(
+    () =>
+      onEmailChecked(() => {
+        fetchStatus()
+          .then(setStatus)
+          .catch(() => undefined); // keep what's shown; the next open reloads
+      }),
+    [fetchStatus],
+  );
 
   async function connect(choice: { drafts?: boolean; calendar?: boolean } = {}) {
     setBusy(true);

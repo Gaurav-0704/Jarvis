@@ -108,7 +108,7 @@ describe('refresh on focus and on return to the app', () => {
   }
 
   function Probe({ refresh, every }: { refresh: () => void; every?: number }) {
-    useRefreshOnFocus(refresh, every);
+    useRefreshOnFocus(refresh, { everyMs: every });
     return null;
   }
 
