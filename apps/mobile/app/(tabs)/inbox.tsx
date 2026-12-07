@@ -16,13 +16,25 @@ import { formatDateTime } from '@/format';
 import { useTheme } from '@/theme';
 import { usePaged } from '@/usePaged';
 
+type Status = { label: string; tone: 'neutral' | 'ok' | 'warn' };
+
 /** What the reader has done with an email. */
-export const READ_LABEL: Record<string, { label: string; tone: 'neutral' | 'ok' | 'warn' }> = {
+export const READ_LABEL: Record<string, Status> = {
   read: { label: 'Read', tone: 'ok' },
   skipped: { label: 'Skipped (Promotions or Social)', tone: 'neutral' },
   pending: { label: 'Waiting to be read', tone: 'neutral' },
   failed: { label: 'Couldn’t be read', tone: 'warn' },
 };
+
+/** A skip because the category lookup gave up: a real email must not look
+ * filtered on purpose (#435 review). */
+export const NOT_SORTED: Status = { label: 'Not sorted — open to check', tone: 'warn' };
+
+/** The status badge for an email. */
+export function readLabel(email: Pick<InboxEmail, 'read_status' | 'skip_reason'>): Status {
+  if (email.read_status === 'skipped' && email.skip_reason === 'lookup_failed') return NOT_SORTED;
+  return READ_LABEL[email.read_status] ?? { label: email.read_status, tone: 'neutral' };
+}
 
 /** A subject line with no text gets a placeholder, never an empty row. */
 export function subjectText(subject: string): string {
@@ -60,7 +72,7 @@ export default function InboxScreen() {
 function EmailRow({ email, onOpen }: { email: InboxEmail; onOpen(): void }) {
   const t = useTheme();
   const subject = subjectText(email.subject);
-  const status = READ_LABEL[email.read_status] ?? { label: email.read_status, tone: 'neutral' };
+  const status = readLabel(email);
   return (
     <Card accessibilityLabel={`Email from ${email.sender_domain}: ${subject}`} onPress={onOpen}>
       <CardTitle>{subject}</CardTitle>

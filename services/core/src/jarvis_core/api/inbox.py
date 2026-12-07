@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -21,6 +22,11 @@ from jarvis_core.api.google import EmailItemOut
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.daily import short_domain
 from jarvis_core.db.models import EmailItem, EmailMessage
+from jarvis_core.google.categories import MAX_LOOKUPS
+
+SUBJECT_MAX = 200  # characters of a subject in the list; the email screen has it all
+
+SkipReason = Literal["category", "lookup_failed"]
 
 router = APIRouter(
     prefix="/email", tags=["email"], dependencies=[Depends(require_principal)]
@@ -34,8 +40,29 @@ class InboxEmailOut(BaseModel):
     received_at: datetime
     sender_domain: str
     subject: str
-    read_status: str  # pending, read, skipped (Promotions or Social) or failed
+    read_status: str  # pending, read, skipped or failed
+    # Why a skipped email wasn't read: its Promotions/Social category, or the
+    # category lookup gave up (google/categories.py, MAX_LOOKUPS). None
+    # unless skipped.
+    skip_reason: SkipReason | None
     items: list[EmailItemOut]
+
+
+def skip_reason(row: EmailMessage) -> SkipReason | None:
+    """Why ``row`` was skipped. Only a lookup that gave up leaves a skipped
+    row with ``MAX_LOOKUPS`` failures; one that later succeeds stops counting
+    below that. A row deleted in Gmail before its lookup (404) can't be told
+    apart without a stored reason, so it reads as ``category``."""
+    if row.read_status != "skipped":
+        return None
+    return "lookup_failed" if row.category_lookups >= MAX_LOOKUPS else "category"
+
+
+def capped(subject: str) -> str:
+    """The subject, cut to ``SUBJECT_MAX`` characters with an ellipsis."""
+    if len(subject) <= SUBJECT_MAX:
+        return subject
+    return subject[: SUBJECT_MAX - 1] + "…"
 
 
 @router.get("")
@@ -90,8 +117,9 @@ def list_emails(
                 id=r.id,
                 received_at=r.received_at,
                 sender_domain=short_domain(r.sender_domain),
-                subject=r.subject,
+                subject=capped(r.subject),
                 read_status=r.read_status,
+                skip_reason=skip_reason(r),
                 items=items[r.id],
             )
             for r in shown

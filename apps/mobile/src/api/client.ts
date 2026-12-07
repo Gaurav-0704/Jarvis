@@ -108,6 +108,8 @@ export type InboxEmail = {
   sender_domain: string;
   subject: string;
   read_status: string;
+  /** Why a skipped email wasn't read; null unless skipped. */
+  skip_reason: 'category' | 'lookup_failed' | null;
   items: EmailView['items'];
 };
 

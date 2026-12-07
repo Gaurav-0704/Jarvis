@@ -28,6 +28,7 @@ const email = (over: Partial<InboxEmail> = {}): InboxEmail => ({
   sender_domain: 'power.example',
   subject: 'Your December bill',
   read_status: 'read',
+  skip_reason: null,
   items: [BILL],
   ...over,
 });
@@ -56,8 +57,23 @@ describe('Inbox (#391)', () => {
   it('shows each email with its domain, subject, time, items and read status', async () => {
     const api = await mount([
       email(),
-      email({ id: 'e2', sender_domain: 'shop.example', subject: 'Sale', read_status: 'skipped', items: [] }),
+      email({
+        id: 'e2',
+        sender_domain: 'shop.example',
+        subject: 'Sale',
+        read_status: 'skipped',
+        skip_reason: 'category',
+        items: [],
+      }),
       email({ id: 'e3', sender_domain: 'friend.example', subject: 'Lunch?', read_status: 'pending', items: [] }),
+      email({
+        id: 'e4',
+        sender_domain: 'bank.example',
+        subject: 'Statement',
+        read_status: 'skipped',
+        skip_reason: 'lookup_failed',
+        items: [],
+      }),
     ]);
     expect(api.emails).toHaveBeenCalled();
     expect(screen.getByText('Your December bill')).toBeTruthy();
@@ -66,7 +82,10 @@ describe('Inbox (#391)', () => {
     ).toBeTruthy();
     expect(screen.getByText('Bill USD 84.20, due 2026-12-20')).toBeTruthy();
     expect(screen.getByText('Read')).toBeTruthy();
-    expect(screen.getByText('Skipped (Promotions or Social)')).toBeTruthy();
+    // Only the category skip says Promotions or Social; a lookup that gave up
+    // doesn't look filtered on purpose (#435 review).
+    expect(screen.getAllByText('Skipped (Promotions or Social)')).toHaveLength(1);
+    expect(screen.getByText('Not sorted — open to check')).toBeTruthy();
     expect(screen.getByText('Waiting to be read')).toBeTruthy();
   });
 
