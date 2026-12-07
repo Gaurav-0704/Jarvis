@@ -31,9 +31,6 @@ import PeopleScreen from '../../app/(tabs)/people';
 import SettingsScreen from '../../app/(tabs)/settings';
 import TasksScreen from '../../app/(tabs)/tasks';
 
-// Icon fonts are bundled assets, not available to jsdom.
-jest.mock('@expo/vector-icons/Ionicons', () => () => null);
-
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 const EMPTY = { items: [], next_cursor: null };
 const PERIOD = { start: '2026-11-25', spent_usd: '0', limit_usd: '5', remaining_usd: '5' };

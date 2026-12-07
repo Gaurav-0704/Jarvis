@@ -1,10 +1,7 @@
-import type Ionicons from '@expo/vector-icons/Ionicons';
-import type { ComponentProps } from 'react';
 import { Platform } from 'react-native';
 
 import { appBasePath } from '@/config';
-
-type IconName = ComponentProps<typeof Ionicons>['name'];
+import type { IconName } from '@/tabIconPaths';
 
 export interface Tab {
   name: string;
