@@ -354,6 +354,152 @@ def test_the_executor_refuses(
     assert _run(owner, fake, approval_id) == "already:refused"  # never retried
 
 
+def _set_stop_all(o: Owner, on: bool) -> None:
+    with o.factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == o.owner)
+            .values(outbound_stopped=on)
+        )
+
+
+def test_a_stop_all_refusal_can_be_proposed_again_with_a_new_approval(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#370: the refusal stays (fail closed, no retry); "Propose again" makes a
+    fresh proposal that needs its own passkey approval."""
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    _set_stop_all(owner, False)
+    assert _run(owner, fake, old) == "already:refused"  # never retried
+
+    r = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert r.status_code == 200, r.text
+    fresh = r.json()
+    new = uuid.UUID(fresh["id"])
+    assert new != old
+    assert fresh["status"] == "pending" and fresh["exec_status"] == "none"
+    shown = owner.client.get(f"/approvals/{old}", headers=owner.auth).json()
+    assert fresh["payload"] == shown["payload"]
+    assert fresh["summary"] == shown["summary"]
+    assert shown["exec_error"] == "outbound_stopped"  # the old one stays refused
+    # Asking twice returns the proposal still waiting, not another one.
+    again = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert again.status_code == 200 and again.json()["id"] == fresh["id"]
+    with owner.factory() as db:
+        before, after = db.get(Approval, old), db.get(Approval, new)
+        assert before is not None and after is not None
+        assert after.nonce != before.nonce
+        assert after.assertion is None and after.device_id is None
+    assert "approval.proposed_again" in _actions(owner)
+
+    # The old signature can't run it: unapproved, the executor refuses.
+    assert _run(owner, fake, new) == "refused:not_approved"
+    assert fake.drafts == {}
+    new2 = uuid.UUID(
+        owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth).json()[
+            "id"
+        ]
+    )
+    assert new2 != new  # the refused one is not reused
+    assert _approve(owner, new2).status_code == 200
+    assert _run(owner, fake, new2) == "executed"
+    assert len(fake.drafts) == 1
+    # Once a proposal made from it is approved, the old card can't make a
+    # second copy (that would send twice).
+    late = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert late.status_code == 409 and late.json()["detail"] == "not_reproposable"
+
+
+def test_propose_again_returns_its_own_proposal_not_a_lookalike(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """A pending proposal with the same payload that wasn't made from this
+    refusal is not returned; the kill switch refusal can be proposed again."""
+    old = _approved_draft(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner.owner)
+            .values(kill_switch=True)
+        )
+    assert _run(owner, fake, old) == "refused:kill_switch"
+    with owner.factory() as db, db.begin():
+        row = db.get(Approval, old)
+        assert row is not None
+        lookalike = approvals.propose(
+            db,
+            owner_id=owner.owner,
+            actor="agent:jarvis",
+            action=row.action,
+            payload=json.loads(row.payload or "{}"),
+            summary="Another task's draft",
+            target=row.target,
+            source_ref=None,
+        ).id
+    r = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] != str(lookalike) and r.json()["id"] != str(old)
+    assert r.json()["mode"] == "once"
+
+
+@pytest.mark.parametrize(
+    "state", ["pending", "executed", "payload_changed", "standing", "other_owner"]
+)
+def test_propose_again_is_only_for_a_stop_switch_refusal(
+    owner: Owner, fake: FakeGoogle, state: str
+) -> None:
+    """Every other state is refused; the control is the test above."""
+    from jarvis_core.db.models import User
+
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake)
+    if state != "pending":
+        assert _approve(owner, approval_id).status_code == 200
+    if state == "executed":
+        assert _run(owner, fake, approval_id) == "executed"
+    elif state == "other_owner":
+        other = uuid.uuid4()
+        with owner.factory() as db, db.begin():
+            db.add(User(id=other, owner_id=other, display_name="Other"))
+            db.flush()
+            theirs = approvals.propose(
+                db,
+                owner_id=other,
+                actor="user:other",
+                action="calendar.event.create",
+                payload={
+                    "title": "Theirs",
+                    "start": "2026-12-08T15:00:00+00:00",
+                    "end": "2026-12-08T16:00:00+00:00",
+                    "time_zone": "UTC",
+                },
+                summary="Theirs",
+                target="Assistant calendar",
+                source_ref=None,
+            )
+            theirs.status = "approved"
+            theirs.exec_status, theirs.exec_error = "refused", "outbound_stopped"
+            approval_id = theirs.id
+    elif state in ("payload_changed", "standing"):
+        with owner.factory() as db, db.begin():
+            row = db.get(Approval, approval_id)
+            assert row is not None
+            row.exec_status = "refused"
+            row.exec_error = "outbound_stopped"
+            if state == "payload_changed":
+                row.exec_error = "payload_changed"
+            else:
+                row.mode = "standing"
+    with owner.factory() as db:
+        before = set(db.scalars(select(Approval.id)))
+    r = owner.client.post(f"/approvals/{approval_id}/propose-again", headers=owner.auth)
+    assert r.status_code == (404 if state == "other_owner" else 409), r.text
+    with owner.factory() as db:
+        assert set(db.scalars(select(Approval.id))) == before  # none made
+
+
 def test_a_dlp_finding_is_refused_by_the_executor(
     owner: Owner, fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
