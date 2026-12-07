@@ -34,3 +34,8 @@ The probe sends each non-public route its own method with a placeholder id and n
 - `jarvis_core.app` gains `include_api_routers` and `api_routes`; `create_app` mounts the same routers through it (no behaviour change).
 - Evals: `evals/security/cases/self_audit.json` (44 cases plus the well-formedness check, every check attacked at least once, each case with a control), and switch-it-off runs per group (config, database, gate, probe, mask) in the slice 1 PR. The smoke test runs the command against the live core and fails on any `fail`, on a skipped database or probe check, or on a secret in its output.
 - OWASP mapping (rows written in slice 2, which owns `docs/security/`): Agentic ASI03 Identity and Privilege Abuse (the app's database role, session lifetimes), ASI10 Rogue Agents (the activity log's integrity), LLM02 Sensitive Information Disclosure (no secrets in output); evals as above.
+
+## Update (#185, 2026-12-06)
+- **What changed:** the HTTP probe no longer builds its own `urllib` opener. It uses the egress allowlist's `self` purpose (`jarvis_guardian.egress.probing_self`), which allows exactly the probed origin (scheme, host and port).
+- **Its rules:** http and a private or loopback address are allowed for that origin only. Cloud metadata, multicast and unspecified addresses are refused. Redirects are refused and environment proxies ignored, as for every purpose.
+- **The exception it replaces:** the probe is no longer an exception in `tests/repo/test_egress_boundary.py` or `test_no_fetch.py`.

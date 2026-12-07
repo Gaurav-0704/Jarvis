@@ -452,6 +452,16 @@ def test_account_numbers_without_a_keyword_are_a_known_gap() -> None:
             "PASSWORD",
         ),
         ("Security answer for the bank is Rexie", "Rexie", "PASSWORD"),
+        ("password to the wifi: hunter2", "hunter2", "PASSWORD"),  # #279
+        ("the password to my router is Qx7-blue", "Qx7-blue", "PASSWORD"),  # #279
+        # #348 review: the word after "to" can be the secret itself.
+        ("password to hunter2 is wrong", "hunter2", "PASSWORD"),
+        (
+            "I reset the password to Summer2026: please note it",
+            "Summer2026",
+            "PASSWORD",
+        ),
+        ("wifi password to Hx9q2z = new", "Hx9q2z", "PASSWORD"),
         ("Your code: 552 913.", "552 913", "OTP"),
         ("Alarm disarm code: 4-4-1-9", "4-4-1-9", "OTP"),
         ("use 908172 to approve", "908172", "OTP"),
@@ -507,6 +517,8 @@ def test_context_rules_redact(text: str, secret: str, kind: str) -> None:
         "The password reset email never arrived.",
         "Ask the password manager later.",
         "PIN pad demo at the bank on Friday",
+        "pin to the board is fine",  # #348 review: a drawing pin
+        "I sent the password to the team yesterday",  # #279: no value
         "Postal code 10115 Berlin",
         "Error code 404 again",
         "I'll pass on the party.",

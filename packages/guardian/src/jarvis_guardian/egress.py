@@ -33,6 +33,7 @@ import ipaddress
 import logging
 import re
 import socket
+import ssl
 import urllib.parse
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -73,6 +74,11 @@ class Purpose(StrEnum):
     # The owner's emergency calls (Phase 8, ADR 0038): create a call and read
     # its status at the telephony provider. Host, method and path allowlisted.
     TELEPHONY = "telephony"
+    # The security self-audit's probe of the operator's own server (#185,
+    # ADR 0035): exactly one origin, set for the run (:func:`probing_self`).
+    # It may be http, any port, and a private or loopback address, but only
+    # that origin; never a cloud metadata address. No redirects, no proxies.
+    SELF = "self"
     # Envelopes to a paired assistant (Phase 10, ADR 0034). No static hosts:
     # only the paired peer's host of the approval being run, set by the
     # executor (:func:`sending_to`). POST to the federation paths only. A
@@ -97,6 +103,7 @@ ALLOWED_HOSTS: dict[Purpose, tuple[str, ...]] = {
     Purpose.WEB_FETCH: (),  # per approval only (fetching_from)
     Purpose.FEDERATION: (),  # the paired peer of the approval only (sending_to)
     Purpose.GITHUB_WRITE: ("api.github.com",),
+    Purpose.SELF: (),  # per run only (probing_self)
 }
 
 # Cloud metadata services. Already non-public; named so the intent is explicit.
@@ -105,6 +112,8 @@ METADATA_ADDRESSES = frozenset(
         ipaddress.ip_address("169.254.169.254"),
         ipaddress.ip_address("169.254.170.2"),
         ipaddress.ip_address("fd00:ec2::254"),
+        ipaddress.ip_address("100.100.100.200"),  # Alibaba Cloud
+        ipaddress.ip_address("fd20:ce::254"),  # Google Cloud (IPv6)
     }
 )
 
@@ -169,6 +178,31 @@ def fetching_from(hosts: Collection[str]) -> Iterator[None]:
         yield
     finally:
         _web_hosts.reset(token)
+
+
+_self_origin: contextvars.ContextVar[tuple[str, str, int] | None] = (
+    contextvars.ContextVar("egress_self_origin", default=None)
+)
+
+
+def _origin(url: httpx2.URL) -> tuple[str, str, int]:
+    default = 443 if url.scheme == "https" else 80
+    return (url.scheme, url.host.lower().rstrip("."), url.port or default)
+
+
+@contextlib.contextmanager
+def probing_self(base_url: str) -> Iterator[None]:
+    """Inside this block, and only here, a ``self`` client may reach the one
+    origin of ``base_url`` (http or https): the operator's own server, which
+    the self-audit probes (#185). Outside it the purpose allows nothing."""
+    url = httpx2.URL(base_url)
+    if url.scheme not in ("http", "https") or not url.host:
+        raise ValueError("probe URL must be http(s)://host[:port]")
+    token = _self_origin.set(_origin(url))
+    try:
+        yield
+    finally:
+        _self_origin.reset(token)
 
 
 _federation_hosts: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
@@ -273,6 +307,9 @@ def host_allowed(purpose: Purpose, host: str) -> bool:
     host = host.lower().rstrip(".")
     if purpose is Purpose.WEB_FETCH:
         return host in _web_hosts.get() and not reserved_host(host)
+    if purpose is Purpose.SELF:
+        origin = _self_origin.get()
+        return origin is not None and host == origin[1]
     if purpose is Purpose.FEDERATION:
         return host in _federation_hosts.get() and not reserved_host(host)
     return _static_host_allowed(purpose, host)
@@ -417,6 +454,8 @@ def url_problem(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> str |
     """Why a request is refused (a reason code), or ``None`` if it is https to
     an allowed host name on port 443 (and, for purposes with path rules, an
     allowed method and path)."""
+    if purpose is Purpose.SELF:
+        return _self_problem(url)
     if url.scheme != "https":
         return "scheme"
     if url.port not in (None, 443):
@@ -524,6 +563,50 @@ def web_url(raw: str) -> tuple[str | None, str | None]:
     return f"https://{host}{path}", None
 
 
+def _self_problem(url: httpx2.URL) -> str | None:
+    """The probe's one origin, exactly (scheme, host and port); no
+    credentials in the URL."""
+    origin = _self_origin.get()
+    if origin is None or not url.host:
+        return "host_not_allowed"
+    if url.userinfo:
+        return "path_not_allowed"
+    if _origin(url) != origin:
+        return "host_not_allowed"
+    return None
+
+
+def self_address_allowed(address: str) -> bool:
+    """For the probe's own origin only: private and loopback addresses are
+    fine (the server may be this machine), cloud metadata, multicast and
+    unspecified addresses never are."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.is_loopback:  # ::1 too, before it reads as the IPv4-compatible 0.0.0.1
+        return True
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            ip = embedded
+    return not (
+        ip.is_multicast
+        or ip.is_unspecified
+        or ip.is_link_local  # 169.254/16 and fe80::/10, where metadata lives
+        # IPv4 only: 240.0.0.0/4, broadcast and "this network" 0.0.0.0/8
+        # (IPv6's reserved ::/8 holds ::1, the probe's own loopback).
+        or (
+            isinstance(ip, ipaddress.IPv4Address)
+            and (ip.is_reserved or ip in _THIS_NETWORK)
+        )
+        or ip in METADATA_ADDRESSES
+    )
+
+
+_THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
+
+
 def check_url(purpose: Purpose, url: httpx2.URL, method: str = "GET") -> None:
     """Raise :class:`EgressBlockedError` (and report it) for a refused URL."""
     reason = url_problem(purpose, url, method)
@@ -544,7 +627,8 @@ def _checked_address(purpose: Purpose, host: str, addresses: Iterable[str]) -> s
     found = list(addresses)
     if not found:
         raise _block(purpose, host, "no_address")
-    if not all(address_allowed(a) for a in found):
+    allowed = self_address_allowed if purpose is Purpose.SELF else address_allowed
+    if not all(allowed(a) for a in found):
         # Any private answer refuses the host: an attacker who controls DNS
         # could otherwise mix one public and one private address.
         raise _block(purpose, host, "private_address")
@@ -596,7 +680,7 @@ class _AsyncPinnedBackend(httpcore2.AsyncNetworkBackend):
             raise await _report_async(self._purpose, host, "host_not_allowed")
         addresses = await anyio.to_thread.run_sync(resolve, host, port)
         try:
-            address = _checked_address_quiet(addresses)
+            address = _checked_address_quiet(addresses, self._purpose)
         except ValueError as exc:
             raise await _report_async(self._purpose, host, str(exc)) from None
         return await self._inner.connect_tcp(
@@ -612,10 +696,11 @@ class _AsyncPinnedBackend(httpcore2.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def _checked_address_quiet(addresses: list[str]) -> str:
+def _checked_address_quiet(addresses: list[str], purpose: Purpose | None = None) -> str:
     if not addresses:
         raise ValueError("no_address")
-    if not all(address_allowed(a) for a in addresses):
+    allowed = self_address_allowed if purpose is Purpose.SELF else address_allowed
+    if not all(allowed(a) for a in addresses):
         raise ValueError("private_address")
     return addresses[0]
 
@@ -646,7 +731,9 @@ class _GuardedTransport(httpx2.BaseTransport):
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         check_url(self._purpose, request.url, request.method)
         response = self._inner.handle_request(request)
-        if _is_redirect(response):
+        # The probe reads a 3xx as an answer (an open route that redirects
+        # must still fail the check); it is never followed (no redirects).
+        if _is_redirect(response) and self._purpose is not Purpose.SELF:
             response.close()
             raise _block(self._purpose, request.url.host, "redirect")
         return response
@@ -667,7 +754,7 @@ class _AsyncGuardedTransport(httpx2.AsyncBaseTransport):
         if reason is not None:
             raise await _report_async(self._purpose, request.url.host, reason)
         response = await self._inner.handle_async_request(request)
-        if _is_redirect(response):
+        if _is_redirect(response) and self._purpose is not Purpose.SELF:
             await response.aclose()
             raise await _report_async(self._purpose, request.url.host, "redirect")
         return response
@@ -676,10 +763,18 @@ class _AsyncGuardedTransport(httpx2.AsyncBaseTransport):
         await self._inner.aclose()
 
 
+def _ssl_context(purpose: Purpose) -> ssl.SSLContext:
+    # The probe of the operator's own server trusts the system store (as the
+    # urllib probe did): a private CA there is the operator's own choice.
+    if purpose is Purpose.SELF:
+        return ssl.create_default_context()
+    return httpx2.create_ssl_context(trust_env=False)
+
+
 def _pinned_transport(purpose: Purpose) -> httpx2.HTTPTransport:
     transport = httpx2.HTTPTransport(trust_env=False)
     transport._pool = httpcore2.ConnectionPool(
-        ssl_context=httpx2.create_ssl_context(trust_env=False),
+        ssl_context=_ssl_context(purpose),
         max_connections=20,
         max_keepalive_connections=10,
         keepalive_expiry=5.0,
@@ -720,7 +815,7 @@ class _FederationTransport(httpx2.BaseTransport):
 def _async_pinned_transport(purpose: Purpose) -> httpx2.AsyncHTTPTransport:
     transport = httpx2.AsyncHTTPTransport(trust_env=False)
     transport._pool = httpcore2.AsyncConnectionPool(
-        ssl_context=httpx2.create_ssl_context(trust_env=False),
+        ssl_context=_ssl_context(purpose),
         max_connections=20,
         max_keepalive_connections=10,
         keepalive_expiry=5.0,

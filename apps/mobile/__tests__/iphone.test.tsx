@@ -1,5 +1,5 @@
 /** Phase 9 slice 1 (#270): iPhone first, the Home Screen web app. */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { fireEvent, render, screen, act } from '@testing-library/react-native';
@@ -140,5 +140,86 @@ describe('the Home Screen app shell', () => {
       expect(existsSync(join(pub, icon.src.replace('/app/', '')))).toBe(true);
     }
     expect(manifest.icons.some((i) => i.purpose === 'maskable')).toBe(true);
+  });
+});
+
+describe('the Home Screen status bar (#282)', () => {
+  const pub = join(__dirname, '..', 'public');
+  const html = readFileSync(join(pub, 'index.html'), 'utf8');
+  const script = readFileSync(join(pub, 'status-bar.js'), 'utf8');
+
+  function styleFor(dark: boolean | null): string {
+    const meta = { content: 'default', setAttribute: (_: string, v: string) => (meta.content = v) };
+    const document = { querySelector: () => meta };
+    const window =
+      dark === null ? {} : { matchMedia: (q: string) => ({ matches: dark && q.includes('dark') }) };
+    new Function('document', 'window', script)(document, window);
+    return meta.content;
+  }
+
+  it('is light with dark text in light mode, see-through in dark mode', () => {
+    expect(styleFor(false)).toBe('default');
+    expect(styleFor(true)).toBe('black-translucent');
+    expect(styleFor(null)).toBe('default'); // no matchMedia: leave it
+  });
+
+  it('is chosen by a blocking same-origin script right after the tag', () => {
+    expect(html).toMatch(
+      /name="apple-mobile-web-app-status-bar-style" content="default" \/>\s*(<!--[^>]*-->\s*)?<script src="\/app\/status-bar\.js"><\/script>/,
+    );
+    expect(html).not.toMatch(/<script>[^<]/); // no inline script: the CSP is 'self' only
+  });
+});
+
+describe('text fields are at least 16px (#282)', () => {
+  // index.html's touch-screen rule forces 16px on fields so iOS doesn't zoom
+  // into them. It would silently override a smaller size set in code, so no
+  // field may set one. Checked: inline sizes and the StyleSheet entries a
+  // TextInput names (styles.x). Not seen: a style held in a variable or
+  // imported, a wrapper component's style prop, or a size that isn't a
+  // number literal; none exist today.
+  const root = join(__dirname, '..');
+
+  /** Sizes under 16px that the TextInputs in ``code`` use. */
+  function smallFields(code: string): string[] {
+    const small: string[] = [];
+    for (const field of code.match(/<TextInput[\s\S]*?\/>/g) ?? []) {
+      for (const [, size] of field.matchAll(/fontSize:\s*(\d+)/g)) {
+        if (Number(size) < 16) small.push(`inline fontSize ${size}`);
+      }
+      for (const [, name] of field.matchAll(/styles\.(\w+)/g)) {
+        const block = code.match(new RegExp(String.raw`\b${name}:\s*\{([^}]*)\}`));
+        const size = block?.[1]?.match(/fontSize:\s*(\d+)/)?.[1];
+        if (size !== undefined && Number(size) < 16) small.push(`styles.${name} fontSize ${size}`);
+      }
+    }
+    return small;
+  }
+
+  it('catches a small size, inline or in the StyleSheet (control)', () => {
+    const sheet = 'const styles = StyleSheet.create({ input: { fontSize: 14, padding: 8 } });';
+    expect(smallFields(`<TextInput style={styles.input} />\n${sheet}`)).toEqual([
+      'styles.input fontSize 14',
+    ]);
+    expect(smallFields('<TextInput style={{ fontSize: 12 }} />')).toEqual(['inline fontSize 12']);
+    expect(smallFields(`<TextInput style={styles.input} />\n${sheet.replace('14', '16')}`)).toEqual([]);
+  });
+  function sources(dir: string): string[] {
+    return readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) return sources(path);
+      return /\.tsx$/.test(name) ? [path] : [];
+    });
+  }
+  const files = [...sources(join(root, 'src')), ...sources(join(root, 'app'))].filter((f) =>
+    readFileSync(f, 'utf8').includes('<TextInput'),
+  );
+
+  it('finds the fields', () => {
+    expect(files.length).toBeGreaterThan(5);
+  });
+
+  it.each(files.map((f) => [f.slice(root.length + 1)]))('%s', (file) => {
+    expect(smallFields(readFileSync(join(root, file), 'utf8'))).toEqual([]);
   });
 });

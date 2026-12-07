@@ -168,6 +168,8 @@ FAILED_NOTE = {
     "denied": "the security gate stopped it (the kill switch may be on)",
     "budget": "the daily model budget is used up",
     "provider": "the model service kept failing",
+    "no_model": "no model is set up on this instance",
+    "error": "something went wrong while reading them",
 }
 
 
@@ -197,15 +199,16 @@ def _fail(
             row.read_status = "failed"
             row.read_error = reason
             row.read_at = at
-        audit.append(
-            db,
-            owner_id=owner_id,
-            actor=ACTOR,
-            action="web.read_failed",
-            target=Ref.of("approval", approval_id),
-            details={"reason": reason, "pages": len(rows)},
-            now=at,
-        )
+        if rows:  # nothing to record when no page was waiting
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action="web.read_failed",
+                target=Ref.of("approval", approval_id),
+                details={"reason": reason, "pages": len(rows)},
+                now=at,
+            )
         if rows and task_id is not None:
             db.add(
                 Message(
@@ -240,9 +243,10 @@ def run(
     A gate refusal or a spent budget marks the unread pages failed and tells
     the owner. A provider failure raises :class:`ReadLaterError` so the job
     retries with backoff; on the last attempt it fails the pages instead."""
-    if gateway is None:
-        return "no_model"
     pages, name, task_id = _pending(factory, owner_id, approval_id)
+    if gateway is None:
+        # No model: the pages would wait forever (#299). Say so instead.
+        return _fail(factory, owner_id, approval_id, task_id, "no_model", now())
     done = 0
     for page_id, page in pages:
         if not _allowed(factory, owner_id, page_id):
@@ -327,15 +331,15 @@ def source_text(web: Sequence[WebSource]) -> dict[str, str]:
 
 
 def has_web_text(db: Session, owner_id: uuid.UUID, task_id: uuid.UUID) -> bool:
-    """Whether any page has been fetched for this task: from then on, no
-    page proposal comes from the task (#68)."""
+    """Whether any page has been fetched for this task (and possibly purged
+    since): from then on, no page proposal comes from the task (#68)."""
     return (
         db.scalar(
             select(WebPage.id)
             .where(
                 WebPage.owner_id == owner_id,
                 WebPage.task_id == task_id,
-                WebPage.status == "fetched",
+                WebPage.status.in_(("fetched", "purged")),
             )
             .limit(1)
         )
@@ -442,13 +446,90 @@ def handlers(gateway: Gateway[Any] | None) -> dict[str, Any]:
                     factory, gateway, owner_id=owner_id, task_id=task_id, run_id=run_id
                 )
 
-        return run(
-            factory,
-            gateway,
-            owner_id,
-            uuid.UUID(job.key),
-            start_research=start_research,
-            last_attempt=job.attempt >= job.max_attempts,
-        )[:32]
+        last = job.attempt >= job.max_attempts
+        try:
+            return run(
+                factory,
+                gateway,
+                owner_id,
+                uuid.UUID(job.key),
+                start_research=start_research,
+                last_attempt=last,
+            )[:32]
+        except ReadLaterError:
+            raise
+        except Exception as exc:
+            # An unexpected failure retries; on the last attempt the pages
+            # are marked failed and the owner told, so none waits forever
+            # (#299). Type only in the log: errors can carry row values.
+            logger.error("web read failed", extra={"error": type(exc).__name__})
+            if not last:
+                raise
+            with factory() as db:
+                approval = db.get(Approval, uuid.UUID(job.key))
+                task_id = approval.task_id if approval is not None else None
+            return _fail(
+                factory,
+                owner_id,
+                uuid.UUID(job.key),
+                task_id,
+                "error",
+                datetime.now(UTC),
+            )
 
     return {JOB_KIND: web_read}
+
+
+# --- retention and deletion (#269) ---------------------------------------------------
+
+
+def purge(db: Session, rows: Sequence[WebPage], at: datetime) -> int:
+    """Drop the text and reading of fetched pages (in the caller's
+    transaction). The row stays as the record: sealed URL, status, size,
+    flags. Returns how many were purged."""
+    done = 0
+    for row in rows:
+        if row.status != "fetched":
+            continue
+        row.status = "purged"
+        row.text = None
+        row.reading = None
+        row.read_status = "purged"
+        row.read_error = None
+        row.read_at = row.read_at or at
+        done += 1
+    return done
+
+
+def purge_expired(db: Session, retention_days: int, at: datetime) -> int:
+    """Purge every owner's pages fetched more than ``retention_days`` ago
+    (the scheduler's daily pass). Audited per owner, counts only."""
+    from datetime import timedelta
+
+    rows = db.scalars(
+        select(WebPage)
+        .where(
+            WebPage.status == "fetched",
+            WebPage.fetched_at < at - timedelta(days=retention_days),
+        )
+        .with_for_update(skip_locked=True)
+    ).all()
+    by_owner: dict[uuid.UUID, list[WebPage]] = {}
+    for row in rows:
+        by_owner.setdefault(row.owner_id, []).append(row)
+    total = 0
+    for owner_id, owned in by_owner.items():
+        count = purge(db, owned, at)
+        total += count
+        if not count:
+            continue
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor="system",
+            action="web.pages_purged",
+            target=Ref("retention"),
+            details={"pages": count, "reason": "retention", "days": retention_days},
+            now=at,
+        )
+    return total

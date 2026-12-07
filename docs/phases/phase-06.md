@@ -1,6 +1,6 @@
 # Phase 6: Guardian monitor
 
-Status: **in progress.** Step A merged (#157); slice 1 merged (#173); slice 2 in its PR (`phase-06/slice-2-monitor-report`); slice 3 waits on Phase 4 (see below). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The owner's approval of the roadmap on 2026-12-04 is the word to start this phase.
+Status: **built; at the gate (owner checks pending).** Step A #157, slice 1 #173, slice 2 #195, follow-ups #225, slice 3 #241, restore test in CI #272 (all merged). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The owner's approval of the roadmap on 2026-12-04 is the word to start this phase.
 Milestone: `Phase 6 - Guardian Monitor` (#7). Step A issue: #137.
 Base: `main` at `f9cb5d3`.
 Release tag at completion: `v0.6.0` (proposed at the gate; the owner tags)
@@ -179,3 +179,36 @@ The owner answered "All recommendations" for D1-D6 (relayed by the coordinator, 
   - The self-audit has a `config.backups` check, and Settings, Security shows the last good backup and the off-site state.
 - Tests: `test_backup_cycle.py` (10, a fake backup step), `test_backups.py` (14, the strict reader), `guardian_monitor.json` backup cases, `self_audit.json` backup cases.
 - Decided 2026-12-05 (see Owner decisions, backups): D10 = OneDrive folder; D11 = the restore test in CI (its own `.github/` PR, next); D12 = the backup scripts become protected paths (coordinator's PR).
+
+## Gate (prepared 2026-12-06)
+
+### Definition of done
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Each self-audit check fails (or warns) on its misconfiguration and passes once fixed | **Pass** | `self_audit.json`, 57 cases, each with a control (#173, #241, #285) |
+| 2 | The self-audit never prints a secret | **Pass** | Planted-value search eval with a control (#173) |
+| 3 | The self-audit writes nothing | **Pass** | Row-count and checkpoint eval (#173) |
+| 4 | The probe says `skip` when the server is unreachable; an unprotected route fails | **Pass** | Probe evals (#173); smoke runs the command against the live core |
+| 5 | Run on staging by the owner | **Owner step, not yet reported** | Gate step 1 below |
+| 6 | Each monitor rule raises one finding and one push, none on its control; forged rows can't silence it; cross-owner 404 | **Pass** | `guardian_monitor.json`, 30 cases (#195, #225, #241, #257) |
+| 7 | The monitor and report have no action path | **Pass** | No-action-path eval (#195) |
+| 8 | Settings → Security in the web build; on the iPhone at the gate | **Web: pass. iPhone: owner step** | #195; gate step 2 below |
+| 9 | Backup restores into a fresh database, the chains verify, tampered or wrong-key refused, retention on schedule | **Pass (CI)** | `test-laptop-stack.sh` in CI (#272); `test_backup_cycle.py` (20); `test_backups.py` |
+| 10 | CI green, tests and evals with counts, smoke, a fresh-context review per slice, no attribution | **Pass** | Each slice PR |
+
+### Known gaps
+- **The staging self-audit run** (DoD 5) hasn't been reported.
+- **Restore drill on the real laptop data:** CI restores test data. The real-data drill (`verify-backup.sh`) is the owner's monthly step, with the key from the password manager.
+- **OneDrive upload:** the off-site copy is checked in the folder; whether OneDrive then uploads it is not checked (ADR 0037).
+- **Retention:** deleted data can survive in backups for up to about 4 months, plus about 30 days in OneDrive's recycle bin (owner decision 2026-12-05).
+
+### Gate steps for the owner
+1. On staging, run the self-audit (`railway ssh`, then `python -m jarvis_core.selfaudit`) and send back the summary line, with any `fail` lines.
+2. On the iPhone, open Settings → Security and check:
+   - the findings show;
+   - "Mark as seen" works;
+   - the summary lines are there.
+3. On the laptop:
+   - run `bash infra/laptop/verify-backup.sh` once, with the backup key;
+   - send back whether it ends with the table count.
+
