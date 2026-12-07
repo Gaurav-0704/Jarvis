@@ -25,7 +25,7 @@ from jarvis_core.api.common import Body, Cursor, Limit, Page, keyset_desc
 from jarvis_core.api.tasks import MessageOut, message_page, owned_task
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
-from jarvis_core.db.models import Message
+from jarvis_core.db.models import Message, Task
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_principal)])
@@ -133,7 +133,15 @@ def _post(
     replies = turn.messages
     for row in (mine, *replies):
         db.refresh(row)
-    return Posted(messages=[MessageOut.model_validate(m) for m in (mine, *replies)])
+    out = [MessageOut.model_validate(m) for m in (mine, *replies)]
+    # The task this message started, if any, so the app can link it at once
+    # (#362), as message_page does for a loaded thread.
+    out[0].started_task = db.scalar(
+        select(Task.id).where(
+            Task.owner_id == principal.user_id, Task.origin_message_id == mine.id
+        )
+    )
+    return Posted(messages=out)
 
 
 @router.get("/chat/messages")
