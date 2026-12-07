@@ -11,7 +11,10 @@ npm run lint
 npm run typecheck
 npm test
 npm run export:web   # static web build into dist/
+npm run check:native # Android JS bundle into dist-native/, then the secrets check
 ```
+
+Native builds (free, local by default; nothing is published): see `docs/native/building.md`.
 
 `EXPO_PUBLIC_API_URL` points the app at a core API (default `http://localhost:8000`, the Compose stack). `EXPO_PUBLIC_*` values are compiled into the client bundle, so **never put secrets in them**.
 

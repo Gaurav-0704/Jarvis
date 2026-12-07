@@ -7,11 +7,13 @@
     "@expo/vector-icons": "15.1.1",
     "expo": "58.0.26",
     "expo-asset": "58.0.21",
+    "expo-clipboard": "58.0.4",
     "expo-constants": "58.0.16",
     "expo-font": "58.0.12",
     "expo-linking": "58.0.17",
     "expo-router": "58.0.32",
     "expo-secure-store": "58.0.3",
+    "expo-splash-screen": "58.0.15",
     "expo-status-bar": "58.0.5",
     "qrcode-generator": "2.0.4",
     "react": "19.3.0",
@@ -40,7 +42,9 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "test": "jest --ci",
-    "export:web": "expo export --platform web"
+    "export:web": "expo export --platform web",
+    "export:android": "expo export --platform android --output-dir dist-native",
+    "check:native": "npm run -s export:android && node scripts/check-bundle.mjs dist-native"
   },
   "private": true,
   "jest": {
