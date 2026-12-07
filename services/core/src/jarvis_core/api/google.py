@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import approvals
+from jarvis_core import approvals, audit
+from jarvis_core.actions import parse_payload
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
     DbSession,
@@ -52,6 +53,7 @@ from jarvis_core.google.connection import (
 )
 from jarvis_core.google.disconnect import DisconnectBusyError, disconnect
 from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
     prefix="/google", tags=["google"], dependencies=[Depends(require_principal)]
@@ -380,6 +382,7 @@ def _connection_scopes(db: Session, owner_id: uuid.UUID) -> set[str]:
     )
 
 
+CALENDAR_ACTION = "calendar.event.create"
 _HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
 
@@ -447,26 +450,14 @@ def propose_event(
     inbox reader found. The title is written by code from typed fields only
     (ADR 0014); no attendees.
 
-    While a proposal for this item is still waiting, a second request returns
-    that one instead of adding another (#373). The item row is locked, so two
-    quick taps can't both pass the check."""
+    One waiting proposal per item (#373). Every check runs and the payload
+    is built first; a waiting proposal with the same canonical payload is
+    returned as it is. A waiting one that differs (another duration, zone,
+    re-read time) is superseded: marked expired, audited, never runnable.
+    The item row is locked, so two quick taps can't both pass."""
     item = db.get(EmailItem, item_id, with_for_update=True)
     if item is None or item.owner_id != principal.user_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
-    waiting = db.scalar(
-        select(Approval.id)
-        .where(
-            Approval.owner_id == principal.user_id,
-            Approval.action == "calendar.event.create",
-            Approval.source_ref == f"email_item:{item.id}",
-            Approval.status == "pending",
-            or_(Approval.expires_at.is_(None), Approval.expires_at > func.now()),
-        )
-        .order_by(Approval.created_at.desc())
-        .limit(1)
-    )
-    if waiting is not None:
-        return ProposalOut(approval_id=waiting)
     if item.kind != "meeting" or item.on_date is None or item.at_time is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "needs_meeting_time")
     if CALENDAR_APP not in _connection_scopes(db, principal.user_id):
@@ -492,24 +483,61 @@ def propose_event(
     start = datetime.combine(item.on_date, time(hours, minutes), zone)
     source = short_domain(email.sender_domain) if email is not None else "email"
     title = f"Meeting ({source})"
+    payload = {
+        "title": title,
+        "start": start.isoformat(),
+        "end": (start + timedelta(minutes=body.duration_minutes)).isoformat(),
+        "time_zone": zone_name,
+    }
+    source_ref = f"email_item:{item.id}"
+    try:
+        wanted = approvals.payload_hash(
+            approvals.canonical_payload(
+                parse_payload(CALENDAR_ACTION, payload).model_dump(mode="json")
+            )
+        )
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_payload") from None
+    waiting = db.scalars(
+        select(Approval)
+        .where(
+            Approval.owner_id == principal.user_id,
+            Approval.action == CALENDAR_ACTION,
+            Approval.source_ref == source_ref,
+            Approval.status == "pending",
+            or_(Approval.expires_at.is_(None), Approval.expires_at > func.now()),
+        )
+        .order_by(Approval.created_at.desc())
+        .with_for_update()
+    ).all()
+    same = next((a for a in waiting if a.payload_hash == wanted), None)
+    if same is not None:
+        return ProposalOut(approval_id=same.id)
     try:
         proposal = approvals.propose(
             db,
             owner_id=principal.user_id,
             actor=principal.actor,
-            action="calendar.event.create",
-            payload={
-                "title": title,
-                "start": start.isoformat(),
-                "end": (start + timedelta(minutes=body.duration_minutes)).isoformat(),
-                "time_zone": zone_name,
-            },
+            action=CALENDAR_ACTION,
+            payload=payload,
             summary=f"Add to your assistant's calendar: {title}",
             target="Assistant calendar",
-            source_ref=f"email_item:{item.id}",
+            source_ref=source_ref,
         )
     except approvals.ApprovalError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.code) from None
+    now = datetime.now(UTC)
+    for old in waiting:
+        old.status = "expired"
+        old.decided_at = now
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="approval.superseded",
+            target=Ref.of("approval", old.id),
+            details={"by": Ref.of("approval", proposal.id)},
+        )
     return ProposalOut(approval_id=proposal.id)
 
 
