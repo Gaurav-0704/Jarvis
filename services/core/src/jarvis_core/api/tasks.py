@@ -22,7 +22,7 @@ from jarvis_core.api.common import (
 )
 from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
-from jarvis_core.db.models import Message, Task
+from jarvis_core.db.models import Message, Task, TaskRun
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
@@ -222,3 +222,48 @@ def list_task_messages(
         db.scalars(keyset_desc(stmt, Message.created_at, Message.id, cursor, limit))
     )
     return message_page(db, principal.user_id, rows, limit)
+
+
+class TurnOut(BaseModel):
+    """Where the task's latest turn stands, from the run itself (#361), not
+    from message order: ``working`` while it runs; ``done`` when it ended
+    with its answer; ``stopped`` when it ended early with a note (a refusal,
+    say, or "not accepted"); ``failed`` when it broke. ``note`` is that
+    note, in code's words."""
+
+    state: Literal["working", "done", "stopped", "failed"]
+    note: str | None = None
+
+
+@router.get("/{task_id}/turn")
+def task_turn(
+    task_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> TurnOut:
+    """The state of the task's latest turn.
+
+    A run that is still going is ``working``. Once it ended, the thread's
+    last message is its outcome: a system note means it stopped (or failed)
+    with that note. With no run at all, a system note (no model connected,
+    say) means it stopped; anything else means a run is still to start.
+    """
+    owned_task(db, principal, task_id)
+    run = db.scalar(
+        select(TaskRun)
+        .where(TaskRun.owner_id == principal.user_id, TaskRun.task_id == task_id)
+        .order_by(TaskRun.started_at.desc())
+        .limit(1)
+    )
+    if run is not None and run.status == "running":
+        return TurnOut(state="working")
+    last = db.scalar(
+        select(Message)
+        .where(Message.owner_id == principal.user_id, Message.task_id == task_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+    note = last.body if last is not None and last.role == "system" else None
+    if run is None:
+        return TurnOut(state="stopped", note=note) if note else TurnOut(state="working")
+    if run.status == "failed":
+        return TurnOut(state="failed", note=note)
+    return TurnOut(state="stopped", note=note) if note else TurnOut(state="done")

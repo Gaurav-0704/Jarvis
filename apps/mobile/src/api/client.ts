@@ -828,6 +828,11 @@ export class ApiClient {
     );
   }
 
+  // The state of the task's latest turn (#361)
+  taskTurn(taskId: string) {
+    return this.request<TaskTurn>('GET', `/tasks/${encodeURIComponent(taskId)}/turn`);
+  }
+
   // Held-back scope items (#58)
   heldItems(taskId: string) {
     return this.request<HeldItem[]>('GET', `/tasks/${encodeURIComponent(taskId)}/held`);
@@ -1053,6 +1058,15 @@ export interface Fact {
 export interface TaskSuggestions {
   commitments: Commitment[];
   facts: (Fact & { person_name: string })[];
+}
+
+/**
+ * Where a task's latest turn stands (#361), from the run itself: done means
+ * it ended with its answer; stopped or failed carry the note that ended it.
+ */
+export interface TaskTurn {
+  state: 'working' | 'done' | 'stopped' | 'failed';
+  note: string | null;
 }
 
 export interface PersonCard {
