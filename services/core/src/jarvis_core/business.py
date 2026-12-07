@@ -183,6 +183,11 @@ BOARD_NOT_ACCEPTED = (
 # the day's budget, the later steps don't start and the note is left once
 # (#340).
 TURN_STOPS = frozenset({PAUSED_MID_RUN, BUDGET_REACHED})
+# BOARD_NO_BUDGET is not a turn stop on purpose: the Board needs room for
+# six calls, and what is left may still cover a question. If the question
+# then finds the budget empty too, the owner already has a budget note, so
+# its own budget stop is recorded without a second note (#340 review).
+BUDGET_NOTES = frozenset({BUDGET_REACHED, BOARD_NO_BUDGET})
 _NOTES = {
     NO_USABLE_RESULT: BUSINESS_NO_USABLE_RESULT,
     NOT_ACCEPTED: BUSINESS_NOT_ACCEPTED,
@@ -577,7 +582,7 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        stopped = halted = False
+        stopped = halted = budget_noted = False
         for _, step in sorted(steps):
             if halted:
                 break
@@ -592,7 +597,9 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                     _board(run, task, today, time_zone, thread, pending_board)
             except _Stop as stop:
                 run.db.rollback()
-                run.add("system", _NOTES.get(stop.note, stop.note))
+                if not (budget_noted and stop.note in BUDGET_NOTES):
+                    run.add("system", _NOTES.get(stop.note, stop.note))
+                budget_noted = budget_noted or stop.note in BUDGET_NOTES
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
                 stopped = True
                 halted = stop.note in TURN_STOPS
@@ -976,6 +983,9 @@ def _board(
 ) -> None:
     if _answered(run, request):
         return
+    # The kill switch is checked before anything else: a paused turn leaves
+    # no Board trace at all, not even a refusal or a budget hold (#340).
+    run.gate_open(BOARD_ACTOR)
     asked = {"request": Ref(request.source_id)}
     name = assistant_name(run.db, run.owner_id)
     stored = latest_research(run)
@@ -993,9 +1003,6 @@ def _board(
         # A research pass and a Board pass in one run share its deadline.
         run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "no_time"})
         raise _Stop(BOARD_NO_TIME)
-    # The kill switch is checked before any budget is held or a start is
-    # recorded, so a paused turn leaves no Board trace (#340).
-    run.gate_open(BOARD_ACTOR)
     seat = board_input(task.scope or task.title, thread, research)
     need = board_envelope_usd(run.gateway, name, seat, thread)
     run.db.commit()  # no transaction open while the envelope is held

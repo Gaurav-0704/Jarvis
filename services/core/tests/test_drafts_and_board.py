@@ -1180,5 +1180,62 @@ def test_review_340_turn_stops_are_the_kill_switch_and_the_budget() -> None:
         orchestrator.PAUSED_MID_RUN,
         orchestrator.BUDGET_REACHED,
     } == business.TURN_STOPS
-    assert business.BOARD_NO_RESEARCH not in business.TURN_STOPS
-    assert business.BUSINESS_NOT_ACCEPTED not in business.TURN_STOPS
+    # The raw notes the steps raise (not their display text) don't end it.
+    for raw in (
+        personal.NOT_ACCEPTED,
+        personal.NO_USABLE_RESULT,
+        business.BOARD_NO_RESEARCH,
+        business.BOARD_TOO_FEW_OPTIONS,
+        business.BOARD_NO_TIME,
+        business.BOARD_NO_BUDGET,
+    ):
+        assert raw not in business.TURN_STOPS
+
+
+def test_review_340_a_paused_board_with_no_research_leaves_no_trace(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The gate comes before the Board's own refusals: with the kill switch
+    on and no research yet, the owner gets the pause note only, and there
+    is no board.refused (or any board.*) audit."""
+    script = StepScript(router=[handoff()], business_plan=[plan("none")])
+    _install(client, script)
+    owner, _h = _owner(migrated_engine, app_settings)
+    task = _chat(client, migrated_engine, owner, _h, NOTES)
+    _pause(migrated_engine, owner)
+    script.seen.clear()
+    _messages_then_one_pass(client, migrated_engine, owner, task, ["Ask the board"])
+    assert script.seen == []
+    bodies = _bodies(migrated_engine, task.id)
+    assert bodies.count(orchestrator.PAUSED_MID_RUN) == 1
+    assert business.BOARD_NO_RESEARCH not in bodies
+    assert _audit(migrated_engine, owner, "board.") == []
+
+
+def test_review_340_an_empty_budget_leaves_one_budget_note(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """ "Ask the board" then a question, with almost no budget left: the
+    Board can't hold its envelope and the question can't make its first
+    call. Both steps stop, but the owner gets one budget note, not two."""
+    owner, _h, script, _, task = _research_task(
+        client, migrated_engine, app_settings, {}
+    )
+    _install(client, script, "0.0001")
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Ask the board", "Compare a mid tier too."],
+    )
+    assert script.seen == []
+    bodies = _bodies(migrated_engine, task.id)
+    assert bodies.count(business.BOARD_NO_BUDGET) == 1
+    assert orchestrator.BUDGET_REACHED not in bodies
+    steps = [
+        e.details["step"]
+        for e in _audit(migrated_engine, owner, "business.step_stopped")
+    ]
+    assert steps == ["board", "work"]
