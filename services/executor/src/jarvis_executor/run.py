@@ -54,6 +54,7 @@ from jarvis_core.actions import (
 from jarvis_core.approvals import canonical_payload, payload_hash
 from jarvis_core.db.models import (
     Approval,
+    CalendarEvent,
     Device,
     EmergencyNumber,
     FederationPeer,
@@ -520,10 +521,12 @@ def execute(
                     "google_id": object_id[:128],
                 },
             )
+            _record_event(db, plan)  # Google has it, so the Calendar tab shows it
             return f"late:{row.exec_status}"
         row.exec_status = "executed"
         row.executed_at = now()
         row.exec_ref = object_id[:128]
+        _record_event(db, plan)
         audit.append(
             db,
             owner_id=plan.owner_id,
@@ -533,6 +536,26 @@ def execute(
             details={"kind": plan.action},
         )
     return "executed"
+
+
+def _record_event(db: Session, plan: Plan) -> None:
+    """An event the executor created goes on the Calendar tab (#365): its
+    ``calendar_events`` row is written by code, from the approved payload, in
+    the transaction that records the execution. Other actions write
+    nothing."""
+    typed = parse_payload(plan.action, plan.payload)
+    if not isinstance(typed, CalendarEventDraft):
+        return
+    db.add(
+        CalendarEvent(
+            owner_id=plan.owner_id,
+            title=typed.title,
+            starts_at=typed.start,
+            ends_at=typed.end,
+            status="confirmed",
+            source_ref=f"approval:{plan.approval_id}",
+        )
+    )
 
 
 def sweep_interrupted(

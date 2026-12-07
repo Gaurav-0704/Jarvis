@@ -260,11 +260,24 @@ def test_a_calendar_event_has_no_attendees_and_survives_a_retry(
     assert "attendees" not in event
     assert fake.event_params[-1]["sendUpdates"] == "none"
     assert len(fake.calendars) == 1
+    # It shows on the Calendar tab (#365), from the approved payload.
+    start = datetime.now(UTC) - timedelta(days=30)
+    window = {
+        "start": start.isoformat(),
+        "end": (start + timedelta(days=90)).isoformat(),
+    }
+    listed = owner.client.get("/calendar/events", params=window, headers=owner.auth)
+    assert listed.status_code == 200, listed.text
+    (shown,) = listed.json()
+    assert shown["title"] == "Meeting (power.example)"
+    assert shown["status"] == "confirmed"
     # A run that stopped mid-call is never run again by itself (ADR D4).
     with owner.factory() as db, db.begin():
         db.execute(update(Approval).values(exec_status="executing"))
     assert _run(owner, fake, approval_id) == "failed:interrupted"
     assert len(fake.events) == 1 and len(fake.calendars) == 1
+    listed = owner.client.get("/calendar/events", params=window, headers=owner.auth)
+    assert len(listed.json()) == 1
 
 
 # --- refusals (S4-1, S4-6, S4-7, S4-8) ------------------------------------------------
