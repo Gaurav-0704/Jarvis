@@ -6,9 +6,11 @@
  *
  * Offline shell: the core runs on the owner's laptop, which sleeps. So the
  * app can still open and say so, this worker caches exactly two things:
- * - the app shell (the HTML every /app/ page is), fetched network-first so a
- *   deploy shows up at once, served from the cache only when the network
- *   fails;
+ * - the app shell (the HTML every /app/ page is), fetched from the network
+ *   so a deploy shows up at once. If the network fails, or hasn't answered
+ *   within SHELL_WAIT_MS (a sleeping laptop can leave a request hanging),
+ *   the cached shell is served instead and the network answer still updates
+ *   the cache for next time (#384);
  * - the hashed, immutable static files under /app/_expo/static/ of the
  *   current build, its content-hashed assets under /app/assets/ (the icon
  *   font, images: #381), and the status-bar script the shell loads (#282)
@@ -38,32 +40,85 @@ self.addEventListener('activate', (event) =>
 // An exported asset named after its content hash (as the core caches it).
 const HASHED_ASSET = /\.[0-9a-f]{32}(@\dx)?\.[A-Za-z0-9]+$/;
 
+// How long a page load waits for the network before using the cached shell.
+const SHELL_WAIT_MS = 3000;
+
 function scopePath() {
   return new URL(self.registration.scope).pathname;
 }
 
-async function shell(request) {
-  const cache = await caches.open(SHELL_CACHE);
-  const key = self.registration.scope;
-  try {
-    const response = await fetch(request);
-    const type = response.headers.get('content-type') || '';
-    if (response.ok && response.type === 'basic' && type.startsWith('text/html')) {
+function isShell(response) {
+  const type = response.headers.get('content-type') || '';
+  return response.ok && response.type === 'basic' && type.startsWith('text/html');
+}
+
+// Marks that a newer shell was cached while an older one was on screen:
+// that page still loads its own build's files (lazy route chunks), so the
+// old files are cleared on the next load the network answers instead.
+function staleKey() {
+  return new URL('__old-static', self.registration.scope).href;
+}
+
+/**
+ * The shell for a page load: the network's if it answers within
+ * SHELL_WAIT_MS, else the cached one (stale-while-revalidate). Which one is
+ * served is decided once, with no await between the check and the claim, so
+ * the files it needs are never cleared under it.
+ */
+function shell(request, event) {
+  return (async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    const key = self.registration.scope;
+    const cached = await cache.match(key);
+    let served = null; // 'network' or 'cache', set once
+    const fresh = (async () => {
+      const response = await fetch(request);
+      if (!isShell(response)) {
+        if (served === null) served = 'network';
+        return response;
+      }
       const html = await response.clone().text();
       const old = await cache.match(key);
-      if (!old || (await old.text()) !== html) {
-        // A new build: its hashed files replace the old ones as a set, so
-        // the cached shell never points at files the cache dropped.
-        await caches.delete(STATIC_CACHE);
+      const changed = !old || (await old.text()) !== html;
+      const stale = Boolean(await cache.match(staleKey()));
+      if (served === null) served = 'network';
+      if (served === 'network') {
+        // This build's page loads now: an older build's files can go, as a
+        // set, so the cached shell never points at files the cache dropped.
+        if (changed || stale) await caches.delete(STATIC_CACHE);
+        if (stale) await cache.delete(staleKey());
+        if (changed) await cache.put(key, response.clone());
+      } else if (changed) {
+        // The cached (older) shell is on screen: keep its files for now.
         await cache.put(key, response.clone());
+        await cache.put(staleKey(), new Response(''));
       }
-    }
-    return response;
-  } catch (err) {
-    const cached = await cache.match(key);
-    if (cached) return cached;
-    throw err;
-  }
+      return response;
+    })();
+    if (!cached) return fresh;
+    // The network answer keeps updating the cache after the page is served.
+    event.waitUntil(fresh.catch(() => undefined));
+    return new Promise((resolve, reject) => {
+      const fallback = () => {
+        served = 'cache';
+        resolve(cached);
+      };
+      const timer = setTimeout(() => {
+        if (served === null) fallback();
+      }, SHELL_WAIT_MS);
+      fresh.then(
+        (response) => {
+          clearTimeout(timer);
+          if (served !== 'cache') resolve(response);
+        },
+        (err) => {
+          clearTimeout(timer);
+          if (served === null) fallback();
+          else if (served === 'network') reject(err);
+        },
+      );
+    });
+  })();
 }
 
 async function staticFile(request) {
@@ -86,7 +141,7 @@ self.addEventListener('fetch', (event) => {
   const base = scopePath();
   if (!url.pathname.startsWith(base)) return; // the API: never touched
   if (request.mode === 'navigate') {
-    event.respondWith(shell(request));
+    event.respondWith(shell(request, event));
   } else if (
     url.pathname.startsWith(`${base}_expo/static/`) ||
     (url.pathname.startsWith(`${base}assets/`) && HASHED_ASSET.test(url.pathname)) ||

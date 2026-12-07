@@ -134,7 +134,12 @@ function loadWorker(network: (r: FakeRequest) => Promise<unknown>) {
     clients: { claim: async () => undefined },
   };
   const code = readFileSync(join(__dirname, '..', 'public', 'sw.js'), 'utf8');
-  vm.runInNewContext(code, { self, caches: cacheApi, fetch: network, URL });
+  // Timers from the test's global, so jest's fake timers drive the worker's.
+  const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t) };
+  class Response {
+    constructor(readonly body: string) {}
+  }
+  vm.runInNewContext(code, { self, caches: cacheApi, fetch: network, URL, Response, ...timers });
   return { handlers, caches };
 }
 
@@ -237,6 +242,141 @@ describe('service worker offline shell', () => {
     const before = net.mock.calls.length;
     await fire(handlers, font).respondWith.mock.calls[0][0];
     expect(net.mock.calls.length).toBe(before + 1);
+  });
+
+  describe('a slow network on load (#384)', () => {
+    const SHELL = 'https://laptop.test/app/';
+    const STALE = 'https://laptop.test/app/__old-static';
+    const asset = 'https://laptop.test/app/_expo/static/js/web/entry-aaa111.js';
+    const file = { ok: true, type: 'basic', clone() { return this; } };
+    afterEach(() => jest.useRealTimers());
+
+    /** A worker whose navigations wait for `release()`; files answer at once. */
+    function slowWorker(first: unknown) {
+      let page = first;
+      let hold = false;
+      let release: () => void = () => undefined;
+      let fail = false;
+      const net = jest.fn(async (r: FakeRequest) => {
+        if (r.mode !== 'navigate') return file;
+        if (fail) throw new TypeError('offline');
+        if (hold) await new Promise<void>((resolve) => (release = resolve));
+        return page;
+      });
+      const worker = loadWorker(net);
+      const load = () => fire(worker.handlers, SHELL, 'GET', 'navigate');
+      return {
+        ...worker,
+        net,
+        load,
+        setPage: (p: unknown) => {
+          page = p;
+        },
+        slow: () => (hold = true),
+        fast: () => (hold = false),
+        offline: () => (fail = true),
+        release: () => release(),
+      };
+    }
+
+    async function settle() {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    }
+
+    it('serves the cached shell after the wait, and caches the new build for next time', async () => {
+      const w = slowWorker(html('<html>build-1</html>'));
+      await w.load().respondWith.mock.calls[0][0];
+      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      const old = w.caches.get('shell-v1')!.get(SHELL);
+      jest.useFakeTimers();
+      w.slow();
+      w.setPage(html('<html>build-2</html>'));
+      const event = w.load();
+      const served = event.respondWith.mock.calls[0][0];
+      await settle();
+      jest.advanceTimersByTime(2999);
+      await settle();
+      let done = false;
+      void served.then(() => (done = true));
+      await settle();
+      expect(done).toBe(false); // still waiting for the network
+      jest.advanceTimersByTime(1);
+      await expect(served).resolves.toBe(old);
+      // The network answers late: the new shell is cached for the next load,
+      // but the old build's files stay, because the old shell is on screen.
+      w.release();
+      await event.waitUntil.mock.calls[0][0];
+      const next = w.caches.get('shell-v1')!.get(SHELL) as { text(): Promise<string> };
+      await expect(next.text()).resolves.toBe('<html>build-2</html>');
+      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(true);
+      expect(w.caches.get('static-v1')?.has(asset)).toBe(true);
+      // The next load the network answers in time clears them.
+      jest.useRealTimers();
+      w.fast();
+      await w.load().respondWith.mock.calls[0][0];
+      expect(w.caches.has('static-v1')).toBe(false);
+      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(false);
+    });
+
+    it('a late answer with the same build changes nothing', async () => {
+      const w = slowWorker(html('<html>build-1</html>'));
+      await w.load().respondWith.mock.calls[0][0];
+      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      jest.useFakeTimers();
+      w.slow();
+      const event = w.load();
+      const served = event.respondWith.mock.calls[0][0];
+      await settle();
+      jest.advanceTimersByTime(3000);
+      await served;
+      w.release();
+      await event.waitUntil.mock.calls[0][0];
+      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(false);
+      expect(w.caches.get('static-v1')?.has(asset)).toBe(true);
+    });
+
+    it('a network that answers in time wins, and a new build clears the old files', async () => {
+      const w = slowWorker(html('<html>build-1</html>'));
+      await w.load().respondWith.mock.calls[0][0];
+      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+      jest.useFakeTimers();
+      w.slow();
+      const fresh = html('<html>build-2</html>');
+      w.setPage(fresh);
+      const event = w.load();
+      const served = event.respondWith.mock.calls[0][0];
+      await settle();
+      jest.advanceTimersByTime(2000);
+      w.release();
+      await expect(served).resolves.toBe(fresh);
+      expect(w.caches.has('static-v1')).toBe(false);
+      expect(w.caches.get('shell-v1')!.has(STALE)).toBe(false);
+    });
+
+    it('offline: the cached shell at once, without waiting', async () => {
+      const page = html();
+      const w = slowWorker(page);
+      await w.load().respondWith.mock.calls[0][0];
+      jest.useFakeTimers();
+      w.offline();
+      await expect(w.load().respondWith.mock.calls[0][0]).resolves.toBe(page);
+    });
+
+    it('with nothing cached it waits for the network', async () => {
+      jest.useFakeTimers();
+      const page = html();
+      const w = slowWorker(page);
+      w.slow();
+      const served = w.load().respondWith.mock.calls[0][0];
+      await settle();
+      jest.advanceTimersByTime(10_000);
+      let done = false;
+      void served.then(() => (done = true));
+      await settle();
+      expect(done).toBe(false);
+      w.release();
+      await expect(served).resolves.toBe(page);
+    });
   });
 
   it('caches hashed static files, cache first', async () => {
