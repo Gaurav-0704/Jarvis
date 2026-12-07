@@ -7,6 +7,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { usePageTitle } from '@/pageTitle';
 import type { EmailView } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
@@ -43,6 +44,7 @@ export function itemLine(item: EmailView['items'][number]): string {
 export default function EmailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  usePageTitle('Email'); // generic: no personal data in the browser tab (#382)
   const { call } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState<EmailView | null>(null);
