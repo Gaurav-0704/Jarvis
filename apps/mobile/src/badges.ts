@@ -6,7 +6,7 @@
  * finishes, when something calls `refreshBadges()` (the job wake-up, an
  * approval decided), and every minute while the app is in the foreground.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import type { ApiClient } from '@/api/client';
@@ -34,16 +34,33 @@ export function useApprovalsWaiting(call: Call, owner: string | null): { waiting
   // Kept with the owner it belongs to: another sign-in never shows it.
   const [count, setCount] = useState<{ owner: string; n: number } | null>(null);
   const [tick, setTick] = useState(0);
-  const reload = useCallback(() => setTick((n) => n + 1), []);
+  // One request at a time: a reload asked for while one is in flight (the
+  // first tab focus on mount, say) runs once, after it.
+  const inFlight = useRef(false);
+  const again = useRef(false);
+  const reload = useCallback(() => {
+    if (inFlight.current) again.current = true;
+    else setTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     if (!owner) return;
     let live = true;
+    inFlight.current = true;
     call((api) => api.badges())
       .then((b) => live && setCount({ owner, n: Math.max(0, b.approvals_waiting) }))
-      .catch(() => undefined); // keep the last count
+      .catch(() => undefined) // keep the last count
+      .finally(() => {
+        inFlight.current = false;
+        if (live && again.current) {
+          again.current = false;
+          setTick((n) => n + 1);
+        }
+      });
     return () => {
       live = false;
+      inFlight.current = false;
+      again.current = false;
     };
   }, [call, owner, tick]);
 
