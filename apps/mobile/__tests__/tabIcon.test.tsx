@@ -34,7 +34,11 @@ describe('tab icons (#422)', () => {
   it('the checked-in outlines are what the font holds', () => {
     const out = join(mkdtempSync(join(tmpdir(), 'tab-icons-')), 'tabIconPaths.ts');
     execFileSync(process.execPath, [join(ROOT, 'scripts', 'tab-icon-paths.mjs'), out], { stdio: 'pipe' });
-    expect(readFileSync(out, 'utf8')).toBe(readFileSync(join(ROOT, 'src', 'tabIconPaths.ts'), 'utf8'));
+    const fresh = readFileSync(out, 'utf8');
+    const checkedIn = readFileSync(join(ROOT, 'src', 'tabIconPaths.ts'), 'utf8');
+    if (fresh !== checkedIn) {
+      throw new Error('src/tabIconPaths.ts is out of date: run node scripts/tab-icon-paths.mjs');
+    }
   });
 
   it('only the native TabIcon imports the icon font', () => {
