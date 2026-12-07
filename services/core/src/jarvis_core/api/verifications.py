@@ -95,6 +95,7 @@ class EvalRunOut(BaseModel):
 
 _REFUSAL = {
     "staging_only": status.HTTP_403_FORBIDDEN,
+    "developer_only": status.HTTP_403_FORBIDDEN,
     "no_model": status.HTTP_503_SERVICE_UNAVAILABLE,
     "already_running": status.HTTP_409_CONFLICT,
     "over_budget": status.HTTP_409_CONFLICT,

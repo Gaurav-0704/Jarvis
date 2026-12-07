@@ -387,6 +387,10 @@ class Settings(BaseSettings):
             if missing:
                 msg = f"missing required settings: {', '.join(missing)}"
                 raise RuntimeError(msg)
+            if self.environment is Environment.PRODUCTION and self.developer_tools:
+                # The verifier eval spends model budget (#378): never on.
+                msg = "JARVIS_DEVELOPER_TOOLS must not be on in production"
+                raise RuntimeError(msg)
             if self.rp_id == "localhost" or not self.allowed_origins:
                 msg = "JARVIS_RP_ID and JARVIS_ALLOWED_ORIGINS must name the domain"
                 raise RuntimeError(msg)

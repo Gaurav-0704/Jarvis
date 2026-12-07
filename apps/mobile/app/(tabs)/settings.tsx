@@ -222,6 +222,7 @@ export default function SettingsScreen() {
                       run(async () => {
                         await call((api) => api.revokeDevice(d.id));
                         await load();
+                        setSecurityVersion((v) => v + 1);
                         return `${d.name} revoked.`;
                       })
                     }
@@ -229,7 +230,12 @@ export default function SettingsScreen() {
                 )}
               </Card>
             ))}
-          <LinkDevice onLinked={() => void load()} />
+          <LinkDevice
+            onLinked={() => {
+              void load();
+              setSecurityVersion((v) => v + 1);
+            }}
+          />
           <Text style={{ color: t.muted }}>
             Add a passkey on this device: step 1, confirm it&apos;s you; step 2, create the new passkey (your
             browser or system asks). For another device, use Link a new device instead.
@@ -253,6 +259,7 @@ export default function SettingsScreen() {
                   await addPasskey(added);
                   setNewDevice('');
                   await load();
+                  setSecurityVersion((v) => v + 1);
                   return `Passkey added for ${added}.`;
                 })
               }

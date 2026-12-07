@@ -97,8 +97,10 @@ def start(
 ) -> VerifierEvalRun:
     """Queue a run for ``owner_id`` (caller's transaction), or raise
     :class:`EvalRefusedError`."""
-    if not available(settings):
+    if settings.environment not in ALLOWED_ENVIRONMENTS:
         raise EvalRefusedError("staging_only")
+    if not settings.developer_tools:
+        raise EvalRefusedError("developer_only")
     if gateway is None:
         raise EvalRefusedError("no_model")
     _fail_stale(db, owner_id)

@@ -218,6 +218,19 @@ describe('SettingsScreen', () => {
     expect(screen.queryByText('Kill switch: off.')).toBeNull();
   });
 
+  it('refreshes the Security summary after a device is revoked (#372)', async () => {
+    const securityReport = jest
+      .fn()
+      .mockResolvedValueOnce(SECURITY_REPORT)
+      .mockResolvedValue({ ...SECURITY_REPORT, active_devices: 1 });
+    await mount({ securityReport, revokeDevice: jest.fn(async () => undefined) });
+    await waitFor(() => expect(screen.getByText(/^Devices: 2 /)).toBeTruthy());
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Revoke Phone' }));
+    });
+    await waitFor(() => expect(screen.getByText(/^Devices: 1 /)).toBeTruthy());
+  });
+
   it('hides the verifier eval from the owner (#378)', async () => {
     await mount({});
     await waitFor(() => expect(screen.getByText('Kill switch: off.')).toBeTruthy());

@@ -311,7 +311,10 @@ def test_the_eval_needs_staging_and_developer_tools(
     if shown:
         assert started.status_code == 202, started.text
     else:
-        assert (started.status_code, started.json()["detail"]) == (403, "staging_only")
+        code = (
+            "developer_only" if environment is Environment.STAGING else "staging_only"
+        )
+        assert (started.status_code, started.json()["detail"]) == (403, code)
 
 
 def test_whether_the_eval_shows_needs_a_session(client: TestClient) -> None:
