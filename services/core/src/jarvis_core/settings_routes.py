@@ -28,7 +28,7 @@ from jarvis_core.auth.deps import (
     SettingsDep,
     require_principal,
 )
-from jarvis_core.auth.service import require_recent_auth
+from jarvis_core.auth.service import end_kept_sessions, require_recent_auth
 from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
     DEFAULT_EMAIL_DAILY_LIMIT,
@@ -108,6 +108,10 @@ def set_kill_switch(
     """
     if not body.enabled:
         require_recent_auth(settings, principal)
+    else:
+        # Kept sessions end with the kill switch (ADR 0041): a lost phone
+        # signed in for days is what it is for.
+        end_kept_sessions(db, principal, reason="kill_switch")
     row = _settings_row(db, principal)
     previous = row.kill_switch
     row.kill_switch = body.enabled

@@ -138,6 +138,11 @@ class AuthSession(Base):
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # "Keep me signed in on this device" (#397, ADR 0041): the idle limit is
+    # the kept one (default the whole 7 days); the expiry stays absolute.
+    kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
 
 class DpopProof(Base):

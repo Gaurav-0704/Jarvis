@@ -7,6 +7,7 @@ import { ThemedText as Text } from '@/components/ThemedText';
 import { useTheme } from '@/theme';
 
 import { useAuth } from './AuthContext';
+import { KeepSignedIn } from './KeepSignedIn';
 import { linkCodeFromHash, LinkThisDevice } from './LinkThisDevice';
 
 type Mode = 'signIn' | 'setup' | 'recover' | 'link';
@@ -192,6 +193,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
           </Pressable>
         </View>
       )}
+      {mode !== 'recover' && <KeepSignedIn />}
       {busy && <ActivityIndicator accessibilityLabel="Working" />}
       {error && (
         <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>

@@ -1,22 +1,33 @@
 /**
- * Session token storage (ADR 0004).
+ * Session token storage (ADR 0004; kept sessions, ADR 0041).
  *
  * Web: per-tab `sessionStorage` (cleared when the tab closes) with an
- * in-memory fallback. Never `localStorage`. Native: SecureStore (the OS
- * keychain or keystore, this device only). The token is never logged.
+ * in-memory fallback. Never `localStorage`. When the owner chose "Keep me
+ * signed in on this device", the token, the id of its non-extractable DPoP
+ * key and the session's expiry are also kept in IndexedDB next to that key,
+ * so a cold start of the Home Screen app finds them. The token is useless
+ * without the key (every request needs a proof by it), and the server can
+ * end the session at any time. Native: SecureStore (the OS keychain or
+ * keystore, this device only). The token is never logged.
  */
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import { browserKeptStorage, DPOP_ID_KEY } from '@/api/dpop';
+import type { KeptStorage } from '@/api/dpop';
+
 export interface TokenStore {
   load(): Promise<string | null>;
-  save(token: string): Promise<void>;
+  /** Save the session; with `kept`, keep it across app restarts until its expiry. */
+  save(token: string, kept?: { expiresAt: string } | null): Promise<void>;
   clear(): Promise<void>;
+  /** Forget the kept copy only (the server no longer keeps this session). */
+  unkeep?(): Promise<void>;
 }
 
 const KEY = 'core.session';
 
-function webStorage(): Storage | null {
+function sessionStore(): Storage | null {
   try {
     return typeof window === 'undefined' ? null : window.sessionStorage;
   } catch {
@@ -24,21 +35,56 @@ function webStorage(): Storage | null {
   }
 }
 
-let memory: string | null = null;
+/** A web store over the given kept storage (test seam). */
+export function makeWebTokenStore(
+  kept: KeptStorage | null,
+  tab: () => Storage | null = sessionStore,
+  now: () => number = () => Date.now(),
+): TokenStore {
+  let memory: string | null = null;
+  const forget = async () => {
+    await kept?.delete().catch(() => undefined);
+  };
+  return {
+    async load() {
+      const here = tab()?.getItem(KEY) ?? memory;
+      if (here) return here;
+      const record = kept ? await kept.get().catch(() => null) : null;
+      if (!record) return null;
+      if (!(Date.parse(record.expiresAt) > now())) {
+        await forget(); // past its absolute expiry: sign in again
+        return null;
+      }
+      // A cold start: put the kept session back where this tab looks.
+      memory = record.token;
+      tab()?.setItem(KEY, record.token);
+      if (record.keyId) tab()?.setItem(DPOP_ID_KEY, record.keyId);
+      return record.token;
+    },
+    async save(token, keep) {
+      memory = token;
+      tab()?.setItem(KEY, token);
+      if (keep && kept) {
+        const keyId = tab()?.getItem(DPOP_ID_KEY) ?? null;
+        await kept
+          .put({ token, keyId, expiresAt: keep.expiresAt })
+          .catch(() => undefined); // no IndexedDB: this tab only, as before
+      } else {
+        await forget();
+      }
+    },
+    async clear() {
+      memory = null;
+      tab()?.removeItem(KEY);
+      await forget();
+    },
+    unkeep: forget,
+  };
+}
 
-export const webTokenStore: TokenStore = {
-  async load() {
-    return webStorage()?.getItem(KEY) ?? memory;
-  },
-  async save(token) {
-    memory = token;
-    webStorage()?.setItem(KEY, token);
-  },
-  async clear() {
-    memory = null;
-    webStorage()?.removeItem(KEY);
-  },
-};
+export const webTokenStore: TokenStore = makeWebTokenStore(
+  typeof indexedDB === 'undefined' ? null : browserKeptStorage(),
+);
 
 export const nativeTokenStore: TokenStore = {
   load: () => SecureStore.getItemAsync(KEY),
@@ -51,3 +97,27 @@ export const nativeTokenStore: TokenStore = {
 
 /** The store for the current platform. */
 export const tokenStore: TokenStore = Platform.OS === 'web' ? webTokenStore : nativeTokenStore;
+
+/**
+ * The default for "Keep me signed in on this device" (ADR 0041): on in the
+ * Home Screen app (a phone the owner carries, behind its lock), off in a
+ * browser tab (more often shared; closing the tab ends the session).
+ */
+export function defaultKeep(
+  os: string = Platform.OS,
+  win: { matchMedia?: (q: string) => { matches: boolean } } | undefined = typeof window ===
+  'undefined'
+    ? undefined
+    : window,
+  nav: { standalone?: boolean } | undefined = typeof navigator === 'undefined'
+    ? undefined
+    : (navigator as { standalone?: boolean }),
+): boolean {
+  if (os !== 'web' || !win) return false;
+  if (nav?.standalone === true) return true; // iOS Home Screen app
+  try {
+    return win.matchMedia?.('(display-mode: standalone)').matches ?? false;
+  } catch {
+    return false;
+  }
+}

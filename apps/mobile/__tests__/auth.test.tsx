@@ -105,7 +105,7 @@ describe('AuthProvider', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
     await act(() => ctx.signIn());
     expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'AQ' });
-    expect(api.loginVerify).toHaveBeenCalledWith('c1', { id: 'cred' });
+    expect(api.loginVerify).toHaveBeenCalledWith('c1', { id: 'cred' }, false); // a browser tab: not kept by default
     expect(store.value).toBe('jvs_new');
     expect(screen.getByTestId('state')).toHaveTextContent('in:Friday');
   });
@@ -117,7 +117,7 @@ describe('AuthProvider', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
     await act(() => ctx.register({ bootstrapToken: 'boot', displayName: 'Gaurav', deviceName: 'Laptop' }));
     expect(api.registerOptions).toHaveBeenCalledWith('boot', 'Gaurav', 'Laptop');
-    expect(api.registerVerify).toHaveBeenCalledWith('boot', 'c1', { id: 'new' });
+    expect(api.registerVerify).toHaveBeenCalledWith('boot', 'c1', { id: 'new' }, false);
     expect(store.value).toBe('jvs_new');
   });
 

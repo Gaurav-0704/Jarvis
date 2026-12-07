@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     session_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
     # A session not used for this long ends (#17), whatever its expiry.
     session_idle_hours: int = Field(default=48, ge=1, le=24 * 90)
+    # A kept session ("Keep me signed in on this device", ADR 0041) may be
+    # idle this long; it still ends at its absolute expiry.
+    session_kept_idle_hours: int = Field(default=168, ge=1, le=24 * 90)
     challenge_ttl_seconds: int = Field(default=300, ge=30, le=900)
     # Sensitive actions (add passkey, revoke device, kill switch off) need a
     # passkey proof within this window (ADR 0002).
