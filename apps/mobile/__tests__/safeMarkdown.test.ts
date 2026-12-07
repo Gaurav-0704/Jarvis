@@ -1,9 +1,13 @@
-import { parseInline, parseMarkdown } from '@/text/SafeMarkdown';
+import { type Block, parseInline, parseMarkdown } from '@/text/SafeMarkdown';
+
+/** All the text a reader would see, joined. */
+const shown = (blocks: Block[]) =>
+  blocks.map((b) => (b.kind === 'code' ? b.text : b.parts.map((p) => p.text).join(''))).join('\n');
 
 describe('parseMarkdown (#364)', () => {
   it('splits headings, lists, paragraphs and fenced code', () => {
     const blocks = parseMarkdown(
-      '# Title\nline one\nline two\n\n* a\n2) b\n```\n## not a heading\n```\n---\n> quoted',
+      '# Title ##\nline one\nline two\n\n* a\n2) b\n```\n## not a heading\n```\n---\n> quoted',
     );
     expect(blocks).toEqual([
       { kind: 'heading', level: 1, parts: [{ text: 'Title' }] },
@@ -12,6 +16,12 @@ describe('parseMarkdown (#364)', () => {
       { kind: 'bullet', marker: '2.', parts: [{ text: 'b' }] },
       { kind: 'code', text: '## not a heading' },
       { kind: 'para', parts: [{ text: 'quoted' }] },
+    ]);
+  });
+
+  it('keeps a heading that ends in a hash word, like C#', () => {
+    expect(parseMarkdown('## Learn C#')).toEqual([
+      { kind: 'heading', level: 2, parts: [{ text: 'Learn C#' }] },
     ]);
   });
 
@@ -30,13 +40,86 @@ describe('parseMarkdown (#364)', () => {
       { text: 'c', bold: true },
       { text: ' ' },
       { text: 'd', code: true },
-      { text: ' ' },
-      { text: 'e' },
-      { text: ' snake_case f' },
+      { text: ' e snake_case f' },
     ]);
   });
 
   it('keeps an unclosed fence as code', () => {
     expect(parseMarkdown('```\nx')).toEqual([{ kind: 'code', text: 'x' }]);
+  });
+});
+
+describe('parseMarkdown: hostile and tricky input (#364 review)', () => {
+  it.each([
+    ['nested brackets', '[a [b] c](https://evil.example/x)', 'a [b] c'],
+    ['two levels of brackets in the address', '[x](https://evil.example/(a(b)))', 'x'],
+    ['a reference link', '[x][ref]', 'x'],
+    ['an image with brackets', '![pic](https://evil.example/(a))', 'pic'],
+  ])('shows only the text of %s', (_name, src, text) => {
+    const out = shown(parseMarkdown(src));
+    expect(out).toBe(text);
+    expect(out).not.toMatch(/evil|https?:/);
+  });
+
+  it('drops reference definitions and HTML comments', () => {
+    const out = shown(
+      parseMarkdown('Before <!-- hidden https://evil.example --> after\n[ref]: https://evil.example\n<!--\nmulti\n-->\nEnd'),
+    );
+    expect(out).toBe('Before  after\nEnd');
+  });
+
+  it('leaves bare URLs as plain text, by design (never a link)', () => {
+    expect(shown(parseMarkdown('See https://example.com/docs'))).toBe('See https://example.com/docs');
+  });
+
+  it('keeps inline code and fenced code exactly as written', () => {
+    expect(parseInline('Use `List<Foo>` and `[a](b)`')).toEqual([
+      { text: 'Use ' },
+      { text: 'List<Foo>', code: true },
+      { text: ' and ' },
+      { text: '[a](b)', code: true },
+    ]);
+    expect(parseMarkdown('```\n<b>x</b> [a](https://e)\n```')).toEqual([
+      { kind: 'code', text: '<b>x</b> [a](https://e)' },
+    ]);
+  });
+
+  it('keeps generics in prose; only known HTML tags are dropped', () => {
+    expect(shown(parseMarkdown('A List<Foo> of Map<K, V>, not <b>bold</b>'))).toBe(
+      'A List<Foo> of Map<K, V>, not bold',
+    );
+  });
+
+  it('does not bold __init__.py or snake__case', () => {
+    expect(parseInline('edit __init__.py and a__b__c')).toEqual([
+      { text: 'edit __init__.py and a__b__c' },
+    ]);
+  });
+
+  it('closes a fence only with the same kind of fence', () => {
+    expect(parseMarkdown('```\na\n~~~\nb\n```\nafter')).toEqual([
+      { kind: 'code', text: 'a\n~~~\nb' },
+      { kind: 'para', parts: [{ text: 'after' }] },
+    ]);
+  });
+
+  // ReDoS: every one of these took seconds with the first regex version.
+  it.each([
+    ['a heading full of spaces', `# a${' '.repeat(50_000)}x`],
+    ['a heading full of spaces and hashes', `# ${' #'.repeat(20_000)}x`],
+    ['repeated unclosed tags', '<a'.repeat(50_000)],
+    ['repeated open tags with spaces', '<a '.repeat(30_000)],
+    ['repeated open brackets', '['.repeat(50_000)],
+    ['repeated link starts', '[x]('.repeat(20_000)],
+    ['repeated bold markers', '**a'.repeat(30_000)],
+    ['repeated underscores', '__a'.repeat(30_000)],
+    ['repeated backticks', '`a'.repeat(30_000)],
+    ['repeated rules', '- - -x'.repeat(20_000)],
+    ['a long list line', `- ${'- '.repeat(30_000)}`],
+    ['repeated comment starts', '<!--'.repeat(30_000)],
+  ])('parses %s quickly', (_name, src) => {
+    const started = Date.now();
+    parseMarkdown(src);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });
