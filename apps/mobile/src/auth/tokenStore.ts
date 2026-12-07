@@ -44,8 +44,16 @@ export function makeWebTokenStore(
   dropKey: (id: string) => Promise<void> = async () => undefined,
 ): TokenStore {
   let memory: string | null = null;
-  const forget = async () => {
-    await kept?.delete().catch(() => undefined);
+  const current = () => tab()?.getItem(KEY) ?? memory;
+  /** One kept record per device, shared by every tab. A tab forgets it only
+   * when it is this tab's own session (same token): another tab signing in
+   * unkept or signing out must not end a session kept elsewhere, nor orphan
+   * that session's key. */
+  const forget = async (mine: string | null = current()) => {
+    if (!kept) return;
+    const record = await kept.get().catch(() => null);
+    if (!record || record.token !== mine) return;
+    await kept.delete().catch(() => undefined);
   };
   return {
     async load() {
@@ -54,7 +62,7 @@ export function makeWebTokenStore(
       const record = kept ? await kept.get().catch(() => null) : null;
       if (!record) return null;
       if (!(Date.parse(record.expiresAt) > now())) {
-        await forget(); // past its absolute expiry: sign in again
+        await kept?.delete().catch(() => undefined); // past its absolute expiry: sign in again
         if (record.keyId) await dropKey(record.keyId).catch(() => undefined);
         return null;
       }
@@ -69,6 +77,7 @@ export function makeWebTokenStore(
       return record.token;
     },
     async save(token, keep) {
+      const previous = current();
       memory = token;
       tab()?.setItem(KEY, token);
       if (keep && kept) {
@@ -77,15 +86,16 @@ export function makeWebTokenStore(
           .put({ token, keyId, expiresAt: keep.expiresAt })
           .catch(() => undefined); // no IndexedDB: this tab only, as before
       } else {
-        await forget();
+        await forget(previous); // this tab's earlier kept session, if any
       }
     },
     async clear() {
+      const mine = current();
       memory = null;
       tab()?.removeItem(KEY);
-      await forget();
+      await forget(mine);
     },
-    unkeep: forget,
+    unkeep: () => forget(),
   };
 }
 

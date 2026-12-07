@@ -91,6 +91,25 @@ describe('kept session storage', () => {
     expect(await store.load()).toBeNull();
   });
 
+  it('another tab signing in unkept or signing out leaves this tab’s kept session alone', async () => {
+    const kept = disk();
+    const a = tab();
+    a.setItem(DPOP_ID_KEY, 'key-a');
+    const tabA = makeWebTokenStore(kept, () => a, () => T0);
+    await tabA.save('jvs_a', { expiresAt: expires });
+
+    const b = tab();
+    b.setItem(DPOP_ID_KEY, 'key-b');
+    const tabB = makeWebTokenStore(kept, () => b, () => T0);
+    await tabB.save('jvs_b'); // B signs in, not kept
+    await tabB.unkeep?.(); // B's /me says not kept
+    await tabB.clear(); // B signs out
+    expect(kept.record).toEqual({ token: 'jvs_a', keyId: 'key-a', expiresAt: expires }); // A's record and key stay paired
+
+    await tabA.clear(); // control: A's own sign-out does forget it
+    expect(kept.record).toBeNull();
+  });
+
   it('deletes the key of an expired session', async () => {
     const kept = disk();
     const first = tab();

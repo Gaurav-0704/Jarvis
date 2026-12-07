@@ -496,7 +496,7 @@ def claim(
         return ClaimResult("added" if added and link.status != "claimed" else "ended")
     session = _issue_session(db, settings, device, jkt=jkt, fresh=False, kept=kept)
     link.status = "claimed"
-    _audit(db, link, "auth.link.claim", f"user:{link.owner_id}")
+    _audit(db, link, "auth.link.claim", f"user:{link.owner_id}", kept=kept)
     return ClaimResult("signed_in", session)
 
 

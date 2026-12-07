@@ -99,6 +99,37 @@ def test_keep_is_a_choice_and_me_says_so(client: TestClient) -> None:
     assert _me(client, plain).json()["kept"] is False
 
 
+def test_setup_can_keep_and_the_audit_says_so(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    auth = SoftAuthenticator()
+    ceremony = client.post(
+        "/auth/register/options",
+        json={"display_name": "Owner", "device_name": "iPhone"},
+        headers=BOOT,
+    ).json()
+    r = client.post(
+        "/auth/register/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": auth.register(ceremony["options"]),
+            "keep": True,
+        },
+        headers=BOOT,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["kept"] is True
+    with migrated_engine.connect() as conn:
+        details = conn.execute(
+            text(
+                "SELECT details FROM audit_log WHERE owner_id = :o"
+                " AND action = 'auth.owner.bootstrap'"
+            ),
+            {"o": r.json()["user_id"]},
+        ).scalar_one()
+    assert details == {"kept": True}
+
+
 def test_a_kept_session_outlasts_the_idle_limit(
     client: TestClient, migrated_engine: Engine
 ) -> None:

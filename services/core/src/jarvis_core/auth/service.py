@@ -356,7 +356,7 @@ def bootstrap_verify(
         actor=f"user:{user_id}",
         action="auth.owner.bootstrap",
         target=Ref.of("device", device.id),
-        details={},
+        details={"kept": kept},
     )
     return session
 
@@ -636,7 +636,7 @@ def authenticate(
     token: str,
     *,
     idle_hours: int,
-    kept_idle_hours: int | None = None,
+    kept_idle_hours: int,
     now: datetime | None = None,
 ) -> Principal:
     """Resolve a session token to a principal, or raise :class:`AuthError`.
@@ -658,7 +658,7 @@ def authenticate(
     session, device = row
     if session.revoked_at is not None or session.expires_at <= now:
         raise AuthError("session revoked or expired")
-    idle = kept_idle_hours if session.kept and kept_idle_hours else idle_hours
+    idle = kept_idle_hours if session.kept else idle_hours
     if session.last_seen_at + timedelta(hours=idle) <= now:
         raise AuthError("session idle too long")
     if not session.jkt:

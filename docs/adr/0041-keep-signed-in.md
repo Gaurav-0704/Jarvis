@@ -46,3 +46,7 @@ Status: proposed (Phase 11, issue #397), for the owner's review. Owner decision 
   - an approval from a kept session still needs the passkey.
 - Evals: session_binding cases for a kept session (no proof, another key, after revoke, after the kill switch, after stop-all, after 7 days).
 - On a cold start the app restores the kept session only into a tab that has no DPoP key of its own yet (a device link in progress keeps its key); an expired record is deleted with its key.
+- A device has one kept record, shared by its tabs. A tab deletes it only when it holds that same session (same token), so another tab signing in unkept, signing out or learning its own session isn't kept never ends a session kept elsewhere or leaves that session's key orphaned.
+- Turning the kill switch or "Stop all outbound" **on** needs no step-up (stopping must be easy). So someone holding any live session of the owner can end the owner's kept sessions on other devices. That is a nuisance (the owner signs in again with a passkey), not an escalation: it grants no access, and turning either switch off still needs a fresh passkey.
+- `authenticate()` takes both idle limits as required arguments, so a new caller can't silently apply the 48-hour limit to kept sessions.
+- The audit records the keep choice on every sign-in path: `auth.login`, `auth.owner.bootstrap` and `auth.link.claim` carry `{"kept": …}`.
