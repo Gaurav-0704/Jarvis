@@ -13,7 +13,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-import { browserKeptStorage, DPOP_ID_KEY } from '@/api/dpop';
+import { browserKeptStorage, browserKeyStorage, DPOP_ID_KEY } from '@/api/dpop';
 import type { KeptStorage } from '@/api/dpop';
 
 export interface TokenStore {
@@ -35,11 +35,13 @@ function sessionStore(): Storage | null {
   }
 }
 
-/** A web store over the given kept storage (test seam). */
+/** A web store over the given kept storage (test seam). `dropKey` deletes
+ * a DPoP key pair that only an expired kept session used. */
 export function makeWebTokenStore(
   kept: KeptStorage | null,
   tab: () => Storage | null = sessionStore,
   now: () => number = () => Date.now(),
+  dropKey: (id: string) => Promise<void> = async () => undefined,
 ): TokenStore {
   let memory: string | null = null;
   const forget = async () => {
@@ -53,8 +55,13 @@ export function makeWebTokenStore(
       if (!record) return null;
       if (!(Date.parse(record.expiresAt) > now())) {
         await forget(); // past its absolute expiry: sign in again
+        if (record.keyId) await dropKey(record.keyId).catch(() => undefined);
         return null;
       }
+      const pending = tab()?.getItem(DPOP_ID_KEY) ?? null;
+      // This tab already made its own key (a sign-in or a device link in
+      // progress): leave it alone rather than swap in the kept session's.
+      if (pending && pending !== record.keyId) return null;
       // A cold start: put the kept session back where this tab looks.
       memory = record.token;
       tab()?.setItem(KEY, record.token);
@@ -82,9 +89,12 @@ export function makeWebTokenStore(
   };
 }
 
-export const webTokenStore: TokenStore = makeWebTokenStore(
-  typeof indexedDB === 'undefined' ? null : browserKeptStorage(),
-);
+export const webTokenStore: TokenStore =
+  typeof indexedDB === 'undefined'
+    ? makeWebTokenStore(null)
+    : makeWebTokenStore(browserKeptStorage(), sessionStore, () => Date.now(), (id) =>
+        browserKeyStorage().delete(id),
+      );
 
 export const nativeTokenStore: TokenStore = {
   load: () => SecureStore.getItemAsync(KEY),

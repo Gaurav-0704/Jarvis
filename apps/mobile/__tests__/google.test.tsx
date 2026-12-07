@@ -49,8 +49,11 @@ const CONNECTED: GoogleStatus = {
   open_items: 3,
 };
 
-async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest.Mock>>) {
-  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+async function mount(
+  ui: ReactElement,
+  api: Partial<Record<keyof ApiClient, jest.Mock>>,
+  store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} },
+) {
   const client = {
     me: jest.fn(async () => ME),
     setToken: jest.fn(),
@@ -339,6 +342,27 @@ describe('stop all outbound', () => {
     });
     expect(passkeys.get).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Off')).toBeTruthy();
+  });
+});
+
+describe('stop all outbound and kept sessions (ADR 0041)', () => {
+  it('turning it on drops the kept copy on this device', async () => {
+    const { OutboundSwitch } = jest.requireActual('@/google/OutboundSwitch');
+    const unkeep = jest.fn(async () => undefined);
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {}, unkeep };
+    const me = jest.fn(async () => ({ ...ME, kept: true }));
+    await mount(
+      <OutboundSwitch />,
+      { me, outbound: jest.fn(async () => ({ stopped: false })), setOutbound: jest.fn(async () => ({ stopped: true })) },
+      store,
+    );
+    await waitFor(() => expect(screen.getByText('Off')).toBeTruthy());
+    expect(unkeep).not.toHaveBeenCalled(); // control
+    me.mockResolvedValue({ ...ME, kept: false });
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Stop all outbound'), 'valueChange', true);
+    });
+    expect(unkeep).toHaveBeenCalled();
   });
 });
 

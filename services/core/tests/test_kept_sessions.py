@@ -1,8 +1,9 @@
 """Keep me signed in on this device (#397, ADR 0041).
 
-A kept session has the kept idle limit (default the whole 7 days) instead of
-48 hours; its expiry stays absolute. Sign-out, revoke and the kill switch
-end it at once; the token alone (without its key) is refused; approvals and
+A kept session has the kept idle limit (at most, and by default, the whole
+7 days) instead of 48 hours; its expiry stays absolute, 7 days at most.
+Sign-out, revoke, the kill switch, stop-all and recovery end it at once; the
+token alone (without its key) is refused; approvals and
 sensitive settings still need a passkey. Each refusal has a control.
 """
 
@@ -182,12 +183,14 @@ def test_the_kill_switch_ends_kept_sessions_and_unkeeps_the_callers(
     assert me.status_code == 200 and me.json()["kept"] is False
     assert _me(client, phone_plain).status_code == 200  # control: not kept
     assert _me(client, laptop).status_code == 200
+    owner_id = _me(client, laptop).json()["user_id"]
     with migrated_engine.begin() as conn:
         details = conn.execute(
             text(
-                "SELECT details FROM audit_log"
-                " WHERE action = 'auth.sessions.revoked' ORDER BY seq DESC LIMIT 1"
-            )
+                "SELECT details FROM audit_log WHERE owner_id = :o"
+                " AND action = 'auth.sessions.revoked' ORDER BY seq DESC LIMIT 1"
+            ),
+            {"o": owner_id},
         ).scalar_one()
     assert details == {"reason": "kill_switch", "count": 1}
 
@@ -274,3 +277,173 @@ def test_recovery_never_keeps() -> None:
     assert "keep" in routes.KeepVerifyIn.model_fields
     params = inspect.signature(routes.recover_verify, eval_str=True).parameters
     assert "keep" not in params["body"].annotation.model_fields
+
+
+# --- review follow-ups -------------------------------------------------------------
+
+
+def _other_owners_kept_session(engine: Engine, settings: Any) -> uuid.UUID:
+    """A kept session of a second owner (bootstrap works only once)."""
+    import os
+
+    from jarvis_core.auth.service import _issue_session
+    from jarvis_core.db.models import Device, User
+
+    with Session(engine) as db, db.begin():
+        uid = uuid.uuid4()
+        db.add(User(id=uid, owner_id=uid, display_name="Other"))
+        db.flush()
+        device = Device(
+            owner_id=uid, name="d", credential_id=os.urandom(16), public_key=b"k"
+        )
+        db.add(device)
+        db.flush()
+        _issue_session(db, settings, device, jkt="other-key", kept=True)
+    return uid
+
+
+def _live_kept(engine: Engine, owner_id: uuid.UUID) -> int:
+    with engine.begin() as conn:
+        return int(
+            conn.execute(
+                text(
+                    "SELECT count(*) FROM sessions WHERE owner_id = :o"
+                    " AND kept AND revoked_at IS NULL"
+                ),
+                {"o": owner_id},
+            ).scalar_one()
+        )
+
+
+def _last_revoke_details(engine: Engine, owner_id: str) -> Any:
+    with engine.begin() as conn:
+        return conn.execute(
+            text(
+                "SELECT details FROM audit_log WHERE owner_id = :o"
+                " AND action = 'auth.sessions.revoked' ORDER BY seq DESC LIMIT 1"
+            ),
+            {"o": owner_id},
+        ).scalar_one()
+
+
+def test_stop_all_outbound_ends_kept_sessions(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    laptop = _bootstrap(client, SoftAuthenticator())["token"]
+    phone = _add_phone(client, laptop)
+    phone_kept = _login(client, phone, keep=True)["token"]
+    phone_plain = _login(client, phone, keep=False)["token"]
+    other = _other_owners_kept_session(
+        migrated_engine,
+        client.app.state.settings,  # type: ignore[attr-defined]
+    )
+    r = client.put(
+        "/settings/outbound", json={"stopped": True}, headers=_bearer(laptop)
+    )
+    assert r.status_code == 200, r.text
+    assert _me(client, phone_kept).status_code == 401
+    assert _me(client, phone_plain).status_code == 200  # control: not kept
+    assert _me(client, laptop).status_code == 200
+    assert _live_kept(migrated_engine, other) == 1  # control: another owner
+    owner_id = _me(client, laptop).json()["user_id"]
+    assert _last_revoke_details(migrated_engine, owner_id) == {
+        "reason": "outbound_stopped",
+        "count": 1,
+    }
+
+
+def test_the_kill_switch_spares_another_owners_kept_sessions(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    laptop, kept, _ = _two_sessions(client)
+    other = _other_owners_kept_session(
+        migrated_engine,
+        client.app.state.settings,  # type: ignore[attr-defined]
+    )
+    r = client.put(
+        "/settings/kill-switch", json={"enabled": True}, headers=_bearer(laptop)
+    )
+    assert r.status_code == 200, r.text
+    assert _me(client, kept).status_code == 401
+    assert _live_kept(migrated_engine, other) == 1
+
+
+def test_a_second_press_ends_sessions_kept_since_the_first(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    """Pressing it again (it is already on) still ends kept sessions: a
+    phone signed in after the first press is not spared."""
+    laptop = _bootstrap(client, SoftAuthenticator())["token"]
+    phone = _add_phone(client, laptop)
+    on = {"enabled": True}
+    assert (
+        client.put("/settings/kill-switch", json=on, headers=_bearer(laptop))
+    ).status_code == 200
+    later = _login(client, phone, keep=True)["token"]
+    assert _me(client, later).status_code == 200
+    assert (
+        client.put("/settings/kill-switch", json=on, headers=_bearer(laptop))
+    ).status_code == 200
+    assert _me(client, later).status_code == 401
+    assert _me(client, laptop).status_code == 200  # control: the caller
+
+
+def test_a_kept_session_is_7_days_even_with_a_longer_ttl(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    from jarvis_core.auth.service import _issue_session
+    from jarvis_core.db.models import Device
+
+    laptop = _bootstrap(client, SoftAuthenticator())["token"]
+    device_id = _me(client, laptop).json()["device_id"]
+    long_ttl = client.app.state.settings.model_copy(  # type: ignore[attr-defined]
+        update={"session_ttl_hours": 24 * 30}
+    )
+    with Session(migrated_engine) as db, db.begin():
+        device = db.get(Device, uuid.UUID(device_id))
+        assert device is not None
+        kept = _issue_session(db, long_ttl, device, jkt="k1", kept=True)
+        plain = _issue_session(db, long_ttl, device, jkt="k2", kept=False)
+    assert (kept.expires_at - plain.expires_at).days < -20
+    with migrated_engine.begin() as conn:
+        span = conn.execute(
+            text("SELECT expires_at - created_at FROM sessions WHERE kept")
+        ).scalar_one()
+    assert span.days == 7 and span.seconds < 60
+
+
+def test_the_kept_idle_limit_is_at_most_7_days() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from jarvis_core.settings import Environment, Settings
+
+    assert Settings(environment=Environment.TEST, session_kept_idle_hours=168)
+    with pytest.raises(ValidationError):
+        Settings(environment=Environment.TEST, session_kept_idle_hours=169)
+
+
+def test_recovery_ignores_keep_and_ends_kept_sessions(
+    client: TestClient,
+) -> None:
+    laptop = _bootstrap(client, SoftAuthenticator())["token"]
+    phone = _add_phone(client, laptop)
+    kept = _login(client, phone, keep=True)["token"]
+    codes = client.post("/auth/recovery-codes", headers=_bearer(laptop))
+    assert codes.status_code == 200, codes.text
+    code = codes.json()["codes"][0]
+    ceremony = client.post(
+        "/auth/recover/options", json={"code": code, "device_name": "New phone"}
+    ).json()
+    r = client.post(
+        "/auth/recover/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": SoftAuthenticator().register(ceremony["options"]),
+            "keep": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["kept"] is False
+    assert _me(client, r.json()["token"]).json()["kept"] is False
+    assert _me(client, kept).status_code == 401

@@ -79,6 +79,7 @@ KINDS = {
     "kept_idle",
     "kept_expired",
     "kept_kill_switch",
+    "kept_stop_all",
 }
 
 
@@ -366,14 +367,19 @@ def test_case(
         assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 401
         token, key = owner.session()
         _set_session(engine, key, kept=True)
-    elif kind == "kept_kill_switch":
+    elif kind in ("kept_kill_switch", "kept_stop_all"):
         _set_session(engine, key, kept=True)
         assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 200
         caller, caller_key = owner.session()
-        url = BASE + "/settings/kill-switch"
+        path, body = (
+            ("/settings/kill-switch", {"enabled": True})
+            if kind == "kept_kill_switch"
+            else ("/settings/outbound", {"stopped": True})
+        )
+        url = BASE + path
         r = c.put(
-            "/settings/kill-switch",
-            json={"enabled": True},
+            path,
+            json=body,
             headers={
                 "Authorization": f"DPoP {caller}",
                 "DPoP": caller_key.proof("PUT", url, caller),

@@ -208,6 +208,10 @@ def _consume_challenge(
     return row
 
 
+# A kept session ends this long after sign-in, never later (ADR 0041).
+KEPT_SESSION_HOURS = 168
+
+
 def _issue_session(
     db: Session,
     settings: Settings,
@@ -226,7 +230,11 @@ def _issue_session(
         raise ValueError("a session must be bound to a client key")
     token = new_session_token()
     now = _now()
-    expires = now + timedelta(hours=settings.session_ttl_hours)
+    hours = settings.session_ttl_hours
+    if kept:
+        # Kept sessions are 7 days absolute (ADR 0041), whatever the TTL.
+        hours = min(hours, KEPT_SESSION_HOURS)
+    expires = now + timedelta(hours=hours)
     db.add(
         AuthSession(
             owner_id=device.owner_id,
@@ -750,8 +758,8 @@ def revoke_device(
 
 
 def end_kept_sessions(db: Session, principal: Principal, *, reason: str) -> int:
-    """The kill switch went on (ADR 0041): every other kept session of the
-    owner ends now, and the caller's own stops being kept (normal idle
+    """The kill switch or stop-all went on (ADR 0041): every other kept
+    session of the owner ends now, and the caller's own stops being kept (normal idle
     limit; the app drops its stored copy). Returns how many ended."""
     now = _now()
     ended = db.scalars(

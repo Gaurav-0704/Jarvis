@@ -262,6 +262,10 @@ def set_outbound(
     executor refuses every action, owner-alarm kinds included. Audited."""
     if not body.stopped:
         require_recent_auth(settings, principal)
+    else:
+        # Stopping everything also ends kept sessions (ADR 0041), as the kill
+        # switch does: both are what the owner presses when something is wrong.
+        end_kept_sessions(db, principal, reason="outbound_stopped")
     row = _settings_row(db, principal)
     previous = row.outbound_stopped
     row.outbound_stopped = body.stopped

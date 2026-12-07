@@ -91,6 +91,35 @@ describe('kept session storage', () => {
     expect(await store.load()).toBeNull();
   });
 
+  it('deletes the key of an expired session', async () => {
+    const kept = disk();
+    const first = tab();
+    first.setItem(DPOP_ID_KEY, 'key-1');
+    await makeWebTokenStore(kept, () => first, () => T0).save('jvs_kept', { expiresAt: expires });
+    const dropKey = jest.fn(async () => undefined);
+    const before = makeWebTokenStore(kept, tab, () => T0 + DAY, dropKey);
+    expect(await before.load()).toBe('jvs_kept');
+    expect(dropKey).not.toHaveBeenCalled(); // control: still valid
+    const after = makeWebTokenStore(kept, tab, () => T0 + 7 * DAY, dropKey);
+    expect(await after.load()).toBeNull();
+    expect(dropKey).toHaveBeenCalledWith('key-1');
+  });
+
+  it('never replaces a key this tab already made (a link in progress)', async () => {
+    const kept = disk();
+    const first = tab();
+    first.setItem(DPOP_ID_KEY, 'key-1');
+    await makeWebTokenStore(kept, () => first, () => T0).save('jvs_kept', { expiresAt: expires });
+    const linking = tab();
+    linking.setItem(DPOP_ID_KEY, 'link-key'); // a device link made its own key
+    expect(await makeWebTokenStore(kept, () => linking, () => T0 + DAY).load()).toBeNull();
+    expect(linking.getItem(DPOP_ID_KEY)).toBe('link-key');
+    expect(kept.record?.token).toBe('jvs_kept'); // the kept session is still there
+    const same = tab();
+    same.setItem(DPOP_ID_KEY, 'key-1'); // control: the same key restores
+    expect(await makeWebTokenStore(kept, () => same, () => T0 + DAY).load()).toBe('jvs_kept');
+  });
+
   it('never uses localStorage', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { readFileSync } = require('fs') as typeof import('fs');

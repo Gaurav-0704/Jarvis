@@ -36,8 +36,10 @@ const SECURITY_REPORT = {
   backup: null,
 };
 
-async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
-  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+async function mount(
+  api: Partial<Record<keyof ApiClient, jest.Mock>>,
+  store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} },
+) {
   const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false };
   const client = {
     me: jest.fn(async () => ME),
@@ -197,6 +199,25 @@ describe('SettingsScreen', () => {
     expect(client.stepUpVerify).toHaveBeenCalled();
     expect(setKillSwitch).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Kill switch off.')).toBeTruthy();
+  });
+
+  it('turning the kill switch on drops the kept copy on this device (ADR 0041)', async () => {
+    const unkeep = jest.fn(async () => undefined);
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {}, unkeep };
+    const me = jest.fn(async () => ({ ...ME, kept: true }));
+    await mount(
+      {
+        me,
+        setKillSwitch: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: true })),
+      },
+      store,
+    );
+    expect(unkeep).not.toHaveBeenCalled(); // control: kept until the switch
+    me.mockResolvedValue({ ...ME, kept: false }); // the server ended keeping
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Kill switch'), 'valueChange', true);
+    });
+    expect(unkeep).toHaveBeenCalled();
   });
 
   it('explains the last-device guard', async () => {
