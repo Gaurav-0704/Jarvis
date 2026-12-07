@@ -160,7 +160,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ## Owner actions
 1. Decisions D1-D12 above. Before slice 1: create a release-signing key (SSH or GPG) and give Claude its public fingerprint only (D3).
 2. At the gate: **ready to publish later, nothing public now.** Review the scan result, choose D10 (a) or (b) and set the commit email (D11) (`going-public.md` steps 1-8).
-3. Only when you decide to go public, later: make the repository public, apply branch protection (`OWNER_ACTIONS.md` #1), turn on the security features and GitHub Pages for the privacy policy (D9) (`going-public.md` steps 9-16).
+3. Only when you decide to go public, later: make the repository public, apply branch protection (`OWNER_ACTIONS.md` #1), turn on the security features and GitHub Pages for the privacy policy (D9) (`going-public.md` steps 9-17, including step 12: take CI off the laptop runner).
 4. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
 
 ## Owner decisions (2026-12-06)
@@ -252,7 +252,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
   - one non-no-reply commit email (80 fields).
 
   Each one, with the owner's step for it, is in `docs/self-hosting/going-public.md`.
-- **`docs/self-hosting/going-public.md`:** the owner's 16 steps.
+- **`docs/self-hosting/going-public.md`:** the owner's 17 steps (step 12, taking CI off the laptop runner, added with #425).
   - The scan with your own values, deleting the branch, and the D10 choice: flip, or a fresh repository.
   - The no-reply email (D11), the visibility change, and the `main` ruleset with today's CI check names (`OWNER_ACTIONS.md` #1).
   - Private vulnerability reporting, secret scanning, push protection, Dependabot, and GitHub Pages for the privacy policy (D9).
@@ -268,7 +268,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | 3 | Privacy policy, `SECURITY.md` with D4's figures, licence list with a check in CI | **Pass** | #292; #294 (a repo test in CI) |
 | 4 | Variables named, never given; no hard-coded assistant name in user-facing text | **Pass** | Docs review (#292) |
 | 5 | The scan covers every ref, prints no value; clean or each finding decided | **Scan: pass. Decisions: owner step** | #304, 20 tests. The results and the D10 choice are in `going-public.md` |
-| 6 | The go-public checklist is complete and in the repo | **Pass** | `docs/self-hosting/going-public.md`, 16 steps (#304) |
+| 6 | The go-public checklist is complete and in the repo | **Pass** | `docs/self-hosting/going-public.md`, 17 steps (#304, #425) |
 | 7 | CI green, tests and evals with counts, smoke, a fresh review per slice, no attribution | **Pass** | Each PR |
 
 ### Known gaps

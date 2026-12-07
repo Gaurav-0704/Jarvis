@@ -84,7 +84,7 @@ You should see: "Clean in every ref", or only lines you chose to accept.
 If not: send the summary lines.
 
 Step 9: Update the ruleset plan if you added CI jobs.
-Where: nothing to run. The required checks in step 14 are the CI job names today:
+Where: nothing to run. The required checks in step 15 are the CI job names today:
 - `Python (ruff, mypy, pytest)`
 - `Smoke test (core + fake model)`
 - `Core image (build, run, probe)`
@@ -107,17 +107,26 @@ Where: the repository page, scrolled down.
 You should see: the public README (what it never does, install, docs links).
 If not: tell me what's wrong.
 
-Step 12: Last scan, right before.
+Step 12: Take CI off your laptop.
+Why: CI runs on a self-hosted runner on your laptop (#421, ADR 0042). On a public repository, a pull request from anyone's fork could run its code there.
+Where: two parts, both before step 14.
+- Ask me for the PR that moves every CI job back to GitHub's `ubuntu-24.04` runners, and merge it once its checks pass there.
+- Then github.com/Gaurav-0704/Jarvis > Settings > Actions > Runners > the laptop runner > **Remove**, and run the removal command it shows on the laptop.
+
+You should see: no runners listed, and a recent PR's checks ran on `ubuntu-24.04`.
+If not: stop here, and send what the Runners page shows.
+
+Step 13: Last scan, right before.
 Where: step 4 into a new folder, then step 5 on it.
 You should see: the same result as your review.
 If not: stop, and send the summary lines.
 
-Step 13: Make the repository public.
+Step 14: Make the repository public.
 Where: Settings > General > Danger Zone > **Change visibility** > Public (for option (b): the new repository, after pushing the snapshot).
 You should see: a "Public" label next to the name.
 If not: send the message GitHub shows.
 
-Step 14: Protect `main` (`OWNER_ACTIONS.md` #1).
+Step 15: Protect `main` (`OWNER_ACTIONS.md` #1).
 Where: Settings > Rules > Rulesets > New branch ruleset. Name it `main`, enforcement **Active**, target **Default branch**. Rules:
 - require a pull request, with **0** approvals and Code Owners review off;
 - require status checks: the step 9 names;
@@ -128,7 +137,7 @@ Under **Bypass list**, add the **Repository admin** role with **For pull request
 You should see: the ruleset listed as Active.
 If not: send what the page shows.
 
-Step 15: Turn on GitHub's security features.
+Step 16: Turn on GitHub's security features.
 Where: Settings > Code security. Turn on:
 - **Private vulnerability reporting**;
 - **Secret scanning** and **Push protection**;
@@ -137,7 +146,7 @@ Where: Settings > Code security. Turn on:
 You should see: each one "Enabled".
 If not: send which one isn't.
 
-Step 16: Publish the privacy policy (D9).
+Step 17: Publish the privacy policy (D9).
 Where: Settings > Pages > Build and deployment > Deploy from a branch > `main`, folder `/docs` > Save. (`docs/_config.yml` excludes everything but the policy from the published site, so the other docs aren't put through Jekyll's templating.)
 You should see: after a few minutes, the policy at `https://gaurav-0704.github.io/Jarvis/privacy-policy`, and no other page there.
 If not: send what the Pages tab shows.
@@ -146,7 +155,7 @@ Send me back:
 - Step 5 summary lines (counts only): ____
 - Step 7 choice, (a) or (b): ____
 - Step 8 result: ____
-- Step 13 visibility label: ____
-- Step 14 ruleset active (yes/no): ____
-- Step 15 features enabled: ____
-- Step 16 policy URL works (yes/no): ____
+- Step 14 visibility label: ____
+- Step 15 ruleset active (yes/no): ____
+- Step 16 features enabled: ____
+- Step 17 policy URL works (yes/no): ____
