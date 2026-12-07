@@ -820,7 +820,9 @@ def test_a_stopped_step_keeps_its_claim_check(
     bodies = [m.body for m in _thread(migrated_engine, task)]
     assert not any("LinkedIn" in b for b in bodies)  # the claim never shows
     assert any(
-        b.startswith(personal.CLAIM_REFUSED.format(what="post or publish anything for you"))
+        b.startswith(
+            personal.CLAIM_REFUSED.format(what="post or publish anything for you")
+        )
         for b in bodies
     )
     assert bodies[-1] == business.BUSINESS_NOT_ACCEPTED  # the stop note, once
