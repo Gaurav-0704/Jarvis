@@ -854,3 +854,28 @@ def test_a_stopped_business_step_is_the_runs_outcome(
         assert note is not None and note.body == business.BUSINESS_NOT_ACCEPTED
     turn = client.get(f"/tasks/{task.id}/turn", headers=h).json()
     assert turn == {"state": "stopped", "note": business.BUSINESS_NOT_ACCEPTED}
+
+
+def test_the_post_response_links_the_task_it_started(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#362: the "Open it" link shows at once, not after the next refresh."""
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan()],
+        research=[research],
+        business_review=[review()],
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    r = client.post("/chat/messages", headers=h, json={"body": ASK})
+    assert r.status_code == 201, r.text
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    mine, *replies = r.json()["messages"]
+    assert mine["role"] == "user" and mine["started_task"] == str(task.id)
+    assert replies and all(m["started_task"] is None for m in replies)
+    # The same as the thread shows on the next load.
+    items = client.get("/chat/messages", headers=h).json()["items"]
+    again = next(m for m in items if m["id"] == mine["id"])
+    assert again["started_task"] == mine["started_task"]
