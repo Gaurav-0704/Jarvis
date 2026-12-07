@@ -19,10 +19,15 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from jarvis_core.actions import MAX_PEER_TEXT
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
 from jarvis_core.db.models import FederationPeer, PeerMessage
 from jarvis_core.federation_pairing import ApprovalOut, own_peer, propose
 
@@ -64,9 +69,12 @@ def messages_route(
     db: DbSession,
     peer_id: uuid.UUID | None = None,
     before: datetime | None = None,
+    before_id: uuid.UUID | None = None,
 ) -> list[PeerMessageOut]:
-    """Received messages, newest first, at most 50 a page (``before`` is the
-    last ``received_at`` of the previous page)."""
+    """Received messages, newest first, at most 50 a page. For the next
+    page pass the last message's ``received_at`` as ``before`` and its
+    ``id`` as ``before_id``: the (received_at, id) keyset, so messages
+    with the same time at a page boundary are neither skipped nor repeated."""
     query = (
         # Whole rows, not columns: sealed fields are opened on load only.
         select(PeerMessage, FederationPeer)
@@ -81,7 +89,11 @@ def messages_route(
     )
     if peer_id is not None:
         query = query.where(PeerMessage.peer_id == peer_id)
-    if before is not None:
+    if before is not None and before_id is not None:
+        query = query.where(
+            tuple_(PeerMessage.received_at, PeerMessage.id) < tuple_(before, before_id)
+        )
+    elif before is not None:
         query = query.where(PeerMessage.received_at < before)
     rows: list[Any] = list(db.execute(query).all())
     return [
@@ -100,10 +112,17 @@ def messages_route(
 
 @router.post("/federation/peers/{peer_id}/messages", response_model=ApprovalOut)
 def send_route(
-    peer_id: uuid.UUID, body: MessageIn, principal: CurrentPrincipal, db: DbSession
+    peer_id: uuid.UUID,
+    body: MessageIn,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
 ) -> ApprovalOut:
     """Write to a paired assistant: a ``federation.message`` proposal for
-    the owner to approve with a passkey."""
+    the owner to approve with a passkey. Refused up front when federation is
+    off, like the pairing routes, so no card is made that could never send."""
+    if settings.federation_origin is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "federation_off")
     peer = own_peer(db, principal.user_id, peer_id)
     if peer.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "not_active")

@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -953,3 +954,64 @@ def test_messages_go_only_to_the_owners_own_active_peers(two: Two) -> None:
     )
     assert r.status_code == 401
     assert two.bob.client.get("/federation/messages").status_code == 401
+
+
+def test_message_pages_keep_messages_with_the_same_time(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #434: paging is a (received_at, id) keyset, so messages
+    received at the same instant on a page boundary are neither skipped nor
+    repeated."""
+    import jarvis_core.federation_messages as fm
+
+    _pair(two)
+    peer = _peer(two.alice)  # Bob, as Alice knows him
+    same = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    with two.alice.factory() as db:
+        for n in range(5):
+            db.add(
+                PeerMessage(
+                    owner_id=two.alice.owner,
+                    peer_id=peer.id,
+                    msg_id=f"same-{n}",
+                    kind="message",
+                    sent_at=same,
+                    received_at=same,
+                    body=json.dumps({"text": f"m{n}"}),
+                    word_count=1,
+                )
+            )
+        db.commit()
+    monkeypatch.setattr(fm, "PAGE", 2)
+    seen: list[str] = []
+    params: dict[str, str] = {}
+    for _ in range(5):
+        page = two.alice.client.get(
+            "/federation/messages", params=params, headers=two.alice.auth
+        ).json()
+        if not page:
+            break
+        seen += [m["id"] for m in page]
+        params = {"before": page[-1]["received_at"], "before_id": page[-1]["id"]}
+    assert len(seen) == 5 and len(set(seen)) == 5, seen
+
+
+def test_writing_is_refused_up_front_when_federation_is_off(two: Two) -> None:
+    """Review of #434: like the pairing routes, no card is made for a message
+    that could never be sent."""
+    _pair(two)
+    peer = _peer(two.bob)
+
+    def cards() -> int:
+        with two.bob.factory() as db:
+            return db.scalar(select(func.count()).select_from(Approval)) or 0
+
+    before = cards()
+    on = two.bob.app.state.settings
+    two.bob.app.state.settings = on.model_copy(update={"federation_origin": None})
+    try:
+        r = _write(two.bob, peer.id, "Hello")
+    finally:
+        two.bob.app.state.settings = on
+    assert (r.status_code, r.json()["detail"]) == (409, "federation_off")
+    assert cards() == before

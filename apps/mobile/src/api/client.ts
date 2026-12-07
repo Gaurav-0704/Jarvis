@@ -754,8 +754,6 @@ export class ApiClient {
     return this.request<Draft>('POST', `/drafts/${encodeURIComponent(id)}/discard`);
   }
 
-  // Engineering items (Phase 7, #212, #214): read, discard, and propose
-  // filing (an approval card; the executor files only after a passkey).
   // --- Other assistants (Phase 10, ADR 0034) ---------------------------------
 
   /** A one-time invite string (needs a recent passkey: step-up). */
@@ -827,6 +825,8 @@ export class ApiClient {
     );
   }
 
+  // Engineering items (Phase 7, #212, #214): read, discard, and propose
+  // filing (an approval card; the executor files only after a passkey).
   engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
     return this.request<Page<EngineeringItem>>('GET', `/engineering${qs({ cursor, status })}`);
   }
@@ -982,9 +982,6 @@ export interface Page<T> {
 export type TaskStatus = 'open' | 'done' | 'cancelled';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 
-/** An Engineering department item (Phase 7, #212): a GitHub issue draft and,
- * unless it touches a protected part of the assistant, a Claude Code prompt
- * the owner copies and runs themselves. */
 export type PeerLevel = 'friend' | 'partner';
 
 /** A pairing in progress. ``name`` is the other side's own choice:
@@ -1019,6 +1016,9 @@ export interface PeerMessage {
   untrusted: true;
 }
 
+/** An Engineering department item (Phase 7, #212): a GitHub issue draft and,
+ * unless it touches a protected part of the assistant, a Claude Code prompt
+ * the owner copies and runs themselves. */
 export interface EngineeringItem {
   id: string;
   task_id: string | null;
