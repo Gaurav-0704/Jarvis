@@ -73,25 +73,30 @@ export function CaptureBox() {
   useEffect(() => {
     if (!filingTask) return;
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const started = Date.now();
-    const timer = setInterval(() => {
+    // One check at a time (#392): the next is scheduled only once this one
+    // has answered, so slow responses never overlap.
+    const tick = () => {
+      if (!active) return;
       if (Date.now() - started > FILING_GIVE_UP_MS) {
-        clearInterval(timer);
-        if (active) setFiling({ state: 'slow', task: filingTask });
+        setFiling({ state: 'slow', task: filingTask });
         return;
       }
       call((api) => filingDone(api, filingTask))
         .then((done) => {
-          if (active && done !== null) {
-            clearInterval(timer);
-            setFiling({ state: 'filed', task: filingTask, ...done });
-          }
+          if (!active) return;
+          if (done !== null) setFiling({ state: 'filed', task: filingTask, ...done });
+          else timer = setTimeout(tick, FILING_POLL_MS);
         })
-        .catch(() => undefined); // try again on the next tick
-    }, FILING_POLL_MS);
+        .catch(() => {
+          if (active) timer = setTimeout(tick, FILING_POLL_MS); // try again
+        });
+    };
+    timer = setTimeout(tick, FILING_POLL_MS);
     return () => {
       active = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [call, filingTask]);
 

@@ -139,9 +139,12 @@ describe('CaptureBox', () => {
       taskTurn.mockResolvedValue(WORKING);
       await type('another');
       await press();
-      await act(async () => {
-        jest.advanceTimersByTime(FILING_GIVE_UP_MS + FILING_POLL_MS);
-      });
+      // One check at a time: step tick by tick past the give-up time.
+      for (let ms = 0; ms <= FILING_GIVE_UP_MS + FILING_POLL_MS; ms += FILING_POLL_MS) {
+        await act(async () => {
+          jest.advanceTimersByTime(FILING_POLL_MS);
+        });
+      }
       expect(screen.getByText('Still filing.')).toBeTruthy();
       expect(screen.getByRole('link', { name: 'Open the task to follow it' })).toBeTruthy();
     } finally {
@@ -179,6 +182,35 @@ describe('CaptureBox', () => {
       expect(screen.getByText(refusal)).toBeTruthy();
       expect(screen.queryByText('Filed. Nothing to accept this time.')).toBeNull();
       expect(screen.getByRole('link', { name: 'See the reply' })).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // #392: one check at a time; a slow answer is not stacked with more.
+  it('does not overlap checks while one is still pending', async () => {
+    jest.useFakeTimers();
+    try {
+      let answer: (t: TaskTurn) => void = () => undefined;
+      const taskTurn = jest.fn(() => new Promise<TaskTurn>((resolve) => (answer = resolve)));
+      await mount({
+        capture: jest.fn(async () => CAP),
+        taskTurn,
+        taskSuggestions: jest.fn(async () => ({ commitments: [], facts: [] })),
+      });
+      await type('x');
+      await press();
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_POLL_MS * 4);
+      });
+      expect(taskTurn).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        answer(WORKING);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_POLL_MS);
+      });
+      expect(taskTurn).toHaveBeenCalledTimes(2);
     } finally {
       jest.useRealTimers();
     }

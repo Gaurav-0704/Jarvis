@@ -382,6 +382,8 @@ def test_unexpected_error_leaves_a_note_and_logs_no_text(
         _, _, _, task = _start(client, migrated_engine, app_settings, script)
     last = _thread(migrated_engine, task)[-1]
     assert (last.role, last.body) == ("system", personal.FAILED)
+    (run,) = _runs(migrated_engine, task.id)  # #392: the outcome, set by code
+    assert (run.status, run.outcome, run.note_id) == ("failed", "failed", last.id)
     # Positive control: the failure record itself was captured.
     assert any(r.getMessage() == "personal task failed" for r in caplog.records)
     for rec in caplog.records:
@@ -605,6 +607,8 @@ def test_startup_sweep_fails_only_runs_with_a_stale_heartbeat(
     (dead_run,) = _runs(migrated_engine, dead)
     assert dead_run.status == "failed" and dead_run.finished_at is not None
     assert _notes(migrated_engine, dead) == [personal.INTERRUPTED]
+    assert dead_run.outcome == "failed" and dead_run.note_id is not None
+    assert live_run.outcome is None
     with Session(migrated_engine) as db:
         (entry,) = db.scalars(
             select(AuditLogEntry).where(
@@ -704,12 +708,14 @@ def test_a_message_past_the_pass_limit_gets_a_note(
     (after,) = _runs(migrated_engine, task_id)
     assert (after.status, after.rerun) == ("done", False)
     assert _notes(migrated_engine, task_id) == [personal.UNANSWERED_LIMIT]
+    # It ran to its answer; the note after it doesn't change that (#392).
+    assert (after.outcome, after.note_id) == ("answered", None)
 
 
 def test_a_message_waiting_on_a_stopped_run_gets_a_note(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
-    owner, _ = _owner(migrated_engine, app_settings)
+    owner, h = _owner(migrated_engine, app_settings)
     with Session(migrated_engine) as db, db.begin():
         db.execute(
             update(UserSettings)
@@ -733,7 +739,12 @@ def test_a_message_waiting_on_a_stopped_run_gets_a_note(
         orchestrator.PAUSED_MID_RUN,
         personal.UNANSWERED_STOPPED,
     ]
-    assert _runs(migrated_engine, task_id)[0].status == "done"
+    (run,) = _runs(migrated_engine, task_id)
+    assert (run.status, run.outcome) == ("done", "stopped")
+    # #392: the turn shows the note that stopped the run, not the
+    # unanswered-message note written after it.
+    turn = client.get(f"/tasks/{task_id}/turn", headers=h).json()
+    assert turn == {"state": "stopped", "note": orchestrator.PAUSED_MID_RUN}
 
 
 @pytest.mark.parametrize(
