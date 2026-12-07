@@ -14,6 +14,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Assistant" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- Dark mode: a see-through status bar over the dark theme (#282). -->
+    <script src="/app/status-bar.js"></script>
     <link rel="apple-touch-icon" sizes="180x180" href="/app/apple-touch-icon.png" />
     <meta name="theme-color" content="#f7f7f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)" />
@@ -51,6 +53,9 @@
         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
           env(safe-area-inset-left);
       }
+      /* A floor, not a style: every text field is 16px or more, which a test
+         in __tests__/iphone.test.tsx checks, so this never overrides a size
+         set on purpose (#282). */
       @media (pointer: coarse) {
         input,
         textarea,
