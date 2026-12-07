@@ -78,7 +78,7 @@ describe('PushSettings', () => {
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: 'Turn on notifications' }));
     });
-    expect(browser.subscribe).toHaveBeenCalledWith('VAPIDKEY');
+    expect(browser.subscribe).toHaveBeenCalledWith('VAPIDKEY', 'u'); // for this owner
     expect(putPushSubscription).toHaveBeenCalledWith(SUB);
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: 'Send test notification' }));

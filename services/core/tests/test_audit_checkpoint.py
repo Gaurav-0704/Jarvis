@@ -430,6 +430,12 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
     monkeypatch.setattr(daily_module, "tick", broken_daily)
     monkeypatch.setattr(escalation_module, "tick", escalation)
     monkeypatch.setattr(alerts_module, "tick", alerts)
+
+    def reminders(*_: object) -> bool:
+        calls.append("reminders")  # approval reminders (#197) run on their own too
+        return True
+
+    monkeypatch.setattr(app_module, "_reminder_tick", reminders)
     fake = SimpleNamespace(
         state=SimpleNamespace(
             session_factory=None,
@@ -443,16 +449,29 @@ def test_the_audit_tick_runs_when_the_daily_tick_fails(
         )
     )
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "pushes", "calls"]  # ran, but no heartbeat
+    assert calls == [
+        "audit",
+        "monitor",
+        "pushes",
+        "calls",
+        "reminders",
+    ]  # ran, but no heartbeat
     monkeypatch.setattr(daily_module, "tick", lambda *_: None)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "pushes", "calls", "beat"]  # control
+    assert calls == [
+        "audit",
+        "monitor",
+        "pushes",
+        "calls",
+        "reminders",
+        "beat",
+    ]  # control
     # Calls off (the default, 2026-12-06): the pushes still run, calls don't.
     fake.state.settings = Settings(environment=Environment.TEST)
     calls.clear()
     app_module._jobs_once(fake)  # type: ignore[arg-type]
-    assert calls == ["audit", "monitor", "pushes", "beat"]
+    assert calls == ["audit", "monitor", "pushes", "reminders", "beat"]
 
 
 def test_the_sweep_purges_expired_proofs_of_every_key(

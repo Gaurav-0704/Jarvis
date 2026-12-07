@@ -702,6 +702,12 @@ def test_reader_respects_the_daily_cap_and_kill_switch(
         fake,
         *(gmail_message(f"9{i}", plain=f"Note {i}") for i in range(4)),
     )
+    with factory() as db, db.begin():  # recent mail: no backlog limit (#345)
+        db.execute(
+            update(EmailMessage).values(
+                received_at=datetime.now(UTC) - timedelta(hours=1)
+            )
+        )
     capped = g_settings.model_copy(update={"gmail_reader_daily_cap": 3})
     gateway, provider = _gateway(json.dumps({"items": []}))
     assert _in_thread(lambda: reader.run(factory, gateway, capped, owner)) == "read:3"
@@ -715,6 +721,65 @@ def test_reader_respects_the_daily_cap_and_kill_switch(
     assert (
         _in_thread(lambda: reader.run(factory, None, g_settings, owner)) == "no_model"
     )
+
+
+# --- #345: the cap counts the owner's day, and backlog can't use all of it --------
+def test_the_readers_day_is_the_owners_local_day() -> None:
+    at = datetime(2026, 12, 6, 2, 0, tzinfo=UTC)  # 21:00 on Dec 5 in New York
+    start = reader.start_of_day(at, "America/New_York")
+    assert start.astimezone(UTC) == datetime(2026, 12, 5, 5, 0, tzinfo=UTC)
+    # An unknown zone falls back to the default, never to UTC by accident.
+    assert reader.start_of_day(at, "Not/AZone") == start
+
+
+@pytest.mark.parametrize(
+    ("used", "backlog_used", "expected"),
+    [(0, 0, (40, 20)), (20, 20, (20, 0)), (30, 5, (10, 10)), (40, 0, (0, 0))],
+)
+def test_backlog_may_use_half_the_cap(
+    used: int, backlog_used: int, expected: tuple[int, int]
+) -> None:
+    assert reader.room_for(40, used, backlog_used) == expected
+
+
+def test_a_backlog_doesnt_hold_back_new_mail(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """Staging, 2026-12-06: 40 backlog emails used the whole day's cap at
+    00:00Z, so the owner's new bill waited a day."""
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        *(gmail_message(f"8{i}", plain=f"Old note {i}") for i in range(6)),
+        gmail_message("8f", plain="New bill"),
+    )
+    at = datetime.now(UTC)
+    with factory() as db, db.begin():
+        rows = db.scalars(
+            select(EmailMessage).where(EmailMessage.owner_id == owner)
+        ).all()
+        for row in rows:
+            fresh = row.body is not None and "New bill" in row.body
+            row.received_at = at - (timedelta(hours=1) if fresh else timedelta(days=5))
+    capped = g_settings.model_copy(update={"gmail_reader_daily_cap": 4})
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    # The new email plus half the cap (2) of backlog; then the day is done
+    # for backlog, and the rest stays pending for a later day.
+    run = lambda: reader.run(factory, gateway, capped, owner, now=lambda: at)  # noqa: E731
+    assert _in_thread(run) == "read:3"
+    assert _in_thread(run) == "nothing"
+    with factory() as db:
+        statuses = {
+            (r.body is not None and "New bill" in r.body, r.read_status)
+            for r in db.scalars(
+                select(EmailMessage).where(EmailMessage.owner_id == owner)
+            )
+        }
+    assert (True, "read") in statuses and (False, "pending") in statuses
+    assert len(provider.calls) == 3
 
 
 def test_email_view_is_owner_only(
