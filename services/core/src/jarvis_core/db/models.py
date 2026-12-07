@@ -743,6 +743,7 @@ JOB_KINDS = (
     "execute",
     "emergency_call",
     "web_read",
+    "peer_read",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -1802,16 +1803,36 @@ class FederationRevokedKey(Base):
     revoked_at: Mapped[datetime] = _created_at()
 
 
+# Where a message stands with the quarantined reader (slice 4b): only
+# ``message`` kinds are read; other kinds are ``skipped`` when stored.
+PEER_READ_STATUSES = ("pending", "read", "refused", "skipped")
+
+
 class PeerMessage(Base):
     """A message received from a paired assistant: untrusted (rule 7). The
     payload is sealed; only code-derived fields are plain. Its source ref is
     ``peer_message:<id>``, which the verification desk treats as untrusted
-    (not in ``TRUSTED_KINDS``)."""
+    (not in ``TRUSTED_KINDS``).
+
+    The quarantined reader (slice 4b, ADR 0014) reads ``message`` kinds
+    once; ``reading`` holds its checked closed fields as JSON (sealed)."""
 
     __tablename__ = "peer_messages"
     __table_args__ = (
         UniqueConstraint("owner_id", "peer_id", "msg_id", name="uq_peer_message"),
         Index("ix_peer_messages_owner_received", "owner_id", "received_at"),
+        CheckConstraint(
+            _in("read_status", PEER_READ_STATUSES), name="read_status_valid"
+        ),
+        CheckConstraint(
+            "(read_status = 'read') = (reading IS NOT NULL)", name="reading_iff_read"
+        ),
+        # The reader's query: only unread messages.
+        Index(
+            "ix_peer_messages_unread",
+            "owner_id",
+            postgresql_where=text("read_status = 'pending'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -1828,6 +1849,13 @@ class PeerMessage(Base):
     received_at: Mapped[datetime] = _created_at()
     body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    read_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    # Closed fields only (kind, topic, needs_reply, times), written by
+    # service code after the reader's answer passed every check.
+    reading: Mapped[str | None] = mapped_column(Text)  # sealed
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 sealed.register(Task, "title", "scope", "scope_people")
@@ -1839,7 +1867,7 @@ sealed.register(
     "next_encryption_private",
 )
 sealed.register(FederationPeer, "origin", "display_name")
-sealed.register(PeerMessage, "body")
+sealed.register(PeerMessage, "body", "reading")
 sealed.register(FederationInvite, "key")
 sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")

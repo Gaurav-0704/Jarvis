@@ -36,7 +36,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import audit
+from jarvis_core import audit, jobs
 from jarvis_core.actions import peer_name
 from jarvis_core.auth.ratelimit import FEDERATION_INBOX, rate_limited
 from jarvis_core.db.models import (
@@ -218,9 +218,15 @@ def _store_message(
         sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
         body=json.dumps({"text": text}, ensure_ascii=False),
         word_count=len(text.split()),
+        # Only messages go to the quarantined reader (slice 4b).
+        read_status="pending" if opened.header.kind == "message" else "skipped",
     )
     db.add(message)
     db.flush()
+    if message.read_status == "pending":
+        jobs.enqueue(
+            db, owner_id=row.owner_id, kind="peer_read", key=f"msg-{message.id}"
+        )
     audit.append(
         db,
         owner_id=row.owner_id,

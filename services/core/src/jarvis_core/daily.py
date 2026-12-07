@@ -61,6 +61,7 @@ from jarvis_agents.output import AgentOutputError
 from jarvis_core import (
     engineering_filing,
     execute_job,
+    federation_reader,
     gate,
     jobs,
     verification,
@@ -702,5 +703,6 @@ def tick(
             **google_jobs.handlers(gateway, settings),
             **execute_job.handlers(settings),
             **web_research.handlers(gateway),
+            **federation_reader.handlers(gateway),
         },
     )
