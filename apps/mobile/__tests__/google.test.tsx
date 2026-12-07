@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { Platform, Text } from 'react-native';
+import { StrictMode } from 'react';
 import type { ReactElement } from 'react';
 
 import { ApiError, StepUpRequiredError } from '@/api/client';
@@ -177,18 +178,53 @@ describe('Google callback page', () => {
     expect(replaceState).toHaveBeenCalledWith(null, '', '/app/google-callback');
   });
 
-  it('a second mount on the same page load still has the code (#367)', async () => {
+  const connected = () =>
+    jest.fn(async () => ({ connected: true, account: 'owner@example.com', reconnected: false }));
+  const tick = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+  it('a remount on the same page load redeems the code once and shows the result (#367)', async () => {
     atUrl('?code=4%2Fabc&state=st8');
-    const googleCallback = jest.fn(async () => ({
-      connected: true,
-      account: 'owner@example.com',
-      reconnected: false,
-    }));
+    const googleCallback = connected();
     const { view, wrap } = await mount(<GoogleCallbackScreen key="first" />, { googleCallback });
-    // A remount on the same page load (the sign-in gate re-rendering the route).
+    // A real unmount and mount (the sign-in gate re-rendering the route).
     await view.rerender(wrap(<GoogleCallbackScreen key="second" />));
-    await waitFor(() => expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8'));
+    await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8');
     expect(screen.queryByText(/link is incomplete/)).toBeNull();
+  });
+
+  it('under React StrictMode the code is redeemed once', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = connected();
+    await mount(
+      <StrictMode>
+        <GoogleCallbackScreen />
+      </StrictMode>,
+      { googleCallback },
+    );
+    await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('a link without a code says so and sends nothing', async () => {
+    atUrl('?state=st8');
+    const googleCallback = connected();
+    await mount(<GoogleCallbackScreen />, { googleCallback });
+    expect(await screen.findByText('The link is incomplete. Start again from Settings.')).toBeTruthy();
+    expect(googleCallback).not.toHaveBeenCalled();
+  });
+
+  it('after the page is left, coming back in-app never resends the old code', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = connected();
+    const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    await view.rerender(wrap(<Text>Settings</Text>)); // left
+    await tick();
+    await view.rerender(wrap(<GoogleCallbackScreen />)); // back, address bar already cleared
+    expect(await screen.findByText(/link is incomplete/)).toBeTruthy();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
   });
 
   it('explains a refused grant', async () => {

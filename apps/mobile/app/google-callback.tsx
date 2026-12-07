@@ -6,7 +6,7 @@
  * session and its proof. The core checks the state belongs to this owner and session.
  */
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
@@ -47,6 +47,14 @@ function messageFor(err: unknown): string {
 // The address bar's query, read once per page load: clearing it must not
 // lose the code for a render or mount that comes after (#367).
 let taken: string | null = null;
+// The code is single-use: one redemption per code, shared by every mount
+// (a remount awaits the same promise and shows its result; #387 review).
+const redeemed = new Map<string, Promise<{ account: string }>>();
+// Mounted callback screens; when the last one goes and none comes back on
+// the next tick, the page was left: forget the query and the redemption so
+// coming back in-app can't send an old code.
+let mounted = 0;
+let leaving: ReturnType<typeof setTimeout> | undefined;
 
 /** The callback parameters, read from the address bar the first time only. */
 export function takeCallbackParams(): ReturnType<typeof callbackParams> {
@@ -56,9 +64,23 @@ export function takeCallbackParams(): ReturnType<typeof callbackParams> {
   return callbackParams(taken);
 }
 
-/** For tests: forget what was read (a new page load). */
+/** Forget what was read and redeemed (the page was left, or a new load). */
 export function forgetCallbackParams(): void {
   taken = null;
+  redeemed.clear();
+}
+
+/** Redeem `code` once; every caller gets the same promise. */
+export function redeemOnce(
+  code: string,
+  redeem: () => Promise<{ account: string }>,
+): Promise<{ account: string }> {
+  let pending = redeemed.get(code);
+  if (pending === undefined) {
+    pending = redeem();
+    redeemed.set(code, pending);
+  }
+  return pending;
 }
 
 /** Keep the single-use code out of the address bar, history and screenshots. */
@@ -74,18 +96,33 @@ export default function GoogleCallbackScreen() {
   const { call } = useAuth();
   const [params] = useState(takeCallbackParams);
   const [result, setResult] = useState<{ text: string; failed: boolean } | null>(null);
-  const started = useRef(false);
 
   useEffect(() => {
     clearAddressBar(); // after the parameters were taken, never during render
+    mounted += 1;
+    if (leaving !== undefined) clearTimeout(leaving);
+    leaving = undefined;
+    return () => {
+      mounted -= 1;
+      if (mounted === 0) {
+        // A remount (React StrictMode, the sign-in gate) comes back at once.
+        leaving = setTimeout(() => {
+          leaving = undefined;
+          if (mounted === 0) forgetCallbackParams();
+        }, 0);
+      }
+    };
   }, []);
 
   useEffect(() => {
-    if (started.current || 'error' in params) return;
-    started.current = true;
-    call((api) => api.googleCallback(params.code, params.state))
-      .then((done) => setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
-      .catch((err: unknown) => setResult({ text: messageFor(err), failed: true }));
+    if ('error' in params) return;
+    let live = true;
+    redeemOnce(params.code, () => call((api) => api.googleCallback(params.code, params.state)))
+      .then((done) => live && setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
+      .catch((err: unknown) => live && setResult({ text: messageFor(err), failed: true }));
+    return () => {
+      live = false;
+    };
   }, [call, params]);
 
   const failed = 'error' in params || (result?.failed ?? false);
