@@ -382,7 +382,7 @@ def _connection_scopes(db: Session, owner_id: uuid.UUID) -> set[str]:
     )
 
 
-CALENDAR_ACTION = "calendar.event.create"
+CALENDAR_KIND = "calendar.event.create"
 _HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
 
@@ -493,7 +493,7 @@ def propose_event(
     try:
         wanted = approvals.payload_hash(
             approvals.canonical_payload(
-                parse_payload(CALENDAR_ACTION, payload).model_dump(mode="json")
+                parse_payload(CALENDAR_KIND, payload).model_dump(mode="json")
             )
         )
     except ValueError:
@@ -502,7 +502,7 @@ def propose_event(
         select(Approval)
         .where(
             Approval.owner_id == principal.user_id,
-            Approval.action == CALENDAR_ACTION,
+            Approval.action == CALENDAR_KIND,
             Approval.source_ref == source_ref,
             Approval.status == "pending",
             or_(Approval.expires_at.is_(None), Approval.expires_at > func.now()),
@@ -518,7 +518,7 @@ def propose_event(
             db,
             owner_id=principal.user_id,
             actor=principal.actor,
-            action=CALENDAR_ACTION,
+            action="calendar.event.create",
             payload=payload,
             summary=f"Add to your assistant's calendar: {title}",
             target="Assistant calendar",
