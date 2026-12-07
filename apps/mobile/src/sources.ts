@@ -5,9 +5,11 @@
  * page the owner approved); this maps them onto the
  * screens that exist.
  */
+import { appHref } from '@/navigation';
+
 export type Route = { pathname: string; params?: Record<string, string> };
 
-export function routeFor(link: string | null): Route | null {
+export function routeFor(link: string | null, web?: boolean): Route | null {
   if (!link) return null;
   const path = link.split('#')[0] ?? '';
   const parts = path.split('/').filter(Boolean);
@@ -25,7 +27,7 @@ export function routeFor(link: string | null): Route | null {
     case 'email':
       return parts[1] ? { pathname: '/email/[id]', params: { id: parts[1] } } : null;
     case 'approvals':
-      return { pathname: '/approvals' };
+      return { pathname: appHref('/approvals', web) };
     default:
       return null;
   }
