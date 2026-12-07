@@ -8,7 +8,9 @@
   sync; messages already stored are skipped.
 * Each message goes through :mod:`jarvis_core.google.mail` (visible text
   only; hidden text never stored) and is stored sealed, with
-  ``read_status = pending`` for the quarantined reader.
+  ``read_status = pending`` for the quarantined reader; Promotions and
+  Social as ``skipped`` (#350). Mail stored before #350 without its labels
+  is looked up once, a batch per sync (:mod:`jarvis_core.google.categories`).
 
 No transaction spans a Google call. The write transaction locks the
 connection row and checks it is the same connection; after a disconnect the
@@ -30,7 +32,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import audit, jobs
 from jarvis_core.db.models import EmailMessage, GoogleConnection
-from jarvis_core.google import mail
+from jarvis_core.google import categories, mail
 from jarvis_core.google.client import (
     GoogleAuthError,
     GoogleClient,
@@ -147,6 +149,7 @@ def sync(
             )
         )
         stored = 0
+        to_read = 0
         for p in parsed:
             if p.gmail_id in existing:
                 continue
@@ -162,10 +165,13 @@ def sync(
                     body=p.body,
                     message_id=p.message_id,
                     flags=list(p.flags),
+                    # Promotions and Social are kept, never read (#350).
+                    read_status="skipped" if p.not_read else "pending",
                 )
             )
             existing.add(p.gmail_id)
             stored += 1
+            to_read += 0 if p.not_read else 1
         # A failed fetch must not be skipped for good: keep the history id
         # (and, for a first sync, stay "first") so the next pass asks again;
         # messages already stored are skipped then.
@@ -189,16 +195,21 @@ def sync(
                 details={
                     "mode": mode,
                     "stored": stored,
+                    "not_read": stored - to_read,  # Promotions, Social (#350)
                     "skipped": skipped,
                     "unfetched": unfetched,
                     "gone": gone,
                 },
                 now=at,
             )
-        if stored:
+        if to_read:  # Promotions and Social alone need no reader run
             jobs.enqueue(
                 db, owner_id=owner_id, kind="email_read", key=f"sync-{uuid.uuid4()}"
             )
+    with egress.acting_for(owner_id):
+        categories.check(
+            factory, owner_id, access.connection_id, access.token, client, now=at
+        )
     return SyncResult(
         "ok" if unfetched == 0 else "partial",
         stored=stored,

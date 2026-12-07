@@ -60,6 +60,8 @@ class ParsedEmail:
     body: str
     flags: tuple[str, ...]
     message_id: str | None = None
+    # Gmail filed it under Promotions or Social (#350): stored, never read.
+    not_read: bool = False
 
 
 def _clean_line(value: str, limit: int) -> str:
@@ -125,6 +127,12 @@ def email_flags(view: VisibleEmail) -> tuple[str, ...]:
     return tuple(flags)
 
 
+# Gmail categories the reader never sends to the model (owner decision,
+# #350). The mail is still synced and stored; its labelIds come with the
+# message under the gmail.readonly scope.
+UNREAD_CATEGORIES = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL"})
+
+
 def parse(message: dict[str, Any]) -> ParsedEmail:
     """Parse one ``format=full`` message. Raises :class:`GoogleError` if it
     lacks the fields every message has."""
@@ -165,6 +173,14 @@ def parse(message: dict[str, Any]) -> ParsedEmail:
         body=view.text[:MAX_BODY_CHARS],
         flags=email_flags(view),
         message_id=_message_id(headers.get("message-id", "")),
+        not_read=in_unread_category(message.get("labelIds")),
+    )
+
+
+def in_unread_category(labels: object) -> bool:
+    """Whether Gmail's labels put the mail in Promotions or Social (#350)."""
+    return isinstance(labels, list) and any(
+        label in UNREAD_CATEGORIES for label in labels if isinstance(label, str)
     )
 
 

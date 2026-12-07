@@ -57,6 +57,16 @@ export type DeletionReceipt = {
 };
 
 /** The Gmail read-only connection, as Settings shows it (#161). */
+/** An email check on open (#349). */
+export type EmailCheck = {
+  result: 'checking' | 'recently_checked' | 'stopped' | 'not_connected' | 'idle';
+  checking: boolean;
+};
+
+/** The owner's daily email reading limit (#351); `effective` is the lower
+ * of it and the server's ceiling. */
+export type EmailReading = { daily_limit: number; server_cap: number; effective: number };
+
 export type GoogleStatus = {
   configured: boolean;
   connected: boolean;
@@ -492,6 +502,27 @@ export class ApiClient {
   /** Disconnect = delete. Returns the deletion receipt. */
   googleDisconnect() {
     return this.request<DeletionReceipt>('POST', '/google/disconnect');
+  }
+
+  /** Check email now, on app open (#349). The server allows one every 2
+   * minutes and never queues a second sync or read. */
+  checkEmail() {
+    return this.request<EmailCheck>('POST', '/google/check');
+  }
+
+  /** Whether an email check (sync or read) is still running (#349). */
+  emailCheckStatus() {
+    return this.request<EmailCheck>('GET', '/google/check');
+  }
+
+  /** "Emails read per day" (#351). */
+  emailReading() {
+    return this.request<EmailReading>('GET', '/settings/email');
+  }
+
+  /** Raising the limit needs a passkey check (handled by `call`). */
+  setEmailReading(dailyLimit: number) {
+    return this.request<EmailReading>('PUT', '/settings/email', { daily_limit: dailyLimit });
   }
 
   email(id: string) {

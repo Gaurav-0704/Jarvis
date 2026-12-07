@@ -282,6 +282,20 @@ class GoogleClient:
             raise HistoryExpiredError("more changes than one pass takes")
         return list(dict.fromkeys(ids)), latest
 
+    def labels(self, access_token: str, gmail_id: str) -> list[str]:
+        """A message's label ids only (``format=minimal``: no headers, no
+        body), for the one-time Promotions/Social check (#350)."""
+        data = self._get(
+            access_token, f"/messages/{_gmail_id(gmail_id)}", {"format": "minimal"}
+        )
+        if not isinstance(data, dict):
+            raise GoogleError("malformed message")
+        # Gmail leaves an empty repeated field out: no labelIds = no labels.
+        labels = data.get("labelIds", [])
+        if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
+            raise GoogleError("malformed message")
+        return [str(x) for x in labels]
+
     def message(self, access_token: str, gmail_id: str) -> dict[str, Any]:
         """One message, ``format=full``."""
         data = self._get(

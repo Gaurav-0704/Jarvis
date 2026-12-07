@@ -1,7 +1,7 @@
 """Run the quarantined inbox reader over synced emails (#163, ADR 0014).
 
-For each pending email (newest first, at most ``gmail_reader_daily_cap`` per
-owner per day in the owner's time zone, #345):
+For each pending email (newest first, at most the owner's daily limit per
+day in the owner's time zone; #345, #351):
 
 1. the policy gate is asked (``agent:inbox_reader`` / ``email.read``, marked
    as untrusted input; the kill switch stops it);
@@ -11,24 +11,45 @@ owner per day in the owner's time zone, #345):
 4. the items are stored and the email marked read, in a transaction that
    re-locks the connection (a disconnect in between wins).
 
-Older mail can't use up the day: emails received more than ``BACKLOG_AFTER``
-before the run may use at most half the cap, so a first sync's backlog
-doesn't hold back today's bill (#345). Older emails stay pending and are
-read, newest first, on later days with room; nothing is dropped.
+The daily limit is the owner's setting (``settings.email_daily_limit``,
+0-200, default 40; 0 pauses reading and leaves mail pending), never above
+the server's ``JARVIS_GMAIL_READER_DAILY_CAP`` (#351). Promotions and
+Social mail is stored as ``skipped`` at sync and never reaches here (#350).
+
+Older mail can't use up the day: emails that were more than
+``BACKLOG_AFTER`` old when read may use at most half the cap (at least
+one), so a first sync's backlog doesn't hold back today's bill (#345).
+Older emails stay pending and are read, newest first, on later days with
+room; nothing is dropped.
+
+Backlog starvation, by design: recent mail comes first, so on a day when
+recent mail alone fills the limit, no backlog is read that day. Backlog is
+read newest first because the newest old mail is the likeliest still to
+matter (a bill due next week, not a receipt from last month). An owner
+whose recent mail always fills the limit raises it in Settings > Email.
 
 A refused answer marks the email ``failed`` (nothing stored). A budget stop
 or provider error leaves it ``pending`` for a later run.
+
+One run per owner at a time: a run holds a per-owner advisory lock for its
+whole length (a session-level lock on a dedicated autocommit connection,
+so no transaction stays open across model calls; released when the run
+ends, or by the server if the process dies). A second run that overlaps it (two
+job workers, a sync's run and a check-on-open run) returns ``busy`` at
+once and spends nothing, so no email goes to the model twice; it queues
+one more run a minute later, unless a read is already queued.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
 from sqlalchemy import func, select
@@ -37,17 +58,19 @@ from sqlalchemy.orm import Session, sessionmaker
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.inbox_reader import EmailForReader, ReaderResult, read_email
 from jarvis_agents.output import AgentOutputError
-from jarvis_core import audit, gate
+from jarvis_core import audit, gate, jobs
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
-    DEFAULT_TIME_ZONE,
+    DEFAULT_EMAIL_DAILY_LIMIT,
     EmailItem,
     EmailMessage,
     GoogleConnection,
+    Job,
     UserSettings,
 )
 from jarvis_core.google.connection import lock_connection
 from jarvis_core.orchestrator import assistant_name
+from jarvis_core.owner_time import zone_named
 from jarvis_core.settings import Settings
 from jarvis_core.untrusted.links import links_as_data
 from jarvis_guardian.dlp import Ref
@@ -59,6 +82,8 @@ BATCH = 10
 MAX_READER_BODY = 8_000
 # Mail received longer ago than this is backlog: it may use half the cap.
 BACKLOG_AFTER = timedelta(hours=48)
+# A run that found another going tries again this much later.
+BUSY_RETRY = timedelta(minutes=1)
 
 FLAG_NOTES = {
     "hidden_text": "hidden text was removed",
@@ -85,18 +110,26 @@ class _Pending:
 
 def start_of_day(at: datetime, zone: str | None) -> datetime:
     """Midnight of ``at``'s day in the owner's time zone (#345)."""
-    try:
-        tz = ZoneInfo(zone or DEFAULT_TIME_ZONE)
-    except (ZoneInfoNotFoundError, ValueError):
-        tz = ZoneInfo(DEFAULT_TIME_ZONE)
+    tz = zone_named(zone)
     return datetime.combine(at.astimezone(tz).date(), time(0), tzinfo=tz)
+
+
+def daily_cap(owner_limit: int | None, settings: Settings) -> int:
+    """Emails the owner's reader may read per day (#351): the owner's limit
+    (0 pauses reading), never above the server's
+    ``JARVIS_GMAIL_READER_DAILY_CAP``."""
+    return settings.reader_cap(
+        DEFAULT_EMAIL_DAILY_LIMIT if owner_limit is None else owner_limit
+    )
 
 
 def room_for(cap: int, used: int, backlog_used: int) -> tuple[int, int]:
     """(emails that may still be read today, of which backlog): backlog may
-    use at most half the cap, recent mail the rest."""
+    use at most half the cap (at least one email, so a cap of 1 still
+    reaches old mail), recent mail the rest."""
     room = max(cap - used, 0)
-    return room, min(room, max(cap // 2 - backlog_used, 0))
+    share = max(1, cap // 2) if cap > 0 else 0
+    return room, min(room, max(share - backlog_used, 0))
 
 
 def _take_batch(
@@ -111,9 +144,15 @@ def _take_batch(
         )
         if conn != "active":
             return [], ""
-        zone = db.scalar(
-            select(UserSettings.time_zone).where(UserSettings.owner_id == owner_id)
-        )
+        owner = db.execute(
+            select(UserSettings.time_zone, UserSettings.email_daily_limit).where(
+                UserSettings.owner_id == owner_id
+            )
+        ).first()
+        zone, limit = (owner[0], owner[1]) if owner is not None else (None, None)
+        cap = daily_cap(limit, settings)
+        if cap == 0:
+            return [], ""  # reading paused: mail stays pending, nothing lost
         backlog = at - BACKLOG_AFTER
         read_today = (
             select(func.count())
@@ -124,15 +163,21 @@ def _take_batch(
             )
         )
         used = db.scalar(read_today) or 0
+        # Backlog as it was when each email was read, not as of this run.
         backlog_used = (
-            db.scalar(read_today.where(EmailMessage.received_at < backlog)) or 0
+            db.scalar(
+                read_today.where(
+                    EmailMessage.received_at < EmailMessage.read_at - BACKLOG_AFTER
+                )
+            )
+            or 0
         )
-        room, backlog_room = room_for(
-            settings.gmail_reader_daily_cap, int(used), int(backlog_used)
-        )
+        room, backlog_room = room_for(cap, int(used), int(backlog_used))
         pending = select(EmailMessage).where(
             EmailMessage.owner_id == owner_id,
             EmailMessage.read_status == "pending",
+            # Stored before #350 and not yet looked up: may be a promotion.
+            EmailMessage.categories_checked.is_(True),
         )
         newest = EmailMessage.received_at.desc()
         rows = list(
@@ -247,10 +292,73 @@ def run(
     *,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> str:
-    """Read one batch of pending emails. Returns an outcome code. Must run
-    in a worker thread (it calls the async gateway through anyio)."""
+    """Read one batch of pending emails. Returns an outcome code (``busy``
+    if another run for this owner is going). Must run in a worker thread
+    (it calls the async gateway through anyio)."""
     if gateway is None:
         return "no_model"
+    with _owner_lock(factory, owner_id) as locked:
+        if locked:
+            return _run(factory, gateway, settings, owner_id, now)
+    # Another run is going: look again after it, so mail its batch didn't
+    # take isn't left for the next sync.
+    # (Not if a read is already queued: that one is the retry.)
+    with factory() as db, db.begin():
+        queued = db.scalar(
+            select(Job.id)
+            .where(
+                Job.owner_id == owner_id,
+                Job.kind == "email_read",
+                Job.status == "queued",
+            )
+            .limit(1)
+        )
+        if queued is None:
+            jobs.enqueue(
+                db,
+                owner_id=owner_id,
+                kind="email_read",
+                key=f"busy-{uuid.uuid4()}",
+                run_at=now() + BUSY_RETRY,
+            )
+    return "busy"
+
+
+@contextmanager
+def _owner_lock(factory: sessionmaker[Session], owner_id: uuid.UUID) -> Iterator[bool]:
+    """Try this owner's reader lock: a session-level advisory lock on a
+    connection of its own, in autocommit (no transaction is left open across
+    model calls). Unlocked when the run ends; if the unlock fails the
+    connection is discarded, which ends the lock, so it never goes back to
+    the pool still held."""
+    engine = factory.kw["bind"]
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        key = run_lock(owner_id)
+        locked = bool(conn.scalar(select(func.pg_try_advisory_lock(key))))
+        try:
+            yield locked
+        finally:
+            if locked:
+                try:
+                    conn.execute(select(func.pg_advisory_unlock(key)))
+                except Exception:  # never return it to the pool still locked
+                    logger.warning("reader lock unlock failed; connection dropped")
+                    conn.invalidate()
+
+
+def run_lock(owner_id: uuid.UUID) -> int:
+    """The 64-bit advisory lock key for this owner's reader runs."""
+    digest = hashlib.sha256(b"jarvis email read:" + owner_id.bytes).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+def _run(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any],
+    settings: Settings,
+    owner_id: uuid.UUID,
+    now: Callable[[], datetime],
+) -> str:
     batch, name = _take_batch(factory, settings, owner_id, now())
     if not batch:
         return "nothing"

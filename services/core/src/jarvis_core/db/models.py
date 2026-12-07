@@ -47,6 +47,9 @@ NAMING = {
 
 DEFAULT_ASSISTANT_NAME = "Jarvis"
 DEFAULT_TIME_ZONE = "America/New_York"
+# The owner's email reading limit per day (#351), and its bounds.
+DEFAULT_EMAIL_DAILY_LIMIT = 40
+MAX_EMAIL_DAILY_LIMIT = 200
 
 
 class Base(DeclarativeBase):
@@ -295,6 +298,12 @@ class UserSettings(Base):
     """Per-owner settings. One row per owner."""
 
     __tablename__ = "settings"
+    __table_args__ = (
+        CheckConstraint(
+            f"email_daily_limit BETWEEN 0 AND {MAX_EMAIL_DAILY_LIMIT}",
+            name="email_daily_limit_valid",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = mapped_column(
@@ -329,6 +338,17 @@ class UserSettings(Base):
         UUID(as_uuid=True),
         ForeignKey("tasks.id", ondelete="SET NULL", use_alter=True),
     )
+    # Emails the reader may read per day (#351): 0 pauses reading. The
+    # server's JARVIS_GMAIL_READER_DAILY_CAP is the ceiling above it.
+    email_daily_limit: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=DEFAULT_EMAIL_DAILY_LIMIT,
+        server_default=str(DEFAULT_EMAIL_DAILY_LIMIT),
+    )
+    # When the app last asked for an email check on open (#349): the
+    # server-side debounce.
+    email_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -1222,6 +1242,16 @@ class EmailMessage(Base):
         String(16), nullable=False, default="pending", server_default="pending"
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Whether its Gmail category was known when stored (#350). Mail synced
+    # before #350 wasn't: the sync job looks those up once, and the reader
+    # skips a row until it's checked.
+    categories_checked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # Failed lookups of that category; after a few the email is skipped.
+    category_lookups: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     created_at: Mapped[datetime] = _created_at()
 
 

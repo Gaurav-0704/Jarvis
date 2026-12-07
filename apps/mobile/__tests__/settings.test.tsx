@@ -52,6 +52,7 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     spend: jest.fn(async () => SPEND),
     recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
     outbound: jest.fn(async () => ({ stopped: false })),
+    emailReading: jest.fn(async () => ({ daily_limit: 40, server_cap: 40, effective: 40 })),
     securityReport: jest.fn(async () => SECURITY_REPORT),
     googleStatus: jest.fn(async () => ({
       configured: false,
@@ -99,6 +100,60 @@ describe('assistant name rule (mirrors the core)', () => {
       expect(isValidAssistantName(n)).toBe(false);
     },
   );
+});
+
+describe('Settings > Email (#351)', () => {
+  const LABEL = 'Emails Friday reads per day';
+
+  it('shows the limit with its rough cost, and says when the server allows fewer', async () => {
+    await mount({
+      emailReading: jest.fn(async () => ({ daily_limit: 120, server_cap: 40, effective: 40 })),
+    });
+    await waitFor(() => expect(screen.getByLabelText(LABEL).props.value).toBe('120'));
+    expect(screen.getByText(/roughly \$0\.16 a day at most.*approximate/)).toBeTruthy();
+    expect(screen.getByText('This server allows at most 40 a day, so 40 are read.')).toBeTruthy();
+  });
+
+  it('only whole numbers from 0 to 200 can be saved; 0 pauses reading', async () => {
+    const setEmailReading = jest.fn(async (n: number) => ({ daily_limit: n, server_cap: 40, effective: Math.min(n, 40) }));
+    await mount({ setEmailReading });
+    await waitFor(() => expect(screen.getByLabelText(LABEL).props.value).toBe('40'));
+    const save = () => screen.getByRole('button', { name: 'Save limit' });
+    expect(save()).toBeDisabled();
+    for (const bad of ['201', '-1', '1.5', 'ten']) {
+      await act(async () => {
+        fireEvent.changeText(screen.getByLabelText(LABEL), bad);
+      });
+      expect(save()).toBeDisabled();
+    }
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText(LABEL), '0');
+    });
+    expect(screen.getByText(/Reading is paused: new mail is kept/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(save());
+    });
+    expect(setEmailReading).toHaveBeenCalledWith(0);
+    expect(screen.getByText('Email reading paused.')).toBeTruthy();
+  });
+
+  it('raising the limit runs a passkey step-up, then retries', async () => {
+    const setEmailReading = jest
+      .fn()
+      .mockRejectedValueOnce(new StepUpRequiredError(403, 'step_up_required'))
+      .mockResolvedValueOnce({ daily_limit: 80, server_cap: 200, effective: 80 });
+    const { passkeys } = await mount({ setEmailReading });
+    await waitFor(() => expect(screen.getByLabelText(LABEL).props.value).toBe('40'));
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText(LABEL), '80');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Save limit' }));
+    });
+    expect(passkeys.get).toHaveBeenCalled();
+    expect(setEmailReading).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Saved.')).toBeTruthy();
+  });
 });
 
 describe('SettingsScreen', () => {

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -17,8 +18,8 @@ from fake_google import ACCOUNT, FakeGoogle, gmail_message
 from fastapi import FastAPI
 from pydantic import SecretStr
 from signing_client import SigningTestClient as TestClient
-from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
-from sqlalchemy import Engine, select, text, update
+from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator, issue_session
+from sqlalchemy import Engine, delete, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
@@ -31,6 +32,7 @@ from jarvis_core.db.models import (
     AuthSession,
     ChecklistItem,
     DeletionReceipt,
+    Device,
     EmailItem,
     EmailMessage,
     GoogleConnection,
@@ -39,12 +41,13 @@ from jarvis_core.db.models import (
     User,
     UserSettings,
 )
+from jarvis_core.google import categories, oauth, reader
 from jarvis_core.google import jobs as google_jobs
-from jarvis_core.google import oauth, reader
 from jarvis_core.google.client import GMAIL_READONLY, GoogleAuthError
 from jarvis_core.google.connection import NotConnectedError
 from jarvis_core.google.disconnect import disconnect
 from jarvis_core.google.sync import sync
+from jarvis_core.migrate import downgrade, upgrade
 from jarvis_core.push import service as push
 from jarvis_core.settings import Settings
 
@@ -133,6 +136,22 @@ def _register(client: TestClient) -> tuple[dict[str, str], uuid.UUID]:
         headers=headers,
     ).json()
     return {"Authorization": f"Bearer {body['token']}"}, uuid.UUID(body["user_id"])
+
+
+def _another_owner(app: FastAPI) -> tuple[dict[str, str], uuid.UUID]:
+    """A second owner (bootstrap registration works only once)."""
+    with Session(app.state.engine) as db, db.begin():
+        uid = uuid.uuid4()
+        db.add(User(id=uid, owner_id=uid, display_name="Other"))
+        db.flush()
+        db.add(UserSettings(owner_id=uid, kill_switch=False))
+        device = Device(
+            owner_id=uid, name="d", credential_id=os.urandom(16), public_key=b"k"
+        )
+        db.add(device)
+        db.flush()
+        token = issue_session(db, app.state.settings, device).token
+    return {"Authorization": f"Bearer {token}"}, uid
 
 
 def _owner(factory: sessionmaker[Session], *, kill: bool = False) -> uuid.UUID:
@@ -1217,3 +1236,619 @@ def test_a_reconnect_during_disconnect_is_revoked_too(
     assert receipt.revocation == "revoked"
     with factory() as db:
         assert db.scalar(select(GoogleConnection.id)) is None
+
+
+# --- #350: Promotions and Social are stored, never read ----------------------------
+def test_promotions_and_social_are_kept_but_never_read(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("a1", plain="Sale!", labels=("CATEGORY_PROMOTIONS",)),
+        gmail_message("a2", plain="Liked", labels=("CATEGORY_SOCIAL",)),
+        gmail_message("a3", plain="Your bill", labels=("CATEGORY_PERSONAL",)),
+    )
+    with factory() as db:
+        statuses = {
+            r.gmail_id: r.read_status
+            for r in db.scalars(
+                select(EmailMessage).where(EmailMessage.owner_id == owner)
+            )
+        }
+    assert statuses == {"a1": "skipped", "a2": "skipped", "a3": "pending"}
+    # A cap of 1 is enough: the skipped mail doesn't count toward it.
+    capped = g_settings.model_copy(update={"gmail_reader_daily_cap": 1})
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    now = lambda: datetime(2025, 12, 4, 1, 0, tzinfo=UTC)  # noqa: E731
+    assert _in_thread(lambda: reader.run(factory, gateway, capped, owner, now=now)) == (
+        "read:1"
+    )
+    assert len(provider.calls) == 1
+    assert "Sale" not in provider.calls[0].messages[0].content
+
+
+def test_only_promotions_and_social_need_no_reader_run(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("b1", plain="Sale!", labels=("CATEGORY_PROMOTIONS",)),
+    )
+    with factory() as db:
+        assert db.scalar(select(Job.id).where(Job.kind == "email_read")) is None
+
+
+# --- #350 backfill: mail stored before labels were kept --------------------------
+def _as_before_350(factory: sessionmaker[Session], owner: uuid.UUID) -> None:
+    """Make every stored email look as it did before #350: pending, unchecked."""
+    with factory() as db, db.begin():
+        db.execute(
+            update(EmailMessage)
+            .where(EmailMessage.owner_id == owner)
+            .values(read_status="pending", categories_checked=False)
+        )
+        db.execute(delete(Job).where(Job.owner_id == owner))
+
+
+def _statuses(
+    factory: sessionmaker[Session], owner: uuid.UUID
+) -> dict[str, tuple[str, bool]]:
+    with factory() as db:
+        return {
+            r.gmail_id: (r.read_status, r.categories_checked)
+            for r in db.scalars(
+                select(EmailMessage).where(EmailMessage.owner_id == owner)
+            )
+        }
+
+
+def test_mail_stored_before_350_is_checked_once_before_it_is_read(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("c1", plain="Sale!", labels=("CATEGORY_PROMOTIONS",)),
+        gmail_message("c2", plain="Liked", labels=("CATEGORY_SOCIAL",)),
+        gmail_message("c3", plain="Your bill", labels=("CATEGORY_PERSONAL",)),
+        gmail_message("c4", plain="Deleted since"),
+        gmail_message("c5", plain="Flaky lookup"),
+    )
+    _as_before_350(factory, owner)
+    del fake.messages["c4"]  # deleted in Gmail since it was stored
+    fake.failing = {"c5"}
+    lookups: list[tuple[str, str]] = []
+
+    def seen(request: Any) -> None:
+        if "/messages/" in request.url.path:
+            lookups.append(
+                (request.url.path.rsplit("/", 1)[1], request.url.params["format"])
+            )
+
+    fake.on_request = seen
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    run = lambda: reader.run(factory, gateway, g_settings, owner)  # noqa: E731
+    # Not looked up yet: the reader takes none of it.
+    assert _in_thread(run) == "nothing"
+    assert provider.calls == []
+
+    sync(factory, g_settings, owner, fake.client())
+    assert sorted(lookups) == [(i, "minimal") for i in ("c1", "c2", "c3", "c4", "c5")]
+    assert _statuses(factory, owner) == {
+        "c1": ("skipped", True),
+        "c2": ("skipped", True),
+        "c3": ("pending", True),  # the control: an ordinary email stays to be read
+        "c4": ("skipped", True),  # gone: its category can't be known, not read
+        "c5": ("pending", False),  # lookup failed: tried again next sync
+    }
+    with factory() as db:
+        details = db.scalars(
+            select(AuditLogEntry.details).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "google.sync.categories",
+            )
+        ).one()
+        assert db.scalar(select(Job.id).where(Job.kind == "email_read")) is not None
+    assert details == {
+        "checked": 4,
+        "not_read": 2,
+        "gone": 1,
+        "unfetched": 1,
+        "gave_up": 0,
+    }
+
+    # Next sync: only the failed one is looked up again (idempotent).
+    lookups.clear()
+    fake.failing = set()
+    sync(factory, g_settings, owner, fake.client())
+    assert lookups == [("c5", "minimal")]
+    assert _statuses(factory, owner)["c5"] == ("pending", True)
+    lookups.clear()
+    sync(factory, g_settings, owner, fake.client())
+    assert lookups == []
+    assert _actions(factory, owner).count("google.sync.categories") == 2
+
+    assert _in_thread(run) == "read:2"
+    sent = " ".join(c.messages[0].content for c in provider.calls)
+    assert "Your bill" in sent and "Flaky lookup" in sent
+    assert "Sale" not in sent and "Liked" not in sent and "Deleted since" not in sent
+
+
+def test_the_backfill_is_bounded_per_sync(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        *(gmail_message(f"d{i}", plain="Hi") for i in range(5)),
+    )
+    _as_before_350(factory, owner)
+    monkeypatch.setattr(categories, "BATCH", 2)
+    sync(factory, g_settings, owner, fake.client())
+    assert sum(checked for _, checked in _statuses(factory, owner).values()) == 2
+
+
+def test_a_disconnect_during_the_backfill_writes_nothing(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("e7", plain="Sale!", labels=("CATEGORY_PROMOTIONS",)),
+    )
+    _as_before_350(factory, owner)
+
+    def disconnect_now(request: Any) -> None:
+        if request.url.params.get("format") == "minimal":
+            with factory() as db, db.begin():
+                db.execute(
+                    update(GoogleConnection)
+                    .where(GoogleConnection.owner_id == owner)
+                    .values(status="needs_reconnect")
+                )
+
+    fake.on_request = disconnect_now
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner) == {"e7": ("pending", False)}
+    assert "google.sync.categories" not in _actions(factory, owner)
+    with factory() as db:
+        assert db.scalar(select(Job.id).where(Job.owner_id == owner)) is None
+
+
+def test_mail_with_no_labels_is_checked_and_read(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("e8", plain="Archived"))
+    _as_before_350(factory, owner)
+    del fake.messages["e8"]["labelIds"]  # Gmail omits an empty list
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner) == {"e8": ("pending", True)}
+
+
+def test_a_lookup_that_keeps_failing_is_skipped_and_cant_fill_the_batch(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("e9", plain="Older"),
+        gmail_message("ea", plain="Broken"),  # newest: first in line
+    )
+    _as_before_350(factory, owner)
+    fake.failing = {"ea"}
+    monkeypatch.setattr(categories, "BATCH", 1)
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner) == {
+        "ea": ("pending", False),
+        "e9": ("pending", False),
+    }
+    # The failed one goes behind: the older email gets its turn.
+    sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner)["e9"] == ("pending", True)
+    for _ in range(categories.MAX_LOOKUPS - 1):
+        sync(factory, g_settings, owner, fake.client())
+    assert _statuses(factory, owner)["ea"] == ("skipped", True)  # fails closed
+    with factory() as db:
+        gave_up = [
+            d["gave_up"]
+            for d in db.scalars(
+                select(AuditLogEntry.details).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action == "google.sync.categories",
+                )
+            )
+        ]
+    assert sum(gave_up) == 1
+
+
+# --- reader runs: one per owner at a time ------------------------------------------
+def test_a_second_reader_run_for_the_same_owner_is_busy_and_spends_nothing(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("b9", plain="Bill"))
+    with factory() as db, db.begin():
+        db.execute(delete(Job).where(Job.owner_id == owner))  # the sync's own read
+    other = _owner(factory)
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    with factory() as held, held.begin():
+        # Another run for this owner holds the lock.
+        held.execute(select(func.pg_advisory_xact_lock(reader.run_lock(owner))))
+        before = datetime.now(UTC)
+        assert (
+            _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+            == "busy"
+        )
+        assert provider.calls == []
+        # Another owner's run isn't held up.
+        assert (
+            _in_thread(lambda: reader.run(factory, gateway, g_settings, other))
+            == "nothing"
+        )
+    with factory() as db:
+        retry = db.scalars(
+            select(Job).where(Job.owner_id == owner, Job.key.startswith("busy-"))
+        ).one()
+    assert retry.kind == "email_read"
+    assert retry.run_at >= before + reader.BUSY_RETRY - timedelta(seconds=5)
+    # Busy again with that retry queued: no second retry.
+    with factory() as held, held.begin():
+        held.execute(select(func.pg_advisory_xact_lock(reader.run_lock(owner))))
+        assert (
+            _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+            == "busy"
+        )
+    with factory() as db:
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.owner_id == owner, Job.key.startswith("busy-"))
+            )
+            == 1
+        )
+    # The lock is gone with the other run: this one reads. During the model
+    # call the lock is held, but no connection sits idle in a transaction.
+    seen: list[tuple[bool, int]] = []
+    key = reader.run_lock(owner)
+
+    def answer(call: Any) -> str:
+        with factory() as db:
+            free = bool(db.scalar(select(func.pg_try_advisory_lock(key))))
+            if free:
+                db.execute(select(func.pg_advisory_unlock(key)))
+            idle = db.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database()"
+                    " AND state = 'idle in transaction'"
+                    " AND pid <> pg_backend_pid()"
+                )
+            )
+        seen.append((free, int(idle or 0)))
+        return json.dumps({"items": []})
+
+    gateway, provider = _gateway(answer)
+    assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
+        "read:1"
+    )
+    assert seen == [(False, 0)]
+    with factory() as db:
+        assert db.scalar(select(func.pg_try_advisory_lock(key)))  # released after
+        db.execute(select(func.pg_advisory_unlock(key)))
+
+
+def test_migration_0041_downgrades_and_marks_only_pending_mail_unchecked(
+    db_url: str, factory: sessionmaker[Session], migrated_engine: Engine
+) -> None:
+    owner = _owner(factory)
+    base = _revision_0041().down_revision
+    assert isinstance(base, str)
+    try:
+        downgrade(db_url, base)
+        with migrated_engine.connect() as conn:
+            cols = {
+                r[0]
+                for r in conn.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns"
+                        " WHERE table_name IN ('settings', 'email_messages')"
+                    )
+                )
+            }
+        assert not cols & {
+            "email_daily_limit",
+            "email_checked_at",
+            "categories_checked",
+        }
+        with migrated_engine.begin() as conn:
+            for gid, status in (("m1", "pending"), ("m2", "read")):
+                conn.execute(
+                    text(
+                        "INSERT INTO email_messages (id, owner_id, gmail_id, thread_id,"
+                        " received_at, sender, sender_domain, subject, body, flags,"
+                        " read_status) VALUES (gen_random_uuid(), :o, :g, 't', now(),"
+                        " 's', 'd', 's', 'b', '[]', :s)"
+                    ),
+                    {"o": owner, "g": gid, "s": status},
+                )
+    finally:
+        upgrade(db_url)
+    with migrated_engine.connect() as conn:
+        checked: dict[str, bool] = dict(
+            conn.execute(
+                text(
+                    "SELECT gmail_id, categories_checked FROM email_messages"
+                    " WHERE owner_id = :o"
+                ),
+                {"o": owner},
+            ).all()
+        )
+        limit = conn.execute(
+            text("SELECT email_daily_limit FROM settings WHERE owner_id = :o"),
+            {"o": owner},
+        ).scalar_one()
+    assert checked == {"m1": False, "m2": True}
+    assert limit == 40
+
+
+def _revision_0041() -> Any:
+    import importlib.util
+    from pathlib import Path
+
+    import jarvis_core.migrations
+
+    path = next(
+        Path(p) / "versions" / "0041_email_reading_settings.py"
+        for p in jarvis_core.migrations.__path__
+    )
+    spec = importlib.util.spec_from_file_location("rev_0041", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# --- #351: the owner's daily limit -------------------------------------------------
+def _set_limit(factory: sessionmaker[Session], owner: uuid.UUID, limit: int) -> None:
+    with factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(email_daily_limit=limit)
+        )
+
+
+@pytest.mark.parametrize(
+    ("limit", "server_cap", "read"), [(2, 40, 2), (200, 1, 1), (0, 40, 0)]
+)
+def test_the_owner_limit_under_the_server_ceiling(
+    limit: int,
+    server_cap: int,
+    read: int,
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        *(gmail_message(f"c{i}", plain=f"Note {i}") for i in range(4)),
+    )
+    _set_limit(factory, owner, limit)
+    capped = g_settings.model_copy(update={"gmail_reader_daily_cap": server_cap})
+    gateway, provider = _gateway(json.dumps({"items": []}))
+    now = lambda: datetime(2025, 12, 4, 1, 0, tzinfo=UTC)  # noqa: E731
+    outcome = _in_thread(lambda: reader.run(factory, gateway, capped, owner, now=now))
+    assert outcome == (f"read:{read}" if read else "nothing")
+    assert len(provider.calls) == read
+    with factory() as db:
+        pending = db.scalar(
+            select(func.count())
+            .select_from(EmailMessage)
+            .where(
+                EmailMessage.owner_id == owner, EmailMessage.read_status == "pending"
+            )
+        )
+    assert pending == 4 - read  # 0 pauses reading: nothing lost, all waiting
+
+
+def test_a_cap_of_one_still_reaches_old_mail() -> None:
+    assert reader.room_for(1, 0, 0) == (1, 1)
+    assert reader.room_for(0, 0, 0) == (0, 0)
+
+
+def test_backlog_is_counted_as_it_was_when_read(
+    factory: sessionmaker[Session], g_settings: Settings, fake: FakeGoogle
+) -> None:
+    """#347 review: an email that was 46 hours old when read this morning
+    used the recent share, even though by tonight it is older than 48."""
+    owner = _synced(
+        factory,
+        g_settings,
+        fake,
+        gmail_message("d1", plain="Read this morning"),
+        gmail_message("d2", plain="Old and waiting"),
+    )
+    night = datetime(2026, 12, 6, 23, 0, tzinfo=UTC)
+    morning = datetime(2026, 12, 6, 13, 0, tzinfo=UTC)  # 08:00 in New York
+    with factory() as db, db.begin():
+        for row in db.scalars(
+            select(EmailMessage).where(EmailMessage.owner_id == owner)
+        ):
+            if row.gmail_id == "d1":
+                row.received_at = morning - timedelta(hours=46)
+                row.read_status = "read"
+                row.read_at = morning
+            else:
+                row.received_at = night - timedelta(days=5)
+    capped = g_settings.model_copy(update={"gmail_reader_daily_cap": 2})
+    gateway, _ = _gateway(json.dumps({"items": []}))
+    run = lambda: reader.run(factory, gateway, capped, owner, now=lambda: night)  # noqa: E731
+    assert _in_thread(run) == "read:1"  # the backlog's one slot was still free
+
+
+def test_the_email_limit_setting(gapp: tuple[TestClient, FastAPI]) -> None:
+    client, app = gapp
+    auth, owner = _register(client)
+    other_auth, _ = _another_owner(app)
+    got = client.get("/settings/email", headers=auth).json()
+    assert got == {"daily_limit": 40, "server_cap": 40, "effective": 40}
+    # Above the server ceiling: stored, but the ceiling applies.
+    r = client.put("/settings/email", headers=auth, json={"daily_limit": 120})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"daily_limit": 120, "server_cap": 40, "effective": 40}
+    for bad in (-1, 201):
+        r = client.put("/settings/email", headers=auth, json={"daily_limit": bad})
+        assert r.status_code == 422
+    assert (
+        client.put("/settings/email", headers=auth, json={"daily_limit": 0}).json()[
+            "effective"
+        ]
+        == 0
+    )
+    # Another owner's limit is their own.
+    assert client.get("/settings/email", headers=other_auth).json()["daily_limit"] == 40
+    with Session(app.state.engine) as db:
+        details = [
+            e.details
+            for e in db.scalars(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action == "settings.email_daily_limit",
+                )
+            )
+        ]
+    assert [(d["from"], d["to"]) for d in details] == [(40, 120), (120, 0)]
+    assert client.get("/settings/email").status_code == 401
+
+
+def test_raising_the_email_limit_needs_a_recent_passkey(
+    gapp: tuple[TestClient, FastAPI],
+) -> None:
+    client, app = gapp
+    auth, owner = _register(client)
+    with app.state.session_factory() as db, db.begin():
+        db.execute(
+            update(AuthSession)
+            .where(AuthSession.owner_id == owner)
+            .values(authenticated_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+    r = client.put("/settings/email", headers=auth, json={"daily_limit": 41})
+    assert (r.status_code, r.json()["detail"]) == (403, "step_up_required")
+    # Lowering or pausing never needs one.
+    r = client.put("/settings/email", headers=auth, json={"daily_limit": 0})
+    assert r.status_code == 200, r.text
+    assert client.get("/settings/email", headers=auth).json()["daily_limit"] == 0
+
+
+# --- #349: check email when the app opens ------------------------------------------
+def _jobs(app: FastAPI, owner: uuid.UUID) -> list[str]:
+    with Session(app.state.engine) as db:
+        return sorted(
+            db.scalars(
+                select(Job.kind).where(Job.owner_id == owner, Job.status == "queued")
+            )
+        )
+
+
+def test_check_on_open_queues_once_and_is_debounced(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    client, app = gapp
+    auth, owner = _register(client)
+    other_auth, other = _another_owner(app)
+    _connection(app.state.session_factory, owner)
+    r = client.post("/google/check", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"result": "checking", "checking": True}
+    assert _jobs(app, owner) == ["gmail_sync"]
+    # Again within 2 minutes: nothing new.
+    assert client.post("/google/check", headers=auth).json()["result"] == (
+        "recently_checked"
+    )
+    assert _jobs(app, owner) == ["gmail_sync"]
+    # After 2 minutes, with the sync still queued: no duplicate.
+    with Session(app.state.engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(email_checked_at=datetime.now(UTC) - timedelta(minutes=3))
+        )
+    assert client.post("/google/check", headers=auth).json()["result"] == "checking"
+    assert _jobs(app, owner) == ["gmail_sync"]
+    assert client.get("/google/check", headers=auth).json() == {
+        "result": "checking",
+        "checking": True,
+    }
+    # The other owner: not connected, nothing queued, sees nothing of this.
+    assert client.post("/google/check", headers=other_auth).json()["result"] == (
+        "not_connected"
+    )
+    assert _jobs(app, other) == []
+    assert client.get("/google/check", headers=other_auth).json()["checking"] is False
+    actions = _actions(app.state.session_factory, owner)
+    assert actions.count("email.check.requested") == 2
+    assert client.post("/google/check").status_code == 401
+
+
+def test_check_on_open_reads_waiting_mail_and_respects_the_kill_switch(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connection(factory, owner)
+    fake.add(gmail_message("e1", plain="Waiting"))
+    sync(factory, app.state.settings, owner, fake.client())
+    with Session(app.state.engine) as db, db.begin():
+        db.execute(delete(Job).where(Job.owner_id == owner))  # the sync's own read
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(kill_switch=True)
+        )
+    assert client.post("/google/check", headers=auth).json()["result"] == "stopped"
+    assert _jobs(app, owner) == []
+    with Session(app.state.engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(kill_switch=False)
+        )
+    assert client.post("/google/check", headers=auth).json()["result"] == "checking"
+    assert _jobs(app, owner) == ["email_read", "gmail_sync"]
+    # A job waiting out a retry backoff isn't a check in progress.
+    with Session(app.state.engine) as db, db.begin():
+        db.execute(
+            update(Job)
+            .where(Job.owner_id == owner)
+            .values(run_at=datetime.now(UTC) + timedelta(minutes=10))
+        )
+    assert client.get("/google/check", headers=auth).json()["checking"] is False
+    # Opening the app brings it forward: checked now, and still no duplicate.
+    with Session(app.state.engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(email_checked_at=datetime.now(UTC) - timedelta(minutes=3))
+        )
+    assert client.post("/google/check", headers=auth).json() == {
+        "result": "checking",
+        "checking": True,
+    }
+    assert _jobs(app, owner) == ["email_read", "gmail_sync"]
