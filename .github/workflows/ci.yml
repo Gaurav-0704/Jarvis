@@ -31,12 +31,34 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 
 jobs:
+  # Only the owner's own branches run on the laptop runner (ADR 0042, #420
+  # review): Dependabot and fork PRs fail here, so nothing from them runs on
+  # the laptop and the CI result fails. Their bumps are re-created on an
+  # owner branch. No checkout: this job runs no code from the PR.
+  trusted:
+    name: Trusted source
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    timeout-minutes: 2
+    steps:
+      - name: Refuse Dependabot and fork pull requests on the laptop
+        env:
+          EVENT: ${{ github.event_name }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && { [ "$AUTHOR" = "dependabot[bot]" ] || [ "$HEAD_REPO" != "$REPO" ]; }; then
+            echo "::error::Not run on the laptop runner: Dependabot or fork PR (ADR 0042). Re-create the change on an owner branch."
+            exit 1
+          fi
+
   # Which parts a change touches (#308): jobs a change can't affect are
   # skipped on pull requests to stay inside the Actions budget. Pushes to main
   # run everything. Python tests, the secret scan and the migrations check
   # always run (repo tests read the docs and CLAUDE.md).
   changes:
     name: Changed areas
+    needs: trusted
     runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 5
     outputs:
@@ -79,6 +101,7 @@ jobs:
 
   python:
     name: Python (ruff, mypy, pytest)
+    needs: trusted
     runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     services:
@@ -218,6 +241,7 @@ jobs:
 
   secret-scan:
     name: Secret scan (gitleaks)
+    needs: trusted
     runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 10
     steps:
@@ -239,6 +263,7 @@ jobs:
     # A migration already on main has run (or will run) on staging and
     # production; it must never be edited or removed. Fix forward instead.
     name: Migrations on main unchanged
+    needs: trusted
     runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 5
     steps:
@@ -327,7 +352,7 @@ jobs:
   ci-ok:
     name: CI result
     if: always()
-    needs: [changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
+    needs: [trusted, changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
     runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 2
     steps:

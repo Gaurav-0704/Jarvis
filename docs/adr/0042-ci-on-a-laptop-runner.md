@@ -42,5 +42,18 @@ laptop already runs WSL2 Ubuntu and Docker Desktop for the laptop host.
   to trusted refs. A public repo with a self-hosted runner lets fork pull
   requests run code on the laptop. Public repos get free hosted minutes, so the
   jobs can move back to `ubuntu-24.04` at that point.
-- Dependabot PRs also run here; that is fine because their code comes from
-  pinned, hash-checked registries, but they share the queue.
+- **Dependabot and fork PRs never run on the laptop** (Track D threat review).
+  A first job, "Trusted source", fails for them without checking anything out,
+  so no job runs their code and the CI result fails. A dependency bump is
+  re-created on an owner branch before it is merged. Install flags alone
+  (`npm ci --ignore-scripts`, pip `--require-hashes`) aren't enough, because a
+  bad package version still runs when tests import it.
+- **The release job stays on `ubuntu-24.04`**, so the production Railway token
+  never reaches the shared laptop runner. Releases are rare and fit in the
+  free monthly minutes.
+- **Next hardening step (zero cost):** move the runner out of the owner's
+  everyday Ubuntu into its own WSL distro, `jarvis-ci`. That distro has drive
+  automount and Windows interop off (so a job can't read C:/D: or call
+  `gh.exe` for the owner's token), its own Docker engine instead of Docker
+  Desktop's, and a `runner` user without sudo. WSL is not a hard boundary, so
+  this stops opportunistic code, not an attacker aiming at this setup.
