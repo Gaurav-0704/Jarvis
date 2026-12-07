@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 
 import { ApiError } from '@/api/client';
@@ -10,30 +10,70 @@ import { Screen } from '@/components/Screen';
 import { useTheme } from '@/theme';
 import { usePaged } from '@/usePaged';
 
+/** How often an approved card checks what the executor did (#370). */
+export const POLL_MS = 2000;
+/** It stops checking after this many tries (about two minutes). */
+export const POLL_TRIES = 60;
+
 function messageFor(err: unknown): string {
   if (err instanceof Error && err.name === 'NotAllowedError') return 'The passkey prompt was cancelled.';
   if (err instanceof Error && err.message.startsWith('This request changed')) return err.message;
   if (err instanceof ApiError) {
     if (err.detail === 'expired') return 'This approval expired.';
     if (err.detail === 'not_pending') return 'This was already decided.';
+    if (err.detail === 'not_reproposable') return 'This one cannot be proposed again.';
     return `The server returned an error (${err.status}).`;
   }
   return 'Something went wrong.';
 }
 
-/** One approval with its own Approve (passkey) and Reject actions. */
-export function LiveApproval({ approval }: { approval: Approval }) {
+/** Approved, and the executor hasn't finished with it yet. */
+function running(a: Approval): boolean {
+  const exec = a.exec_status ?? 'none';
+  return a.status === 'approved' && (exec === 'none' || exec === 'executing');
+}
+
+/** One approval with its own Approve (passkey) and Reject actions. Once
+ * approved, it follows the executor until it is done, failed or refused, so
+ * a refusal shows without a reload (#370). */
+export function LiveApproval({ approval, pollMs = POLL_MS }: { approval: Approval; pollMs?: number }) {
   const t = useTheme();
   const { call, approve } = useAuth();
   const [current, setCurrent] = useState(approval);
+  const [next, setNext] = useState<Approval | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function act(run: () => Promise<Approval>) {
+  const waiting = running(current);
+  useEffect(() => {
+    if (!waiting) return;
+    let stopped = false;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      tries += 1;
+      try {
+        const fresh = await call((api) => api.approval(current.id));
+        if (stopped) return;
+        setCurrent(fresh);
+        if (!running(fresh)) return;
+      } catch {
+        if (stopped) return; // offline for a moment: keep trying
+      }
+      if (tries < POLL_TRIES) timer = setTimeout(() => void tick(), pollMs);
+    };
+    timer = setTimeout(() => void tick(), pollMs);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [waiting, current.id, call, pollMs]);
+
+  async function act(run: () => Promise<Approval>, done: (a: Approval) => void = setCurrent) {
     setBusy(true);
     setError(null);
     try {
-      setCurrent(await run());
+      done(await run());
     } catch (err) {
       setError(messageFor(err));
     } finally {
@@ -48,11 +88,20 @@ export function LiveApproval({ approval }: { approval: Approval }) {
         busy={busy}
         onApprove={() => void act(() => approve(current.id, current.payload))}
         onReject={() => void act(() => call((api) => api.rejectApproval(current.id)))}
+        onProposeAgain={
+          next ? undefined : () => void act(() => call((api) => api.proposeAgain(current.id)), setNext)
+        }
       />
       {error && (
         <Text accessibilityRole="alert" style={{ color: t.danger }}>
           {error}
         </Text>
+      )}
+      {next && (
+        <>
+          <Text style={{ color: t.muted }}>Proposed again. The new request needs your passkey:</Text>
+          <LiveApproval approval={next} pollMs={pollMs} />
+        </>
       )}
     </>
   );

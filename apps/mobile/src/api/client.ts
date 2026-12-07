@@ -481,6 +481,12 @@ export class ApiClient {
     return this.request<Approval>('POST', `/approvals/${encodeURIComponent(id)}/reject`);
   }
 
+  /** A fresh proposal for an action a stop switch refused (#370). It needs
+   * its own passkey approval; the refused one is never retried. */
+  proposeAgain(id: string) {
+    return this.request<Approval>('POST', `/approvals/${encodeURIComponent(id)}/propose-again`);
+  }
+
   /** "Stop all outbound" (#70). */
   outbound() {
     return this.request<{ stopped: boolean }>('GET', '/settings/outbound');
