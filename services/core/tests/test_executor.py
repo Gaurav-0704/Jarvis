@@ -392,6 +392,42 @@ def test_a_stop_all_refusal_can_be_proposed_again_with_a_new_approval(
     assert _approve(owner, new2).status_code == 200
     assert _run(owner, fake, new2) == "executed"
     assert len(fake.drafts) == 1
+    # Once a proposal made from it is approved, the old card can't make a
+    # second copy (that would send twice).
+    late = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert late.status_code == 409 and late.json()["detail"] == "not_reproposable"
+
+
+def test_propose_again_returns_its_own_proposal_not_a_lookalike(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """A pending proposal with the same payload that wasn't made from this
+    refusal is not returned; the kill switch refusal can be proposed again."""
+    old = _approved_draft(owner, fake)
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner.owner)
+            .values(kill_switch=True)
+        )
+    assert _run(owner, fake, old) == "refused:kill_switch"
+    with owner.factory() as db, db.begin():
+        row = db.get(Approval, old)
+        assert row is not None
+        lookalike = approvals.propose(
+            db,
+            owner_id=owner.owner,
+            actor="agent:jarvis",
+            action=row.action,
+            payload=json.loads(row.payload or "{}"),
+            summary="Another task's draft",
+            target=row.target,
+            source_ref=None,
+        ).id
+    r = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] != str(lookalike) and r.json()["id"] != str(old)
+    assert r.json()["mode"] == "once"
 
 
 @pytest.mark.parametrize(

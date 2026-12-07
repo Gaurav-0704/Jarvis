@@ -38,7 +38,7 @@ from jarvis_core import audit, jobs
 from jarvis_core.actions import KINDS, STANDING_KINDS, parse_payload
 from jarvis_core.audit import ref
 from jarvis_core.auth import service as auth
-from jarvis_core.db.models import Approval, Decision, Device
+from jarvis_core.db.models import Approval, AuditLogEntry, Decision, Device
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref, redact
 
@@ -466,8 +466,9 @@ def propose_again(
 
     The refused record stays as it was (fail closed, no automatic retry). The
     new proposal has its own nonce, so it needs a new passkey approval: the
-    old signature can never run it. Asking twice returns the proposal that
-    is still pending instead of making another."""
+    old signature can never run it. Asking twice returns the proposal made
+    from it that is still pending; once that one is approved, asking again
+    is refused (its own card offers "Propose again" if it is refused too)."""
     at = datetime.now(UTC)
     row = db.scalar(
         select(Approval).where(Approval.id == approval_id).with_for_update()
@@ -481,20 +482,30 @@ def propose_again(
         or row.payload is None
     ):
         raise ApprovalError("not_reproposable")
-    waiting = db.scalar(
-        select(Approval)
-        .where(
-            Approval.owner_id == principal.user_id,
-            Approval.status == "pending",
-            Approval.exec_status == "none",
-            Approval.action == row.action,
-            Approval.payload_hash == row.payload_hash,
-            Approval.expires_at > at,
+    # Proposals already made from this one (the audit log links them). One
+    # still waiting is returned; one approved or run means it was proposed
+    # again already, so the old card can't make a second copy (no double send).
+    made = db.scalars(
+        select(AuditLogEntry.target).where(
+            AuditLogEntry.owner_id == principal.user_id,
+            AuditLogEntry.action == "approval.proposed_again",
+            AuditLogEntry.details["from"].astext == str(Ref.of("approval", row.id)),
         )
-        .limit(1)
-    )
-    if waiting is not None:
-        return waiting
+    ).all()
+    ids = [uuid.UUID(t.removeprefix("approval:")) for t in made]
+    for child in db.scalars(
+        select(Approval)
+        .where(Approval.id.in_(ids), Approval.owner_id == principal.user_id)
+        .order_by(Approval.created_at.desc())
+    ):
+        if (
+            child.status == "pending"
+            and child.exec_status == "none"
+            and (child.expires_at is None or child.expires_at > at)
+        ):
+            return child
+        if child.status == "approved":
+            raise ApprovalError("not_reproposable")
     fresh = propose(
         db,
         owner_id=principal.user_id,

@@ -46,6 +46,7 @@ _FIELDS = (
     "expires_at",
     "decided_at",
     "source_ref",
+    "mode",
     "exec_status",
     "exec_error",
 )
@@ -67,6 +68,8 @@ class ApprovalOut(BaseModel):
     id: uuid.UUID
     payload: dict[str, Any] | None = None
     source_ref: str | None = None
+    # "standing" approvals (ADR 0038) never go to the executor.
+    mode: Literal["once", "standing"] = "once"
     exec_status: str = "none"
     exec_error: str | None = None
     executable: bool = False
