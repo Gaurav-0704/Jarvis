@@ -109,7 +109,7 @@ Status values: `pending`, `deferred`, `done`.
 
 ### 10. Run the verifier eval on staging (Phase 2, #62): after merge, before `v0.2.0`
 Phase 2 closes only when this has run and its results are recorded. It spends real money: at most **$2.25** (worst case; the real cost is usually a fraction of it).
-1. Wait until staging has deployed the merged `main`.
+1. Wait until staging has deployed the merged `main`. Since #378 the eval shows only with `JARVIS_DEVELOPER_TOOLS=true` on staging: set it in Railway for the run, and remove it afterwards.
 2. Make sure at least $2.25 of today's model budget is left: check Settings → Model spend. The run refuses to start otherwise.
 3. In the app, go to Settings → Verifier eval → **Run verifier eval**, and confirm the passkey check.
 4. After about 5 minutes, tap **Refresh**. The report shows, for each verifier model: the catch rate, the false-alarm rate, each error type, and the cost.

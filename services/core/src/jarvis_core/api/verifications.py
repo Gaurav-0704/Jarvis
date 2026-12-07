@@ -122,6 +122,18 @@ def start_eval(
     return EvalRunOut.model_validate(run)
 
 
+class EvalAvailableOut(BaseModel):
+    """Whether the app shows the verifier eval at all (#378)."""
+
+    available: bool
+
+
+@router.get("/eval/available")
+def eval_available(settings: SettingsDep) -> EvalAvailableOut:
+    """True only on staging with developer tools on; owners never see it."""
+    return EvalAvailableOut(available=verifier_eval.available(settings))
+
+
 @router.get("/eval/latest")
 def latest_eval(principal: CurrentPrincipal, db: DbSession) -> EvalRunOut | None:
     """The caller's most recent verifier eval run, or null."""
