@@ -99,6 +99,8 @@ describe('ApiClient marks reachability', () => {
 type Handler = (event: FakeEvent) => void;
 interface FakeEvent {
   request?: FakeRequest;
+  data?: unknown;
+  ports?: { postMessage: jest.Mock }[];
   respondWith: jest.Mock;
   waitUntil: jest.Mock;
 }
@@ -106,6 +108,44 @@ interface FakeRequest {
   url: string;
   method: string;
   mode: string;
+}
+interface FakeResponse {
+  ok: boolean;
+  status: number;
+  type: string;
+  headers: { get(name: string): string | null };
+  text(): Promise<string>;
+  clone(): FakeResponse;
+}
+
+const ORIGIN = 'https://laptop.test';
+const SCOPE = `${ORIGIN}/app/`;
+
+function respond(text: string, contentType = 'text/javascript', status = 200): FakeResponse {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    type: 'basic',
+    headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? contentType : null) },
+    text: async () => text,
+    clone() {
+      return this;
+    },
+  };
+}
+
+function html(body = '<html>build-1</html>'): FakeResponse {
+  return respond(body, 'text/html; charset=utf-8');
+}
+
+/** The worker's name for a build's cache (FNV-1a of its shell, as in sw.js). */
+function buildCache(shellText: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < shellText.length; i++) {
+    h ^= shellText.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `static-b${h.toString(16).padStart(8, '0')}`;
 }
 
 function loadWorker(network: (r: FakeRequest) => Promise<unknown>) {
@@ -123,23 +163,31 @@ function loadWorker(network: (r: FakeRequest) => Promise<unknown>) {
         delete: async (k: unknown) => c.delete(keyOf(k)),
       };
     },
+    match: async (k: unknown) => {
+      for (const c of caches.values()) if (c.has(keyOf(k))) return c.get(keyOf(k));
+      return undefined;
+    },
+    has: async (n: string) => caches.has(n),
     keys: async () => [...caches.keys()],
     delete: async (n: string) => caches.delete(n),
   };
   const self = {
     addEventListener: (type: string, fn: Handler) => (handlers[type] = fn),
-    registration: { scope: 'https://laptop.test/app/' },
-    location: { origin: 'https://laptop.test' },
+    registration: { scope: SCOPE },
+    location: { origin: ORIGIN },
     skipWaiting: () => undefined,
     clients: { claim: async () => undefined },
   };
   const code = readFileSync(join(__dirname, '..', 'public', 'sw.js'), 'utf8');
+  // The worker fetches by URL (build files) or by request (navigations).
+  const fetchFn = (input: unknown) =>
+    network(typeof input === 'string' ? { url: input, method: 'GET', mode: 'cors' } : (input as FakeRequest));
   // Timers from the test's global, so jest's fake timers drive the worker's.
-  const timers = { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t) };
-  class Response {
-    constructor(readonly body: string) {}
-  }
-  vm.runInNewContext(code, { self, caches: cacheApi, fetch: network, URL, Response, ...timers });
+  const timers = {
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t),
+  };
+  vm.runInNewContext(code, { self, caches: cacheApi, fetch: fetchFn, URL, ...timers });
   return { handlers, caches };
 }
 
@@ -149,19 +197,81 @@ function fire(handlers: Record<string, Handler>, url: string, method = 'GET', mo
   return event;
 }
 
-function html(body = '<html>build-1</html>'): unknown {
+const hex = (n: number) => String(n).repeat(32).slice(0, 32);
+const entryOf = (n: number) => `${ORIGIN}/app/_expo/static/js/web/entry-${hex(n)}.js`;
+const chunkOf = (n: number) => `${ORIGIN}/app/_expo/static/js/web/settings-${hex(n)}.js`;
+const STATUS_BAR = `${ORIGIN}/app/status-bar.js`;
+const FONT = `${ORIGIN}/app/assets/node_modules/@expo/vector-icons/Fonts/Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf`;
+
+/** A core serving one build at a time: build `n` is a shell, an entry
+ * bundle that names a route chunk (as the real entry's chunk map does),
+ * the chunk, and the status-bar script. */
+function core() {
+  const files = new Map<string, FakeResponse>();
+  let shellText = '';
+  let hold = false;
+  let release: () => void = () => undefined;
+  let offline = false;
+  const broken = new Set<string>();
+  const deploy = (n: number, chunk = chunkOf(n)) => {
+    shellText =
+      `<html><script src="/app/status-bar.js"></script>` +
+      `<script src="${new URL(entryOf(n)).pathname}" defer></script>build-${n}</html>`;
+    files.set(entryOf(n), respond(`var chunks={"771":"${new URL(chunk).pathname}"};`));
+    files.set(chunk, respond(`console.log("settings ${n}")`));
+    files.set(STATUS_BAR, respond(`/* status bar ${n} */`));
+    files.set(FONT, respond('font-bytes', 'font/ttf'));
+    return shellText;
+  };
+  const net = jest.fn(async (r: FakeRequest) => {
+    if (offline) throw new TypeError('offline');
+    if (r.mode === 'navigate' || r.url === SCOPE) {
+      if (hold) await new Promise<void>((resolve) => (release = resolve));
+      return html(shellText);
+    }
+    if (broken.has(r.url)) throw new TypeError('connection lost');
+    return files.get(r.url) ?? respond('', 'text/plain', 404);
+  });
+  const worker = loadWorker(net);
+  const load = () => fire(worker.handlers, SCOPE, 'GET', 'navigate');
+  /** A page load, and the background work it started. */
+  const open = async () => {
+    const event = load();
+    const page = (await event.respondWith.mock.calls[0][0]) as FakeResponse;
+    await event.waitUntil.mock.calls[0][0];
+    return page.text();
+  };
+  const get = async (url: string) => (await fire(worker.handlers, url).respondWith.mock.calls[0][0]) as FakeResponse;
+  const cachedShell = async () => {
+    const s = worker.caches.get('shell-v1')?.get(SCOPE) as FakeResponse | undefined;
+    return s ? s.text() : null;
+  };
+  const buildCaches = () => [...worker.caches.keys()].filter((n) => n.startsWith('static-'));
   return {
-    ok: true,
-    type: 'basic',
-    headers: { get: () => 'text/html; charset=utf-8' },
-    text: async () => body,
-    clone() {
-      return this;
-    },
+    ...worker,
+    net,
+    deploy,
+    load,
+    open,
+    get,
+    cachedShell,
+    buildCaches,
+    slow: () => (hold = true),
+    fast: () => (hold = false),
+    release: () => release(),
+    offline: (on = true) => (offline = on),
+    breakFile: (url: string) => broken.add(url),
+    fixFile: (url: string) => broken.delete(url),
   };
 }
 
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
 describe('service worker offline shell', () => {
+  afterEach(() => jest.useRealTimers());
+
   it('never handles API calls, writes or other origins', () => {
     const net = jest.fn();
     const { handlers } = loadWorker(net);
@@ -171,295 +281,303 @@ describe('service worker offline shell', () => {
       ['https://laptop.test/app/', 'POST', 'navigate'],
       ['https://evil.test/app/', 'GET', 'navigate'],
       ['https://laptop.test/app/', 'GET', 'cors'], // the version check (#76)
+      ['https://laptop.test/app/icon.png', 'GET', 'cors'], // not a build file
+      ['https://laptop.test/app/assets/plain.ttf', 'GET', 'cors'], // no content hash
     ] as const) {
       expect(fire(handlers, url, method, mode).respondWith).not.toHaveBeenCalled();
     }
     expect(net).not.toHaveBeenCalled();
   });
 
-  it('serves the network shell, and the cached shell when the laptop is away', async () => {
-    let up = true;
-    const page = html();
-    const { handlers, caches } = loadWorker(async () => {
-      if (!up) throw new TypeError('offline');
-      return page;
-    });
-    const first = fire(handlers, 'https://laptop.test/app/task/123', 'GET', 'navigate');
-    await expect(first.respondWith.mock.calls[0][0]).resolves.toBe(page);
-    expect([...caches.get('shell-v1')!.keys()]).toEqual(['https://laptop.test/app/']);
-    up = false;
-    const second = fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate');
-    await expect(second.respondWith.mock.calls[0][0]).resolves.toBe(page);
+  it('caches the shell with every file of its build, and opens offline', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    await expect(c.open()).resolves.toBe(b1);
+    await expect(c.cachedShell()).resolves.toBe(b1);
+    // The shell's scripts and the route chunk the entry names, without the
+    // page having asked for the chunk.
+    const files = c.caches.get(buildCache(b1))!;
+    expect([...files.keys()].sort()).toEqual([chunkOf(1), entryOf(1), STATUS_BAR].sort());
+    c.offline();
+    await expect(c.open()).resolves.toBe(b1);
+    await expect((await c.get(entryOf(1))).text()).resolves.toContain('settings-');
+    await expect((await c.get(chunkOf(1))).text()).resolves.toBe('console.log("settings 1")');
+    await expect((await c.get(STATUS_BAR)).text()).resolves.toBe('/* status bar 1 */');
   });
 
   it('does not cache a non-HTML or failed shell response', async () => {
-    const json = {
-      ok: true,
-      type: 'basic',
-      headers: { get: () => 'application/json' },
-      text: async () => '{}',
-      clone() {
-        return this;
-      },
-    };
+    const json = respond('{}', 'application/json');
     const { handlers, caches } = loadWorker(async () => json);
-    const event = fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate');
+    const event = fire(handlers, SCOPE, 'GET', 'navigate');
     await event.respondWith.mock.calls[0][0];
+    await event.waitUntil.mock.calls[0][0];
     expect(caches.get('shell-v1')?.size ?? 0).toBe(0);
   });
 
-  it('a new build clears the old static files as a set', async () => {
-    let page = html('<html>build-1</html>');
-    const file = { ok: true, type: 'basic', clone() { return this; } };
-    const { handlers, caches } = loadWorker(async (r) => (r.mode === 'navigate' ? page : file));
-    const asset = 'https://laptop.test/app/_expo/static/js/web/entry-aaa111.js';
-    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
-    await fire(handlers, asset).respondWith.mock.calls[0][0];
-    // Same build again: its files stay.
-    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
-    expect(caches.get('static-v1')?.size).toBe(1);
-    // A new build: the old set goes, the new shell is cached.
-    page = html('<html>build-2</html>');
-    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
-    expect(caches.has('static-v1')).toBe(false);
-    expect(caches.get('shell-v1')?.get('https://laptop.test/app/')).toBe(page);
+  it('offline after an interrupted download of a new build: the old build still opens (#407 review)', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    await c.open();
+    const b2 = c.deploy(2);
+    c.breakFile(chunkOf(2)); // the tab closes or the network drops mid-download
+    // On time: the page gets build 2 from the network ...
+    await expect(c.open()).resolves.toBe(b2);
+    // ... but the cached shell stays build 1, whose files are all still there.
+    await expect(c.cachedShell()).resolves.toBe(b1);
+    c.offline();
+    await expect(c.open()).resolves.toBe(b1);
+    await expect((await c.get(entryOf(1))).text()).resolves.toContain(new URL(chunkOf(1)).pathname);
+    await expect((await c.get(chunkOf(1))).text()).resolves.toBe('console.log("settings 1")');
+    // Back online: the next load stores build 2 whole and it takes over.
+    c.offline(false);
+    c.fixFile(chunkOf(2));
+    await c.open();
+    await expect(c.cachedShell()).resolves.toBe(b2);
+    c.offline();
+    await expect(c.open()).resolves.toBe(b2);
+    await expect((await c.get(chunkOf(2))).text()).resolves.toBe('console.log("settings 2")');
   });
 
-  it('a new build drops the cached icon font with the other static files (#381)', async () => {
-    let page = html('<html>build-1</html>');
-    const file = { ok: true, type: 'basic', clone() { return this; } };
-    const net = jest.fn(async (r: { mode?: string }) => (r.mode === 'navigate' ? page : file));
-    const { handlers, caches } = loadWorker(net);
-    const font =
-      'https://laptop.test/app/assets/node_modules/@expo/vector-icons/Fonts/Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf';
-    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
-    await fire(handlers, font).respondWith.mock.calls[0][0];
-    expect(caches.get('static-v1')?.has(font)).toBe(true);
-    page = html('<html>build-2</html>');
-    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
-    expect(caches.has('static-v1')).toBe(false);
-    // The next load fetches the font again rather than serving the old one.
-    const before = net.mock.calls.length;
-    await fire(handlers, font).respondWith.mock.calls[0][0];
-    expect(net.mock.calls.length).toBe(before + 1);
+  it('keeps the previous build for tabs still on it, and deletes older ones', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    await c.open();
+    const b2 = c.deploy(2);
+    await c.open();
+    expect(c.buildCaches().sort()).toEqual([buildCache(b1), buildCache(b2)].sort());
+    const b3 = c.deploy(3);
+    await c.open();
+    expect(c.buildCaches().sort()).toEqual([buildCache(b2), buildCache(b3)].sort());
+    // A tab still on build 2 can load its route chunk offline.
+    c.offline();
+    await expect((await c.get(chunkOf(2))).text()).resolves.toBe('console.log("settings 2")');
+  });
+
+  it('skips quoted strings in a bundle that are not app paths', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    // Real bundles quote many strings: other paths, and some no URL parser takes.
+    const entry = `var chunks={"771":"${new URL(chunkOf(1)).pathname}"};var x="//";var y="//cdn";var z="/api/me";`;
+    c.net.mockImplementation(async (r: FakeRequest) =>
+      r.mode === 'navigate' ? html(b1) : r.url === entryOf(1) ? respond(entry) : respond(r.url === chunkOf(1) ? 'chunk' : 'x'),
+    );
+    await c.open();
+    await expect(c.cachedShell()).resolves.toBe(b1);
+    expect(c.caches.get(buildCache(b1))!.has(chunkOf(1))).toBe(true);
+  });
+
+  it('copies a content-hashed file another build has instead of fetching it', async () => {
+    const c = core();
+    c.deploy(1);
+    await c.open();
+    const b2 = c.deploy(2, chunkOf(1)); // build 2 reuses build 1's chunk
+    c.net.mockClear();
+    await c.open();
+    expect(c.net.mock.calls.map(([r]) => r.url)).not.toContain(chunkOf(1));
+    expect(c.caches.get(buildCache(b2))!.has(chunkOf(1))).toBe(true);
+    // The status-bar script has no hash in its name: always fetched.
+    expect(c.net.mock.calls.map(([r]) => r.url)).toContain(STATUS_BAR);
+  });
+
+  it('keeps the icon font a page reads with the cached build, across builds (#381)', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    await c.open();
+    await c.get(FONT);
+    expect(c.caches.get(buildCache(b1))!.has(FONT)).toBe(true);
+    const b2 = c.deploy(2);
+    await c.open();
+    // Read once under build 2: copied from build 1's cache, not fetched.
+    c.net.mockClear();
+    await c.get(FONT);
+    expect(c.net).not.toHaveBeenCalled();
+    expect(c.caches.get(buildCache(b2))!.has(FONT)).toBe(true);
+    // Build 1's cache can go; the font still shows offline.
+    c.deploy(3);
+    await c.open();
+    c.offline();
+    await expect((await c.get(FONT)).text()).resolves.toBe('font-bytes');
+  });
+
+  it('caches a build file only when it is usable', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    c.breakFile(entryOf(1));
+    await c.open();
+    // An incomplete build is never cached, nor its shell.
+    await expect(c.cachedShell()).resolves.toBeNull();
+    const missing = `${ORIGIN}/app/_expo/static/js/web/gone-${hex(9)}.js`;
+    expect((await c.get(missing)).status).toBe(404);
+    expect(c.caches.get(buildCache(b1))?.has(missing) ?? false).toBe(false);
   });
 
   describe('a slow network on load (#384)', () => {
-    const SHELL = 'https://laptop.test/app/';
-    const asset = 'https://laptop.test/app/_expo/static/js/web/entry-aaa111.js';
-    const asset2 = 'https://laptop.test/app/_expo/static/js/web/entry-bbb222.js';
-    const file = { ok: true, type: 'basic', clone() { return this; } };
-    afterEach(() => jest.useRealTimers());
-
-    /** A worker whose navigations wait for `release()`; files answer at once. */
-    function slowWorker(first: unknown) {
-      let page = first;
-      let hold = false;
-      let release: () => void = () => undefined;
-      let fail = false;
-      const net = jest.fn(async (r: FakeRequest) => {
-        if (fail) throw new TypeError('offline');
-        if (r.mode !== 'navigate') return file;
-        if (hold) await new Promise<void>((resolve) => (release = resolve));
-        return page;
-      });
-      const worker = loadWorker(net);
-      const load = () => fire(worker.handlers, SHELL, 'GET', 'navigate');
-      return {
-        ...worker,
-        net,
-        load,
-        setPage: (p: unknown) => {
-          page = p;
-        },
-        slow: () => (hold = true),
-        fast: () => (hold = false),
-        offline: () => (fail = true),
-        release: () => release(),
-      };
-    }
-
-    async function settle() {
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    }
-
     /** A load the network answers after the wait: the cached shell is served. */
-    async function slowLoad(w: ReturnType<typeof slowWorker>) {
-      w.slow();
-      const served = w.load().respondWith.mock.calls[0][0];
+    async function slowOpen(c: ReturnType<typeof core>) {
+      c.slow();
+      const event = c.load();
+      const served = event.respondWith.mock.calls[0][0] as Promise<FakeResponse>;
       await settle();
       jest.advanceTimersByTime(3000);
       const page = await served;
-      w.release();
-      await settle();
-      w.fast();
-      return page;
+      c.release();
+      c.fast();
+      await event.waitUntil.mock.calls[0][0];
+      return page.text();
     }
 
-    function cachedShell(w: ReturnType<typeof slowWorker>): Promise<string> {
-      return (w.caches.get('shell-v1')!.get(SHELL) as { text(): Promise<string> }).text();
-    }
-
-    it('serves the cached shell after the wait; a late new build is not cached', async () => {
-      const w = slowWorker(html('<html>build-1</html>'));
-      await w.load().respondWith.mock.calls[0][0];
-      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
-      const old = w.caches.get('shell-v1')!.get(SHELL);
+    it('serves the cached shell after the wait, not before', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
       jest.useFakeTimers();
-      w.slow();
-      w.setPage(html('<html>build-2</html>'));
-      const served = w.load().respondWith.mock.calls[0][0];
+      c.slow();
+      c.deploy(2);
+      const served = c.load().respondWith.mock.calls[0][0] as Promise<FakeResponse>;
       await settle();
       jest.advanceTimersByTime(2999);
-      await settle();
       let done = false;
       void served.then(() => (done = true));
       await settle();
       expect(done).toBe(false); // still waiting for the network
       jest.advanceTimersByTime(1);
-      await expect(served).resolves.toBe(old);
-      // The network answers late with a new build: nothing in the cache
-      // changes, so the cached shell still matches the cached files.
-      w.release();
-      await settle();
-      await expect(cachedShell(w)).resolves.toBe('<html>build-1</html>');
-      expect(w.caches.get('static-v1')?.has(asset)).toBe(true);
-      // The next load the network answers in time takes the new build and
-      // clears the old build's files.
+      await expect((await served).text()).resolves.toBe(b1);
+      c.release();
+    });
+
+    it('a late new build is stored whole in the background, then opens next time, offline too', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
+      jest.useFakeTimers();
+      const b2 = c.deploy(2);
+      await expect(slowOpen(c)).resolves.toBe(b1);
+      await expect(c.cachedShell()).resolves.toBe(b2);
       jest.useRealTimers();
-      w.fast();
-      await w.load().respondWith.mock.calls[0][0];
-      await expect(cachedShell(w)).resolves.toBe('<html>build-2</html>');
-      expect(w.caches.has('static-v1')).toBe(false);
+      c.offline();
+      await expect(c.open()).resolves.toBe(b2);
+      await expect((await c.get(chunkOf(2))).text()).resolves.toBe('console.log("settings 2")');
     });
 
-    it('offline after a slow load across a deploy: the cached build still opens (#407 review)', async () => {
-      const w = slowWorker(html('<html>build-1</html>'));
-      await w.load().respondWith.mock.calls[0][0];
-      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+    it('a late new build whose files fail leaves build 1 whole', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
       jest.useFakeTimers();
-      w.setPage(html('<html>build-2</html>')); // a deploy
-      await slowLoad(w);
-      w.offline();
-      // The shell served offline and the entry bundle it loads are one build.
-      const page = (await w.load().respondWith.mock.calls[0][0]) as { text(): Promise<string> };
-      await expect(page.text()).resolves.toBe('<html>build-1</html>');
-      const entry = fire(w.handlers, asset).respondWith.mock.calls[0][0];
-      await expect(entry).resolves.toBe(file);
-    });
-
-    it('the static cache holds one build however many slow loads and deploys come', async () => {
-      const w = slowWorker(html('<html>build-1</html>'));
-      await w.load().respondWith.mock.calls[0][0];
-      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
-      jest.useFakeTimers();
-      for (const build of ['build-2', 'build-3', 'build-4']) {
-        w.setPage(html(`<html>${build}</html>`));
-        await slowLoad(w);
-        // The page on screen is build 1 and loads build 1's files.
-        await fire(w.handlers, asset).respondWith.mock.calls[0][0];
-      }
-      expect([...w.caches.get('static-v1')!.keys()]).toEqual([asset]);
-      // On time again: build 4 takes over with only its own files.
+      c.deploy(2);
+      c.breakFile(entryOf(2));
+      await slowOpen(c);
+      await expect(c.cachedShell()).resolves.toBe(b1);
       jest.useRealTimers();
-      await w.load().respondWith.mock.calls[0][0];
-      await fire(w.handlers, asset2).respondWith.mock.calls[0][0];
-      expect([...w.caches.get('static-v1')!.keys()]).toEqual([asset2]);
-      await expect(cachedShell(w)).resolves.toBe('<html>build-4</html>');
+      c.offline();
+      await expect(c.open()).resolves.toBe(b1);
+      await expect((await c.get(chunkOf(1))).text()).resolves.toBe('console.log("settings 1")');
     });
 
-    it('a late answer with the same build changes nothing', async () => {
-      const w = slowWorker(html('<html>build-1</html>'));
-      await w.load().respondWith.mock.calls[0][0];
-      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
+    it('a network that answers in time wins', async () => {
+      const c = core();
+      c.deploy(1);
+      await c.open();
       jest.useFakeTimers();
-      await slowLoad(w);
-      await expect(cachedShell(w)).resolves.toBe('<html>build-1</html>');
-      expect(w.caches.get('static-v1')?.has(asset)).toBe(true);
-    });
-
-    it('a network that answers in time wins, and a new build clears the old files', async () => {
-      const w = slowWorker(html('<html>build-1</html>'));
-      await w.load().respondWith.mock.calls[0][0];
-      await fire(w.handlers, asset).respondWith.mock.calls[0][0];
-      jest.useFakeTimers();
-      w.slow();
-      const fresh = html('<html>build-2</html>');
-      w.setPage(fresh);
-      const event = w.load();
-      const served = event.respondWith.mock.calls[0][0];
+      c.slow();
+      const b2 = c.deploy(2);
+      const event = c.load();
       await settle();
       jest.advanceTimersByTime(2000);
-      w.release();
-      await expect(served).resolves.toBe(fresh);
-      expect(w.caches.has('static-v1')).toBe(false);
-      await expect(cachedShell(w)).resolves.toBe('<html>build-2</html>');
+      c.release();
+      await expect(((await event.respondWith.mock.calls[0][0]) as FakeResponse).text()).resolves.toBe(b2);
+      c.fast();
+      await event.waitUntil.mock.calls[0][0];
+      await expect(c.cachedShell()).resolves.toBe(b2);
     });
 
     it('offline: the cached shell at once, without waiting', async () => {
-      const page = html();
-      const w = slowWorker(page);
-      await w.load().respondWith.mock.calls[0][0];
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
       jest.useFakeTimers();
-      w.offline();
-      await expect(w.load().respondWith.mock.calls[0][0]).resolves.toBe(page);
+      c.offline();
+      await expect(((await c.load().respondWith.mock.calls[0][0]) as FakeResponse).text()).resolves.toBe(b1);
     });
 
     it('with nothing cached it waits for the network', async () => {
       jest.useFakeTimers();
-      const page = html();
-      const w = slowWorker(page);
-      w.slow();
-      const served = w.load().respondWith.mock.calls[0][0];
+      const c = core();
+      const b1 = c.deploy(1);
+      c.slow();
+      const served = c.load().respondWith.mock.calls[0][0] as Promise<FakeResponse>;
       await settle();
       jest.advanceTimersByTime(10_000);
       let done = false;
       void served.then(() => (done = true));
       await settle();
       expect(done).toBe(false);
-      w.release();
-      await expect(served).resolves.toBe(page);
+      c.release();
+      await expect((await served).text()).resolves.toBe(b1);
     });
   });
 
-  it('caches hashed static files, cache first', async () => {
-    const file = { ok: true, type: 'basic', clone() { return this; } };
-    const net = jest.fn(async () => file);
-    const { handlers } = loadWorker(net);
-    const url = 'https://laptop.test/app/_expo/static/js/web/entry-abc123.js';
-    await fire(handlers, url).respondWith.mock.calls[0][0];
-    await expect(fire(handlers, url).respondWith.mock.calls[0][0]).resolves.toBe(file);
-    expect(net).toHaveBeenCalledTimes(1);
-  });
-  it('keeps content-hashed assets such as the icon font, so icons show offline (#381)', async () => {
-    let up = true;
-    const file = { ok: true, type: 'basic', clone() { return this; } };
-    const net = jest.fn(async () => {
-      if (!up) throw new TypeError('offline');
-      return file;
+  describe('the page asks before reloading into a new deploy (#407 review)', () => {
+    function ask(c: ReturnType<typeof core>, data: unknown = { type: 'prepare-update' }, withPort = true) {
+      const port = { postMessage: jest.fn() };
+      const event: FakeEvent = {
+        data,
+        ports: withPort ? [port] : [],
+        respondWith: jest.fn(),
+        waitUntil: jest.fn(),
+      };
+      c.handlers.message!(event);
+      return { event, port };
+    }
+
+    it('stores the deployed build whole, then says it is ready', async () => {
+      const c = core();
+      c.deploy(1);
+      await c.open();
+      const b2 = c.deploy(2);
+      const { event, port } = ask(c);
+      await event.waitUntil.mock.calls[0][0];
+      expect(port.postMessage).toHaveBeenCalledWith({ ready: true });
+      await expect(c.cachedShell()).resolves.toBe(b2);
+      expect(c.caches.get(buildCache(b2))!.has(chunkOf(2))).toBe(true);
     });
-    const { handlers } = loadWorker(net);
-    const font =
-      'https://laptop.test/app/assets/node_modules/@expo/vector-icons/Fonts/Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf';
-    await fire(handlers, font).respondWith.mock.calls[0][0];
-    up = false;
-    await expect(fire(handlers, font).respondWith.mock.calls[0][0]).resolves.toBe(file);
-    expect(net).toHaveBeenCalledTimes(1);
-    // An asset without a content hash is left to the browser.
-    expect(fire(handlers, 'https://laptop.test/app/assets/plain.ttf').respondWith).not.toHaveBeenCalled();
-  });
-  it('keeps the status-bar script the shell loads, so it opens when the laptop is away (#282)', async () => {
-    let up = true;
-    const file = { ok: true, type: 'basic', clone() { return this; } };
-    const { handlers } = loadWorker(async () => {
-      if (!up) throw new TypeError('offline');
-      return file;
+
+    it('says not ready when a file fails or the core is away', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
+      c.deploy(2);
+      c.breakFile(chunkOf(2));
+      const first = ask(c);
+      await first.event.waitUntil.mock.calls[0][0];
+      expect(first.port.postMessage).toHaveBeenCalledWith({ ready: false });
+      c.offline();
+      const second = ask(c);
+      await second.event.waitUntil.mock.calls[0][0];
+      expect(second.port.postMessage).toHaveBeenCalledWith({ ready: false });
+      await expect(c.cachedShell()).resolves.toBe(b1);
     });
-    const url = 'https://laptop.test/app/status-bar.js';
-    await fire(handlers, url).respondWith.mock.calls[0][0];
-    up = false;
-    await expect(fire(handlers, url).respondWith.mock.calls[0][0]).resolves.toBe(file);
-    // Other public files are not the worker's business.
-    expect(fire(handlers, 'https://laptop.test/app/icon.png').respondWith).not.toHaveBeenCalled();
+
+    it('ignores other messages', () => {
+      const c = core();
+      expect(ask(c, { type: 'other' }).event.waitUntil).not.toHaveBeenCalled();
+      expect(ask(c, { type: 'prepare-update' }, false).event.waitUntil).not.toHaveBeenCalled();
+      expect(c.net).not.toHaveBeenCalled();
+    });
+  });
+
+  it('on update, stores the build of a shell an earlier version cached', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    // As the previous worker left it: the shell, and one file in static-v1.
+    c.caches.set('shell-v1', new Map([[SCOPE, html(b1)]]));
+    const entry = respond(`var chunks={"771":"${new URL(chunkOf(1)).pathname}"};`);
+    c.caches.set('static-v1', new Map([[entryOf(1), entry]]));
+    c.caches.set('stale-cache', new Map());
+    const event: FakeEvent = { respondWith: jest.fn(), waitUntil: jest.fn() };
+    c.handlers.activate!(event);
+    await event.waitUntil.mock.calls[0][0];
+    expect(c.caches.has('stale-cache')).toBe(false);
+    expect([...c.caches.get(buildCache(b1))!.keys()].sort()).toEqual([chunkOf(1), entryOf(1), STATUS_BAR].sort());
   });
 });

@@ -8,7 +8,7 @@
  * until iOS discards it. When the app comes back to the foreground, this
  * fetches the shell (no-store) and compares its bundles (runtime, common and
  * entry, all content-hashed) with the ones running; if they differ, it
- * reloads.
+ * reloads, once the service worker holds the new build (#407 review).
  */
 import { AppState, Platform } from 'react-native';
 
@@ -61,8 +61,51 @@ export function versionChecker(
   };
 }
 
+/** How long to wait for the service worker to store a new build. */
+export const PREPARE_TIMEOUT_MS = 60_000;
+
+/** The parts of a service worker container this needs (a test seam). */
+export interface WorkerContainer {
+  controller: { postMessage(message: unknown, transfer: Transferable[]): void } | null;
+}
+
+/**
+ * Reload into a new deploy once it can open (#407 review). With a service
+ * worker, ask it to store the new build whole first: on a slow network the
+ * reload is served the worker's cached shell, and reloading before it holds
+ * the new build would open the old one again, and reload again on every
+ * return to the app, losing what was typed. No worker, or none that
+ * answers: reload at once, or not at all if the worker said no.
+ */
+export function reloadWhenReady(
+  reload: () => void,
+  workers: WorkerContainer | undefined = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker,
+  timeoutMs: number = PREPARE_TIMEOUT_MS,
+): Promise<boolean> {
+  const worker = workers?.controller;
+  if (!worker || typeof MessageChannel === 'undefined') {
+    reload();
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const done = (ready: boolean) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      if (ready) reload();
+      resolve(ready);
+    };
+    // No answer in time: leave the page as it is; the next return checks again.
+    const timer = setTimeout(() => done(false), timeoutMs);
+    channel.port1.onmessage = (event: MessageEvent) => done(Boolean(event.data?.ready));
+    worker.postMessage({ type: 'prepare-update' }, [channel.port2]);
+  });
+}
+
 /** Start checking on return to the app (web only). Returns a stop function. */
-export function watchForNewVersion(reload: () => void = () => window.location.reload()): () => void {
+export function watchForNewVersion(
+  reload: () => void = () => void reloadWhenReady(() => window.location.reload()),
+): () => void {
   if (Platform.OS !== 'web' || typeof document === 'undefined') return () => {};
   const check = versionChecker(runningBundles(), reload);
   const sub = AppState.addEventListener('change', (state) => {
