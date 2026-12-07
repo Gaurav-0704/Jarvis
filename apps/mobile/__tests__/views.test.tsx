@@ -133,6 +133,37 @@ describe('Decision Log and Activity', () => {
     expect(activity).toHaveBeenCalledWith(null);
     expect(actionLabel('chat.message')).toBe('Chat message');
   });
+
+  it('names who did it, with the actor id on tap (#374)', async () => {
+    const entry = (seq: number, actor: string): ActivityEntry => ({
+      seq,
+      ts: '2026-11-22T10:00:00Z',
+      actor,
+      action: `step.${seq}`,
+      target: 'x',
+      details: {},
+    });
+    const items = [
+      entry(1, 'user:u'),
+      entry(2, 'agent:router'),
+      entry(3, 'agent:life_admin'),
+      entry(4, 'agent:personal_ceo'),
+      entry(5, 'system:gmail_sync'),
+      entry(6, 'user:someone-else'),
+    ];
+    await mount(<ActivityScreen />, { activity: jest.fn(async () => ({ items, next_cursor: null })) });
+    await waitFor(() => expect(screen.getByLabelText('Step 1 by You')).toBeTruthy());
+    expect(screen.getByLabelText('Step 2 by Friday')).toBeTruthy(); // the assistant's name, a setting
+    expect(screen.getByLabelText('Step 3 by Life admin')).toBeTruthy();
+    expect(screen.getByLabelText('Step 4 by Personal CEO')).toBeTruthy();
+    expect(screen.getByLabelText('Step 5 by System: Gmail sync')).toBeTruthy();
+    expect(screen.getByLabelText('Step 6 by Another user')).toBeTruthy();
+    expect(screen.queryByText(/user:u/)).toBeNull(); // no raw id until asked
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Step 1 by You'));
+    });
+    expect(screen.getByText('Actor id: user:u')).toBeTruthy();
+  });
 });
 
 describe('Calendar', () => {
