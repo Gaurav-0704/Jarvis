@@ -150,6 +150,9 @@ describe('Decision Log and Activity', () => {
       entry(4, 'agent:personal_ceo'),
       entry(5, 'system:gmail_sync'),
       entry(6, 'user:someone-else'),
+      entry(7, 'system'),
+      entry(8, 'executor'),
+      entry(9, 'robot:x'),
     ];
     await mount(<ActivityScreen />, { activity: jest.fn(async () => ({ items, next_cursor: null })) });
     await waitFor(() => expect(screen.getByLabelText('Step 1 by You')).toBeTruthy());
@@ -158,11 +161,20 @@ describe('Decision Log and Activity', () => {
     expect(screen.getByLabelText('Step 4 by Personal CEO')).toBeTruthy();
     expect(screen.getByLabelText('Step 5 by System: Gmail sync')).toBeTruthy();
     expect(screen.getByLabelText('Step 6 by Another user')).toBeTruthy();
+    expect(screen.getByLabelText('Step 7 by System')).toBeTruthy();
+    expect(screen.getByLabelText('Step 8 by Executor')).toBeTruthy();
+    expect(screen.getByLabelText('Step 9 by robot:x')).toBeTruthy(); // unknown: shown as stored
     expect(screen.queryByText(/user:u/)).toBeNull(); // no raw id until asked
     await act(async () => {
       fireEvent.press(screen.getByLabelText('Step 1 by You'));
     });
     expect(screen.getByText('Actor id: user:u')).toBeTruthy();
+    const card = screen.getByLabelText('Step 1 by You, id user:u');
+    expect(card.props.accessibilityState).toEqual({ expanded: true });
+    await act(async () => {
+      fireEvent.press(card);
+    });
+    expect(screen.queryByText('Actor id: user:u')).toBeNull(); // a second tap hides it
   });
 });
 

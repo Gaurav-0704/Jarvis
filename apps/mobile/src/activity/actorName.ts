@@ -32,11 +32,6 @@ export function actorName(actor: string, me: { user_id: string; assistant_name: 
       return rest ? `System: ${words(rest)}` : 'System';
     case 'executor':
       return 'Executor';
-    case 'peer':
-    case 'peer_message':
-      return 'Another assistant';
-    case 'device':
-      return 'A device';
     default:
       return actor;
   }

@@ -36,6 +36,8 @@ function Entry({ entry: e, who }: { entry: ActivityEntry; who: string }) {
   return (
     <Card
       accessibilityLabel={`${actionLabel(e.action)} by ${who}${showId ? `, id ${e.actor}` : ''}`}
+      accessibilityHint="Shows the actor id the log holds"
+      expanded={showId}
       onPress={() => setShowId((v) => !v)}
     >
       <CardTitle>{actionLabel(e.action)}</CardTitle>
