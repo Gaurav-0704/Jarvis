@@ -896,3 +896,85 @@ def test_every_path_the_federation_node_is_trusted_on_is_served(two: Two) -> Non
     started app serves, so the list can't run ahead of the code."""
     served = set(two.alice.app.openapi()["paths"])  # as app.py enumerates
     assert served >= FEDERATION_PATHS, FEDERATION_PATHS - served
+
+
+# --- OpenClaw advisory families (#450) ----------------------------------------
+
+
+def _to_bob(two: Two, kind: str, payload: dict[str, Any]) -> Any:
+    """An envelope from Alice's real keys and handle to Bob's pending
+    pairing, as Alice's executor would send it, but with any payload."""
+    bob_row = _peer(two.bob)
+    with two.alice.factory() as db:
+        from jarvis_core.federation import identity_for
+
+        alice_keys = identity_for(db, two.alice.owner)
+        assert alice_keys is not None
+    with two.bob.factory() as db:
+        from jarvis_core.federation import identity_for
+
+        bob_keys = identity_for(db, two.bob.owner)
+        assert bob_keys is not None
+    wire = seal_envelope(
+        kind=kind,
+        payload=payload,
+        sender=alice_keys,
+        sender_handle=bob_row.their_handle,
+        recipient=bob_keys.public,
+        recipient_handle=bob_row.my_handle,
+        now=int(time.time()),
+    )
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "1",
+                "role": "agent",
+                "parts": [{"data": {"envelope": base64.b64encode(wire).decode()}}],
+            }
+        },
+    }
+    return two.bob.client.post(
+        "/federation/inbox", json=rpc, headers={"Host": BOB_HOST}
+    )
+
+
+def test_a_peer_cant_declare_its_own_level_when_accepting(two: Two) -> None:
+    """OpenClaw GHSA-hf68-49fm-59cq / GHSA-gg9v-mgcp-v6m7 family: pairing
+    that let the other side choose or widen its own scope. Here the inviter's
+    acceptance carries ``level: partner``. Bob chose Friend when he redeemed;
+    the acceptance is refused and the pairing stays pending at Friend.
+    Control: the same acceptance without a level makes it active, still at
+    the level Bob chose."""
+    _redeem(two, _invite(two))
+    assert (_peer(two.bob).status, _peer(two.bob).level) == ("pending", "friend")
+    widened = _to_bob(two, "pair_accept", {"name": "Alice", "level": "partner"})
+    assert widened.status_code == 400
+    assert (_peer(two.bob).status, _peer(two.bob).level) == ("pending", "friend")
+    ok = _to_bob(two, "pair_accept", {"name": "Alice"})
+    assert ok.status_code == 200, ok.text
+    assert (_peer(two.bob).status, _peer(two.bob).level) == ("active", "friend")
+
+
+def test_only_the_owner_with_a_recent_passkey_can_make_an_invite(two: Two) -> None:
+    """OpenClaw GHSA-xr4f-mjxj-w6w5 family: someone other than the owner
+    could issue pairing codes. Here an invite needs the owner's own session
+    and a recent passkey; a peer (or anyone) without a session gets 401.
+    Control: the owner with a recent passkey gets one."""
+    assert two.alice.client.post("/federation/invites").status_code == 401
+    with two.alice.factory() as db:
+        before = db.scalar(select(func.count()).select_from(FederationInvite))
+    settings = two.alice.app.state.settings
+    two.alice.app.state.settings = settings.model_copy(
+        update={"step_up_window_seconds": 0}
+    )
+    try:
+        r = two.alice.client.post("/federation/invites", headers=two.alice.auth)
+        assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+    finally:
+        two.alice.app.state.settings = settings
+    with two.alice.factory() as db:
+        assert db.scalar(select(func.count()).select_from(FederationInvite)) == before
+    assert _invite(two).startswith("jarvis")  # control
