@@ -16,7 +16,7 @@ export const FILING_GIVE_UP_MS = 90_000;
 
 export type Filing =
   | { state: 'filing'; task: string }
-  | { state: 'filed'; task: string; waiting: number }
+  | { state: 'filed'; task: string; waiting: number; note: string | null }
   | { state: 'slow'; task: string };
 
 /** What to say, and the link to show, for each filing state. */
@@ -25,23 +25,32 @@ export function filingText(f: Filing): { text: string; link: string } {
     case 'filing':
       return { text: CAPTURED, link: 'Open the task' };
     case 'filed':
-      return f.waiting > 0
-        ? { text: 'Filed.', link: `Review suggestions (${f.waiting})` }
-        : { text: 'Filed. Nothing to accept this time.', link: 'See the reply' };
+      if (f.waiting > 0) return { text: 'Filed.', link: `Review suggestions (${f.waiting})` };
+      // A refusal or failure says why, in the server's words (#361).
+      if (f.note) return { text: f.note, link: 'See the reply' };
+      return { text: 'Filed. Nothing to accept this time.', link: 'See the reply' };
     case 'slow':
       return { text: 'Still filing.', link: 'Open the task to follow it' };
   }
 }
 
 /**
- * Whether the capture's task has an answer yet (any message that isn't the
- * owner's), and how many suggestions wait for a decision.
+ * Whether the capture's task reached a final state (#361), from the turn's
+ * own status rather than the order of its messages: null while it is still
+ * working; otherwise how many suggestions wait for a decision and, when it
+ * stopped or failed, the note that ended it.
  */
-export async function filingDone(api: ApiClient, task: string): Promise<number | null> {
-  const page = await api.taskMessages(task);
-  if (!page.items.some((m) => m.role !== 'user')) return null;
+export async function filingDone(
+  api: ApiClient,
+  task: string,
+): Promise<{ waiting: number; note: string | null } | null> {
+  const turn = await api.taskTurn(task);
+  if (turn.state === 'working') return null;
   const s = await api.taskSuggestions(task);
-  return [...s.commitments, ...s.facts].filter((r) => r.status === 'suggested').length;
+  const waiting = [...s.commitments, ...s.facts].filter((r) => r.status === 'suggested').length;
+  if (turn.state === 'done') return { waiting, note: null };
+  const fallback = turn.state === 'failed' ? 'Filing didn’t finish. Open the task to try again.' : null;
+  return { waiting, note: turn.note ?? fallback };
 }
 
 /**
@@ -72,10 +81,10 @@ export function CaptureBox() {
         return;
       }
       call((api) => filingDone(api, filingTask))
-        .then((waiting) => {
-          if (active && waiting !== null) {
+        .then((done) => {
+          if (active && done !== null) {
             clearInterval(timer);
-            setFiling({ state: 'filed', task: filingTask, waiting });
+            setFiling({ state: 'filed', task: filingTask, ...done });
           }
         })
         .catch(() => undefined); // try again on the next tick
