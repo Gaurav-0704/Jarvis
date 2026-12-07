@@ -95,7 +95,6 @@ def test_copy_without_facts_is_allowed() -> None:  # control
         {"draft": {"body": "x" * 4001}},
         {"draft": {"title": ""}},
         {"drafts": [content()["drafts"][0]] * 4},
-        {"questions": ["Our churn is 4%."]},
         {"drafts": [], "questions": []},
     ],
     ids=[
@@ -110,13 +109,23 @@ def test_copy_without_facts_is_allowed() -> None:  # control
         "oversize-body",
         "empty-title",
         "too-many-drafts",
-        "statement-as-question",
         "nothing",
     ],
 )
 def test_bad_content_is_refused_whole(change: dict[str, Any]) -> None:
     with pytest.raises(AgentOutputError):
         parse_result(json.dumps(content(**change)), KNOWN)
+
+
+def test_review_194_a_statement_posing_as_a_question_is_dropped() -> None:
+    """Shown unverified, so it isn't shown; the rest of the result stands."""
+    result = parse_result(
+        json.dumps(content(questions=["Our churn is 4%.", "Who is the audience?"])),
+        KNOWN,
+    )
+    assert result.questions == ("Who is the audience?",)
+    assert result.drafts  # the drafts are kept
+    assert result.dropped_questions == 1  # counted (review of #355)
 
 
 def test_content_prompt_has_no_way_out() -> None:
@@ -383,3 +392,32 @@ async def test_review_193_the_budget_estimate_covers_a_real_round_2_call() -> No
         call = provider.calls[-1]
         sent = call.system + "".join(m.content for m in call.messages)
         assert estimate_input_tokens(sent) <= estimate, member
+
+
+@pytest.mark.anyio
+async def test_review_322_the_envelope_hold_survives_a_cancellation() -> None:
+    """A cancellation that lands while the Board's envelope is being written
+    waits for it, so the hold is never written but lost (review of #322)."""
+    from decimal import Decimal
+
+    import anyio
+
+    from jarvis_agents.roles import Role
+
+    class SlowGuard(FakeSpendGuard):
+        finished = False
+
+        async def reserve(self, *args: Any, **kwargs: Any) -> Any:
+            await anyio.sleep(0.05)  # the database write
+            held = await super().reserve(*args, **kwargs)
+            SlowGuard.finished = True
+            return held
+
+    gateway = Gateway(
+        RoleModels(models=DEFAULT_MODELS), FakeProvider(script=[]), SlowGuard()
+    )
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(gateway.hold_budget, OWNER, Role.BOARD, Decimal("1"))
+        await anyio.sleep(0.01)
+        tg.cancel_scope.cancel()
+    assert SlowGuard.finished  # without the shield the write would be cut off

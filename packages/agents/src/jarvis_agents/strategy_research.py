@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -213,15 +214,16 @@ class ResearchResult:
 def clean_questions(raw: object) -> tuple[str, ...]:
     """Questions for the owner: at most :data:`MAX_QUESTIONS`, each one
     short and ending in "?". They are shown unverified, so their shape is
-    kept tight: a statement posing as a question is refused (#174)."""
+    kept tight: a statement posing as a question is dropped (#174, #194)."""
     out: list[str] = []
     for x in clean_list(raw, "questions", MAX_QUESTIONS):
         q = " ".join(clean_text(x, "question", MAX_QUESTION_CHARS).split())
         if not q:
             continue
         if not q.endswith("?"):
-            msg = "a question must end with a question mark"
-            raise AgentOutputError(msg)
+            # A statement posing as a question is dropped, not shown, and
+            # the rest of the result stands (#194; it used to refuse all).
+            continue
         out.append(q)
     return tuple(out)
 
@@ -229,14 +231,82 @@ def clean_questions(raw: object) -> tuple[str, ...]:
 _FIGURE = re.compile(r"\d[\d.,]*")
 
 
+_YEAR = re.compile(r"(?:19|20)\d\d")
+# Words that make a figure an amount, a rate or a count: never a time.
+_UNIT_WORDS = re.compile(
+    r"\s*(?:%|pct\b|per\s*cent\b|percent\b|bps\b|basis\s+points?\b|bn\b|mn\b"
+    r"|million\b|billion\b|thousand\b|[kmb]\b|dollars?\b|euros?\b|pounds?\b"
+    r"|yen\b|rupees?\b|francs?\b)",
+    re.IGNORECASE,
+)
+# Currency codes, any case (review of #355): an explicit ISO list, plus any
+# upper-case three-letter code.
+_CODE = re.compile(
+    r"\s*(?:(?i:usd|eur|gbp|inr|jpy|cny|chf|cad|aud|nzd|sgd|hkd|sek|nok|dkk"
+    r"|brl|mxn|zar|krw|rub)|[A-Z]{3})\b"
+)
+# A year is a time only as a whole time phrase (review of #355, fail closed):
+# right after one of these words or a quarter label ...
+_TIME_BEFORE = re.compile(
+    r"(?:\b(?:in|since|during|until|before|after|by)|\bq[1-4]"
+    # the second year of "in 2026 or 2027"
+    r"|\b(?:in|since|during|until|before|after|by)\s+(?:q[1-4]\s+)?(?:19|20)\d\d"
+    r"\s+(?:and|or|to))\s+$",
+    re.IGNORECASE,
+)
+# ... and followed by the end, punctuation, or and/or/to and another year.
+_TIME_AFTER = re.compile(
+    r"\s*(?:$|[?.!,;:)]|(?:and|or|to)\s+(?:q[1-4]\s+)?(?:19|20)\d\d\b)",
+    re.IGNORECASE,
+)
+
+
+def _symbol_next_to(before: str, after: str) -> bool:
+    """A currency symbol (Unicode Sc) or a letter right against the figure."""
+    left = before.rstrip()[-1:] if before.rstrip() else ""
+    right = after[:1]
+    return bool(
+        (left and unicodedata.category(left) == "Sc")
+        or (right and (unicodedata.category(right) == "Sc" or right.isalpha()))
+    )
+
+
+def _needs_source(question: str, start: int, end: int, figure: str) -> bool:
+    """Whether a figure in a question needs a source in the owner's words.
+    Exempt, as names of a time: a quarter label (Q4), and a year that is a
+    whole time phrase: after in/since/during/until/before/after/by or a
+    quarter label, and followed by the end, punctuation, or and/or/to and
+    another year ("in 2026?", "by Q4 2026,", "from 2026 to 2027"). Anything
+    else is treated as an amount and needs a source: fail closed (review of
+    #355). A currency symbol, unit, code or attached letter always does."""
+    before, after = question[:start], question[end:]
+    if _symbol_next_to(before, after) or _UNIT_WORDS.match(after) or _CODE.match(after):
+        return True
+    if before[-1:] in ("Q", "q") and len(figure) == 1:
+        return False  # a quarter label names a time
+    return not (
+        _YEAR.fullmatch(figure)
+        and _TIME_BEFORE.search(before)
+        and _TIME_AFTER.match(after)
+    )
+
+
 def sourced_questions(questions: Sequence[str], owner_text: str) -> tuple[str, ...]:
     """Questions are shown unverified, so a figure in one could smuggle an
-    unsourced fact (#174): keep a question only if every figure in it is in
-    the owner's own messages. Others are dropped, not shown."""
+    unsourced fact (#174): keep a question only if every figure that needs a
+    source is in the owner's own messages. Years and quarter labels pass;
+    money and percentages never do without a source. Others are dropped."""
     said = {f.rstrip(".,") for f in _FIGURE.findall(owner_text)}
-    return tuple(
-        q for q in questions if all(f.rstrip(".,") in said for f in _FIGURE.findall(q))
-    )
+
+    def ok(q: str) -> bool:
+        for m in _FIGURE.finditer(q):
+            figure = m.group().rstrip(".,")
+            end = m.start() + len(figure)  # punctuation after it stays "after"
+            if _needs_source(q, m.start(), end, figure) and figure not in said:
+                return False
+        return True
+
+    return tuple(q for q in questions if ok(q))
 
 
 def exact_fields(raw: object, names: Sequence[str], what: str) -> dict[str, Any]:
@@ -388,6 +458,7 @@ def parse_result(
         msg = "two options have the same name"
         raise AgentOutputError(msg)
     questions = clean_questions(data["questions"])
+    asked = len(data["questions"]) if isinstance(data["questions"], list) else 0
     if not (summary and (findings or options or questions)):
         msg = "result has no summary, findings, options or questions"
         raise AgentOutputError(msg)
@@ -397,6 +468,8 @@ def parse_result(
         options=options,
         questions=questions,
         pages=pages if pages_allowed else (),
+        # Statements posing as questions were dropped (#194).
+        dropped_questions=max(asked - len(questions), 0),
     )
 
 
@@ -457,7 +530,9 @@ async def run[R: Reservation](
         findings=result.findings,
         options=result.options,
         questions=questions,
-        dropped_questions=len(result.questions) - len(questions),
+        dropped_questions=result.dropped_questions
+        + len(result.questions)
+        - len(questions),
         request_id=response.request_id,
         prompt_ref=prompt.ref,
         pages=result.pages,

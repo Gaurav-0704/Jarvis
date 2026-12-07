@@ -432,7 +432,7 @@ async def test_review_174_questions_cant_carry_unsourced_figures() -> None:
         "What do competitors charge?",  # no figure: kept
         "Is 30 dollars still right after churn of 4%?",  # owner's figures
         "Did you know rivals charge 12 dollars?",  # unsourced figure
-        "Should we plan for 2027?",  # unsourced year
+        "Should we expand in 2027?",  # a year as a time phrase: kept
     ]
     provider = FakeProvider(
         script=[json.dumps(research(options=[], questions=questions))]
@@ -455,5 +455,72 @@ async def test_review_174_questions_cant_carry_unsourced_figures() -> None:
     assert result.questions == (
         "What do competitors charge?",
         "Is 30 dollars still right after churn of 4%?",
+        "Should we expand in 2027?",
     )
-    assert result.dropped_questions == 2
+    assert result.dropped_questions == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "kept"),
+    [
+        ("Is Q4 the right launch window?", True),  # a quarter label
+        ("Should we expand in 2027?", True),  # a year as a time phrase
+        ("Did revenue reach $2027 last month?", False),  # money, not a year
+        ("Is 2027% growth realistic?", False),  # a percentage
+        ("Can we hit 12 dollars in Q3?", False),  # unsourced money
+        ("Can we hit 30 dollars in Q3?", True),  # the owner's money, a quarter
+    ],
+)
+def test_review_329_years_and_quarters_pass_money_and_percentages_dont(
+    question: str, kept: bool
+) -> None:
+    from jarvis_agents.strategy_research import sourced_questions
+
+    owner = "We charge 30 dollars."
+    assert (sourced_questions([question], owner) == (question,)) is kept
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Should we price it at 2026€?",
+        "Is 2026bn the market size?",
+        "Is ₹2026 a fair price?",
+        "Was it ¥1999 last year?",
+        "Can we charge 2026 CHF?",
+        "Is 2000 pct growth possible?",
+        "Is 2026 per cent too high?",
+        "Should we cut 2026 bps?",
+        "Should we target the 2000 customers?",
+        # Re-verify of #355: amounts after for/of/by, and a lower-case code.
+        "Should we sell for 2000 a seat?",
+        "Is a base of 2000 users enough?",
+        "Can we grow by 2000 customers?",
+        "Is a price of 2000 fair?",
+        "Should we hire for 1999 per month?",
+        "Can we grow by 2000 usd?",
+        "Is it for 2000 and 2001 users?",  # "and" doesn't make counts a time
+    ],
+)
+def test_review_355_money_rates_and_counts_never_pass_as_years(question: str) -> None:
+    """The reviewer's probes: every one is an amount, a rate or a count."""
+    from jarvis_agents.strategy_research import sourced_questions
+
+    assert sourced_questions([question], "We charge 30 dollars.") == ()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Should we launch in 2026, and grow?",
+        "Should we expand in 2027?",
+        "Should we launch in 2026 or 2027?",
+        "Can we ship by Q4 2026?",
+        "Has it changed since 1999?",
+        "Is Q3 too early?",
+    ],
+)
+def test_review_355_years_and_quarters_as_times_pass(question: str) -> None:
+    from jarvis_agents.strategy_research import sourced_questions
+
+    assert sourced_questions([question], "We charge 30 dollars.") == (question,)

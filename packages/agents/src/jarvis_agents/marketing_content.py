@@ -219,10 +219,17 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> ContentResult:
         for d in clean_list(data["drafts"], "drafts", MAX_DRAFTS)
     )
     questions = clean_questions(data["questions"])
+    asked = len(data["questions"]) if isinstance(data["questions"], list) else 0
     if not (summary and (drafts or questions)):
         msg = "result has no summary, drafts or questions"
         raise AgentOutputError(msg)
-    return ContentResult(summary=summary, drafts=drafts, questions=questions)
+    return ContentResult(
+        summary=summary,
+        drafts=drafts,
+        questions=questions,
+        # Statements posing as questions were dropped (#194).
+        dropped_questions=max(asked - len(questions), 0),
+    )
 
 
 async def run[R: Reservation](
@@ -268,7 +275,9 @@ async def run[R: Reservation](
         summary=result.summary,
         drafts=result.drafts,
         questions=questions,
-        dropped_questions=len(result.questions) - len(questions),
+        dropped_questions=result.dropped_questions
+        + len(result.questions)
+        - len(questions),
         request_id=response.request_id,
         prompt_ref=prompt.ref,
     )

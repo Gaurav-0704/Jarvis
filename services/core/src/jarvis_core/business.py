@@ -573,10 +573,12 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
+        stopped = False
         for _, step in sorted(steps):
-            # Each step stops on its own: its note is kept and the other
-            # request is still answered in this pass, so a pending Board
-            # never fires later on an unrelated message (review of #329).
+            # Each step stops on its own and the other request is still
+            # answered in this pass, so a pending Board never fires later on
+            # an unrelated message (review of #329). Its note is posted at
+            # once, in order, so no later exit can lose it (review of #355).
             try:
                 if step == "work":
                     _work(run, task, today, time_zone, thread)
@@ -585,8 +587,15 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             except _Stop as stop:
                 run.db.rollback()
                 run.add("system", _NOTES.get(stop.note, stop.note))
-                run.db.commit()
+                run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
+                stopped = True
+        if stopped:
+            # The turn still ends as stopped: the run takes no further pass,
+            # as for any stop. The notes are already in the thread.
+            raise _Stop("", posted=True)
     except _Stop as stop:
+        if stop.posted:
+            raise
         raise _Stop(_NOTES.get(stop.note, stop.note)) from None
 
 
@@ -921,13 +930,15 @@ def _followup_texts(
     points = 3 * board.MAX_POINTS
     point = MAX_POINT_DATA_CHARS
     thread_text = threads_render(thread)
-    verifier = prompts.load("verifier").text + thread_text + "x" * (points * point)
+    # 4 bytes a character: the estimate counts bytes (review of #322).
+    pad = board.WORST_CHAR
+    verifier = prompts.load("verifier").text + thread_text + pad * (points * point)
     review = (
         prompts.load(business_ceo.REVIEW_PROMPT).render(assistant_name=name)
         + seat.scope
         + BOARD_BRIEF
         + thread_text
-        + "x" * (points * point + 2000)
+        + pad * (points * point + 2000)
     )
     return verifier, review
 
