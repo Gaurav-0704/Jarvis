@@ -7,6 +7,9 @@ import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { Thread } from '@/chat/Thread';
 
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
+
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 const msg = (id: string, role: Message['role'], body: string): Message => ({
   id,
@@ -59,6 +62,27 @@ describe('Thread', () => {
     expect(sendChat).toHaveBeenCalledWith('Book the dentist');
     expect(screen.getByText('not connected')).toBeTruthy();
     expect(screen.getByLabelText('Message').props.value).toBe('');
+  });
+
+  // #362: the link to a task the message started shows from the send's own
+  // response, without waiting for the next load.
+  it('links the task a sent message started at once', async () => {
+    const started = { ...msg('m5', 'user', 'Research my pricing'), started_task: 't7' };
+    const reply = msg('m6', 'assistant', 'Started a business task: Pricing.');
+    const chatMessages = jest.fn(async () => ({ items: [], next_cursor: null }));
+    await mount({ chatMessages, sendChat: jest.fn(async () => ({ messages: [started, reply] })) });
+    await waitFor(() => expect(chatMessages).toHaveBeenCalled());
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Message'), 'Research my pricing');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Send' }));
+    });
+    expect(chatMessages).toHaveBeenCalledTimes(1); // no reload needed
+    await act(async () => {
+      fireEvent.press(screen.getByRole('link', { name: 'Open the task this started' }));
+    });
+    expect(mockPush).toHaveBeenCalledWith({ pathname: '/task/[id]', params: { id: 't7' } });
   });
 
   it('keeps the draft and shows an error when sending fails', async () => {
