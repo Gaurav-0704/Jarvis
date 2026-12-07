@@ -319,6 +319,17 @@ def test_status_moves(
     assert client.post(f"/commitments/{cid}/{action}", headers=h).status_code == code
 
 
+def test_a_past_due_date_is_saved(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#366 review: a date in the past is kept on purpose; it records
+    something already late."""
+    owner, h = _owner(migrated_engine, app_settings)
+    cid = _seed(migrated_engine, owner)
+    r = client.patch(f"/commitments/{cid}", headers=h, json={"due": "2020-01-15"})
+    assert (r.status_code, r.json()["due"]) == (200, "2020-01-15")
+
+
 def test_a_done_commitment_can_be_reopened(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:

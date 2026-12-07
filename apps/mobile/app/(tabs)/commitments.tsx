@@ -24,14 +24,20 @@ export function promiseLine(c: Commitment): string {
   return c.direction === 'by_me' ? `You promised ${who}` : `${who} promised you`;
 }
 
+/** The due-date years the app accepts (#366 review): anything else is a typo. */
+export const DUE_YEARS = { min: 1900, max: 2200 };
+
 /**
- * A due date as typed: empty (no date) or a real YYYY-MM-DD date (#366).
+ * A due date as typed: empty (no date) or a real YYYY-MM-DD date between
+ * DUE_YEARS (#366). A past date is fine: it records something already late.
  * Returns the value to send, or undefined when it isn't a valid date.
  */
 export function dueValue(text: string): string | null | undefined {
   const d = text.trim();
   if (!d) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return undefined;
+  const year = Number(d.slice(0, 4));
+  if (year < DUE_YEARS.min || year > DUE_YEARS.max) return undefined;
   const parsed = new Date(`${d}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === d ? d : undefined;
 }
@@ -61,7 +67,8 @@ export default function CommitmentsScreen() {
     }
   }
 
-  async function save(c: Commitment, what: string, who: string, due: string | null) {
+  /** True when saved; the card leaves edit mode only then. */
+  async function save(c: Commitment, what: string, who: string, due: string | null): Promise<boolean> {
     try {
       // A reminder may name nobody; an empty who is left unchanged. The due
       // date is sent only when it changed; empty clears it (#366).
@@ -70,8 +77,10 @@ export default function CommitmentsScreen() {
       const updated = await call((api) => api.editCommitment(c.id, patch));
       setError(null);
       list.replace((x) => x.id === c.id, updated);
+      return true;
     } catch (err) {
       setError(errorText(err).replace("Couldn't load", "Couldn't save"));
+      return false;
     }
   }
 
@@ -119,7 +128,7 @@ function CommitmentCard({
 }: {
   c: Commitment;
   onAct: (c: Commitment, action: CommitmentMove) => void;
-  onSave: (c: Commitment, what: string, who: string, due: string | null) => void;
+  onSave: (c: Commitment, what: string, who: string, due: string | null) => Promise<boolean>;
 }) {
   const t = useTheme();
   const router = useRouter();
@@ -128,6 +137,7 @@ function CommitmentCard({
   const [who, setWho] = useState(c.who);
   const [due, setDue] = useState(c.due ?? '');
   const dueOk = dueValue(due) !== undefined;
+  const [saving, setSaving] = useState(false);
   const route = routeFor(c.source?.link ?? null);
 
   return (
@@ -159,7 +169,8 @@ function CommitmentCard({
           />
           {!dueOk && (
             <Text accessibilityRole="alert" style={{ color: t.danger, fontSize: 13 }}>
-              Use a date like 2026-12-31, or leave it empty.
+              Use a date like 2026-12-31 (years {DUE_YEARS.min} to {DUE_YEARS.max}), or leave it
+              empty.
             </Text>
           )}
         </View>
@@ -188,10 +199,15 @@ function CommitmentCard({
           <>
             <Action
               label="Save"
-              disabled={!what.trim() || (c.direction !== 'self' && !who.trim()) || !dueOk}
+              disabled={saving || !what.trim() || (c.direction !== 'self' && !who.trim()) || !dueOk}
               onPress={() => {
-                setEditing(false);
-                onSave(c, what.trim(), who.trim(), dueValue(due) ?? null);
+                // Leave edit mode only once it saved: on an error the
+                // owner's edits stay in the fields (#366 review).
+                setSaving(true);
+                void onSave(c, what.trim(), who.trim(), dueValue(due) ?? null).then((ok) => {
+                  setSaving(false);
+                  if (ok) setEditing(false);
+                });
               }}
             />
             <Action
