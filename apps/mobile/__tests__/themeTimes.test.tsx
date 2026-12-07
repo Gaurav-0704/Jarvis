@@ -46,9 +46,27 @@ describe('event times (#377)', () => {
     expect(text).toMatch(/Dec 15, 2026.*to Dec 16, 2026/);
   });
 
-  it('an unknown zone falls back; a value that is not a date stays as it is', () => {
-    expect(formatRangeIn('2026-12-15T15:00:00Z', '2026-12-15T15:45:00Z', 'Mars/Olympus')).toMatch(/2026/);
+  it('an unknown zone shows the times as sent, never in the device zone', () => {
+    const start = '2026-12-15T10:00:00-05:00';
+    const end = '2026-12-15T10:45:00-05:00';
+    expect(formatRangeIn(start, end, 'Mars/Olympus')).toBe(`${start} to ${end}`);
+    expect(formatRangeIn(start, end, '')).toBe(`${start} to ${end}`);
     expect(formatRangeIn('s', 'e', 'UTC')).toBe('s to e');
+  });
+
+  it('an approval with an unknown zone shows the offset next to the zone label', () => {
+    const lines = payloadLines({
+      id: 'a2',
+      action: 'calendar.event.create',
+      status: 'pending',
+      payload: {
+        title: 'Meeting (power.example)',
+        start: '2026-12-15T10:00:00-05:00',
+        end: '2026-12-15T10:45:00-05:00',
+        time_zone: 'Mars/Olympus',
+      },
+    } as unknown as Approval);
+    expect(lines[1]).toBe('2026-12-15T10:00:00-05:00 to 2026-12-15T10:45:00-05:00 (Mars/Olympus)');
   });
 
   it('an approval shows no raw ISO time', () => {
