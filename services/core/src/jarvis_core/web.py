@@ -7,20 +7,29 @@ requires a session. API paths and app paths can't collide, because the app
 is confined to ``/app/``.
 
 Security headers (CSP and friends) go on **every** response, API included.
+
+Compression (#383): the build writes brotli and gzip copies next to each
+text file of the export (``apps/mobile/scripts/compress-web.mjs``), and
+:class:`SpaFiles` serves the best one the browser accepts. Everything else
+(API JSON, a dev export without the copies) goes through ``GZipMiddleware``.
 """
 
 from __future__ import annotations
 
+import mimetypes
+import os
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
-from starlette.staticfiles import StaticFiles
+from starlette.responses import FileResponse, Response
+from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import Scope
 
 APP_PREFIX = "/app"
@@ -47,6 +56,11 @@ CSP = "; ".join(
         "frame-ancestors 'none'",
     ]
 )
+
+# Precompressed copies, best first: (Accept-Encoding token, file suffix).
+PRECOMPRESSED = (("br", ".br"), ("gzip", ".gz"))
+# Below this a response isn't worth compressing (headers cost more).
+GZIP_MINIMUM_SIZE = 1000
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": CSP,
@@ -82,7 +96,8 @@ class SpaFiles(StaticFiles):
     Only extension-less paths fall back (``/app/tasks``, ``/app/task/<id>``).
     A missing asset (``/app/x.js``) stays a 404. Hashed bundles are cached
     for a year; the HTML shell, the service worker and the manifest are
-    always revalidated so updates reach clients.
+    always revalidated so updates reach clients. A precompressed copy is
+    served when the browser accepts it (:func:`accepted_encodings`).
     """
 
     async def get_response(self, path: str, scope: Scope) -> Response:
@@ -92,11 +107,61 @@ class SpaFiles(StaticFiles):
             if exc.status_code != 404 or "." in Path(path).name:
                 raise
             response = await super().get_response("index.html", scope)
+        if isinstance(response, FileResponse):
+            response = self._precompressed(response, scope)
         if path.startswith("_expo/static/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-cache"
         return response
+
+    def _precompressed(self, response: FileResponse, scope: Scope) -> Response:
+        """Swap ``response`` for its ``.br``/``.gz`` copy if the client takes it.
+
+        The copy sits next to the file StaticFiles already resolved, so it
+        can't escape the directory. It keeps the original's content type.
+        """
+        original = str(response.path)
+        copies = [
+            (token, original + suffix)
+            for token, suffix in PRECOMPRESSED
+            if os.path.isfile(original + suffix)
+        ]
+        if not copies:
+            return response
+        request_headers = Headers(scope=scope)
+        accepted = accepted_encodings(request_headers.get("accept-encoding", ""))
+        for token, copy in copies:
+            if token not in accepted:
+                continue
+            media_type = mimetypes.guess_type(original)[0] or "text/plain"
+            served = FileResponse(
+                copy, stat_result=os.stat(copy), media_type=media_type
+            )
+            served.headers["Content-Encoding"] = token
+            served.headers["Vary"] = "Accept-Encoding"
+            if self.is_not_modified(served.headers, request_headers):
+                return NotModifiedResponse(served.headers)
+            return served
+        response.headers["Vary"] = "Accept-Encoding"
+        return response
+
+
+def accepted_encodings(header: str) -> frozenset[str]:
+    """The content codings ``header`` accepts (``q=0`` means refused)."""
+    accepted = set()
+    for item in header.split(","):
+        token, *params = (part.strip() for part in item.split(";"))
+        weight = 1.0
+        for param in params:
+            if param.lower().startswith("q="):
+                try:
+                    weight = float(param[2:])
+                except ValueError:
+                    weight = 0.0
+        if token and weight > 0:
+            accepted.add(token.lower())
+    return frozenset(accepted)
 
 
 def mount_web_app(app: FastAPI, web_dir: str | None) -> bool:
@@ -116,3 +181,15 @@ def mount_web_app(app: FastAPI, web_dir: str | None) -> bool:
 def add_security_headers(app: FastAPI, **_: Any) -> None:
     """Install :class:`SecurityHeaders` on ``app``."""
     app.add_middleware(SecurityHeaders)
+
+
+def add_compression(app: FastAPI) -> None:
+    """Gzip responses that aren't compressed yet (#383).
+
+    Precompressed web files already carry ``Content-Encoding`` and pass
+    through; event streams and images are excluded by Starlette. BREACH
+    needs a secret the browser attaches on its own (a cookie) in a body
+    that also echoes attacker input. The API authenticates with bearer
+    tokens plus DPoP, which a cross-site page can't make the browser send.
+    """
+    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE)
