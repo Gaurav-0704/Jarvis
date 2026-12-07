@@ -100,6 +100,9 @@ type Handler = (event: FakeEvent) => void;
 interface FakeEvent {
   request?: FakeRequest;
   data?: unknown;
+  source?: { type: string };
+  clientId?: string;
+  resultingClientId?: string;
   ports?: { postMessage: jest.Mock }[];
   respondWith: jest.Mock;
   waitUntil: jest.Mock;
@@ -148,16 +151,27 @@ function buildCache(shellText: string): string {
   return `static-b${h.toString(16).padStart(8, '0')}`;
 }
 
-function loadWorker(network: (r: FakeRequest) => Promise<unknown>) {
+interface WorkerOptions {
+  /** Caches left by an earlier run of the worker (a restart). */
+  caches?: Map<string, Map<string, unknown>>;
+  /** Make cache writes fail, as when storage is full. */
+  full?: () => boolean;
+}
+
+function loadWorker(network: (r: FakeRequest) => Promise<unknown>, opts: WorkerOptions = {}) {
   const handlers: Record<string, Handler> = {};
-  const caches = new Map<string, Map<string, unknown>>();
+  const caches = opts.caches ?? new Map<string, Map<string, unknown>>();
+  const unregister = jest.fn(async () => true);
   const keyOf = (k: unknown) => (typeof k === 'string' ? k : (k as FakeRequest).url);
   const cacheApi = {
     open: async (name: string) => {
       if (!caches.has(name)) caches.set(name, new Map());
       const c = caches.get(name)!;
       return {
-        put: async (k: unknown, v: unknown) => void c.set(keyOf(k), v),
+        put: async (k: unknown, v: unknown) => {
+          if (opts.full?.()) throw new DOMException('full', 'QuotaExceededError');
+          c.set(keyOf(k), v);
+        },
         match: async (k: unknown) => c.get(keyOf(k)),
         keys: async () => [...c.keys()].map((url) => ({ url })),
         delete: async (k: unknown) => c.delete(keyOf(k)),
@@ -173,7 +187,7 @@ function loadWorker(network: (r: FakeRequest) => Promise<unknown>) {
   };
   const self = {
     addEventListener: (type: string, fn: Handler) => (handlers[type] = fn),
-    registration: { scope: SCOPE },
+    registration: { scope: SCOPE, unregister },
     location: { origin: ORIGIN },
     skipWaiting: () => undefined,
     clients: { claim: async () => undefined },
@@ -188,11 +202,17 @@ function loadWorker(network: (r: FakeRequest) => Promise<unknown>) {
     clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t),
   };
   vm.runInNewContext(code, { self, caches: cacheApi, fetch: fetchFn, URL, ...timers });
-  return { handlers, caches };
+  return { handlers, caches, unregister };
 }
 
-function fire(handlers: Record<string, Handler>, url: string, method = 'GET', mode = 'cors') {
-  const event: FakeEvent = { request: { url, method, mode }, respondWith: jest.fn(), waitUntil: jest.fn() };
+function fire(
+  handlers: Record<string, Handler>,
+  url: string,
+  method = 'GET',
+  mode = 'cors',
+  ids: { clientId?: string; resultingClientId?: string } = {},
+) {
+  const event: FakeEvent = { request: { url, method, mode }, respondWith: jest.fn(), waitUntil: jest.fn(), ...ids };
   handlers.fetch!(event);
   return event;
 }
@@ -206,16 +226,18 @@ const FONT = `${ORIGIN}/app/assets/node_modules/@expo/vector-icons/Fonts/Ionicon
 /** A core serving one build at a time: build `n` is a shell, an entry
  * bundle that names a route chunk (as the real entry's chunk map does),
  * the chunk, and the status-bar script. */
-function core() {
+function core(opts: WorkerOptions = {}) {
   const files = new Map<string, FakeResponse>();
   let shellText = '';
   let hold = false;
   let release: () => void = () => undefined;
   let offline = false;
+  let gateway = false;
   const broken = new Set<string>();
-  const deploy = (n: number, chunk = chunkOf(n)) => {
+  const held = new Map<string, Promise<void>>();
+  const deploy = (n: number, chunk = chunkOf(n), extra = '') => {
     shellText =
-      `<html><script src="/app/status-bar.js"></script>` +
+      `<html>${extra}<script src="/app/status-bar.js"></script>` +
       `<script src="${new URL(entryOf(n)).pathname}" defer></script>build-${n}</html>`;
     files.set(entryOf(n), respond(`var chunks={"771":"${new URL(chunk).pathname}"};`));
     files.set(chunk, respond(`console.log("settings ${n}")`));
@@ -227,26 +249,39 @@ function core() {
     if (offline) throw new TypeError('offline');
     if (r.mode === 'navigate' || r.url === SCOPE) {
       if (hold) await new Promise<void>((resolve) => (release = resolve));
+      // The tunnel in front of a sleeping laptop answers at once, with an error page.
+      if (gateway) return respond('<html>Bad gateway</html>', 'text/html', 502);
       return html(shellText);
     }
+    await held.get(r.url);
     if (broken.has(r.url)) throw new TypeError('connection lost');
     return files.get(r.url) ?? respond('', 'text/plain', 404);
   });
-  const worker = loadWorker(net);
-  const load = () => fire(worker.handlers, SCOPE, 'GET', 'navigate');
+  const worker = loadWorker(net, opts);
+  const load = (clientId?: string) => fire(worker.handlers, SCOPE, 'GET', 'navigate', { resultingClientId: clientId });
   /** A page load, and the background work it started. */
-  const open = async () => {
-    const event = load();
+  const open = async (clientId?: string) => {
+    const event = load(clientId);
     const page = (await event.respondWith.mock.calls[0][0]) as FakeResponse;
     await event.waitUntil.mock.calls[0][0];
     return page.text();
   };
-  const get = async (url: string) => (await fire(worker.handlers, url).respondWith.mock.calls[0][0]) as FakeResponse;
+  const get = async (url: string, clientId?: string) =>
+    (await fire(worker.handlers, url, 'GET', 'cors', { clientId }).respondWith.mock.calls[0][0]) as FakeResponse;
   const cachedShell = async () => {
     const s = worker.caches.get('shell-v1')?.get(SCOPE) as FakeResponse | undefined;
     return s ? s.text() : null;
   };
   const buildCaches = () => [...worker.caches.keys()].filter((n) => n.startsWith('static-'));
+  /** Hold a file's download until the returned function is called. */
+  const holdFile = (url: string) => {
+    let go: () => void = () => undefined;
+    held.set(url, new Promise<void>((resolve) => (go = resolve)));
+    return () => {
+      held.delete(url);
+      go();
+    };
+  };
   return {
     ...worker,
     net,
@@ -256,10 +291,12 @@ function core() {
     get,
     cachedShell,
     buildCaches,
+    holdFile,
     slow: () => (hold = true),
     fast: () => (hold = false),
     release: () => release(),
     offline: (on = true) => (offline = on),
+    gateway: (on = true) => (gateway = on),
     breakFile: (url: string) => broken.add(url),
     fixFile: (url: string) => broken.delete(url),
   };
@@ -518,10 +555,16 @@ describe('service worker offline shell', () => {
   });
 
   describe('the page asks before reloading into a new deploy (#407 review)', () => {
-    function ask(c: ReturnType<typeof core>, data: unknown = { type: 'prepare-update' }, withPort = true) {
+    function ask(
+      c: ReturnType<typeof core>,
+      data: unknown = { type: 'prepare-update' },
+      withPort = true,
+      source: { type: string } | null = { type: 'window' },
+    ) {
       const port = { postMessage: jest.fn() };
       const event: FakeEvent = {
         data,
+        source: source ?? undefined,
         ports: withPort ? [port] : [],
         respondWith: jest.fn(),
         waitUntil: jest.fn(),
@@ -562,6 +605,9 @@ describe('service worker offline shell', () => {
       const c = core();
       expect(ask(c, { type: 'other' }).event.waitUntil).not.toHaveBeenCalled();
       expect(ask(c, { type: 'prepare-update' }, false).event.waitUntil).not.toHaveBeenCalled();
+      // Only a page asks: not another worker, nor a message without a sender.
+      expect(ask(c, { type: 'prepare-update' }, true, { type: 'worker' }).event.waitUntil).not.toHaveBeenCalled();
+      expect(ask(c, { type: 'prepare-update' }, true, null).event.waitUntil).not.toHaveBeenCalled();
       expect(c.net).not.toHaveBeenCalled();
     });
   });
@@ -579,5 +625,142 @@ describe('service worker offline shell', () => {
     await event.waitUntil.mock.calls[0][0];
     expect(c.caches.has('stale-cache')).toBe(false);
     expect([...c.caches.get(buildCache(b1))!.keys()].sort()).toEqual([chunkOf(1), entryOf(1), STATUS_BAR].sort());
+  });
+  describe('one build is stored at a time (#407 review, round 3)', () => {
+    it('a build deployed while another is still storing never caches a shell without its files', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
+      // Build 2 stores slowly ...
+      const b2 = c.deploy(2);
+      const go2 = c.holdFile(chunkOf(2));
+      const load2 = c.load();
+      await load2.respondWith.mock.calls[0][0];
+      await settle();
+      // ... and build 3 is deployed and loaded meanwhile.
+      const b3 = c.deploy(3);
+      const load3 = c.load();
+      await load3.respondWith.mock.calls[0][0];
+      await settle();
+      expect(c.caches.has(buildCache(b3))).toBe(false); // waiting its turn
+      await expect(c.cachedShell()).resolves.toBe(b1);
+      go2();
+      await load2.waitUntil.mock.calls[0][0];
+      await load3.waitUntil.mock.calls[0][0];
+      // In arrival order: 2, then 3. Build 3 is whole; 2 is kept as the previous build.
+      await expect(c.cachedShell()).resolves.toBe(b3);
+      expect(c.buildCaches().sort()).toEqual([buildCache(b2), buildCache(b3)].sort());
+      expect([...c.caches.get(buildCache(b3))!.keys()].sort()).toEqual([chunkOf(3), entryOf(3), STATUS_BAR].sort());
+      c.offline();
+      await expect(c.open()).resolves.toBe(b3);
+      await expect((await c.get(chunkOf(3))).text()).resolves.toBe('console.log("settings 3")');
+    });
+
+    it('a worker restarted mid-store picks up the files already stored', async () => {
+      const first = core();
+      const b1 = first.deploy(1);
+      await first.open();
+      first.deploy(2);
+      first.breakFile(chunkOf(2)); // the worker is stopped mid-download
+      await first.open();
+      await expect(first.cachedShell()).resolves.toBe(b1);
+      // A new worker over the same caches, with nothing in memory.
+      const again = core({ caches: first.caches });
+      again.deploy(1);
+      const b2 = again.deploy(2);
+      await again.open();
+      await expect(again.cachedShell()).resolves.toBe(b2);
+      const fetched = again.net.mock.calls.map(([r]) => r.url);
+      expect(fetched).toContain(chunkOf(2));
+      expect(fetched).not.toContain(entryOf(2)); // already stored before the restart
+    });
+
+    it('activation during a store waits its turn and deletes nothing in use', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
+      const b2 = c.deploy(2);
+      const go = c.holdFile(chunkOf(2));
+      const load = c.load();
+      await load.respondWith.mock.calls[0][0];
+      await settle();
+      const activate: FakeEvent = { respondWith: jest.fn(), waitUntil: jest.fn() };
+      c.handlers.activate!(activate);
+      go();
+      await load.waitUntil.mock.calls[0][0];
+      await activate.waitUntil.mock.calls[0][0];
+      await expect(c.cachedShell()).resolves.toBe(b2);
+      expect(c.buildCaches().sort()).toEqual([buildCache(b1), buildCache(b2)].sort());
+    });
+  });
+
+  it('with storage full: files still come, and the cached build stays as it was', async () => {
+    let full = false;
+    const c = core({ full: () => full });
+    const b1 = c.deploy(1);
+    await c.open();
+    full = true;
+    // A font the cache can't take is still served.
+    await expect((await c.get(FONT)).text()).resolves.toBe('font-bytes');
+    // A new build can't be stored: the page gets it, the cache keeps build 1.
+    const b2 = c.deploy(2);
+    await expect(c.open()).resolves.toBe(b2);
+    await expect(c.cachedShell()).resolves.toBe(b1);
+  });
+
+  it('an error page from the network is not served over the cached shell', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    await c.open();
+    c.gateway();
+    jest.useFakeTimers();
+    // At once, without waiting for the timeout.
+    const page = (await c.load().respondWith.mock.calls[0][0]) as FakeResponse;
+    await expect(page.text()).resolves.toBe(b1);
+  });
+
+  it('with nothing cached, the network answer is served as it is', async () => {
+    const c = core();
+    c.deploy(1);
+    c.gateway();
+    const page = (await c.load().respondWith.mock.calls[0][0]) as FakeResponse;
+    expect(page.status).toBe(502);
+  });
+
+  it("a file without a content hash comes from the page's own build", async () => {
+    const c = core();
+    c.deploy(1);
+    await c.open('tab-1');
+    c.deploy(2);
+    await c.open('tab-2');
+    // Both builds hold a status-bar.js; each page gets its own.
+    c.offline();
+    await expect((await c.get(STATUS_BAR, 'tab-2')).text()).resolves.toBe('/* status bar 2 */');
+    await expect((await c.get(STATUS_BAR, 'tab-1')).text()).resolves.toBe('/* status bar 1 */');
+  });
+
+  it('a build naming more than 300 files is not stored', async () => {
+    const shellText = '<html><script src="/app/_expo/static/js/web/entry-' + hex(1) + '.js"></script></html>';
+    const many = Array.from({ length: 301 }, (_, i) => `"/app/_expo/static/js/web/c${i}-${hex(2)}.js"`).join(',');
+    const net = jest.fn(async (r: FakeRequest) =>
+      r.mode === 'navigate' ? html(shellText) : respond(r.url === entryOf(1) ? `var m=[${many}];` : 'x'),
+    );
+    const { handlers, caches } = loadWorker(net);
+    const event = fire(handlers, SCOPE, 'GET', 'navigate');
+    await event.respondWith.mock.calls[0][0];
+    await event.waitUntil.mock.calls[0][0];
+    expect(caches.get('shell-v1')?.size ?? 0).toBe(0);
+    expect(net.mock.calls.length).toBeLessThan(310);
+  });
+
+  it('a shell with the reset tag clears every cache and unregisters the worker', async () => {
+    const c = core();
+    c.deploy(1);
+    await c.open();
+    c.get(FONT);
+    c.deploy(2, chunkOf(2), '<meta name="sw-reset">');
+    await c.open();
+    expect([...c.caches.keys()]).toEqual([]);
+    expect(c.unregister).toHaveBeenCalledTimes(1);
   });
 });
