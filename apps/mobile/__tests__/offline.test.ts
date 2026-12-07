@@ -111,6 +111,7 @@ interface FakeRequest {
   url: string;
   method: string;
   mode: string;
+  signal?: AbortSignal;
 }
 interface FakeResponse {
   ok: boolean;
@@ -194,14 +195,22 @@ function loadWorker(network: (r: FakeRequest) => Promise<unknown>, opts: WorkerO
   };
   const code = readFileSync(join(__dirname, '..', 'public', 'sw.js'), 'utf8');
   // The worker fetches by URL (build files) or by request (navigations).
-  const fetchFn = (input: unknown) =>
-    network(typeof input === 'string' ? { url: input, method: 'GET', mode: 'cors' } : (input as FakeRequest));
+  const fetchFn = (input: unknown, init?: { signal?: AbortSignal }) =>
+    network({
+      ...(typeof input === 'string' ? { url: input, method: 'GET', mode: 'cors' } : (input as FakeRequest)),
+      signal: init?.signal,
+    });
   // Timers from the test's global, so jest's fake timers drive the worker's.
+  // Unref'd: a download timeout left running doesn't hold jest open.
   const timers = {
-    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    setTimeout: (fn: () => void, ms: number) => {
+      const t = setTimeout(fn, ms);
+      (t as { unref?: () => void }).unref?.();
+      return t;
+    },
     clearTimeout: (t: ReturnType<typeof setTimeout>) => clearTimeout(t),
   };
-  vm.runInNewContext(code, { self, caches: cacheApi, fetch: fetchFn, URL, ...timers });
+  vm.runInNewContext(code, { self, caches: cacheApi, fetch: fetchFn, URL, AbortController, ...timers });
   return { handlers, caches, unregister };
 }
 
@@ -234,6 +243,7 @@ function core(opts: WorkerOptions = {}) {
   let offline = false;
   let gateway = false;
   const broken = new Set<string>();
+  const hung = new Set<string>();
   const held = new Map<string, Promise<void>>();
   const deploy = (n: number, chunk = chunkOf(n), extra = '') => {
     shellText =
@@ -254,6 +264,12 @@ function core(opts: WorkerOptions = {}) {
       return html(shellText);
     }
     await held.get(r.url);
+    if (hung.has(r.url)) {
+      // No answer, ever: only the worker's own timeout ends it.
+      await new Promise((_, reject) =>
+        r.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))),
+      );
+    }
     if (broken.has(r.url)) throw new TypeError('connection lost');
     return files.get(r.url) ?? respond('', 'text/plain', 404);
   });
@@ -299,11 +315,21 @@ function core(opts: WorkerOptions = {}) {
     gateway: (on = true) => (gateway = on),
     breakFile: (url: string) => broken.add(url),
     fixFile: (url: string) => broken.delete(url),
+    /** The core no longer has this file (a 404). */
+    dropFile: (url: string) => files.delete(url),
+    hang: (url: string) => hung.add(url),
+    unhang: (url: string) => hung.delete(url),
   };
 }
 
 async function settle() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+/** Let the worker run until `done()` holds (it awaits fake caches). */
+async function until(done: () => boolean) {
+  for (let i = 0; i < 50 && !done(); i++) await settle();
+  expect(done()).toBe(true);
 }
 
 describe('service worker offline shell', () => {
@@ -441,8 +467,9 @@ describe('service worker offline shell', () => {
     const b1 = c.deploy(1);
     c.breakFile(entryOf(1));
     await c.open();
-    // An incomplete build is never cached, nor its shell.
+    // An incomplete build is never cached, nor its shell, nor what was stored of it.
     await expect(c.cachedShell()).resolves.toBeNull();
+    expect(c.buildCaches()).toEqual([]);
     const missing = `${ORIGIN}/app/_expo/static/js/web/gone-${hex(9)}.js`;
     expect((await c.get(missing)).status).toBe(404);
     expect(c.caches.get(buildCache(b1))?.has(missing) ?? false).toBe(false);
@@ -585,7 +612,22 @@ describe('service worker offline shell', () => {
       expect(c.caches.get(buildCache(b2))!.has(chunkOf(2))).toBe(true);
     });
 
-    it('says not ready when a file fails or the core is away', async () => {
+    it("says it can't store a build the core serves without a file, and drops what it stored", async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
+      const b2 = c.deploy(2);
+      c.dropFile(chunkOf(2));
+      const { event, port } = ask(c);
+      await event.waitUntil.mock.calls[0][0];
+      // The core answered: the page reloads from the network (appVersion.ts).
+      expect(port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'cannot-store' });
+      await expect(c.cachedShell()).resolves.toBe(b1);
+      expect(c.buildCaches()).toEqual([buildCache(b1)]);
+      expect(c.caches.has(buildCache(b2))).toBe(false);
+    });
+
+    it('says unreachable when the core is away or the download drops', async () => {
       const c = core();
       const b1 = c.deploy(1);
       await c.open();
@@ -593,12 +635,31 @@ describe('service worker offline shell', () => {
       c.breakFile(chunkOf(2));
       const first = ask(c);
       await first.event.waitUntil.mock.calls[0][0];
-      expect(first.port.postMessage).toHaveBeenCalledWith({ ready: false });
+      expect(first.port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'unreachable' });
       c.offline();
       const second = ask(c);
       await second.event.waitUntil.mock.calls[0][0];
-      expect(second.port.postMessage).toHaveBeenCalledWith({ ready: false });
+      expect(second.port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'unreachable' });
+      c.offline(false);
+      c.gateway();
+      const third = ask(c);
+      await third.event.waitUntil.mock.calls[0][0];
+      expect(third.port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'unreachable' });
       await expect(c.cachedShell()).resolves.toBe(b1);
+    });
+
+    it('a download that hangs is given up, and the reply still comes', async () => {
+      const c = core();
+      c.deploy(1);
+      await c.open();
+      jest.useFakeTimers();
+      c.deploy(2);
+      c.hang(chunkOf(2));
+      const { event, port } = ask(c);
+      await until(() => c.net.mock.calls.some(([r]) => r.url === chunkOf(2)));
+      jest.advanceTimersByTime(15_000);
+      await event.waitUntil.mock.calls[0][0];
+      expect(port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'unreachable' });
     });
 
     it('ignores other messages', () => {
@@ -661,8 +722,10 @@ describe('service worker offline shell', () => {
       const b1 = first.deploy(1);
       await first.open();
       first.deploy(2);
-      first.breakFile(chunkOf(2)); // the worker is stopped mid-download
-      await first.open();
+      first.holdFile(chunkOf(2)); // the worker is stopped mid-download: never released
+      const load = first.load();
+      await load.respondWith.mock.calls[0][0];
+      await until(() => first.net.mock.calls.some(([r]) => r.url === chunkOf(2)));
       await expect(first.cachedShell()).resolves.toBe(b1);
       // A new worker over the same caches, with nothing in memory.
       const again = core({ caches: first.caches });
@@ -706,6 +769,8 @@ describe('service worker offline shell', () => {
     const b2 = c.deploy(2);
     await expect(c.open()).resolves.toBe(b2);
     await expect(c.cachedShell()).resolves.toBe(b1);
+    // Nothing of build 2 is left taking space.
+    expect(c.buildCaches()).toEqual([buildCache(b1)]);
   });
 
   it('an error page from the network is not served over the cached shell', async () => {
@@ -762,5 +827,57 @@ describe('service worker offline shell', () => {
     await c.open();
     expect([...c.caches.keys()]).toEqual([]);
     expect(c.unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it('the reset tag works when the cached shell is broken', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    // A shell whose build cache is gone (evicted, or a bad worker's).
+    c.caches.set('shell-v1', new Map([[SCOPE, html(b1)]]));
+    c.caches.set('static-v1', new Map());
+    c.deploy(2, chunkOf(2), '<meta name="sw-reset">');
+    c.dropFile(entryOf(2)); // the reset build need not be whole
+    await c.open();
+    expect([...c.caches.keys()]).toEqual([]);
+    expect(c.unregister).toHaveBeenCalledTimes(1);
+  });
+
+  it('a shell cached without its build is stored when it is served again (#407 final review)', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    // An earlier version left the shell; its files can't be fetched on activation.
+    c.caches.set('shell-v1', new Map([[SCOPE, html(b1)]]));
+    c.breakFile(chunkOf(1));
+    const activate: FakeEvent = { respondWith: jest.fn(), waitUntil: jest.fn() };
+    c.handlers.activate!(activate);
+    await activate.waitUntil.mock.calls[0][0];
+    expect(c.buildCaches()).toEqual([]); // the failed migration left nothing
+    // The same shell from the network: not skipped as already cached.
+    c.fixFile(chunkOf(1));
+    await expect(c.open()).resolves.toBe(b1);
+    expect([...c.caches.get(buildCache(b1))!.keys()].sort()).toEqual([chunkOf(1), entryOf(1), STATUS_BAR].sort());
+    c.offline();
+    await expect(c.open()).resolves.toBe(b1);
+    await expect((await c.get(chunkOf(1))).text()).resolves.toBe('console.log("settings 1")');
+  });
+
+  it('a page load whose build download hangs frees the queue for the next build', async () => {
+    const c = core();
+    const b1 = c.deploy(1);
+    await c.open();
+    jest.useFakeTimers();
+    const b2 = c.deploy(2);
+    c.hang(chunkOf(2));
+    const load = c.load();
+    await load.respondWith.mock.calls[0][0];
+    await until(() => c.net.mock.calls.some(([r]) => r.url === chunkOf(2)));
+    jest.advanceTimersByTime(15_000);
+    await load.waitUntil.mock.calls[0][0];
+    await expect(c.cachedShell()).resolves.toBe(b1);
+    expect(c.caches.has(buildCache(b2))).toBe(false);
+    jest.useRealTimers();
+    c.unhang(chunkOf(2));
+    await c.open();
+    await expect(c.cachedShell()).resolves.toBe(b2);
   });
 });

@@ -74,8 +74,8 @@ export interface WorkerContainer {
  * worker, ask it to store the new build whole first: on a slow network the
  * reload is served the worker's cached shell, and reloading before it holds
  * the new build would open the old one again, and reload again on every
- * return to the app, losing what was typed. No worker, or none that
- * answers: reload at once, or not at all if the worker said no.
+ * return to the app, losing what was typed. No worker: reload at once. The
+ * core unreachable, or no answer: no reload until the next check.
  */
 export function reloadWhenReady(
   reload: () => void,
@@ -97,7 +97,11 @@ export function reloadWhenReady(
     };
     // No answer in time: leave the page as it is; the next return checks again.
     const timer = setTimeout(() => done(false), timeoutMs);
-    channel.port1.onmessage = (event: MessageEvent) => done(Boolean(event.data?.ready));
+    // `cannot-store`: the core answered but the worker can't keep this build
+    // (storage full, a missing file). Reload anyway: online, the page gets
+    // the new build from the network. `unreachable`: try on the next return.
+    channel.port1.onmessage = (event: MessageEvent) =>
+      done(Boolean(event.data?.ready) || event.data?.reason === 'cannot-store');
     worker.postMessage({ type: 'prepare-update' }, [channel.port2]);
   });
 }

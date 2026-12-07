@@ -330,10 +330,20 @@ describe('reload into a new deploy once the service worker holds it (#407 review
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it('does not reload when the worker could not store it', async () => {
+  it('does not reload while the core is unreachable', async () => {
     const reload = jest.fn();
-    await expect(reloadWhenReady(reload, worker({ ready: false }).container)).resolves.toBe(false);
+    const answer = { ready: false, reason: 'unreachable' };
+    await expect(reloadWhenReady(reload, worker(answer).container)).resolves.toBe(false);
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads when the core answered but the worker can't store the build (#407 final review)", async () => {
+    // Online, the reload gets the new build from the network; staying on
+    // the old one would ask again on every return.
+    const reload = jest.fn();
+    const answer = { ready: false, reason: 'cannot-store' };
+    await expect(reloadWhenReady(reload, worker(answer).container)).resolves.toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('does not reload when the worker never answers', async () => {

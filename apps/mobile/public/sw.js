@@ -23,7 +23,11 @@
  * tabs still running it; older ones are deleted.
  *
  * Way back: a shell carrying <meta name="sw-reset"> makes the worker delete
- * all its caches and unregister.
+ * all its caches and unregister. Use it for any rollback of this file, and
+ * only for one deploy: it also drops this browser's Web Push subscription
+ * (tied to the registration), and while the tag is served every load
+ * registers the worker again and repeats the reset. Remove the tag in the
+ * next deploy.
  *
  * It never handles API requests (they are outside its scope), non-GET
  * requests or other origins, so no data, token or response body from the
@@ -61,6 +65,9 @@ const HASHED_BUNDLE = /-[0-9a-f]{32}\.[A-Za-z0-9]+$/;
 
 // How long a page load waits for the network before using the cached shell.
 const SHELL_WAIT_MS = 3000;
+// How long one download of a build file (or the prepare-update shell) may
+// take, body included. The entry bundle is ~1.1 MB, ~300 KB compressed.
+const FETCH_TIMEOUT_MS = 15000;
 // A build naming more files than this is not stored (a runaway scan).
 const MAX_BUILD_FILES = 300;
 // A shell carrying this tag makes the worker delete its caches and
@@ -156,10 +163,30 @@ const inflight = new Map();
 function fetchFile(url) {
   let pending = inflight.get(url);
   if (!pending) {
-    pending = fetch(url).finally(() => inflight.delete(url));
+    pending = timedFetch(url).finally(() => inflight.delete(url));
     inflight.set(url, pending);
   }
   return pending.then((response) => response.clone());
+}
+
+/**
+ * A fetch that gives up after FETCH_TIMEOUT_MS, body included (the timer
+ * is not cleared on the headers: a stalled body aborts too), so a hung
+ * request can't hold the build queue (`serially`). A network failure or
+ * timeout before the headers is marked `unreachable`, unlike a file the
+ * core refused.
+ */
+async function timedFetch(url, init = {}) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: abort.signal });
+  } catch (e) {
+    clearTimeout(timer);
+    const err = new Error('unreachable');
+    err.unreachable = true;
+    throw err;
+  }
 }
 
 function usable(response) {
@@ -170,10 +197,23 @@ function usable(response) {
  * Store every file the build with shell `html` needs in its own cache: what
  * the shell names, and what those bundles name in turn (route chunks).
  * Content-hashed files another build already has are copied, not fetched.
- * Throws if any file can't be fetched; what was stored stays for a retry.
+ * Throws if any file can't be fetched or stored, and drops the partial
+ * cache. A worker stopped mid-store leaves it, and the next store resumes.
  */
 async function storeBuild(html) {
-  const cache = await caches.open(staticName(html));
+  const name = staticName(html);
+  const existed = await caches.has(name);
+  try {
+    await fillBuild(await caches.open(name), html);
+  } catch (err) {
+    // A partial cache would sit unused (full storage, the cap, a 404):
+    // dropped, unless it was there before (a stopped worker's, to resume).
+    if (!existed) await caches.delete(name);
+    throw err;
+  }
+}
+
+async function fillBuild(cache, html) {
   const queue = [...namedFiles(html)];
   const seen = new Set(queue);
   while (queue.length) {
@@ -226,7 +266,9 @@ function adopt(response) {
       return false;
     }
     const previous = await cachedShellText();
-    if (previous === html) return true;
+    // Already cached, but its files may not be (a failed migration, or an
+    // older worker that cached it): stored again if they aren't.
+    if (previous === html && (await caches.has(staticName(html)))) return true;
     await storeBuild(html);
     // Nothing else deletes caches while this runs, but the browser may
     // evict under storage pressure: never cache a shell without its files.
@@ -369,14 +411,18 @@ self.addEventListener('message', (event) => {
   if (!port || !event.data || event.data.type !== 'prepare-update') return;
   event.waitUntil(
     (async () => {
-      let ready = false;
+      // `unreachable`: try again later. `cannot-store`: the core is there but
+      // this build can't be kept (storage, a missing file), so the page
+      // reloads anyway rather than stay on the old build.
+      let reply;
       try {
-        const response = await fetch(shellKey(), { cache: 'no-store', credentials: 'omit' });
-        ready = isShell(response) && (await adopt(response));
+        const response = await timedFetch(shellKey(), { cache: 'no-store', credentials: 'omit' });
+        if (!isShell(response)) reply = { ready: false, reason: 'unreachable' };
+        else reply = (await adopt(response)) ? { ready: true } : { ready: false, reason: 'cannot-store' };
       } catch (e) {
-        ready = false;
+        reply = { ready: false, reason: e && e.unreachable ? 'unreachable' : 'cannot-store' };
       }
-      port.postMessage({ ready });
+      port.postMessage(reply);
     })(),
   );
 });
