@@ -30,6 +30,7 @@ from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
     AuthSession,
+    CalendarEvent,
     Decision,
     Device,
     EmailItem,
@@ -867,6 +868,72 @@ def test_a_late_success_never_overwrites_a_failure(
         row = db.get(Approval, approval_id)
         assert row is not None and row.exec_status == "failed"
     assert "execute.done_late" in _actions(owner)
+
+
+def _calendar_approval(o: Owner, fake: FakeGoogle) -> uuid.UUID:
+    _connect(o, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(o, fake)
+    r = o.client.post(f"/email/items/{item_id}/propose-event", json={}, headers=o.auth)
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    assert _approve(o, approval_id).status_code == 200
+    return approval_id
+
+
+def _events(o: Owner) -> list[CalendarEvent]:
+    with o.factory() as db:
+        return list(
+            db.scalars(select(CalendarEvent).where(CalendarEvent.owner_id == o.owner))
+        )
+
+
+def test_a_late_calendar_success_records_one_event(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#402 review: the sweep marks the approval failed while Google creates
+    the event. Google has it, so it shows on the Calendar tab (once), and
+    the approval still reads failed."""
+    approval_id = _calendar_approval(owner, fake)
+
+    def swept_meanwhile(request: Any) -> None:
+        if request.method == "POST" and request.url.path.endswith("/events"):
+            fake.on_request = None
+            with owner.factory() as db, db.begin():
+                row = db.get(Approval, approval_id)
+                assert row is not None
+                row.exec_status, row.exec_error = "failed", "interrupted"
+
+    fake.on_request = swept_meanwhile
+    assert _run(owner, fake, approval_id) == "late:failed"
+    events = _events(owner)
+    assert [(e.status, e.source_ref) for e in events] == [
+        ("confirmed", f"approval:{approval_id}")
+    ]
+    with owner.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None
+        assert (row.exec_status, row.exec_error) == ("failed", "interrupted")
+    assert "execute.done_late" in _actions(owner)
+
+
+def test_an_approval_never_gets_two_calendar_rows(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#402 review: the row is written only if the approval has none yet."""
+    approval_id = _calendar_approval(owner, fake)
+    start = datetime.now(UTC)
+    with owner.factory() as db, db.begin():
+        db.add(
+            CalendarEvent(
+                owner_id=owner.owner,
+                title="Meeting (power.example)",
+                starts_at=start,
+                ends_at=start + timedelta(minutes=30),
+                status="confirmed",
+                source_ref=f"approval:{approval_id}",
+            )
+        )
+    assert _run(owner, fake, approval_id) == "executed"
+    assert len(_events(owner)) == 1
 
 
 def test_a_cancelled_event_is_not_adopted(owner: Owner, fake: FakeGoogle) -> None:

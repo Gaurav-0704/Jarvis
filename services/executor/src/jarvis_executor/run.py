@@ -542,9 +542,20 @@ def _record_event(db: Session, plan: Plan) -> None:
     """An event the executor created goes on the Calendar tab (#365): its
     ``calendar_events`` row is written by code, from the approved payload, in
     the transaction that records the execution. Other actions write
-    nothing."""
+    nothing. One row per approval: if it's already there, nothing is added.
+    The caller holds the approval row lock, so two writers can't both pass
+    this check. (A unique index can follow with its own migration.)"""
     typed = parse_payload(plan.action, plan.payload)
     if not isinstance(typed, CalendarEventDraft):
+        return
+    source_ref = f"approval:{plan.approval_id}"
+    exists = db.scalar(
+        select(CalendarEvent.id).where(
+            CalendarEvent.owner_id == plan.owner_id,
+            CalendarEvent.source_ref == source_ref,
+        )
+    )
+    if exists is not None:
         return
     db.add(
         CalendarEvent(
@@ -553,7 +564,7 @@ def _record_event(db: Session, plan: Plan) -> None:
             starts_at=typed.start,
             ends_at=typed.end,
             status="confirmed",
-            source_ref=f"approval:{plan.approval_id}",
+            source_ref=source_ref,
         )
     )
 
