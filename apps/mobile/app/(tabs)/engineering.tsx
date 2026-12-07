@@ -6,6 +6,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
+import { SafeMarkdown } from '@/text/SafeMarkdown';
 import { useTheme } from '@/theme';
 import { errorText, usePaged } from '@/usePaged';
 
@@ -136,9 +137,8 @@ function ItemCard({
       <CardTitle>{item.title}</CardTitle>
       <CardMeta>{item.kind === 'fix' ? 'Fix' : 'Feature'}</CardMeta>
       {item.owner_only && <Badge label="owner-only review" tone="warn" />}
-      <Text selectable style={{ color: t.text }}>
-        {item.issue_body}
-      </Text>
+      {/* The issue body is Markdown: a safe subset, no HTML or links (#364). */}
+      <SafeMarkdown text={item.issue_body} />
       {item.owner_only ? (
         <Text style={{ color: t.muted }}>{OWNER_ONLY_TEXT}</Text>
       ) : (
