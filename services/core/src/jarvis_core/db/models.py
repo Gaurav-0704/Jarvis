@@ -845,6 +845,8 @@ class TaskRun(Base):
             postgresql_where=text("status = 'running'"),
         ),
         Index("ix_task_runs_status", "status"),
+        # For the SET NULL when a note is deleted (#392).
+        Index("ix_task_runs_note_id", "note_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

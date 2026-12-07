@@ -216,6 +216,44 @@ describe('CaptureBox', () => {
     }
   });
 
+  // #392 review: a request that never answers still ends in "Still filing."
+  it('gives up on time even when a check never answers', async () => {
+    jest.useFakeTimers();
+    try {
+      const taskTurn = jest.fn(() => new Promise<TaskTurn>(() => undefined));
+      await mount({ capture: jest.fn(async () => CAP), taskTurn });
+      await type('x');
+      await press();
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_GIVE_UP_MS + 1);
+      });
+      expect(taskTurn).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Still filing.')).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('says filing stopped when the turn stopped with no note', async () => {
+    jest.useFakeTimers();
+    try {
+      await mount({
+        capture: jest.fn(async () => CAP),
+        taskTurn: jest.fn(async () => ({ state: 'stopped', note: null }) as TaskTurn),
+        taskSuggestions: jest.fn(async () => ({ commitments: [], facts: [] })),
+      });
+      await type('x');
+      await press();
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_POLL_MS);
+      });
+      expect(screen.getByText(/Filing stopped/)).toBeTruthy();
+      expect(screen.queryByText('Filed. Nothing to accept this time.')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('says so when filing failed', async () => {
     jest.useFakeTimers();
     try {

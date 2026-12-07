@@ -49,7 +49,11 @@ export async function filingDone(
   const s = await api.taskSuggestions(task);
   const waiting = [...s.commitments, ...s.facts].filter((r) => r.status === 'suggested').length;
   if (turn.state === 'done') return { waiting, note: null };
-  const fallback = turn.state === 'failed' ? 'Filing didn’t finish. Open the task to try again.' : null;
+  // With no note (a closed task, say), still never "Nothing to accept".
+  const fallback =
+    turn.state === 'failed'
+      ? 'Filing didn’t finish. Open the task to try again.'
+      : 'Filing stopped. Open the task to see where it got to.';
   return { waiting, note: turn.note ?? fallback };
 }
 
@@ -74,20 +78,26 @@ export function CaptureBox() {
     if (!filingTask) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const started = Date.now();
+    // Give up on its own clock (#392 review): a request that never answers
+    // must not leave "Filing…" up forever.
+    const giveUp = setTimeout(() => {
+      if (!active) return;
+      active = false;
+      clearTimeout(timer);
+      setFiling({ state: 'slow', task: filingTask });
+    }, FILING_GIVE_UP_MS);
     // One check at a time (#392): the next is scheduled only once this one
     // has answered, so slow responses never overlap.
     const tick = () => {
       if (!active) return;
-      if (Date.now() - started > FILING_GIVE_UP_MS) {
-        setFiling({ state: 'slow', task: filingTask });
-        return;
-      }
       call((api) => filingDone(api, filingTask))
         .then((done) => {
           if (!active) return;
-          if (done !== null) setFiling({ state: 'filed', task: filingTask, ...done });
-          else timer = setTimeout(tick, FILING_POLL_MS);
+          if (done !== null) {
+            active = false;
+            clearTimeout(giveUp);
+            setFiling({ state: 'filed', task: filingTask, ...done });
+          } else timer = setTimeout(tick, FILING_POLL_MS);
         })
         .catch(() => {
           if (active) timer = setTimeout(tick, FILING_POLL_MS); // try again
@@ -97,6 +107,7 @@ export function CaptureBox() {
     return () => {
       active = false;
       clearTimeout(timer);
+      clearTimeout(giveUp);
     };
   }, [call, filingTask]);
 

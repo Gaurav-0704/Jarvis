@@ -268,6 +268,9 @@ class _Run:
         self.task_id = task.id
         self.target = Ref.of("task", task.id)
         self.clock = Clock(now)
+        # The last system note this run left (#392): the one that ended it,
+        # when a step stops after posting its own notes.
+        self.last_note: uuid.UUID | None = None
 
     def checked(
         self,
@@ -331,6 +334,8 @@ class _Run:
         )
         self.db.add(row)
         self.db.flush()
+        if role == "system":
+            self.last_note = row.id
         return row
 
     def alive(self) -> None:
@@ -878,14 +883,17 @@ def _one_pass(
     except _Stop as stop:
         db.rollback()
         if not stop.posted:
-            note = run.add("system", stop.note)
-            if run_id is not None:
-                # The note that ended the run, for its outcome (#392).
-                db.execute(
-                    update(TaskRun)
-                    .where(TaskRun.id == run_id, TaskRun.status == "running")
-                    .values(note_id=note.id)
-                )
+            run.add("system", stop.note)
+        # The note that ended the run, for its outcome (#392): this stop's,
+        # or the last one a step posted (and committed) before stopping.
+        ended_by = run.last_note
+        kept = ended_by is not None and db.get(Message, ended_by) is not None
+        if run_id is not None and kept:
+            db.execute(
+                update(TaskRun)
+                .where(TaskRun.id == run_id, TaskRun.status == "running")
+                .values(note_id=ended_by)
+            )
         db.commit()
         return False
     return True

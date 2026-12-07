@@ -42,10 +42,12 @@ def upgrade() -> None:
         ["id"],
         ondelete="SET NULL",
     )
+    op.create_index("ix_task_runs_note_id", "task_runs", ["note_id"])
 
 
 def downgrade() -> None:
     # Downgrades are refused in staging and production (jarvis_core.migrate).
+    op.drop_index("ix_task_runs_note_id", table_name="task_runs")
     op.drop_constraint("fk_task_runs_note_id_messages", "task_runs", type_="foreignkey")
     op.drop_column("task_runs", "note_id")
     op.drop_constraint("ck_task_runs_outcome_valid", "task_runs", type_="check")

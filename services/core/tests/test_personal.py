@@ -712,6 +712,32 @@ def test_a_message_past_the_pass_limit_gets_a_note(
     assert (after.outcome, after.note_id) == ("answered", None)
 
 
+def test_a_run_on_a_closed_task_stops_with_no_note(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#392 review: the owner closed the task; the run stops without a note
+    (none was left), and the turn says stopped with none."""
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _task_with_run(migrated_engine, owner, beat_ago="1 second")
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(update(Task).where(Task.id == task_id).values(status="done"))
+    (row,) = _runs(migrated_engine, task_id)
+    app: Any = client.app
+    _install(client, FakeProvider(responder=StepScript()))
+    personal.run_task(
+        app.state.session_factory,
+        app.state.gateway,
+        owner_id=owner,
+        task_id=task_id,
+        run_id=row.id,
+    )
+    (run,) = _runs(migrated_engine, task_id)
+    assert (run.status, run.outcome, run.note_id) == ("done", "stopped", None)
+    assert _notes(migrated_engine, task_id) == []
+    turn = client.get(f"/tasks/{task_id}/turn", headers=h).json()
+    assert turn == {"state": "stopped", "note": None}
+
+
 def test_a_message_waiting_on_a_stopped_run_gets_a_note(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
@@ -882,6 +908,10 @@ def test_a_run_past_its_deadline_writes_nothing_more(
     assert run.status == "failed"
     bodies = [(m.role, m.body) for m in _thread(migrated_engine, task)]
     assert bodies[-1] == ("system", personal.OVERDUE)
+    # #392: failed in-run by the deadline, with its note as the outcome.
+    assert run.outcome == "failed"
+    turn = client.get(f"/tasks/{task.id}/turn", headers=h).json()
+    assert turn == {"state": "failed", "note": personal.OVERDUE}
     assert not [b for r, b in bodies if r == "assistant"]  # the plan wasn't shown
 
 
