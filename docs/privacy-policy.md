@@ -50,6 +50,7 @@ The use of information received from Google APIs follows the [Google API Service
 
 ## Keeping and deleting
 - **Disconnecting Gmail** deletes everything synced from it at once, and you get a deletion receipt.
+- **Web pages you approve for research** keep their text and the assistant's notes on them for 30 days (the operator can change this with `JARVIS_WEB_PAGE_RETENTION_DAYS`). Then the text is deleted, and only an encrypted record of the address, the date and the size stays. You can delete a task's page text sooner from the task's Web pages panel.
 - **Encrypted backups** that may still hold deleted data are removed by date, within about 4 months, plus up to about 30 days in a cloud folder's recycle bin. While a backup is held for review, it can be longer.
 - **The operator can delete the whole instance** (its database and backups) at any time.
 

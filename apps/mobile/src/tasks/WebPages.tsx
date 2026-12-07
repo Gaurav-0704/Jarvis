@@ -12,6 +12,13 @@ export const WEB_HELP =
   'Paste up to five page links, one per line. You approve them in one card with ' +
   'your passkey; only then are they fetched. Links inside those pages are never opened.';
 
+/** How long page text is kept: the instance's setting, from the server. */
+export function retentionLine(days: number | null): string {
+  return days == null
+    ? ''
+    : `Page text is deleted after ${days} day${days === 1 ? '' : 's'}, or when you delete it here.`;
+}
+
 export const MAX_PAGES = 5;
 
 const REFUSED: Record<string, string> = {
@@ -46,6 +53,7 @@ function proposeError(err: unknown): string {
 }
 
 function pageNote(p: WebPage): string {
+  if (p.status === 'purged') return 'text deleted';
   if (p.status === 'fetched') {
     const hidden = p.flags.some((f) => f.startsWith('hidden:'));
     return `read, ${p.chars} characters${hidden ? ', hidden text removed' : ''}`;
@@ -69,11 +77,16 @@ export function WebPages({ taskId }: { taskId: string }) {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [days, setDays] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   const load = useCallback(
     () =>
       call((api) => api.webPages(taskId))
-        .then((r) => setPages(r.items))
+        .then((r) => {
+          setPages(r.items);
+          setDays(r.retention_days);
+        })
         .catch((err: unknown) => setError(errorText(err))),
     [call, taskId],
   );
@@ -87,6 +100,17 @@ export function WebPages({ taskId }: { taskId: string }) {
     .split('\n')
     .map((u) => u.trim())
     .filter(Boolean);
+
+  async function purge() {
+    setError(null);
+    try {
+      const r = await call((api) => api.purgeWebPages(taskId));
+      setNote(`Deleted the text of ${r.purged} page${r.purged === 1 ? '' : 's'}.`);
+      await load();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   async function propose() {
     setError(null);
@@ -114,6 +138,7 @@ export function WebPages({ taskId }: { taskId: string }) {
     <Card>
       <CardTitle>Web pages</CardTitle>
       <CardMeta>{WEB_HELP}</CardMeta>
+      {days != null && <CardMeta>{retentionLine(days)}</CardMeta>}
       <TextInput
         accessibilityLabel="Page links"
         multiline
@@ -139,9 +164,43 @@ export function WebPages({ taskId }: { taskId: string }) {
           {error}
         </Text>
       )}
+      {pages.some((p) => p.status === 'fetched') &&
+        (confirming ? (
+          // It can't be undone: one more tap (review of #326).
+          <View style={styles.row}>
+            <Text style={{ color: t.text }}>{"Delete the text of these pages? This can't be undone."}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Yes, delete"
+              onPress={() => {
+                setConfirming(false);
+                void purge();
+              }}
+            >
+              <Text style={{ color: t.danger, fontWeight: '600' }}>Yes, delete</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Keep them"
+              onPress={() => setConfirming(false)}
+            >
+              <Text style={{ color: t.primary, fontWeight: '600' }}>Keep them</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Delete page text"
+            onPress={() => setConfirming(true)}
+          >
+            <Text style={{ color: t.danger, fontWeight: '600' }}>Delete page text</Text>
+          </Pressable>
+        ))}
       {pages.map((p) => (
         <View key={p.id} style={styles.row}>
-          <Badge label={p.status === 'fetched' ? 'read' : 'failed'} />
+          <Badge
+            label={p.status === 'fetched' ? 'read' : p.status === 'purged' ? 'deleted' : 'failed'}
+          />
           <Text selectable style={{ color: t.text, flexShrink: 1 }}>
             {p.url}
           </Text>

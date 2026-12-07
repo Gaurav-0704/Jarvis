@@ -692,6 +692,8 @@ def tick(
         schedule_due(db, at)
         google_jobs.schedule_due(db, at, settings)
         web_research.schedule_due(db)
+        if settings is not None:
+            web_research.purge_expired(db, settings.web_page_retention_days, at)
         engineering_filing.sweep(db)
     return jobs.run_due(
         factory,
