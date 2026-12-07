@@ -4,7 +4,7 @@ Invites (lookup hashed, key sealed), the pairing state on a pending peer,
 the last accepted hand-over time, and the keys a peer rotated away from.
 
 Revision ID: 0040
-Revises: 0037
+Revises: 0039
 Create Date: 2026-12-06
 """
 
@@ -17,7 +17,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0040"
-down_revision: str | None = "0037"
+down_revision: str | None = "0039"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
