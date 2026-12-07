@@ -84,6 +84,7 @@ def test_content_hashed_assets_are_cached_like_bundles(web_client: TestClient) -
         ("assets/node_modules/a/plain.ttf", False),
         (f"assets/x.{FONT_HASH[:31]}.ttf", False),  # too short to be a hash
         (f"x.{FONT_HASH}.ttf", False),  # outside assets/
+        (f"assets/a/Ionicons.{FONT_HASH}.ttf\n", False),  # `$` would match
         ("index.html", False),
         ("sw.js", False),
         ("manifest.json", False),
@@ -95,10 +96,40 @@ def test_only_hashed_names_are_immutable(path: str, expected: bool) -> None:
     assert immutable(path) is expected
 
 
-def test_no_path_traversal(web_client: TestClient) -> None:
-    for path in ("/app/../pyproject.toml", "/app/%2e%2e/%2e%2e/etc/passwd"):
+def test_no_path_traversal(web_client: TestClient, web_dir: Path) -> None:
+    secret = web_dir.parent / f"outside.{FONT_HASH}.ttf"
+    secret.write_text("SECRET")
+    # Positive control: the same file inside the export is served.
+    (web_dir / "assets" / secret.name).write_text("INSIDE")
+    assert web_client.get(f"/app/assets/{secret.name}").text == "INSIDE"
+    for path in (
+        "/app/../pyproject.toml",
+        "/app/%2e%2e/%2e%2e/etc/passwd",
+        f"/app/assets/../../{secret.name}",
+        f"/app/assets/%2e%2e/%2e%2e/{secret.name}",
+        f"/app/assets/..%2f..%2f{secret.name}",
+    ):
         r = web_client.get(path)
         assert "root:" not in r.text and "[project]" not in r.text
+        assert "SECRET" not in r.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/app/_expo/static/js/missing",
+        "/app/_expo/static/js/web/entry-gone",
+        "/app/assets/fonts/missing",
+    ],
+)
+def test_missing_build_files_404_not_the_shell(
+    web_client: TestClient, path: str
+) -> None:
+    """A dot-less miss under the build folders isn't an app route: serving the
+    shell there would cache it as an immutable file for a year."""
+    r = web_client.get(path)
+    assert r.status_code == 404 and "id=root" not in r.text
+    assert "immutable" not in r.headers.get("cache-control", "")
 
 
 def test_api_paths_still_require_auth(web_client: TestClient) -> None:

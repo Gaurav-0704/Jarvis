@@ -220,6 +220,25 @@ describe('service worker offline shell', () => {
     expect(caches.get('shell-v1')?.get('https://laptop.test/app/')).toBe(page);
   });
 
+  it('a new build drops the cached icon font with the other static files (#381)', async () => {
+    let page = html('<html>build-1</html>');
+    const file = { ok: true, type: 'basic', clone() { return this; } };
+    const net = jest.fn(async (r: { mode?: string }) => (r.mode === 'navigate' ? page : file));
+    const { handlers, caches } = loadWorker(net);
+    const font =
+      'https://laptop.test/app/assets/node_modules/@expo/vector-icons/Fonts/Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf';
+    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
+    await fire(handlers, font).respondWith.mock.calls[0][0];
+    expect(caches.get('static-v1')?.has(font)).toBe(true);
+    page = html('<html>build-2</html>');
+    await fire(handlers, 'https://laptop.test/app/', 'GET', 'navigate').respondWith.mock.calls[0][0];
+    expect(caches.has('static-v1')).toBe(false);
+    // The next load fetches the font again rather than serving the old one.
+    const before = net.mock.calls.length;
+    await fire(handlers, font).respondWith.mock.calls[0][0];
+    expect(net.mock.calls.length).toBe(before + 1);
+  });
+
   it('caches hashed static files, cache first', async () => {
     const file = { ok: true, type: 'basic', clone() { return this; } };
     const net = jest.fn(async () => file);
