@@ -1856,6 +1856,12 @@ class PeerMessage(Base):
     # service code after the reader's answer passed every check.
     reading: Mapped[str | None] = mapped_column(Text)  # sealed
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Model calls spent on this message, and when the last one was made: the
+    # daily cap counts tries, and a message is refused after a few.
+    read_tries: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 sealed.register(Task, "title", "scope", "scope_people")

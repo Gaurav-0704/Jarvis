@@ -53,8 +53,9 @@ LEVELS = ("friend", "partner")
 # hostile message can't push a date years out or back.
 PAST_DAYS = 60
 FUTURE_DAYS = 400
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+# ASCII digits only: \d would also accept digits of other scripts.
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 FIELDS = ("kind", "topic", "needs_reply", "times")
 TIME_FIELDS = ("date", "time")
 

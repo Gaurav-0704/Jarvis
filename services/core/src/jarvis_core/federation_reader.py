@@ -13,9 +13,16 @@ each one:
    or ``refused`` when the answer failed a check (nothing kept from it).
 
 Nothing here proposes, sends or starts anything: the fields are data for
-the app and, later, for agents under the ``peer_message:<id>`` ref. A
-budget stop or provider error leaves the message ``pending`` for a later
-run.
+the app and, later, for agents under the ``peer_message:<id>`` ref.
+
+Every model call counts as a try on its message (``read_tries``,
+``tried_at``), and the daily cap counts tries, so retries count against it
+too. A provider error (including the second redaction layer refusing, #155)
+leaves the message ``pending`` and tries again 15 minutes later; after
+``MAX_TRIES`` the message is marked ``refused``, so one message that always
+fails can't hold back the ones after it. A gate denial (kill switch) or a
+budget stop tries again an hour later, so reading resumes on its own once
+the switch is off or the budget resets.
 
 One run per owner at a time (a session-level advisory lock on an
 autocommit connection, as the email reader does): a run that finds another
@@ -60,6 +67,10 @@ MAX_READER_TEXT = 8_000
 BUSY_RETRY = timedelta(minutes=1)
 # After a provider error, try again this much later.
 PROVIDER_RETRY = timedelta(minutes=15)
+# Model calls one message may cost before it is refused.
+MAX_TRIES = 3
+# After a gate denial or a budget stop, look again this much later.
+STOP_RETRY = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -98,15 +109,17 @@ def _day_start(at: datetime) -> datetime:
 def _take_batch(
     factory: sessionmaker[Session], owner_id: uuid.UUID, at: datetime
 ) -> tuple[list[_Pending], str, bool]:
-    """(the batch, the assistant's name, whether the day's cap stopped it)."""
+    """(the batch, the assistant's name, whether the day's cap stopped it).
+
+    Today's use is the tries of messages last tried today. A message tried
+    yesterday and again today counts all its tries today: an overcount of at
+    most ``MAX_TRIES - 1``, on the safe side."""
     with factory() as db, db.begin():
         used = (
             db.scalar(
-                select(func.count())
-                .select_from(PeerMessage)
-                .where(
+                select(func.coalesce(func.sum(PeerMessage.read_tries), 0)).where(
                     PeerMessage.owner_id == owner_id,
-                    PeerMessage.read_at >= _day_start(at),
+                    PeerMessage.tried_at >= _day_start(at),
                 )
             )
             or 0
@@ -183,7 +196,8 @@ def _store(
         row = db.get(PeerMessage, message_id, with_for_update=True)
         if row is None or row.owner_id != owner_id or row.read_status != "pending":
             return
-        row.read_at = at
+        row.read_at = row.tried_at = at
+        row.read_tries += 1
         target = f"peer_message:{message_id}"
         if reading is None:
             row.read_status = "refused"
@@ -211,6 +225,35 @@ def _store(
                 "request": ref(reading.request_id),
                 "prompt": reading.prompt_ref,
             },
+            now=at,
+        )
+
+
+def _failed(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    message_id: uuid.UUID,
+    at: datetime,
+) -> None:
+    """Count a try that ended in a provider error; after ``MAX_TRIES`` the
+    message is refused, so it can't block the ones after it."""
+    with factory() as db, db.begin():
+        row = db.get(PeerMessage, message_id, with_for_update=True)
+        if row is None or row.owner_id != owner_id or row.read_status != "pending":
+            return
+        row.read_tries += 1
+        row.tried_at = at
+        if row.read_tries < MAX_TRIES:
+            return
+        row.read_status = "refused"
+        row.read_at = at
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=ACTOR,
+            action="peer_message.read.failed",
+            target=f"peer_message:{message_id}",
+            details={"tries": row.read_tries},
             now=at,
         )
 
@@ -271,7 +314,7 @@ def _run(
     done = 0
     for pending in batch:
         if not _allowed(factory, owner_id, pending.id):
-            return "denied", None
+            return "denied", STOP_RETRY
         message = pending.message
         try:
             reading: PeerReading | None = anyio.from_thread.run(
@@ -282,8 +325,9 @@ def _run(
         except AgentOutputError:
             reading = None  # refused whole: nothing from it is kept
         except BudgetExceededError:
-            return f"budget:{done}", None
+            return f"budget:{done}", STOP_RETRY
         except ProviderError:
+            _failed(factory, owner_id, pending.id, now())
             return f"provider:{done}", PROVIDER_RETRY
         _store(factory, owner_id, pending.id, reading, now())
         done += 1

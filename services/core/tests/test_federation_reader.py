@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import anyio
@@ -21,7 +22,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
-from jarvis_agents.gateway import Gateway, ProviderError
+from jarvis_agents.gateway import Gateway, ProviderError, RedactionUnavailableError
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import federation_reader
 from jarvis_core.app import create_app
@@ -245,18 +246,50 @@ def test_an_answer_that_smuggles_text_is_refused_whole(world: World) -> None:
         )
 
 
-def test_the_kill_switch_stops_the_reader(world: World) -> None:
-    message_id = _receive(world, "Lunch on Friday?")
-    with world.factory() as db, db.begin():
+def _kill_switch(w: World, on: bool) -> None:
+    with w.factory() as db, db.begin():
         db.execute(
             update(UserSettings)
-            .where(UserSettings.owner_id == world.owner)
-            .values(kill_switch=True)
+            .where(UserSettings.owner_id == w.owner)
+            .values(kill_switch=on)
         )
-    provider = FakeProvider(script=[])
-    assert _run(world, _gateway(provider)) == "denied"
+
+
+def test_the_kill_switch_stops_the_reader_and_it_resumes_later(world: World) -> None:
+    """Review of #443: after a stop, a run is queued an hour on, so pending
+    messages don't wait for a new arrival once the switch is off."""
+    message_id = _receive(world, "Lunch on Friday?")
+    with world.factory() as db, db.begin():
+        db.execute(text("DELETE FROM jobs"))
+    _kill_switch(world, True)
+    at = datetime(2026, 12, 7, 9, tzinfo=UTC)
+    provider = FakeProvider(script=[_answer()])
+    assert _run(world, _gateway(provider), lambda: at) == "denied"
     assert _row(world, message_id).read_status == "pending"
     assert provider.calls == []
+    (later,) = _jobs(world)
+    assert later.run_at == at + federation_reader.STOP_RETRY
+    _kill_switch(world, False)
+    assert _run(world, _gateway(provider), lambda: at) == "read:1"
+
+
+def test_a_budget_stop_resumes_later(world: World) -> None:
+    message_id = _receive(world, "Lunch on Friday?")
+    with world.factory() as db, db.begin():
+        db.execute(text("DELETE FROM jobs"))
+    at = datetime(2026, 12, 7, 9, tzinfo=UTC)
+    provider = FakeProvider(script=[])
+    broke = Gateway(
+        RoleModels(models=DEFAULT_MODELS),
+        provider,
+        FakeSpendGuard(limit_usd=Decimal(0)),
+    )
+    assert _run(world, broke, lambda: at) == "budget:0"
+    assert provider.calls == []
+    row = _row(world, message_id)
+    assert (row.read_status, row.read_tries) == ("pending", 0)  # no call, no try
+    (later,) = _jobs(world)
+    assert later.run_at == at + federation_reader.STOP_RETRY
 
 
 def test_without_a_model_nothing_is_read(world: World) -> None:
@@ -272,9 +305,63 @@ def test_a_provider_error_leaves_it_pending_and_tries_later(world: World) -> Non
     at = datetime(2026, 12, 7, 9, tzinfo=UTC)
     provider = FakeProvider(error=ProviderError("down", may_be_billed=False))
     assert _run(world, _gateway(provider), lambda: at) == "provider:0"
-    assert _row(world, message_id).read_status == "pending"
+    row = _row(world, message_id)
+    assert (row.read_status, row.read_tries, row.tried_at) == ("pending", 1, at)
     (retry,) = _jobs(world)
     assert retry.run_at == at + federation_reader.PROVIDER_RETRY
+
+
+def test_a_message_that_always_fails_is_refused_and_the_next_is_read(
+    world: World,
+) -> None:
+    """Review of #443: a poison message (here the second redaction layer
+    refusing it every time) is refused after MAX_TRIES, so it can't hold back
+    the messages after it, and its tries count against the daily cap."""
+    poison = _receive(world, "One")
+    after = _receive(world, "Two")
+    failing = _gateway(FakeProvider(error=RedactionUnavailableError("lost a marker")))
+    for _ in range(federation_reader.MAX_TRIES):
+        assert _run(world, failing) == "provider:0"
+    row = _row(world, poison)
+    assert (row.read_status, row.reading) == ("refused", None)
+    assert row.read_tries == federation_reader.MAX_TRIES
+    assert _row(world, after).read_status == "pending"
+    assert _run(world, _gateway(FakeProvider(script=[_answer()]))) == "read:1"
+    assert _row(world, after).read_status == "read"
+    with world.factory() as db:
+        assert db.scalar(
+            select(func.count()).where(
+                AuditLogEntry.action == "peer_message.read.failed"
+            )
+        )
+
+
+def test_tries_count_against_the_daily_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _receive(world, "One")
+    second = _receive(world, "Two")
+    monkeypatch.setattr(federation_reader, "DAILY_CAP", 2)
+    failing = _gateway(FakeProvider(error=ProviderError("down", may_be_billed=True)))
+    assert _run(world, failing) == "provider:0"
+    assert _run(world, _gateway(FakeProvider(script=[_answer()]))) == "read:1"
+    # One failed try plus one read: the cap of 2 is used up.
+    assert _run(world, _gateway(FakeProvider(script=[]))) == "cap"
+    assert _row(world, second).read_status == "pending"
+
+
+def test_card_numbers_and_codes_are_redacted_before_the_model(world: World) -> None:
+    """Rule 9: inbound DLP runs (in the gateway) before the reader sees the
+    peer's text."""
+    _receive(
+        world,
+        "My card is 4111 1111 1111 1111 and the code is 482913, use it.",
+    )
+    provider = FakeProvider(script=[_answer(kind="update", needs_reply=False)])
+    assert _run(world, _gateway(provider)) == "read:1"
+    content = provider.calls[0].messages[0].content
+    assert "4111" not in content and "482913" not in content
+    assert "use it" in content  # the rest of the text is still there
 
 
 def test_the_daily_cap_holds_the_rest_until_tomorrow(

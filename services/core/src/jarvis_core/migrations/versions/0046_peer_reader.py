@@ -2,7 +2,9 @@
 
 ``peer_messages`` gains ``read_status`` (pending, read, refused, skipped),
 ``reading`` (the reader's checked closed fields as JSON, sealed) and
-``read_at``. Existing rows: a ``message`` is ``pending`` (read on the next
+``read_at``, plus ``read_tries`` and ``tried_at`` (model calls spent on the
+message: the daily cap counts them, and a message is refused after a few).
+Existing rows: a ``message`` is ``pending`` (read on the next
 reader run), any other kind ``skipped``. ``jobs.kind`` gains ``peer_read``.
 
 Revision ID: 0046
@@ -45,6 +47,14 @@ def upgrade() -> None:
         "peer_messages",
         sa.Column("read_at", sa.DateTime(timezone=True), nullable=True),
     )
+    op.add_column(
+        "peer_messages",
+        sa.Column("read_tries", sa.Integer(), server_default="0", nullable=False),
+    )
+    op.add_column(
+        "peer_messages",
+        sa.Column("tried_at", sa.DateTime(timezone=True), nullable=True),
+    )
     op.execute(
         "UPDATE peer_messages SET read_status = 'skipped' WHERE kind <> 'message'"
     )
@@ -80,6 +90,8 @@ def downgrade() -> None:
     op.drop_constraint(
         "ck_peer_messages_read_status_valid", "peer_messages", type_="check"
     )
+    op.drop_column("peer_messages", "tried_at")
+    op.drop_column("peer_messages", "read_tries")
     op.drop_column("peer_messages", "read_at")
     op.drop_column("peer_messages", "reading")
     op.drop_column("peer_messages", "read_status")

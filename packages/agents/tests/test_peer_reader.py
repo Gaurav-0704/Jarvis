@@ -92,6 +92,9 @@ def test_good_answers_parse() -> None:
         _answer(times=[{"date": "2028-12-15", "time": None}]),  # > 400 days on
         _answer(times=[{"date": "2026-12-08", "time": "3pm"}]),
         _answer(times=[{"date": "2026-12-08", "time": "24:00"}]),
+        # Digits of other scripts (Arabic-Indic, Devanagari) are refused.
+        _answer(times=[{"date": "2026-12-08", "time": "١٢:٣٠"}]),
+        _answer(times=[{"date": "२०२६-12-08", "time": None}]),
         _answer(times=[{"date": 20261208, "time": None}]),
         _answer(times=[{"date": "2026-12-08", "time": None}] * 2),
         _answer(times=[{"date": f"2026-12-0{n}", "time": None} for n in range(5, 9)]),
