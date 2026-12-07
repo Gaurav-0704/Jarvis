@@ -54,6 +54,7 @@ _ERRORS = {
     "not_pending": status.HTTP_409_CONFLICT,
     "expired": status.HTTP_409_CONFLICT,
     "not_executable": status.HTTP_409_CONFLICT,
+    "not_reproposable": status.HTTP_409_CONFLICT,
 }
 
 
@@ -211,5 +212,19 @@ def reject_approval(
         row = approvals.reject(db, principal, approval_id)
     except approvals.ApprovalError as exc:
         db.commit()  # an expiry found here is kept
+        raise _fail(exc) from None
+    return ApprovalOut.model_validate(row)
+
+
+@router.post("/{approval_id}/propose-again")
+def propose_again(
+    approval_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> ApprovalOut:
+    """A new proposal for an action "Stop all outbound" or the kill switch
+    refused (#370). It needs its own passkey approval; the refused one stays
+    refused and is never retried."""
+    try:
+        row = approvals.propose_again(db, principal, approval_id)
+    except approvals.ApprovalError as exc:
         raise _fail(exc) from None
     return ApprovalOut.model_validate(row)

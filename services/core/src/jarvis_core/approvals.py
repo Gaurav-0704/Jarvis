@@ -454,7 +454,73 @@ def reject(db: Session, principal: auth.Principal, approval_id: uuid.UUID) -> Ap
     return row
 
 
+# Refusals by a switch the owner can turn off again (#370). Any other refusal
+# (a bad signature, a changed payload, a DLP finding) is final.
+REPROPOSABLE = frozenset({"outbound_stopped", "kill_switch"})
+
+
+def propose_again(
+    db: Session, principal: auth.Principal, approval_id: uuid.UUID
+) -> Approval:
+    """A fresh proposal for an approved action a stop switch refused (#370).
+
+    The refused record stays as it was (fail closed, no automatic retry). The
+    new proposal has its own nonce, so it needs a new passkey approval: the
+    old signature can never run it. Asking twice returns the proposal that
+    is still pending instead of making another."""
+    at = datetime.now(UTC)
+    row = db.scalar(
+        select(Approval).where(Approval.id == approval_id).with_for_update()
+    )
+    if row is None or row.owner_id != principal.user_id:
+        raise ApprovalError("not_found")
+    if (
+        row.exec_status != "refused"
+        or row.exec_error not in REPROPOSABLE
+        or row.mode != "once"
+        or row.payload is None
+    ):
+        raise ApprovalError("not_reproposable")
+    waiting = db.scalar(
+        select(Approval)
+        .where(
+            Approval.owner_id == principal.user_id,
+            Approval.status == "pending",
+            Approval.exec_status == "none",
+            Approval.action == row.action,
+            Approval.payload_hash == row.payload_hash,
+            Approval.expires_at > at,
+        )
+        .limit(1)
+    )
+    if waiting is not None:
+        return waiting
+    fresh = propose(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action=row.action,
+        payload=json.loads(row.payload),
+        summary=row.summary,
+        target=row.target,
+        source_ref=row.source_ref,
+        task_id=row.task_id,
+        now=at,
+    )
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="approval.proposed_again",
+        target=Ref.of("approval", fresh.id),
+        details={"from": Ref.of("approval", row.id), "refusal": row.exec_error},
+        now=at,
+    )
+    return fresh
+
+
 __all__ = [
+    "REPROPOSABLE",
     "ApprovalError",
     "approve_options",
     "approve_verify",
@@ -463,5 +529,6 @@ __all__ = [
     "challenge_for",
     "payload_hash",
     "propose",
+    "propose_again",
     "reject",
 ]
