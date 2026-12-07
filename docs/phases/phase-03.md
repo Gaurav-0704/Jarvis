@@ -25,7 +25,7 @@ Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gat
 
 ## Owner decisions (2026-12-05)
 Slice 3 defaults accepted (relayed by the coordinator):
-- The inbox reader is capped at 40 emails per owner per day (`JARVIS_GMAIL_READER_DAILY_CAP`), inside the $5/day spend cap.
+- The inbox reader reads at most the owner's daily limit (Settings > Email: default 40, 0 to 200), never above the server ceiling `JARVIS_GMAIL_READER_DAILY_CAP` (default 200), inside the $5/day spend cap (#351, #369).
 - Connecting Google needs a recent passkey proof (step-up).
 - The visible text of synced email is stored sealed, so the owner can open a source, and all of it is deleted on disconnect.
 - #69's network-level control is an accepted risk on Railway staging (ADR 0020); a Docker egress proxy is proposed for the Phase 4 laptop host.
