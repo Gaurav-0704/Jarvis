@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -24,6 +25,7 @@ from jarvis_core.db.models import (
 )
 from jarvis_core.migrate import (
     SchemaNotAtHeadError,
+    alembic_config,
     current_revisions,
     downgrade,
     head_revisions,
@@ -200,12 +202,23 @@ def test_schema_guard_passes_at_head(migrated_engine: Engine) -> None:
     assert current_revisions(migrated_engine) == head_revisions()
 
 
+def _one_behind_head(db_url: str) -> str:
+    """A revision one step behind the single head (its first parent)."""
+    script = ScriptDirectory.from_config(alembic_config(db_url))
+    (head,) = script.get_heads()
+    parent = script.get_revision(head).down_revision
+    assert parent is not None
+    return parent if isinstance(parent, str) else parent[0]
+
+
 def test_schema_guard_rejects_behind_and_empty(
     db_url: str, migrated_engine: Engine
 ) -> None:
     """Issue #22: a skipped pre-deploy migration must fail startup."""
     try:
-        downgrade(db_url, "-1")
+        # One step behind head, named: "-1" is ambiguous when the head is a
+        # merge revision (0042 joins 0040 and 0041, #359).
+        downgrade(db_url, _one_behind_head(db_url))
         with pytest.raises(SchemaNotAtHeadError, match=r"jarvis_core\.migrate"):
             require_schema_at_head(migrated_engine)
         downgrade(db_url, "base")
