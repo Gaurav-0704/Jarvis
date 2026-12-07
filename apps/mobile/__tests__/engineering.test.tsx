@@ -75,6 +75,31 @@ describe('Engineering (Phase 7)', () => {
     }
   });
 
+  // #364: the issue body is Markdown; show it rendered, never as raw markup,
+  // with no HTML and no link to follow.
+  it('renders the issue body as safe Markdown', async () => {
+    const body = [
+      '## Fix',
+      'The **due date** is lost in `save()`.',
+      '',
+      '- one step',
+      '1. first',
+      'See [the docs](https://evil.example/x) <b>now</b>.',
+    ].join('\n');
+    await mount(<EngineeringScreen />, {
+      engineeringItems: jest.fn(async () => ({ items: [item({ issue_body: body })], next_cursor: null })),
+      githubStatus: jest.fn(async () => ({ configured: true, repo: 'o/r', can_file: false })),
+    });
+    expect(await screen.findByRole('header', { name: 'Fix' })).toBeTruthy();
+    expect(screen.queryByText(/##/)).toBeNull();
+    expect(screen.queryByText(/\*\*/)).toBeNull();
+    expect(screen.getByText('• one step')).toBeTruthy();
+    expect(screen.getByText('1. first')).toBeTruthy();
+    expect(screen.getByText('See the docs now.')).toBeTruthy();
+    expect(screen.queryByText(/evil\.example|<b>/)).toBeNull();
+    expect(screen.queryAllByRole('link')).toEqual([]);
+  });
+
   it('lets the operator ask to file, which only requests an approval (ADR 0040)', async () => {
     const fileEngineeringItem = jest.fn(async () => ({ approval_id: 'a1' }));
     await mount(<EngineeringScreen />, {
