@@ -10,7 +10,8 @@
  *   deploy shows up at once, served from the cache only when the network
  *   fails;
  * - the hashed, immutable static files under /app/_expo/static/ of the
- *   current build, and the status-bar script the shell loads (#282)
+ *   current build, its content-hashed assets under /app/assets/ (the icon
+ *   font, images: #381), and the status-bar script the shell loads (#282)
  *   (cleared as a set when a new shell arrives).
  * It never handles API requests (they are outside its scope), non-GET
  * requests or other origins, so no data, token or response body from the
@@ -33,6 +34,9 @@ self.addEventListener('activate', (event) =>
     })(),
   ),
 );
+
+// An exported asset named after its content hash (as the core caches it).
+const HASHED_ASSET = /\.[0-9a-f]{32}(@\dx)?\.[A-Za-z0-9]+$/;
 
 function scopePath() {
   return new URL(self.registration.scope).pathname;
@@ -85,6 +89,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(shell(request));
   } else if (
     url.pathname.startsWith(`${base}_expo/static/`) ||
+    (url.pathname.startsWith(`${base}assets/`) && HASHED_ASSET.test(url.pathname)) ||
     // The shell loads it before the first paint (#282): kept with this
     // build's files so the shell still opens when the server is asleep.
     url.pathname === `${base}status-bar.js`
