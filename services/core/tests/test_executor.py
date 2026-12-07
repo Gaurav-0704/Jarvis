@@ -926,3 +926,47 @@ def test_an_unknown_stored_zone_is_refused_not_utc(
             db.scalars(select(Approval).where(Approval.owner_id == owner.owner)).all()
             == []
         )
+
+
+def test_one_calendar_proposal_per_item_while_it_waits(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#373: a second "Add to calendar" returns the waiting proposal; once
+    that one is decided or expired, a new one can be made."""
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+
+    def propose() -> uuid.UUID:
+        r = owner.client.post(
+            f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+        )
+        assert r.status_code == 200
+        return uuid.UUID(r.json()["approval_id"])
+
+    def count() -> int:
+        with owner.factory() as db:
+            return len(
+                db.scalars(
+                    select(Approval).where(Approval.action == "calendar.event.create")
+                ).all()
+            )
+
+    first = propose()
+    assert propose() == first
+    assert count() == 1
+
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval)
+            .where(Approval.id == first)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+    second = propose()
+    assert second != first and count() == 2
+
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval).where(Approval.id == second).values(status="rejected")
+        )
+    assert propose() not in (first, second)
+    assert count() == 3

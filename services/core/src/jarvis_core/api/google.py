@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import approvals
@@ -33,6 +33,7 @@ from jarvis_core.auth.deps import (
 from jarvis_core.auth.service import require_recent_auth
 from jarvis_core.daily import short_domain
 from jarvis_core.db.models import (
+    Approval,
     DeletionReceipt,
     EmailItem,
     EmailMessage,
@@ -444,10 +445,28 @@ def propose_event(
 ) -> ProposalOut:
     """Propose an event on the assistant's own calendar from a meeting the
     inbox reader found. The title is written by code from typed fields only
-    (ADR 0014); no attendees."""
-    item = db.get(EmailItem, item_id)
+    (ADR 0014); no attendees.
+
+    While a proposal for this item is still waiting, a second request returns
+    that one instead of adding another (#373). The item row is locked, so two
+    quick taps can't both pass the check."""
+    item = db.get(EmailItem, item_id, with_for_update=True)
     if item is None or item.owner_id != principal.user_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    waiting = db.scalar(
+        select(Approval.id)
+        .where(
+            Approval.owner_id == principal.user_id,
+            Approval.action == "calendar.event.create",
+            Approval.source_ref == f"email_item:{item.id}",
+            Approval.status == "pending",
+            or_(Approval.expires_at.is_(None), Approval.expires_at > func.now()),
+        )
+        .order_by(Approval.created_at.desc())
+        .limit(1)
+    )
+    if waiting is not None:
+        return ProposalOut(approval_id=waiting)
     if item.kind != "meeting" or item.on_date is None or item.at_time is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "needs_meeting_time")
     if CALENDAR_APP not in _connection_scopes(db, principal.user_id):
