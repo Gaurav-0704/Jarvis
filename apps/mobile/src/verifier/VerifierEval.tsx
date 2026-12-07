@@ -11,7 +11,7 @@ import { errorText } from '@/usePaged';
 
 const REFUSED: Record<string, string> = {
   staging_only: 'The verifier eval runs on staging only.',
-  developer_only: 'The verifier eval needs developer tools on (JARVIS_DEVELOPER_TOOLS).',
+  developer_only: 'The verifier eval needs developer tools turned on for this server.',
   over_budget: 'Not enough model budget left today for the worst case of a run.',
   already_running: 'A run is already going.',
   no_model: 'No model is connected.',
