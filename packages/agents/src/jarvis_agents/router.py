@@ -76,6 +76,8 @@ UNAVAILABLE: dict[str, str] = unavailable()
 # Needs a Business CEO hand-off may carry: research reads web pages the
 # owner approves through the executor (ADR 0028, ADR 0029).
 BUSINESS_CAN = frozenset({"web"})
+# Connected only in part: email reads bills and orders, nothing else.
+PARTLY_CONNECTED = frozenset({"email"})
 # The hand-off kinds Strategy & Research works on (not Marketing's drafts).
 RESEARCH_KINDS = frozenset({"finding", "option"})
 CLAIM_RETRY_NOTE = (
@@ -100,9 +102,17 @@ ENGINEERING_HANDOFF_REPLY = (
 TASK_REPLY = "Working on it in this task."
 
 
-def cant_yet(needs: Sequence[str]) -> str:
+# With Gmail connected, only bills and orders are read from email (Personal
+# Finance, #327); anything else from the inbox still can't be done.
+EMAIL_BEYOND_BILLS = "read emails other than bills and orders"
+
+
+def cant_yet(needs: Sequence[str], connected: Collection[str] = NONE_CONNECTED) -> str:
     """The plain answer for a request that needs abilities we don't have."""
-    parts = [UNAVAILABLE[n] for n in needs]
+    parts = [
+        EMAIL_BEYOND_BILLS if n == "email" and n in connected else UNAVAILABLE[n]
+        for n in needs
+    ]
     what = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " or " + parts[-1]
     return CANT_YET.format(what=what)
 
@@ -173,6 +183,14 @@ def system_prompt(
     """The router's instructions. The name is a user setting, never fixed."""
     name = " ".join(assistant_name.split())[:64] or "the assistant"
     missing = ", ".join(unavailable(connected)) or "nothing"
+    email = (
+        ' From the owner\'s email you can see only their bills and orders \
+(read-only; you never send email): route questions about those to \
+"personal_ceo". Anything else from their email (what someone wrote, what is \
+in the inbox) you can\'t see: list "email" in "needs" for it.'
+        if "email" in connected
+        else ""
+    )
     return f"""You are {name}, a personal chief of staff. You are the first \
 step for every message the owner sends. You decide where it goes. You cannot \
 take actions, send anything, or use tools.
@@ -204,7 +222,7 @@ prompt for the owner.
 
 You can only keep track of what the owner tells you: reminders, promises, \
 people, wants, dates, checklists and notes, and research business questions \
-from material the owner gives you. You have no access to these: \
+from material the owner gives you.{email} You have no access to these: \
 {missing}. In "needs", list each of them that the request requires (for \
 example "What is my week schedule?" needs calendar), or leave it empty.
 
@@ -297,7 +315,11 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
         msg = "unknown need"
         raise RouterOutputError(msg)
     # An ability the owner has connected isn't a reason to say "can't yet".
-    needs = tuple(n for n in needs if n not in connected)
+    # Email is only partly connected (bills and orders): a need for the rest
+    # stays. Never-connected abilities always stay.
+    needs = tuple(
+        n for n in needs if n in unavailable(connected) or n in PARTLY_CONNECTED
+    )
     if route is Route.BUSINESS_CEO and kinds and set(kinds) <= RESEARCH_KINDS:
         # Business research (Strategy & Research: findings and options) can
         # read web pages the owner approves, one card at a time (Phase 5
@@ -306,7 +328,7 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
         needs = tuple(n for n in needs if n not in BUSINESS_CAN)
     if needs:
         # Can't be done yet: say so plainly, in code's words; start nothing.
-        route, reply = Route.REPLY, cant_yet(needs)
+        route, reply = Route.REPLY, cant_yet(needs, connected)
     elif route is Route.PERSONAL_CEO:
         reply = HANDOFF_REPLY.format(title=title)
     elif route is Route.BUSINESS_CEO:
@@ -354,7 +376,10 @@ async def route_message[R: Reservation](
         msg = "history must end with the owner's message"
         raise ValueError(msg)
     system = system_prompt(assistant_name, connected)
-    missing = list(unavailable(connected))
+    # The router never sees the owner's email or anything else outside, so
+    # connecting an ability doesn't let a plain reply claim to have used it
+    # (#327 review). ``connected`` shapes the prompt and ``needs`` only.
+    missing = list(unavailable())
     decision = await _ask(gateway, owner_id, system, recent, connected, in_task)
     hits = _claims(decision, missing)
     if not hits:
@@ -375,7 +400,7 @@ async def route_message[R: Reservation](
     return replace(
         retry,
         route=Route.REPLY,
-        reply=cant_yet(hits),
+        reply=cant_yet(hits, connected),
         task_title="",
         scope="",
         kinds=(),

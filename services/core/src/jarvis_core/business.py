@@ -104,6 +104,16 @@ from jarvis_guardian.dlp import Ref
 
 SUBJECT = "business_result"
 BOARD_SUBJECT = "board_result"
+# What Business replies and department questions are checked for (#327,
+# #339): claims to have sent email or messages, booked anything, or posted.
+# Reading claims aren't checked: its work is about markets, customers and
+# material the owner gives it, where "reviews" or "threads" are just words.
+BUSINESS_CHECKED = ("email_send", "messages", "bookings", "posts")
+# Business work speaks of bookings, Slack and DMs as plain words ("bookings
+# fell 10%"): for these only a result phrasing ("Table booked for 7") counts.
+# And "we" is the owner's business ("we emailed the prospects"), not the
+# assistant.
+BUSINESS_CHECK: dict[str, Any] = {"owner_we": True, "strict": ("messages", "bookings")}
 BOARD_ACTOR = "agent:board"
 # One Board point as data at its largest: option name, stance, text, five
 # source refs and JSON keys (sizes the CEO's and the verifier's input).
@@ -613,8 +623,11 @@ def _work(
         ),
     )
     # The plan's reply is the CEO's own text, unchecked: marked as such.
-    run.add("assistant", f"{plan.reply}\n\n{REPLY_NOT_VERIFIED}")
-    questions = [
+    reply = run.checked(
+        BUSINESS_CEO_ACTOR, plan.reply, BUSINESS_CHECKED, **BUSINESS_CHECK
+    )
+    run.add("assistant", f"{reply}\n\n{REPLY_NOT_VERIFIED}")
+    owner_asks = [
         m for m in thread if m.role == "user" and not board.is_board_request(m.text)
     ]
     run.record(
@@ -626,7 +639,7 @@ def _work(
             "model_request_id": ref(plan.request_id),
             # The owner message this turn answers, and how many read pages
             # it had (#192): ids and counts only.
-            "answers": Ref(questions[-1].source_id) if questions else None,
+            "answers": Ref(owner_asks[-1].source_id) if owner_asks else None,
             "web_pages": len(web_research.web_sources(run.db, run.owner_id, task.id)),
         },
     )
@@ -697,7 +710,10 @@ def _work(
             lines = [QUESTIONS_ONLY]
             if held:
                 lines += ["", _held_line(held)]
-            run.add("assistant", render_reply("\n".join(lines), result.questions))
+            asks = run.checked_all(
+                spec.actor, result.questions, BUSINESS_CHECKED, **BUSINESS_CHECK
+            )
+            run.add("assistant", render_reply("\n".join(lines), asks))
             _offer_pages(run, task, result, extra)
             run.db.commit()
             return
@@ -750,7 +766,13 @@ def _work(
             },
         )
         if review.verdict is Verdict.ACCEPT:
-            run.add("assistant", render_reply(review.reply, result.questions))
+            reply = run.checked(
+                BUSINESS_CEO_ACTOR, review.reply, BUSINESS_CHECKED, **BUSINESS_CHECK
+            )
+            questions = run.checked_all(
+                spec.actor, result.questions, BUSINESS_CHECKED, **BUSINESS_CHECK
+            )
+            run.add("assistant", render_reply(reply, questions))
             body = dept.render(result, held)
             shown = run.add("assistant", body) if body is not None else None
             verification.store(
@@ -1086,7 +1108,10 @@ def _board_rounds(
         l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))
         _store_round(run, report(STAKES, *checks, l3), 0, claims, BOARD_SUBJECT)
         raise _Stop(BOARD_NOT_ACCEPTED)
-    run.add("assistant", render_reply(review.reply, ()))
+    reply = run.checked(
+        BUSINESS_CEO_ACTOR, review.reply, BUSINESS_CHECKED, **BUSINESS_CHECK
+    )
+    run.add("assistant", render_reply(reply, ()))
     shown = run.add("assistant", render_board(outcome))
     verification.store(
         run.db,

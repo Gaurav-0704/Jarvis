@@ -437,3 +437,32 @@ def test_the_task_list_shows_engineering_tasks(
     r = client.get("/tasks", headers=h)
     assert r.status_code == 200
     assert [t["ceo"] for t in r.json()["items"]] == ["engineering"]
+
+
+def test_engineering_questions_get_the_claim_check(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#339: questions are model text shown to the owner, checked like replies."""
+    ask = json.dumps(
+        {
+            "summary": "Need detail.",
+            "items": [],
+            "questions": ["I've emailed Sam to ask: which screen is it?", "Which app?"],
+        }
+    )
+    script = StepScript(router=[handoff()], engineering=[ask])
+    owner, _, _, task = _start(client, migrated_engine, app_settings, script)
+    last = _bodies(migrated_engine, task)[-1]
+    assert "Sam" not in last and "- Which app?" in last
+    assert "- " + personal.CLAIM_REFUSED.format(what="send email for you") in last
+    with Session(migrated_engine) as db:
+        details = [
+            e.details
+            for e in db.scalars(
+                select(AuditLogEntry).where(
+                    AuditLogEntry.owner_id == owner,
+                    AuditLogEntry.action == "agent.claim_refused",
+                )
+            )
+        ]
+    assert details == [{"by": "agent:engineering", "claim_refused": ["email_send"]}]

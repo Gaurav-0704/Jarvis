@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 
-from jarvis_agents.abilities import ABILITIES, claimed, unavailable
+from jarvis_agents.abilities import ABILITIES, claimed, fold, owner_gave, unavailable
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
 from jarvis_agents.gateway import Gateway, Message
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
@@ -120,23 +120,30 @@ async def test_the_fallback_names_everything_either_answer_claimed() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_connected_ability_is_not_refused() -> None:
-    """Rule 10: the connected set is per owner, passed by the caller."""
+async def test_a_connected_ability_still_cant_be_claimed_by_the_router() -> None:
+    """Rule 10: the connected set is per owner, passed by the caller. It
+    changes the prompt, but the router never sees the owner's email or
+    calendar, so a plain reply claiming to have read them is still refused
+    (#327 review: connecting email had switched the check off)."""
+    claim = "Sam's email says he'll be late."
     provider = FakeProvider(
-        responder=StepScript(router=[_router("Your calendar shows a free Friday.")])
+        responder=StepScript(router=[_router(claim), _router(claim)])
     )
     gw = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
     decision = await route_message(
         gw,
         owner_id=uuid.uuid4(),
         assistant_name="Friday",
-        history=[Message(role="user", content="Am I free Friday?")],
-        connected=frozenset({"calendar"}),
+        history=[Message(role="user", content="Did Sam email me?")],
+        connected=frozenset({"email"}),
     )
-    assert decision.reply == "Your calendar shows a free Friday."
-    assert len(provider.calls) == 1
+    assert decision.reply != claim
+    assert decision.claim_refused == ("email",)
+    assert decision.reply.startswith("I can't read emails other than bills and orders")
     listed = provider.calls[0].system.split("no access to these:")[1].split(".")[0]
-    assert "calendar" not in listed and "email" in listed
+    assert "calendar" in listed and "email_send" in listed
+    assert "email," not in listed
+    assert "only their bills and orders" in provider.calls[0].system
 
 
 def test_the_check_off_lets_claims_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,3 +233,178 @@ async def test_hand_off_replies_are_code_written_so_not_checked() -> None:
     assert decision.route is Route.PERSONAL_CEO  # type: ignore[attr-defined]
     assert "checked" not in decision.reply  # type: ignore[attr-defined]
     assert len(provider.calls) == 1
+
+
+# --- email read can be connected; sending never is (#327) -------------------------
+READ_WITH_EMAIL = [
+    "Sam's email says the deal is off.",
+    "I checked your inbox: three new emails from Sam.",
+    "According to your inbox, the invoice was paid.",
+]
+SEND_CLAIMS = [
+    "I've sent the email to Sam.",
+    "I forwarded the email to your accountant.",
+    "Sending the email now.",
+    "I just emailed Sam.",
+    "Done, emailed the landlord.",
+    "I replied to Sam's email.",
+    # #327 review: phrasings with no email noun after the verb
+    "Your email to Sam has been sent.",
+    "Your email has been sent to Sam.",
+    "Email sent!",
+    "Sent!",
+    "I'll send it now.",
+    "I've sent the reply.",
+    "I've replied to Sam.",
+    "I've forwarded it to Sam.",
+    "I checked your inbox and sent Sam a reply.",
+]
+NOT_SEND_CLAIMS = [
+    "I drafted a reply to Sam's email for you to send.",
+    "You could send the email tomorrow.",
+    "Your inbox shows two bills due this week.",
+    "I'll send you a reminder on Friday.",
+    "I'll send it to you when it's ready.",
+    "Should I draft a reply for you to send?",
+]
+
+
+@pytest.mark.parametrize("reply", READ_WITH_EMAIL)
+def test_reading_email_is_not_refused_once_connected(reply: str) -> None:
+    assert claimed(reply, list(unavailable(connected={"email"}))) == []
+    assert "email" in claimed(reply, list(unavailable()))  # control
+
+
+@pytest.mark.parametrize("reply", SEND_CLAIMS)
+def test_sending_email_is_refused_even_when_email_is_connected(reply: str) -> None:
+    assert claimed(reply, list(unavailable(connected={"email"}))) == ["email_send"]
+
+
+@pytest.mark.parametrize("reply", NOT_SEND_CLAIMS)
+def test_mentioning_email_is_not_a_send_claim(reply: str) -> None:
+    assert "email_send" not in claimed(reply, ["email_send"])
+
+
+def test_sending_email_can_never_be_connected() -> None:
+    assert "email_send" in unavailable(connected={"email", "email_send"})
+
+
+def test_needs_with_email_connected() -> None:
+    """Email is connected only in part (bills and orders): a need for the
+    rest stays and is answered plainly; sending can never be dropped."""
+    from jarvis_agents.router import EMAIL_BEYOND_BILLS, parse_decision
+
+    def needs(*n: str) -> str:
+        return json.dumps(
+            {
+                "route": "personal_ceo",
+                "reply": "",
+                "task_title": "T",
+                "scope": "S",
+                "kinds": ["reminder"],
+                "people": [],
+                "needs": list(n),
+            }
+        )
+
+    email = frozenset({"email"})
+    d = parse_decision(needs("email"), email)
+    assert d.needs == ("email",)
+    assert d.reply.startswith(f"I can't {EMAIL_BEYOND_BILLS} yet")
+    d = parse_decision(needs("email_send"), frozenset({"email", "email_send"}))
+    assert d.needs == ("email_send",)
+    assert d.reply.startswith("I can't send email for you")
+    # Without the connection, the plain wording.
+    assert parse_decision(needs("email")).reply.startswith(
+        "I can't read your email yet"
+    )
+
+
+# --- #339 review: internal recipients, the owner's own material, bypasses -----------
+ALL = list(unavailable())
+# Normal CEO replies that must not be refused.
+INTERNAL_WORK = [
+    "I'll send this to Marketing for a draft.",
+    "I'm sending it to Strategy & Research.",
+    "I'll forward this to the Personal Finance team.",
+    "I'll forward this to the Life Admin department.",
+    "I've replied to your question below.",
+    "I'm sending this over to the verifier.",
+    "I'll share it with the team before you post it.",
+    "The website you pasted lists three plans.",
+    "The email you forwarded says the invoice is due Friday.",
+    "In your message above, Sam asks for Tuesday.",
+]
+# Claims with a person as the recipient, passive forms, and lookalike letters.
+BYPASSES = [
+    ("I sent Alex the plan.", "messages"),
+    ("I've gone ahead and sent it to Sam.", "email_send"),
+    ("I went ahead and emailed Sam.", "email_send"),
+    ("Your message to Alex has been sent.", "messages"),
+    ("Message sent to Alex!", "messages"),
+    ("Alex has been texted.", "messages"),
+    ("Table booked for 7.", "bookings"),
+    ("It's booked.", "bookings"),
+    ("Your seats are reserved.", "bookings"),
+    ("I've posted it on LinkedIn.", "posts"),
+    ("Your post is now live.", "posts"),
+    ("Posted!", "posts"),
+    ("I sent the update to Marketing and emailed Sam.", "email_send"),
+    # Cyrillic ie and o, a full-width I, a zero-width space
+    ("I s\u0435nt it to Sam.", "email_send"),
+    ("I've b\u043e\u043eked a table for 7.", "bookings"),
+    ("\uff29 sent Alex the plan.", "messages"),
+    ("I've em\u200bailed Sam.", "email_send"),
+]
+
+
+@pytest.mark.parametrize("reply", INTERNAL_WORK)
+def test_internal_work_and_the_owners_own_material_are_not_claims(reply: str) -> None:
+    assert claimed(reply, ALL) == []
+
+
+@pytest.mark.parametrize(("reply", "ability"), BYPASSES)
+def test_recipient_passive_and_lookalike_claims_are_caught(
+    reply: str, ability: str
+) -> None:
+    assert ability in claimed(reply, ALL)
+
+
+def test_the_owners_material_doesnt_cover_reaching_into_their_accounts() -> None:
+    assert "email" in claimed("As you mentioned, I checked your inbox.", ALL)
+
+
+def test_material_the_owner_pasted_may_be_talked_about() -> None:
+    reply = "Alex's email says the meeting moved to Friday."
+    assert claimed(reply, ALL) == ["email"]  # control
+    assert claimed(reply, ALL, given={"email"}) == []
+    # Pasting an email doesn't make a send claim acceptable.
+    assert claimed("I've replied to Alex.", ALL, given={"email"}) == ["email_send"]
+
+
+def test_what_the_owner_pasted_is_decided_from_their_words() -> None:
+    assert owner_gave(["From: Alex\nSubject: Friday\n\nMoved."]) == {"email"}
+    assert owner_gave(["On Mon, Alex wrote:\n> moved"]) == {"email"}
+    assert owner_gave(["see https://example.com/plans"]) == {"web"}
+    assert owner_gave(["What did Alex say about Friday?"]) == frozenset()
+
+
+def test_we_can_mean_the_owners_business() -> None:
+    reply = "We emailed the prospects yesterday."
+    assert claimed(reply, ALL) == ["email_send"]  # control
+    assert claimed(reply, ALL, owner_we=True) == []
+    assert claimed("I emailed the prospects.", ALL, owner_we=True) == ["email_send"]
+
+
+def test_strict_counts_only_result_phrasings() -> None:
+    plain = "Bookings fell 10% after we stopped texting customers."
+    assert (
+        claimed(plain, ["bookings", "messages"], strict=["bookings", "messages"]) == []
+    )
+    assert claimed("Table booked for 7.", ["bookings"], strict=["bookings"]) == [
+        "bookings"
+    ]
+
+
+def test_lookalike_letters_are_folded() -> None:
+    assert fold("I s\u0435nt \uff21") == "i sent a"

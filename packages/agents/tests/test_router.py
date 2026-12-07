@@ -209,7 +209,7 @@ def test_several_missing_abilities_read_plainly() -> None:
         "I can't look things up on the web or book anything for you yet"
     )
     assert cant_yet(["calendar", "email", "web"]).startswith(
-        "I can't read or change your calendar, read or send email or look things up"
+        "I can't read or change your calendar, read your email or look things up"
     )
 
 
@@ -241,15 +241,20 @@ def test_needs_may_be_left_out() -> None:
 
 def test_the_prompt_says_what_isnt_available() -> None:
     p = system_prompt("Friday")
-    assert "no access to these: calendar, email, web, messages, bookings" in p
+    assert (
+        "no access to these: calendar, email, email_send, web, messages, bookings, "
+        "posts" in p
+    )
     assert "needs calendar" in p
     assert "never say you are" in p
     assert ROUTER_SCHEMA["properties"]["needs"]["items"]["enum"] == [
         "calendar",
         "email",
+        "email_send",
         "web",
         "messages",
         "bookings",
+        "posts",
     ]
 
 

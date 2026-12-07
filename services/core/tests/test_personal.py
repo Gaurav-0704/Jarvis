@@ -785,7 +785,7 @@ def test_render_keeps_unverified_text_apart_from_suggestions() -> None:
         items=(Item(ItemKind.CHECKLIST, "Wrap it", None, ("message:x",)),),
         questions=("Which shop?",),
     )
-    assert personal.render_reply("Done.", result) == "\n".join(
+    assert personal.render_reply("Done.", result.questions) == "\n".join(
         [
             "Done.",
             "",
@@ -1871,6 +1871,239 @@ def test_disconnect_deletes_a_reminder_that_cites_only_the_owner(
         assert (
             db.scalar(select(Commitment.id).where(Commitment.owner_id == owner)) is None
         )
+
+
+# --- connected abilities, read by code; CEO replies checked (#327) -------------------
+GMAIL_RO = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+def _connect_gmail(engine: Engine, owner: uuid.UUID, status: str = "active") -> None:
+    from jarvis_core.db.models import GoogleConnection
+
+    with Session(engine) as db, db.begin():
+        db.add(
+            GoogleConnection(
+                owner_id=owner,
+                account_email="o@example.com",
+                refresh_token="1//r",  # noqa: S106 - a test value
+                scope=GMAIL_RO,
+                status=status,
+            )
+        )
+
+
+def _refusals(engine: Engine, owner: uuid.UUID) -> list[dict[str, Any]]:
+    with Session(engine) as db:
+        rows = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "agent.claim_refused",
+            )
+        ).all()
+        return [r.details for r in rows]
+
+
+def test_connected_abilities_come_from_the_google_connection(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#327: the owner saw "I can't see emails" with Gmail connected,
+    because the connected set was a stub that always said none."""
+    owner, _ = _owner(migrated_engine, app_settings)
+    other, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db:
+        assert orchestrator.connected_abilities(db, owner) == frozenset()
+    _connect_gmail(migrated_engine, owner)
+    _connect_gmail(migrated_engine, other, status="needs_reconnect")
+    with Session(migrated_engine) as db:
+        assert orchestrator.connected_abilities(db, owner) == {"email"}
+        # A grant that needs reconnecting can't be read: not connected.
+        assert orchestrator.connected_abilities(db, other) == frozenset()
+
+
+def test_the_router_is_told_email_is_connected(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    reply = json.dumps(
+        {
+            "route": "reply",
+            "reply": "Hello.",
+            "task_title": "",
+            "scope": "",
+            "kinds": [],
+            "people": [],
+            "needs": [],
+        }
+    )
+    provider = _install(client, FakeProvider(responder=StepScript(router=[reply])))
+    owner, h = _owner(migrated_engine, app_settings)
+    _connect_gmail(migrated_engine, owner)
+    client.post("/chat/messages", headers=h, json={"body": "Hi"})
+    system = provider.calls[0].system
+    missing = system.split("no access to these:")[1].split(".")[0]
+    assert "email_send" in missing and "calendar" in missing
+    assert "email," not in missing.replace("email_send", "")
+    assert "only their bills and orders" in system
+
+
+def test_a_ceo_reply_claiming_to_send_email_is_replaced_by_code(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#327: the router's claim check now runs on CEO replies too. Gmail
+    is connected for reading, but nothing is ever sent."""
+    claim = "I've sent the email to Sam."
+    script = StepScript(
+        router=[handoff()], plan=[plan(department="none", brief="", reply=claim)]
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    _connect_gmail(migrated_engine, owner)
+    client.post("/chat/messages", headers=h, json={"body": "Email Sam the plan"})
+    with Session(migrated_engine) as db:
+        bodies = [
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        ]
+    assert claim not in bodies
+    assert personal.CLAIM_REFUSED.format(what="send email for you") in bodies
+    assert _refusals(migrated_engine, owner) == [
+        {"by": "agent:personal_ceo", "claim_refused": ["email_send"]}
+    ]
+
+
+def test_a_ceo_plan_reply_about_email_is_refused_even_when_connected(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#327 review: connecting Gmail says what the system holds, not what
+    this model saw. The plan reply is written before any facts are read, so
+    "Sam's email says..." is refused with or without the connection."""
+    words = "Sam's email says the invoice is due Friday."
+    for connected in (True, False):
+        script = StepScript(
+            router=[handoff()], plan=[plan(department="none", brief="", reply=words)]
+        )
+        _install(client, FakeProvider(responder=script))
+        owner, h = _owner(migrated_engine, app_settings)
+        if connected:
+            _connect_gmail(migrated_engine, owner)
+        client.post("/chat/messages", headers=h, json={"body": "What did Sam say?"})
+        with Session(migrated_engine) as db:
+            bodies = [
+                m.body
+                for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            ]
+        assert words not in bodies
+        assert _refusals(migrated_engine, owner) == [
+            {"by": "agent:personal_ceo", "claim_refused": ["email"]}
+        ]
+
+
+@pytest.mark.parametrize("with_facts", [True, False])
+def test_personal_finance_may_speak_of_email_only_when_it_got_email_facts(
+    with_facts: bool,
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """The one reply that saw email content: Personal Finance's review,
+    when it was given email facts. With none, the same words are refused."""
+    words = "Your inbox shows the power bill is due soon."
+    script = StepScript(
+        router=[
+            handoff(scope="Tell me which bills are coming up.", kinds=["reminder"])
+        ],
+        plan=[plan(department="personal_finance", brief="List upcoming bills.")],
+        work=[_finance_work],
+        review=[review(reply=words)],
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    _connect_gmail(migrated_engine, owner)
+    if with_facts:
+        _bill(migrated_engine, owner)
+    client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
+    with Session(migrated_engine) as db:
+        bodies = " ".join(
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        )
+    assert (words in bodies) is with_facts
+    if with_facts:  # without facts there is nothing to review or show
+        assert _refusals(migrated_engine, owner) == []
+
+
+# --- #339: the owner's own material, internal hand-offs, department questions ------
+PASTED = (
+    "From: Sam <sam@example.com>\nSubject: Invoice\n\n"
+    "The invoice is due Friday.\n\nCan you remind me?"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "words", "refused"),
+    [
+        # The owner pasted Sam's email: talking about it isn't a claim.
+        (PASTED, "Sam's email says the invoice is due Friday.", []),
+        # Normal plan replies naming a department.
+        (
+            "Remind me about Maya's gift",
+            "I'll send this to Life Admin for a reminder.",
+            [],
+        ),
+        ("Remind me about Maya's gift", "I'm sending it to the Life Admin team.", []),
+        # Control: the same words without the paste are still refused.
+        ("What did Sam say?", "Sam's email says the invoice is due Friday.", ["email"]),
+        # Pasting an email doesn't make a send claim acceptable.
+        (PASTED, "I've replied to Sam.", ["email_send"]),
+    ],
+)
+def test_the_plan_reply_check_allows_the_owners_material_and_internal_work(
+    body: str,
+    words: str,
+    refused: list[str],
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    script = StepScript(
+        router=[handoff()], plan=[plan(department="none", brief="", reply=words)]
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    client.post("/chat/messages", headers=h, json={"body": body})
+    with Session(migrated_engine) as db:
+        bodies = [
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        ]
+    assert (words in bodies) == (not refused)
+    expected = [{"by": "agent:personal_ceo", "claim_refused": refused}]
+    assert _refusals(migrated_engine, owner) == (expected if refused else [])
+
+
+def test_personal_department_questions_get_the_claim_check(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#339: a department question is model text shown to the owner."""
+
+    def asks(call: ProviderCall) -> str:
+        answer = json.loads(work(call))
+        answer["questions"] = ["Table booked for 7: is that right?", "Which shop?"]
+        return json.dumps(answer)
+
+    script = StepScript(
+        router=[handoff()], plan=[plan()], work=[asks], review=[review()]
+    )
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    client.post(
+        "/chat/messages", headers=h, json={"body": "Remind me about Maya's gift"}
+    )
+    with Session(migrated_engine) as db:
+        bodies = " ".join(
+            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+        )
+    assert "Table booked" not in bodies and "- Which shop?" in bodies
+    assert "- " + personal.CLAIM_REFUSED.format(what="book anything for you") in bodies
+    assert _refusals(migrated_engine, owner) == [
+        {"by": "agent:life_admin", "claim_refused": ["bookings"]}
+    ]
 
 
 # --- #324: follow-ups in a task thread ------------------------------------

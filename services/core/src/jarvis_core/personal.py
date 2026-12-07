@@ -35,7 +35,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -50,6 +50,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import departments, life_admin, personal_ceo
+from jarvis_agents.abilities import BY_NAME, claimed, owner_gave
 from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.life_admin import DepartmentResult, ItemKind
@@ -94,6 +95,13 @@ STAKES = stakes_for(becomes_approval=False)
 SUBJECT = "department_result"
 MAX_PASSES = 3
 SYSTEM_ACTOR = "system"
+# Code's words for a CEO reply that claimed an ability the owner hasn't
+# connected (#94, #327). Nothing was done: the CEO has no action tools.
+CLAIM_REFUSED = "I can't {what}, so I haven't done that."
+# What the Personal CEO's replies are checked for. Not calendar: Life Admin
+# rightly says "your next appointment is on Friday" from dates the owner
+# gave it, and the calendar result phrasings would refuse that.
+PERSONAL_CHECKED = ("email", "email_send", "messages", "bookings", "web", "posts")
 HEARTBEAT_SECONDS = 15.0
 STALE_AFTER = timedelta(minutes=2)
 SWEEP_SECONDS = 60.0
@@ -152,13 +160,13 @@ class _Stop(Exception):  # noqa: N818 - control flow, not an error
         self.note = note
 
 
-def render_reply(reply: str, result: DepartmentResult) -> str:
+def render_reply(reply: str, questions: Sequence[str]) -> str:
     """The CEO's reply and the department's questions, marked as not
     verified. Posted as its own message, without a verification."""
     lines = [reply]
-    if result.questions:
+    if questions:
         lines += ["", QUESTIONS_HEADER]
-        lines += [f"- {q}" for q in result.questions]
+        lines += [f"- {q}" for q in questions]
     lines += ["", REPLY_NOT_VERIFIED]
     return "\n".join(lines)
 
@@ -258,6 +266,58 @@ class _Run:
         self.task_id = task.id
         self.target = Ref.of("task", task.id)
         self.clock = Clock(now)
+
+    def checked(
+        self,
+        actor: str,
+        text: str,
+        check: Collection[str],
+        can: Collection[str] = (),
+        *,
+        given: Collection[str] = (),
+        owner_we: bool = False,
+        strict: Collection[str] = (),
+    ) -> str:
+        """A CEO's own words, checked by code before they are shown (#327):
+        a claim to have used, or be about to use, one of the abilities in
+        ``check`` is replaced by code's words, and the refusal is audited (in
+        this transaction, with what it is shown with).
+
+        What the owner has connected doesn't matter here: it says what the
+        system holds, not what this model saw. ``can`` names what it did see
+        through a reviewed path (Personal Finance: email facts it was given).
+        ``given``, ``owner_we`` and ``strict`` are passed to
+        :func:`claimed`: what the owner pasted in, whether "we" is the
+        owner's business, and which abilities count only on a result."""
+        hits = claimed(
+            text,
+            [n for n in check if n not in can],
+            given=given,
+            owner_we=owner_we,
+            strict=strict,
+        )
+        if not hits:
+            return text
+        audit.append(
+            self.db,
+            owner_id=self.owner_id,
+            actor=SYSTEM_ACTOR,
+            action="agent.claim_refused",
+            target=self.target,
+            details={"by": actor, "claim_refused": hits},
+        )
+        parts = [BY_NAME[n].what for n in hits]
+        what = (
+            parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " or " + parts[-1]
+        )
+        return CLAIM_REFUSED.format(what=what)
+
+    def checked_all(
+        self, actor: str, texts: Sequence[str], check: Collection[str], **kw: Any
+    ) -> list[str]:
+        """:meth:`checked` on each of a department's questions (#339): they
+        are model text shown to the owner too."""
+        return [self.checked(actor, t, check, **kw) for t in texts]
 
     def add(self, role: str, body: str) -> Message:
         row = Message(
@@ -394,7 +454,12 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             thread=thread,
         ),
     )
-    run.add("assistant", plan.reply)
+    given = owner_gave(m.text for m in thread if m.role == "user")
+    # Written before any facts are read: nothing from email was seen.
+    run.add(
+        "assistant",
+        run.checked(PERSONAL_CEO_ACTOR, plan.reply, PERSONAL_CHECKED, given=given),
+    )
     run.record(
         PERSONAL_CEO_ACTOR,
         "agent.plan",
@@ -553,7 +618,21 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 for i, s in stored.items()
                 if s.duplicate_of is not None
             }
-            run.add("assistant", render_reply(review.reply, result))
+            reply = run.checked(
+                PERSONAL_CEO_ACTOR,
+                review.reply,
+                PERSONAL_CHECKED,
+                can=("email",) if facts else (),  # it was given email facts
+                given=given,
+            )
+            questions = run.checked_all(
+                spec.actor,
+                result.questions,
+                PERSONAL_CHECKED,
+                can=("email",) if facts else (),
+                given=given,
+            )
+            run.add("assistant", render_reply(reply, questions))
             body = render_result(result, flags, held)
             shown = run.add("assistant", body) if body is not None else None
             verification.store(
