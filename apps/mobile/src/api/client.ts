@@ -238,11 +238,18 @@ async function detailOf(res: Response): Promise<string> {
   }
 }
 
+/** How long a push config read is reused (`ApiClient.pushConfig`). */
+export const PUSH_CONFIG_REUSE_MS = 5000;
+
 export class ApiClient {
   private readonly baseUrl: string;
   private token: string | null;
   private readonly fetchImpl: Fetch;
   private readonly prover: Prover | null;
+  /** GETs in flight, so two screens asking at once share one request. */
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  /** The last push config read, reused briefly (see `pushConfig`). */
+  private recentPushConfig: { key: string; at: number; value: Promise<PushConfig> } | null = null;
 
   constructor(opts: ClientOptions) {
     this.baseUrl = (opts.baseUrl ?? apiBaseUrl()).replace(/\/+$/, '');
@@ -266,12 +273,38 @@ export class ApiClient {
     await this.prover?.forget();
   }
 
-  /** Low-level request. Throws a typed ApiError on any non-2xx response. */
-  async request<T>(
+  /** Low-level request. Throws a typed ApiError on any non-2xx response.
+   *
+   * A plain GET already in flight for the same path and session is shared
+   * rather than sent twice (#384: Settings asked for `/push/config` twice
+   * on open). Writes and GETs with extra headers are always sent. */
+  request<T>(
     method: string,
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+  ): Promise<T> {
+    if (method !== 'GET' || body !== undefined || Object.keys(headers).length > 0) {
+      // A push write may change what the push config says about this device.
+      if (method !== 'GET' && path.startsWith('/push')) this.recentPushConfig = null;
+      return this.sendOnce<T>(method, path, body, headers);
+    }
+    const key = `${this.token ?? ''} ${path}`;
+    const pending = this.inflight.get(key);
+    if (pending) return pending as Promise<T>;
+    const sent = this.sendOnce<T>(method, path, body, headers).finally(() => {
+      if (this.inflight.get(key) === sent) this.inflight.delete(key);
+    });
+    this.inflight.set(key, sent);
+    return sent;
+  }
+
+  /** One request, sent again once if the core refused only the clock. */
+  private async sendOnce<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    headers: Record<string, string>,
   ): Promise<T> {
     try {
       return await this.send<T>(method, path, body, headers);
@@ -633,8 +666,22 @@ export class ApiClient {
   }
 
   // Web push for this device (#32)
-  pushConfig() {
-    return this.request<PushConfig>('GET', '/push/config');
+  /** This device's push config. Opening the app reads it twice a moment
+   * apart (renewal, and Settings), so a read from the last few seconds is
+   * reused unless `fresh` (#384). A `/push` write through this client drops it. */
+  pushConfig({ fresh = false }: { fresh?: boolean } = {}): Promise<PushConfig> {
+    const key = this.token ?? '';
+    const recent = this.recentPushConfig;
+    if (!fresh && recent && recent.key === key && Date.now() - recent.at < PUSH_CONFIG_REUSE_MS) {
+      return recent.value;
+    }
+    const value = this.request<PushConfig>('GET', '/push/config');
+    const entry = { key, at: Date.now(), value };
+    this.recentPushConfig = entry;
+    value.catch(() => {
+      if (this.recentPushConfig === entry) this.recentPushConfig = null;
+    });
+    return value;
   }
 
   putPushSubscription(sub: { endpoint: string; keys: { p256dh: string; auth: string } }) {

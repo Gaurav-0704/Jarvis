@@ -17,6 +17,7 @@ import CommitmentsScreen from '../app/(tabs)/commitments';
 import DecisionsScreen from '../app/(tabs)/decisions';
 import ChatScreen from '../app/(tabs)/index';
 import TabsLayout from '../app/(tabs)/_layout';
+import { Gate } from '../app/_layout';
 import MoreScreen from '../app/(tabs)/more';
 import PeopleScreen from '../app/(tabs)/people';
 import SettingsScreen from '../app/(tabs)/settings';
@@ -176,4 +177,75 @@ describe('no hard-coded assistant name', () => {
       expect(fs.readFileSync(file as string, 'utf8')).not.toMatch(/jarvis/i);
     },
   );
+});
+
+describe('screens load while the session is checked (#384)', () => {
+  it('mounts the screens hidden during /auth/me, so their data loads in parallel', async () => {
+    let answer: (me: Me) => void = () => undefined;
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+    const tasks = jest.fn(async () => EMPTY);
+    const api = {
+      me: jest.fn(() => new Promise<Me>((resolve) => (answer = resolve))),
+      setToken: jest.fn(),
+      tasks,
+      pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+      checkEmail: jest.fn(async () => ({ started: false })),
+    } as unknown as ApiClient;
+    function Root() {
+      return (
+        <AuthProvider store={store} makeClient={() => api}>
+          <Gate />
+        </AuthProvider>
+      );
+    }
+    await renderRouter(
+      { _layout: Root, '(tabs)/_layout': TabsLayout, '(tabs)/tasks': TasksScreen },
+      { initialUrl: '/tasks' },
+    );
+    await act(async () => {});
+    // Still checking: a spinner shows, the screens are mounted but hidden,
+    // and the Tasks screen has already asked for its data.
+    expect(api.me).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Loading')).toBeTruthy();
+    expect(screen.getByTestId('app-screens', { includeHiddenElements: true }).props['aria-hidden']).toBe(true);
+    expect(tasks).toHaveBeenCalled();
+    // Accepted: the same screens show, without loading their data again.
+    const asked = tasks.mock.calls.length;
+    await act(async () => answer(ME));
+    expect(screen.queryByLabelText('Loading')).toBeNull();
+    expect(screen.getByTestId('app-screens').props['aria-hidden']).toBe(false);
+    expect(tasks).toHaveBeenCalledTimes(asked);
+  });
+
+  it('returns to the opened route once a failed check is retried', async () => {
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+    const me = jest
+      .fn()
+      .mockImplementationOnce(async () => Promise.reject(new TypeError('offline')))
+      .mockImplementation(async () => ME);
+    const api = {
+      me,
+      setToken: jest.fn(),
+      tasks: jest.fn(async () => EMPTY),
+      chatMessages: jest.fn(async () => EMPTY),
+      pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+      checkEmail: jest.fn(async () => ({ started: false })),
+    } as unknown as ApiClient;
+    function Root() {
+      return (
+        <AuthProvider store={store} makeClient={() => api}>
+          <Gate />
+        </AuthProvider>
+      );
+    }
+    await renderRouter(
+      { _layout: Root, '(tabs)/_layout': TabsLayout, '(tabs)/index': ChatScreen, '(tabs)/tasks': TasksScreen },
+      { initialUrl: '/tasks' },
+    );
+    await act(async () => {});
+    fireEvent.press(await screen.findByText('Retry'));
+    await act(async () => {});
+    expect(screen).toHavePathname('/tasks');
+    expect(screen.getByTestId('app-screens').props['aria-hidden']).toBe(false);
+  });
 });

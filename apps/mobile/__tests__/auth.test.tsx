@@ -74,6 +74,27 @@ describe('AuthProvider', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
   });
 
+  it('says a saved session is being checked while /auth/me is in flight (#384)', async () => {
+    let answer: (me: Me) => void = () => undefined;
+    const api = fakeApi({ me: jest.fn(() => new Promise<Me>((resolve) => (answer = resolve))) });
+    await mount(memoryStore('jvs_saved'), api);
+    await waitFor(() => expect(ctx.state).toEqual({ status: 'loading', resuming: true }));
+    expect(api.setToken).toHaveBeenCalledWith('jvs_saved');
+    await act(async () => answer(ME));
+    expect(screen.getByTestId('state')).toHaveTextContent('in:Friday');
+  });
+
+  it('a first load without a saved session is never "resuming"', async () => {
+    const seen: unknown[] = [];
+    function Watch() {
+      seen.push(useAuth().state);
+      return null;
+    }
+    await mount(memoryStore(), fakeApi(), <Watch />);
+    await waitFor(() => expect(seen.at(-1)).toEqual({ status: 'signedOut' }));
+    expect(seen.some((s) => (s as { resuming?: boolean }).resuming)).toBe(false);
+  });
+
   it('clears a stored token the server rejects', async () => {
     const store = memoryStore('jvs_stale');
     const api = fakeApi({ me: jest.fn(async () => Promise.reject(new UnauthorizedError(401, 'unauthorized'))) });

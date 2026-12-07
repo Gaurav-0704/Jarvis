@@ -1,15 +1,17 @@
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
+import type { Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import type { AuthState } from '@/auth/AuthContext';
 import { HandoffPage, isHandoffPath } from '@/auth/HandoffPage';
 import { SignInScreen } from '@/auth/SignInScreen';
 import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
-import { FALLBACK_ASSISTANT_NAME } from '@/config';
+import { appBasePath, FALLBACK_ASSISTANT_NAME } from '@/config';
 import { EmailCheckBanner, useEmailCheckOnOpen } from '@/google/emailCheck';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
@@ -26,20 +28,52 @@ function useDropLinkCodeWhenSignedIn(signedIn: boolean) {
   }, [signedIn]);
 }
 
-function Gate() {
+/** Web: the route the app was opened at, relative to the app's base path. */
+function openedRoute(): string | null {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+  const { pathname, search } = window.location;
+  const base = appBasePath();
+  const path = base && pathname.startsWith(base) ? pathname.slice(base.length) : pathname;
+  return (path || '/') + search;
+}
+
+/** The screens mount while a saved session is checked (#384). If the check
+ * ends in sign-in, offline or a clock error they unmount, and the router
+ * moves the address to the app root. Once signed in again, go back to the
+ * route the app was opened at, so a deep link (a push notification's task)
+ * survives signing in or the laptop waking up. */
+function useReturnAfterFailedCheck(state: AuthState) {
+  const opened = useRef(openedRoute());
+  const checking = useRef(false);
+  const failed = useRef(false);
+  useEffect(() => {
+    if (state.status === 'loading') {
+      if (state.resuming) checking.current = true;
+      return;
+    }
+    if (state.status !== 'signedIn') {
+      if (checking.current) failed.current = true;
+      checking.current = false;
+      return;
+    }
+    checking.current = false;
+    const route = opened.current;
+    if (!failed.current || !route) return;
+    failed.current = false;
+    if (route !== openedRoute()) router.replace(route as Href);
+  }, [state]);
+}
+
+/** Exported for tests (shell.test): the root layout wraps it in AuthProvider. */
+export function Gate() {
   const { state, refresh, call } = useAuth();
   useDropLinkCodeWhenSignedIn(state.status === 'signedIn');
+  useReturnAfterFailedCheck(state);
   // Web: keep this device's notifications working (renewal).
   usePushRenewal(call, state.status === 'signedIn' ? state.me.user_id : null);
   // Check email now when the app opens or comes back (#349).
   const checkingEmail = useEmailCheckOnOpen(call, state.status === 'signedIn' ? state.me.user_id : null);
-  if (state.status === 'loading') {
-    return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator accessibilityLabel="Loading" />
-      </View>
-    );
-  }
+  if (state.status === 'loading' && !state.resuming) return <Spinner />;
   if (state.status === 'signedOut') return <SignInScreen />;
   if (state.status === 'clockWrong') {
     return (
@@ -58,11 +92,34 @@ function Gate() {
       </View>
     );
   }
+  // Signed in, or a saved session being checked. While it's checked the
+  // screens are mounted but hidden: their code and first data load in
+  // parallel with `/auth/me` rather than after it (#384). Nothing shows until
+  // the core has accepted the session; a 401 from any call signs out. The
+  // Stack keeps its place in the tree, so it isn't remounted when shown.
+  const checking = state.status === 'loading';
   return (
     <View style={{ flex: 1 }}>
-      <OfflineBanner assistantName={state.me.assistant_name} />
-      <EmailCheckBanner checking={checkingEmail} />
-      <Stack screenOptions={{ headerShown: false }} />
+      {state.status === 'signedIn' && <OfflineBanner assistantName={state.me.assistant_name} />}
+      {state.status === 'signedIn' && <EmailCheckBanner checking={checkingEmail} />}
+      <View
+        // Laid out but invisible: `display: none` would give the navigator
+        // no size, and it renders no screen until it has one.
+        style={checking ? [StyleSheet.absoluteFill, { opacity: 0, pointerEvents: 'none' }] : { flex: 1 }}
+        aria-hidden={checking}
+        testID="app-screens"
+      >
+        <Stack screenOptions={{ headerShown: false }} />
+      </View>
+      {checking && <Spinner />}
+    </View>
+  );
+}
+
+function Spinner() {
+  return (
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+      <ActivityIndicator accessibilityLabel="Loading" />
     </View>
   );
 }
