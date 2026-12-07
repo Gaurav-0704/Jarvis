@@ -74,7 +74,7 @@ from jarvis_core.push import service as push_service
 from jarvis_core.security import monitor as guardian_monitor
 from jarvis_core.security import routes as security_routes
 from jarvis_core.settings import Settings, get_settings
-from jarvis_core.web import add_compression, add_security_headers, mount_web_app
+from jarvis_core.web import add_security_headers, mount_web_app
 from jarvis_core.worker_health import WorkerHeartbeat
 from jarvis_guardian import egress
 
@@ -421,7 +421,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _register_error_handlers(app)
     _add_cors(app, settings)
     add_security_headers(app)
-    add_compression(app)
     if settings.database_url is not None:
         engine = make_engine(settings.sqlalchemy_url())
         if settings.is_deployed():

@@ -8,10 +8,13 @@ is confined to ``/app/``.
 
 Security headers (CSP and friends) go on **every** response, API included.
 
-Compression (#383): the build writes brotli and gzip copies next to each
-text file of the export (``apps/mobile/scripts/compress-web.mjs``), and
-:class:`SpaFiles` serves the best one the browser accepts. Everything else
-(API JSON, a dev export without the copies) goes through ``GZipMiddleware``.
+Compression (#383) is for the web app's files only: the build writes brotli
+and gzip copies next to each text file of the export
+(``apps/mobile/scripts/compress-web.mjs``), and :class:`SpaFiles` serves
+the best one the browser accepts. Nothing is compressed on the fly, and API
+responses never are: a compressed body holding a secret next to text an
+attacker can influence (an email-derived proposal, a peer's message) leaks
+the secret through its size (BREACH).
 """
 
 from __future__ import annotations
@@ -27,7 +30,6 @@ from fastapi.responses import RedirectResponse
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
@@ -78,8 +80,7 @@ CSP = "; ".join(
 
 # Precompressed copies, best first: (Accept-Encoding token, file suffix).
 PRECOMPRESSED = (("br", ".br"), ("gzip", ".gz"))
-# Below this a response isn't worth compressing (headers cost more).
-GZIP_MINIMUM_SIZE = 1000
+_COPY_SUFFIXES = tuple(suffix for _, suffix in PRECOMPRESSED)
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": CSP,
@@ -122,6 +123,9 @@ class SpaFiles(StaticFiles):
     """
 
     async def get_response(self, path: str, scope: Scope) -> Response:
+        if path.endswith(_COPY_SUFFIXES):
+            # The copies are served in place of their file, never by name.
+            raise StarletteHTTPException(status_code=404)
         try:
             response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
@@ -146,6 +150,10 @@ class SpaFiles(StaticFiles):
         The copy sits next to the file StaticFiles already resolved, so it
         can't escape the directory. It keeps the original's content type.
         """
+        request_headers = Headers(scope=scope)
+        if "range" in request_headers:
+            # A byte range of the plain file: no encoded ranges to reason about.
+            return response
         original = str(response.path)
         copies = [
             (token, original + suffix)
@@ -154,7 +162,6 @@ class SpaFiles(StaticFiles):
         ]
         if not copies:
             return response
-        request_headers = Headers(scope=scope)
         accepted = accepted_encodings(request_headers.get("accept-encoding", ""))
         for token, copy in copies:
             if token not in accepted:
@@ -206,15 +213,3 @@ def mount_web_app(app: FastAPI, web_dir: str | None) -> bool:
 def add_security_headers(app: FastAPI, **_: Any) -> None:
     """Install :class:`SecurityHeaders` on ``app``."""
     app.add_middleware(SecurityHeaders)
-
-
-def add_compression(app: FastAPI) -> None:
-    """Gzip responses that aren't compressed yet (#383).
-
-    Precompressed web files already carry ``Content-Encoding`` and pass
-    through; event streams and images are excluded by Starlette. BREACH
-    needs a secret the browser attaches on its own (a cookie) in a body
-    that also echoes attacker input. The API authenticates with bearer
-    tokens plus DPoP, which a cross-site page can't make the browser send.
-    """
-    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE)
