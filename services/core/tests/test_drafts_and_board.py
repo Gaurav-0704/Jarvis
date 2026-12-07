@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from signing_client import SigningTestClient as TestClient
 from softauthn import issue_session
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
 from jarvis_agents.fake import FakeProvider, StepScript
@@ -1099,3 +1099,86 @@ def test_review_355_both_steps_stopped_leave_both_notes_in_order(
         for e in _audit(migrated_engine, owner, "business.step_stopped")
     ]
     assert steps == ["work", "board"]
+
+
+def _pause(engine: Engine, owner: uuid.UUID) -> None:
+    with Session(engine) as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(kill_switch=True)
+        )
+
+
+def test_review_340_a_paused_question_skips_the_board(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The kill switch is turned on during the question's turn: the
+    question stops at the next gate, the Board after it doesn't start (no
+    budget held, no board.start), and the pause note is left once."""
+    owner, _h, script, _, task = _research_task(
+        client, migrated_engine, app_settings, {"board": [member("Raise prices")] * 6}
+    )
+
+    def plan_then_pause(call: ProviderCall) -> str:
+        _pause(migrated_engine, owner)
+        return plan("strategy_research")
+
+    script._steps["business_plan"].append(plan_then_pause)
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Compare a mid tier too.", "Ask the board"],
+    )
+    assert script.seen == ["business_plan"]  # no research, no Board member
+    bodies = _bodies(migrated_engine, task.id)
+    assert bodies.count(orchestrator.PAUSED_MID_RUN) == 1
+    assert _audit(migrated_engine, owner, "board.") == []
+    steps = [
+        e.details["step"]
+        for e in _audit(migrated_engine, owner, "business.step_stopped")
+    ]
+    assert steps == ["work"]
+
+
+def test_review_340_a_paused_board_records_no_start_and_skips_the_question(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """The kill switch is on before "Ask the board" and a question: the
+    Board checks the gate before holding budget or recording a start, and
+    the question after it doesn't run. One pause note."""
+    owner, _h, script, _, task = _research_task(
+        client, migrated_engine, app_settings, {"board": [member("Raise prices")] * 6}
+    )
+    _pause(migrated_engine, owner)
+    script.seen.clear()
+    _messages_then_one_pass(
+        client,
+        migrated_engine,
+        owner,
+        task,
+        ["Ask the board", "What about a mid tier?"],
+    )
+    assert script.seen == []
+    bodies = _bodies(migrated_engine, task.id)
+    assert bodies.count(orchestrator.PAUSED_MID_RUN) == 1
+    assert _audit(migrated_engine, owner, "board.") == []
+    steps = [
+        e.details["step"]
+        for e in _audit(migrated_engine, owner, "business.step_stopped")
+    ]
+    assert steps == ["board"]
+
+
+def test_review_340_turn_stops_are_the_kill_switch_and_the_budget() -> None:
+    """Only stops that hold for the whole turn skip the later steps; a
+    refused or rejected step still lets the other request run (#329)."""
+    assert {
+        orchestrator.PAUSED_MID_RUN,
+        orchestrator.BUDGET_REACHED,
+    } == business.TURN_STOPS
+    assert business.BOARD_NO_RESEARCH not in business.TURN_STOPS
+    assert business.BUSINESS_NOT_ACCEPTED not in business.TURN_STOPS

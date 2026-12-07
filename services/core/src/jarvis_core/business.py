@@ -85,7 +85,7 @@ from jarvis_core.db.models import (
     Message,
     Task,
 )
-from jarvis_core.orchestrator import assistant_name
+from jarvis_core.orchestrator import BUDGET_REACHED, PAUSED_MID_RUN, assistant_name
 from jarvis_core.personal import (
     MAX_REVISIONS,
     NO_USABLE_RESULT,
@@ -179,6 +179,10 @@ BOARD_NOT_ACCEPTED = (
     "The Business CEO didn't accept the Board's view, so nothing is shown. "
     "You can ask the board again."
 )
+# Stops that hold for the whole turn: once one step hits the kill switch or
+# the day's budget, the later steps don't start and the note is left once
+# (#340).
+TURN_STOPS = frozenset({PAUSED_MID_RUN, BUDGET_REACHED})
 _NOTES = {
     NO_USABLE_RESULT: BUSINESS_NO_USABLE_RESULT,
     NOT_ACCEPTED: BUSINESS_NOT_ACCEPTED,
@@ -573,8 +577,10 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        stopped = False
+        stopped = halted = False
         for _, step in sorted(steps):
+            if halted:
+                break
             # Each step stops on its own and the other request is still
             # answered in this pass, so a pending Board never fires later on
             # an unrelated message (review of #329). Its note is posted at
@@ -589,6 +595,7 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                 run.add("system", _NOTES.get(stop.note, stop.note))
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
                 stopped = True
+                halted = stop.note in TURN_STOPS
         if stopped:
             # The turn still ends as stopped: the run takes no further pass,
             # as for any stop. The notes are already in the thread.
@@ -986,6 +993,9 @@ def _board(
         # A research pass and a Board pass in one run share its deadline.
         run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "no_time"})
         raise _Stop(BOARD_NO_TIME)
+    # The kill switch is checked before any budget is held or a start is
+    # recorded, so a paused turn leaves no Board trace (#340).
+    run.gate_open(BOARD_ACTOR)
     seat = board_input(task.scope or task.title, thread, research)
     need = board_envelope_usd(run.gateway, name, seat, thread)
     run.db.commit()  # no transaction open while the envelope is held
