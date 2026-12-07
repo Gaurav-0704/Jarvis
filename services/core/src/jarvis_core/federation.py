@@ -159,3 +159,47 @@ def purge_expired_seen(factory: sessionmaker[Session]) -> int:
     """The periodic sweep (#303): drop seen ids past their expiry."""
     with factory() as db, db.begin():
         return purge_seen(db, datetime.now(UTC))
+
+
+def stage_next_identity(db: Session, owner_id: uuid.UUID) -> Identity:
+    """The keys a rotation moves to, stored sealed before any peer is told
+    (#302 review): a retry after a crash reuses them, so peers that already
+    switched still match. Made once; returned again until the swap."""
+    row = db.scalar(
+        select(FederationIdentity)
+        .where(FederationIdentity.owner_id == owner_id)
+        .with_for_update()
+    )
+    if row is None:
+        msg = "no federation identity to rotate"
+        raise RuntimeError(msg)
+    if row.next_signing_private and row.next_encryption_private:
+        return Identity(
+            base64.b64decode(row.next_signing_private),
+            base64.b64decode(row.next_encryption_private),
+        )
+    new = Identity.generate()
+    row.next_signing_private = _b64(new.signing_private)
+    row.next_encryption_private = _b64(new.encryption_private)
+    return new
+
+
+def replace_identity(db: Session, owner_id: uuid.UUID, new: Identity) -> None:
+    """Swap the owner's keys for ``new`` after a rotation (D3). The caller
+    has already told the peers, under a signed approval."""
+    row = db.scalar(
+        select(FederationIdentity)
+        .where(FederationIdentity.owner_id == owner_id)
+        .with_for_update()
+    )
+    if row is None:
+        msg = "no federation identity to replace"
+        raise RuntimeError(msg)
+    public = new.public
+    row.signing_private = _b64(new.signing_private)
+    row.encryption_private = _b64(new.encryption_private)
+    row.signing_public = public.signing
+    row.encryption_public = public.encryption
+    row.fingerprint = public.fingerprint
+    row.next_signing_private = None
+    row.next_encryption_private = None

@@ -209,7 +209,7 @@ _federation_hosts: contextvars.ContextVar[frozenset[str]] = contextvars.ContextV
     "egress_federation_hosts", default=frozenset()
 )
 # The only paths a federation client may POST to (ADR 0034).
-FEDERATION_PATHS = frozenset({"/federation/inbox"})
+FEDERATION_PATHS = frozenset({"/federation/inbox", "/federation/pair"})
 TAILNET_SUFFIX = ".ts.net"
 _federation_proxy: list[str] = []  # set once at startup
 # A private network address only: not loopback, link-local or metadata.

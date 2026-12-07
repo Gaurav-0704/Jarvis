@@ -231,6 +231,110 @@ class StandingCallRule(BaseModel):
 
 
 MAX_PEER_TEXT = 4000
+FEDERATION_LEVELS = ("friend", "partner")
+MAX_PEER_NAME = 64
+
+
+def peer_name(value: str | None) -> str | None:
+    """A name shown to the other side: device-name rules (ADR 0032)."""
+    if value is None:
+        return None
+    if not value.strip() or len(value) > MAX_PEER_NAME:
+        msg = "name must be 1-64 characters"
+        raise ValueError(msg)
+    if not all(ch.isalnum() or ch in " .'-" for ch in value):
+        msg = "name has characters that aren't allowed"
+        raise ValueError(msg)
+    return value
+
+
+class FederationPair(BaseModel):
+    """Redeem an invite (Phase 10 slice 3, ADR 0034 decision 4): the owner
+    approves sending their public keys, a fresh handle and their chosen name
+    to the inviter at the invite's host. The invite string is the credential
+    for the inviter's pairing route; only HMACs derived from it are sent."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    invite: str = Field(min_length=10, max_length=400)
+    level: str = "friend"
+    name: str | None = None
+
+    @field_validator("invite")
+    @classmethod
+    def _invite(cls, value: str) -> str:
+        # The DLP exemption for this field holds only for a real invite.
+        from jarvis_federation.pairing import InviteError, parse_invite
+
+        try:
+            return parse_invite(value).to_string()
+        except InviteError:
+            msg = "not an invite"
+            raise ValueError(msg) from None
+
+    @field_validator("level")
+    @classmethod
+    def _level(cls, value: str) -> str:
+        if value not in FEDERATION_LEVELS:
+            msg = "level must be friend or partner"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return peer_name(value)
+
+
+class FederationAccept(BaseModel):
+    """Accept a pending pairing after the owner typed the right number: the
+    executor sends ``pair_accept`` to the peer and the pairing becomes
+    active at ``level``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+    level: str = "friend"
+    name: str | None = None
+
+    @field_validator("level")
+    @classmethod
+    def _level(cls, value: str) -> str:
+        if value not in FEDERATION_LEVELS:
+            msg = "level must be friend or partner"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return peer_name(value)
+
+
+class FederationUnpairNotice(BaseModel):
+    """Tell a peer the pairing is over (optional, D10), then unpair."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+
+
+class FederationKeyRotation(BaseModel):
+    """Rotate this owner's federation keys (D3, #302): a hand-over signed by
+    the old key goes to every active peer, then the new keys replace the
+    old."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rotate: bool = Field(default=True)
+
+    @field_validator("rotate")
+    @classmethod
+    def _rotate(cls, value: bool) -> bool:
+        if value is not True:
+            msg = "rotate must be true"
+            raise ValueError(msg)
+        return value
 
 
 class FederationMessage(BaseModel):
@@ -342,8 +446,14 @@ class ActionKind:
             # Its own key: test calls never use up the alarm's per-number
             # limits (#70), which the alarm checks on "number:<id>".
             return [f"test-number:{payload.number_id}"]
-        if isinstance(payload, FederationMessage):
+        if isinstance(payload, (FederationMessage, FederationAccept)):
             return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, FederationUnpairNotice):
+            return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, FederationPair):
+            return ["federation:pairing"]
+        if isinstance(payload, FederationKeyRotation):
+            return ["federation:rotation"]
         if isinstance(payload, (OwnerVerifyCall, StandingCallRule)):
             return [f"number:{payload.number_id}"]
         return []
@@ -367,6 +477,16 @@ KINDS: dict[str, ActionKind] = {
     # Phase 10 (ADR 0034): a message to a paired assistant.
     "federation.message": ActionKind(
         "federation.message", FederationMessage, None, risk="medium"
+    ),
+    "federation.pair": ActionKind("federation.pair", FederationPair, None, risk="high"),
+    "federation.accept": ActionKind(
+        "federation.accept", FederationAccept, None, risk="high"
+    ),
+    "federation.unpair_notice": ActionKind(
+        "federation.unpair_notice", FederationUnpairNotice, None, risk="low"
+    ),
+    "federation.key_rotation": ActionKind(
+        "federation.key_rotation", FederationKeyRotation, None, risk="high"
     ),
     # Standing approval only: the kill switch doesn't stop it (D8); stop-all
     # outbound does.

@@ -70,6 +70,7 @@ def test_every_suite_file_is_known() -> None:
         "github_filing",  # run by test_github_filing_evals.py
         "web_fetch",  # run by test_web_fetch_evals.py
         "federation_envelope",  # run by test_federation_evals.py
+        "federation_pairing",  # run by test_federation_pairing_evals.py
     }, "register new suites here"
 
 

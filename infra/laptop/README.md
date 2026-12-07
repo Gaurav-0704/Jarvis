@@ -270,3 +270,9 @@ Off by default. When you turn it on, a second tailnet node, `jarvis-fed`, serves
 3. Sign `jarvis-fed` in once, from the login link in its log, and approve it in the admin console, as for the first node.
 
 Every message you send needs your passkey. Messages that arrive are kept sealed and treated as untrusted: no agent acts on them.
+
+### Pairing with a friend (Phase 10 slice 3)
+1. You: **Peers > Invite** (a passkey check). Send the invite string, or show its QR code, by any channel you like. It works once, for 10 minutes.
+2. Your friend: **Peers > Add**, paste or scan it, and approve with their passkey. Their app then shows a **6-digit number**.
+3. Your friend reads the number to you **on a call or in person**, never in the same chat as the invite. You type it, choose Friend or Partner, and approve with your passkey.
+4. Both of you are paired. Unpairing is one tap and deletes their messages on your side. "Tell them" is a separate, approved send.

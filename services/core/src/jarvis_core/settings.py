@@ -343,6 +343,18 @@ class Settings(BaseSettings):
             except ValueError:
                 msg = "JARVIS_TRUSTED_PROXIES must list exact IP addresses"
                 raise RuntimeError(msg) from None
+        if len(self.trusted_proxies) > 1 and self.federation_proxy is None:
+            # Review of #323: the federation node is told apart from the
+            # phone node only by JARVIS_FEDERATION_PROXY's host, and it is
+            # trusted on the federation paths alone. Without that setting a
+            # second trusted proxy would be believed on every route, so
+            # refuse to start (fail closed) rather than guess which it is.
+            msg = (
+                "JARVIS_TRUSTED_PROXIES lists more than one proxy: set "
+                "JARVIS_FEDERATION_PROXY so the federation node is trusted "
+                "only on the federation paths"
+            )
+            raise RuntimeError(msg)
 
     def client_ip_header(self) -> str | None:
         """The header that carries the client IP for rate limits (#15), or

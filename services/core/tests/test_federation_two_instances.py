@@ -32,6 +32,7 @@ from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
     FederationPeer,
+    OutboundEvent,
     PeerMessage,
     User,
     UserSettings,
@@ -369,6 +370,19 @@ def test_nothing_is_sent_without_a_federation_origin(pair: Pair) -> None:
     with pair.factory() as db:
         row = db.get(Approval, approval_id)
         assert row is not None and row.exec_error == "federation_off"
+        # Refused in prepare(): never started, and no outbound limit charged.
+        assert row.exec_status == "refused"
+        started = db.scalar(
+            select(func.count()).where(
+                AuditLogEntry.target.contains(str(approval_id)),
+                AuditLogEntry.action == "execute.started",
+            )
+        )
+        assert started == 0
+        charged = db.scalar(
+            select(func.count()).where(OutboundEvent.approval_id == approval_id)
+        )
+        assert charged == 0
     assert pair.bridge.seen == []
     _run(pair, _approved(pair, "With origin"))
     assert _bob_messages(pair) == ["With origin"]

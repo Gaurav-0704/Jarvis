@@ -51,9 +51,13 @@ NOT_SENSITIVE: dict[str, str] = {
     "federation_peers.fingerprint": "a hash of a peer's public keys (ADR 0034)",
     "federation_peers.level": CODE,
     "federation_peers.status": CODE,
+    "federation_peers.role": CODE,  # "inviter" or "redeemer"
     "peer_messages.msg_id": "the sender's message id (hex): random, or the "
     "sender's approval id; no personal text",
     "peer_messages.kind": CODE + " (the envelope kinds, ADR 0034)",
+    "federation_peers.verification_number": "six digits the redeemer's owner "
+    "reads to the inviter's (ADR 0034); worthless once the pairing ends",
+    "federation_invites.status": CODE,
     "sessions.jkt": "the thumbprint of the client public key the session is "
     "bound to (#17)",
     "auth_challenges.purpose": CODE,

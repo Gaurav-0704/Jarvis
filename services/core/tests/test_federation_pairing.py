@@ -1,0 +1,898 @@
+"""Pairing between two instances (Phase 10 slice 3, ADR 0034 decision 4).
+
+Alice invites; Bob redeems with a passkey; Bob's owner reads the number to
+Alice's owner, who types it and accepts with a passkey; both sides end up
+active and can exchange messages. Two apps with their own origins, users and
+keys; only the network below the egress checks is a test bridge (both ways).
+Every refusal has a control.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from signing_client import SigningTestClient as TestClient
+from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator, issue_session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from jarvis_core.app import create_app
+from jarvis_core.auth.ratelimit import FEDERATION_PATHS
+from jarvis_core.db.models import (
+    Approval,
+    AuditLogEntry,
+    Device,
+    FederationInvite,
+    FederationPeer,
+    OutboundEvent,
+    PeerMessage,
+    User,
+    UserSettings,
+)
+from jarvis_core.federation_pairing import REFUSAL_FLOOR, REFUSED
+from jarvis_core.settings import Settings
+from jarvis_executor import execute
+from jarvis_executor.federation_send import FederationSender
+from jarvis_federation.envelope import seal_envelope
+from jarvis_federation.keys import Identity, PublicIdentity
+from jarvis_federation.pairing import Invite, parse_invite
+from jarvis_guardian import egress
+
+ALICE_HOST = "alice-fed.tail1111.ts.net"
+BOB_HOST = "bob-fed.tail2222.ts.net"
+
+
+@dataclass
+class Side:
+    app: FastAPI
+    client: TestClient
+    auth: dict[str, str]
+    owner: uuid.UUID
+    passkey: SoftAuthenticator
+
+    @property
+    def factory(self) -> sessionmaker[Session]:
+        factory: sessionmaker[Session] = self.app.state.session_factory
+        return factory
+
+
+@dataclass
+class Bridge:
+    """The network: each host goes to its app, unchanged."""
+
+    apps: dict[str, TestClient]
+    seen: list[httpx2.Request] = field(default_factory=list)
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.seen.append(request)
+        r = self.apps[request.url.host].post(
+            request.url.path,
+            content=request.content,
+            headers={
+                "Host": request.url.host,
+                "content-type": "application/json",
+                **(
+                    {"X-Pair-MAC": request.headers["x-pair-mac"]}
+                    if "x-pair-mac" in request.headers
+                    else {}
+                ),
+            },
+        )
+        return httpx2.Response(r.status_code, content=r.content)
+
+    def sender(self) -> FederationSender:
+        return FederationSender(
+            lambda: egress.client(
+                egress.Purpose.FEDERATION, transport=httpx2.MockTransport(self.handle)
+            )
+        )
+
+
+@dataclass
+class Two:
+    alice: Side
+    bob: Side
+    bridge: Bridge
+
+
+def _register_alice(client: TestClient) -> tuple[dict[str, str], uuid.UUID, Any]:
+    passkey = SoftAuthenticator()
+    headers = {"X-Bootstrap-Token": BOOTSTRAP_TOKEN}
+    ceremony = client.post(
+        "/auth/register/options",
+        json={"display_name": "Alice", "device_name": "Laptop"},
+        headers=headers,
+    ).json()
+    body = client.post(
+        "/auth/register/verify",
+        json={
+            "challenge_id": ceremony["challenge_id"],
+            "credential": passkey.register(ceremony["options"]),
+        },
+        headers=headers,
+    ).json()
+    return (
+        {"Authorization": f"Bearer {body['token']}"},
+        uuid.UUID(body["user_id"]),
+        passkey,
+    )
+
+
+def _bob(app: FastAPI) -> tuple[dict[str, str], uuid.UUID, SoftAuthenticator]:
+    """A second owner on the shared test database, with a passkey device
+    and a session (bootstrap opens only once)."""
+    passkey = SoftAuthenticator()
+    with app.state.session_factory() as db, db.begin():
+        bob = uuid.uuid4()
+        db.add(User(id=bob, owner_id=bob, display_name="Bob"))
+        db.flush()
+        device = Device(
+            owner_id=bob,
+            name="Phone",
+            credential_id=passkey.credential_id,
+            public_key=passkey._cose_public_key(),
+            sign_count=0,
+        )
+        db.add(device)
+        db.flush()
+        issued = issue_session(db, app.state.settings, device)
+    return {"Authorization": f"Bearer {issued.token}"}, bob, passkey
+
+
+def _no_kill_switch(side: Side) -> None:
+    with side.factory() as db, db.begin():
+        row = db.scalar(select(UserSettings).where(UserSettings.owner_id == side.owner))
+        if row is None:
+            db.add(UserSettings(owner_id=side.owner, kill_switch=False))
+        else:
+            row.kill_switch = False
+
+
+@pytest.fixture
+def two(app_settings: Settings, clean_accounts: None) -> Iterator[Two]:
+    alice_app = create_app(
+        app_settings.model_copy(update={"federation_origin": f"https://{ALICE_HOST}"})
+    )
+    bob_app = create_app(
+        app_settings.model_copy(update={"federation_origin": f"https://{BOB_HOST}"})
+    )
+    with TestClient(alice_app) as ac, TestClient(bob_app) as bc:
+        a_auth, a_id, a_key = _register_alice(ac)
+        b_auth, b_id, b_key = _bob(bob_app)
+        alice = Side(alice_app, ac, a_auth, a_id, a_key)
+        bob = Side(bob_app, bc, b_auth, b_id, b_key)
+        _no_kill_switch(alice)
+        _no_kill_switch(bob)
+        yield Two(alice, bob, Bridge({ALICE_HOST: ac, BOB_HOST: bc}))
+    alice_app.state.engine.dispose()
+    bob_app.state.engine.dispose()
+
+
+def _approve(side: Side, approval_id: uuid.UUID) -> None:
+    r = side.client.post(f"/approvals/{approval_id}/approve/options", headers=side.auth)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    r = side.client.post(
+        f"/approvals/{approval_id}/approve/verify",
+        json={
+            "challenge_id": body["challenge_id"],
+            "credential": side.passkey.assert_(body["options"]),
+        },
+        headers=side.auth,
+    )
+    assert r.status_code == 200, r.text
+
+
+def _run(two: Two, side: Side, approval_id: uuid.UUID) -> Approval:
+    execute(
+        side.factory, side.app.state.settings, approval_id, sender=two.bridge.sender()
+    )
+    with side.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None
+        return row
+
+
+def _invite(two: Two) -> str:
+    r = two.alice.client.post("/federation/invites", headers=two.alice.auth)
+    assert r.status_code == 200, r.text
+    return str(r.json()["invite"])
+
+
+def _redeem(two: Two, invite: str, name: str | None = "Bob") -> Approval:
+    r = two.bob.client.post(
+        "/federation/pairings",
+        json={"invite": invite, "level": "friend", "name": name},
+        headers=two.bob.auth,
+    )
+    assert r.status_code == 200, r.text
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.bob, approval_id)
+    return _run(two, two.bob, approval_id)
+
+
+def _pending(side: Side) -> list[dict[str, Any]]:
+    r = side.client.get("/federation/pairings", headers=side.auth)
+    assert r.status_code == 200, r.text
+    return list(r.json())
+
+
+def _confirm(two: Two, number: str) -> Any:
+    (row,) = _pending(two.alice)
+    return two.alice.client.post(
+        f"/federation/pairings/{row['id']}/confirm",
+        json={"number": number, "level": "friend", "name": "Alice"},
+        headers=two.alice.auth,
+    )
+
+
+def _pair(two: Two) -> None:
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed", redeemed.exec_error
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    assert r.status_code == 200, r.text
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    accepted = _run(two, two.alice, approval_id)
+    assert accepted.exec_status == "executed", accepted.exec_error
+
+
+def _peer(side: Side) -> FederationPeer:
+    with side.factory() as db:
+        row = db.scalar(
+            select(FederationPeer).where(FederationPeer.owner_id == side.owner)
+        )
+        assert row is not None
+        db.expunge(row)
+        return row
+
+
+def _message(two: Two, frm: Side, text: str) -> Approval:
+    peer = _peer(frm)
+    from jarvis_core import approvals
+
+    with frm.factory() as db, db.begin():
+        card = approvals.propose(
+            db,
+            owner_id=frm.owner,
+            actor=f"user:{frm.owner}",
+            action="federation.message",
+            payload={"peer_id": str(peer.id), "text": text},
+            summary="Message",
+            target=f"federation_peer:{peer.id}",
+            source_ref=None,
+        )
+        approval_id = card.id
+    _approve(frm, approval_id)
+    return _run(two, frm, approval_id)
+
+
+def _texts(side: Side) -> list[str]:
+    with side.factory() as db:
+        rows = db.scalars(select(PeerMessage).where(PeerMessage.owner_id == side.owner))
+        return [json.loads(r.body)["text"] for r in rows]
+
+
+# --- the whole pairing ------------------------------------------------------
+
+
+def _invite_row(side: Side) -> FederationInvite:
+    with side.factory() as db:
+        row: FederationInvite | None = db.scalar(select(FederationInvite))
+        assert row is not None
+        return row
+
+
+def test_the_invite_key_is_cleared_when_the_pairing_is_accepted(two: Two) -> None:
+    """Review of #352: the sealed key is needed until the inviter accepts
+    (the MACs, the number), and not a moment after."""
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed", redeemed.exec_error
+    assert _invite_row(two.alice).key is not None  # control: still needed
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    assert r.status_code == 200, r.text
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    assert _run(two, two.alice, approval_id).exec_status == "executed"
+    row = _invite_row(two.alice)
+    assert row.status == "ended" and row.key is None
+
+
+def test_two_owners_pair_and_then_talk(two: Two) -> None:
+    _pair(two)
+    a, b = _peer(two.alice), _peer(two.bob)
+    assert a.status == b.status == "active"
+    assert a.display_name == "Bob" and b.display_name == "Alice"  # sealed, untrusted
+    assert a.their_handle == b.my_handle and b.their_handle == a.my_handle
+    # Each holds the other's keys, as the invite's fingerprint promised.
+    assert a.fingerprint != b.fingerprint
+    assert _message(two, two.bob, "Hello Alice").exec_status == "executed"
+    assert _texts(two.alice) == ["Hello Alice"]
+    assert _message(two, two.alice, "Hi Bob").exec_status == "executed"
+    assert _texts(two.bob) == ["Hi Bob"]
+
+
+def test_both_approval_cards_name_the_other_assistant(two: Two) -> None:
+    """Review of #352: each owner approves knowing whom they pair with: the
+    redeemer sees the inviter's host and key fingerprint from the invite,
+    and the inviter sees the redeemer's origin and key fingerprint."""
+    from jarvis_core.federation import identity_for
+
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed", redeemed.exec_error
+    with two.alice.factory() as db:
+        alice_keys = identity_for(db, two.alice.owner)
+    with two.bob.factory() as db:
+        bob_keys = identity_for(db, two.bob.owner)
+    assert alice_keys is not None and bob_keys is not None
+    assert ALICE_HOST in redeemed.summary
+    assert alice_keys.public.fingerprint in redeemed.summary
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    assert r.status_code == 200, r.text
+    with two.alice.factory() as db:
+        card = db.get(Approval, uuid.UUID(r.json()["approval_id"]))
+        assert card is not None
+        assert BOB_HOST in card.summary
+        assert bob_keys.public.fingerprint in card.summary
+        assert alice_keys.public.fingerprint not in card.summary
+
+
+def test_the_number_is_the_same_on_both_sides_only_with_the_real_keys(
+    two: Two,
+) -> None:
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed"
+    (bob_row,) = _pending(two.bob)
+    number = bob_row["number"]
+    assert len(number) == 6 and number.isdigit()
+    wrong = f"{(int(number) + 1) % 1_000_000:06d}"
+    assert _confirm(two, wrong).status_code == 422  # control: a wrong one fails
+    assert _confirm(two, number).status_code == 200
+
+
+def test_three_wrong_numbers_end_the_pairing(two: Two) -> None:
+    _redeem(two, _invite(two))
+    (bob_row,) = _pending(two.bob)
+    wrong = f"{(int(bob_row['number']) + 1) % 1_000_000:06d}"
+    assert _confirm(two, wrong).status_code == 422
+    assert _confirm(two, wrong).status_code == 422
+    assert _confirm(two, wrong).status_code == 409  # ended
+    assert _pending(two.alice) == []
+    with two.alice.factory() as db:
+        row = db.scalar(select(FederationInvite))
+        assert row is not None and row.status == "ended" and row.key is None
+
+
+def test_an_invite_works_once(two: Two) -> None:
+    invite = _invite(two)
+    assert _redeem(two, invite).exec_status == "executed"
+    again = _redeem(two, invite)
+    assert again.exec_status == "failed" and again.exec_error == "peer_refused"
+    assert len(_pending(two.alice)) == 1  # control: the first one stands
+
+
+def test_an_invite_with_another_fingerprint_is_refused_before_reveal(
+    two: Two,
+) -> None:
+    """Someone in the middle answering with their own keys: the redeemer
+    stops at the fingerprint check and reveals nothing."""
+    real = parse_invite(_invite(two))
+    other = Identity.generate().public.fingerprint.replace(" ", "")
+    forged = Invite(real.host, other, real.lookup, real.secret).to_string()
+    result = _redeem(two, forged)
+    assert result.exec_status == "failed"
+    assert result.exec_error == "fingerprint_mismatch"
+    steps = [json.loads(r.content)["step"] for r in two.bridge.seen]
+    assert steps == ["commit"]  # no reveal was sent
+    assert _pending(two.bob) == []
+
+
+def test_an_invite_naming_the_owners_own_tailnet_is_refused(two: Two) -> None:
+    real = parse_invite(_invite(two))
+    own = Invite("nas.tail2222.ts.net", real.fingerprint, real.lookup, real.secret)
+    r = two.bob.client.post(
+        "/federation/pairings",
+        json={"invite": own.to_string()},
+        headers=two.bob.auth,
+    )
+    assert r.status_code == 422 and r.json()["detail"] == "own_tailnet"
+    assert two.bridge.seen == []
+
+
+def test_a_pending_peer_can_never_get_a_message_before_acceptance(two: Two) -> None:
+    """Coordinator's addition. Bob's executor refuses to send to a pending
+    pairing; and an envelope Bob signs anyway is refused by Alice's inbox,
+    which accepts nothing from a pending pairing on the inviter's side.
+    Control: once accepted, the same message goes through."""
+    _redeem(two, _invite(two))
+    refused = _message(two, two.bob, "Too early")
+    assert refused.exec_status == "refused" and refused.exec_error == "no_peer"
+    a_pending, b_pending = _peer(two.alice), _peer(two.bob)
+    with two.bob.factory() as db:
+        from jarvis_core.federation import identity_for
+
+        bob_keys = identity_for(db, two.bob.owner)
+        assert bob_keys is not None
+    wire = seal_envelope(
+        kind="message",
+        payload={"text": "Too early"},
+        sender=bob_keys,
+        sender_handle=b_pending.my_handle,
+        recipient=PublicIdentity(a_pending.signing_public, a_pending.encryption_public),
+        recipient_handle=a_pending.my_handle,
+        now=int(time.time()),
+    )
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "1",
+                "role": "agent",
+                "parts": [{"data": {"envelope": base64.b64encode(wire).decode()}}],
+            }
+        },
+    }
+    r = two.alice.client.post(
+        "/federation/inbox", json=rpc, headers={"Host": ALICE_HOST}
+    )
+    assert r.status_code == 400
+    assert _texts(two.alice) == []
+    # Control: after the acceptance, Bob's message is delivered.
+    (bob_row,) = _pending(two.bob)
+    approval_id = uuid.UUID(_confirm(two, bob_row["number"]).json()["approval_id"])
+    _approve(two.alice, approval_id)
+    _run(two, two.alice, approval_id)
+    assert _message(two, two.bob, "Now").exec_status == "executed"
+    assert _texts(two.alice) == ["Now"]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "federation.message",
+        "federation.pair",
+        "federation.accept",
+        "federation.unpair_notice",
+        "federation.key_rotation",
+    ],
+)
+def test_no_federation_send_starts_without_an_origin(two: Two, action: str) -> None:
+    """Review of #323 and #352: every federation kind is refused in
+    prepare() when JARVIS_FEDERATION_ORIGIN is unset, before
+    execute.started and before any outbound limit is charged."""
+    from jarvis_core import approvals
+
+    peer_id = str(uuid.uuid4())
+    payloads: dict[str, dict[str, Any]] = {
+        "federation.message": {"peer_id": peer_id, "text": "hi"},
+        "federation.pair": {"invite": _invite(two), "level": "friend"},
+        "federation.accept": {"peer_id": peer_id, "level": "friend"},
+        "federation.unpair_notice": {"peer_id": peer_id},
+        "federation.key_rotation": {"rotate": True},
+    }
+    payload = payloads[action]
+    with two.bob.factory() as db, db.begin():
+        card = approvals.propose(
+            db,
+            owner_id=two.bob.owner,
+            actor=f"user:{two.bob.owner}",
+            action=action,
+            payload=payload,
+            summary="test",
+            target=f"user:{two.bob.owner}",
+            source_ref=None,
+        )
+        approval_id = card.id
+    _approve(two.bob, approval_id)
+    off = two.bob.app.state.settings.model_copy(update={"federation_origin": None})
+    execute(two.bob.factory, off, approval_id, sender=two.bridge.sender())
+    with two.bob.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None
+        assert (row.exec_status, row.exec_error) == ("refused", "federation_off")
+        started = db.scalar(
+            select(func.count()).where(
+                AuditLogEntry.target.contains(str(approval_id)),
+                AuditLogEntry.action == "execute.started",
+            )
+        )
+        charged = db.scalar(
+            select(func.count()).where(OutboundEvent.approval_id == approval_id)
+        )
+        assert started == 0 and charged == 0
+    assert two.bridge.seen == []
+
+
+# --- the pairing route: one answer, one timing ------------------------------
+
+
+@pytest.mark.parametrize("case", ["unknown_lookup", "wrong_mac", "malformed", "used"])
+def test_every_pairing_refusal_looks_and_takes_the_same(two: Two, case: str) -> None:
+    """Coordinator's addition: the same status, body and at least the same
+    time, whatever was wrong; an unknown lookup still does the HMAC work."""
+    invite = parse_invite(_invite(two))
+    if case == "used":
+        _redeem(two, invite.to_string())
+    lookup = "ZZZZ" if case == "unknown_lookup" else invite.lookup
+    body = (
+        b"{nope"
+        if case == "malformed"
+        else json.dumps({"step": "commit", "lookup": lookup}).encode()
+    )
+    from jarvis_federation.pairing import invite_key, request_mac
+
+    mac = request_mac(
+        invite_key("WRONGWRONG"[:8] if case == "wrong_mac" else invite.secret), body
+    )
+    started = time.monotonic()
+    r = two.alice.client.post(
+        "/federation/pair",
+        content=body,
+        headers={
+            "Host": ALICE_HOST,
+            "X-Pair-MAC": mac,
+            "content-type": "application/json",
+        },
+    )
+    took = time.monotonic() - started
+    assert r.status_code == 400 and r.json() == REFUSED
+    assert took >= REFUSAL_FLOOR
+
+
+def test_five_wrong_macs_end_the_invite(two: Two) -> None:
+    invite = parse_invite(_invite(two))
+    body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
+    from jarvis_federation.pairing import invite_key, request_mac
+
+    for _ in range(5):
+        two.alice.client.post(
+            "/federation/pair",
+            content=body,
+            headers={
+                "Host": ALICE_HOST,
+                "X-Pair-MAC": request_mac(invite_key("ABCDEFGH"), body),
+            },
+        )
+    with two.alice.factory() as db:
+        row = db.scalar(select(FederationInvite))
+        assert row is not None and row.status == "ended"
+        assert row.key is None  # cleared now, not at the sweep (#352 review)
+    # The right code no longer works.
+    assert _redeem(two, invite.to_string()).exec_status == "failed"
+
+
+# --- after pairing ------------------------------------------------------------
+
+
+def test_unpairing_with_a_notice_unpairs_both_sides(two: Two) -> None:
+    _pair(two)
+    _message(two, two.bob, "Before")
+    peer = _peer(two.alice)
+    r = two.alice.client.post(
+        f"/federation/peers/{peer.id}/notice", headers=two.alice.auth
+    )
+    assert r.status_code == 200, r.text
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    assert _run(two, two.alice, approval_id).exec_status == "executed"
+    with two.alice.factory() as db:
+        assert db.scalar(select(func.count()).select_from(FederationPeer)) == 0
+        assert db.scalar(select(func.count()).select_from(PeerMessage)) == 0
+
+
+def test_unpairing_needs_only_a_session_and_is_one_sided(two: Two) -> None:
+    _pair(two)
+    peer = _peer(two.bob)
+    r = two.bob.client.delete(f"/federation/peers/{peer.id}", headers=two.bob.auth)
+    assert r.status_code == 204
+    # Alice's later message is refused by Bob's inbox (no longer paired).
+    assert _message(two, two.alice, "Still there?").exec_status == "failed"
+
+
+def _send_rotation(two: Two, statement: bytes, signature: bytes) -> int:
+    """A key_rotation envelope from Alice (her current keys) to Bob."""
+    from jarvis_core.federation import identity_for
+
+    a, b = _peer(two.alice), _peer(two.bob)
+    with two.alice.factory() as db:
+        alice_keys = identity_for(db, two.alice.owner)
+        assert alice_keys is not None
+    wire = seal_envelope(
+        kind="key_rotation",
+        payload={
+            "statement": base64.b64encode(statement).decode(),
+            "signature": base64.b64encode(signature).decode(),
+        },
+        sender=alice_keys,
+        sender_handle=a.my_handle,
+        recipient=PublicIdentity(a.signing_public, a.encryption_public),
+        recipient_handle=b.my_handle,
+        now=int(time.time()),
+    )
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "1",
+                "role": "agent",
+                "parts": [{"data": {"envelope": base64.b64encode(wire).decode()}}],
+            }
+        },
+    }
+    r = two.bob.client.post("/federation/inbox", json=rpc, headers={"Host": BOB_HOST})
+    return r.status_code
+
+
+def test_a_key_rotation_reaches_the_peer_and_is_not_replayable(two: Two) -> None:
+    """#302: the hand-over is applied once; an older one, or one rotating
+    back to a revoked key, is refused, and the peer's keys stay."""
+    from datetime import UTC, datetime, timedelta
+
+    from jarvis_core.federation import identity_for
+    from jarvis_federation.keys import handover
+
+    _pair(two)
+    with two.alice.factory() as db:
+        original = identity_for(db, two.alice.owner)
+        assert original is not None
+    before = _peer(two.bob).fingerprint
+    r = two.alice.client.post("/federation/identity/rotate", headers=two.alice.auth)
+    assert r.status_code == 200, r.text
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    row = _run(two, two.alice, approval_id)
+    assert row.exec_status == "executed" and row.exec_ref == "sent:1/1"
+    after = _peer(two.bob)
+    assert after.fingerprint != before and after.handover_at is not None
+    # Alice's next message is signed with the new key and accepted.
+    assert _message(two, two.alice, "New keys").exec_status == "executed"
+    assert _texts(two.bob) == ["New keys"]
+    with two.alice.factory() as db:
+        current = identity_for(db, two.alice.owner)
+        assert current is not None
+    # An older hand-over, validly signed by the current key: refused.
+    stale = after.handover_at - timedelta(minutes=1)
+    statement, sig = handover(current, Identity.generate().public, stale)
+    assert _send_rotation(two, statement, sig) == 400
+    # Back to the key Alice rotated away from (revoked): refused.
+    later = datetime.now(UTC) + timedelta(minutes=1)
+    statement, sig = handover(current, original.public, later)
+    assert _send_rotation(two, statement, sig) == 400
+    assert _peer(two.bob).fingerprint == after.fingerprint  # unchanged
+    # Control: a newer hand-over to fresh keys is accepted.
+    statement, sig = handover(current, Identity.generate().public, later)
+    assert _send_rotation(two, statement, sig) == 200
+    assert _peer(two.bob).fingerprint != after.fingerprint
+
+
+def test_a_far_future_hand_over_is_refused(two: Two) -> None:
+    """Review of #352: a hand-over must be dated within the envelope's time
+    window. Otherwise a stolen old key could sign one far in the future and
+    every genuine rotation after it would be refused as older."""
+    from datetime import UTC, datetime, timedelta
+
+    from jarvis_core.federation import identity_for
+    from jarvis_federation.keys import handover
+
+    _pair(two)
+    with two.alice.factory() as db:
+        current = identity_for(db, two.alice.owner)
+        assert current is not None
+    before = _peer(two.bob)
+    now = datetime.now(UTC)
+    for when in (now + timedelta(days=365), now - timedelta(hours=1)):
+        statement, sig = handover(current, Identity.generate().public, when)
+        assert _send_rotation(two, statement, sig) == 400
+    after = _peer(two.bob)
+    assert after.fingerprint == before.fingerprint and after.handover_at is None
+    # Control: a hand-over dated now is accepted.
+    statement, sig = handover(current, Identity.generate().public, now)
+    assert _send_rotation(two, statement, sig) == 200
+    assert _peer(two.bob).fingerprint != before.fingerprint
+
+
+def test_ids_and_invites_are_not_mangled_by_the_dlp_filter() -> None:
+    """Found while testing slice 3: a random UUID can read as a card number,
+    and a random fingerprint can pass the IBAN check, so the filter silently
+    redacted them and the proposal failed. Both are exempt, like the other
+    ids; free text in the same payload still goes through the filter."""
+    from jarvis_core.approvals import _redact_strings
+
+    card_like = "a7697e6a-eca2-4320-8422-10621b5405fc"
+    iban_like = (
+        "jarvis-invite:v1:alice-fed.tail1111.ts.net:"
+        "HZ27446FZR6R4KGQZNEP3KAYQPDQDD2M:YBWK-TGW6-WG4C"
+    )
+    out, _ = _redact_strings(
+        {"peer_id": card_like, "invite": iban_like, "text": "card 4111 1111 1111 1111"}
+    )
+    assert out["peer_id"] == card_like and out["invite"] == iban_like
+    assert "[REDACTED:CARD]" in out["text"]  # control: text is still filtered
+
+
+def test_the_dlp_examples_really_do_trip_the_filter() -> None:
+    """Control for the test above: without the exemption, both values are
+    redacted."""
+    from jarvis_guardian.dlp import redact
+
+    assert redact("a7697e6a-eca2-4320-8422-10621b5405fc").findings
+    assert redact(
+        "jarvis-invite:v1:alice-fed.tail1111.ts.net:"
+        "HZ27446FZR6R4KGQZNEP3KAYQPDQDD2M:YBWK-TGW6-WG4C"
+    ).findings
+
+
+def test_raising_a_level_needs_step_up_lowering_does_not(two: Two) -> None:
+    _pair(two)
+    peer = _peer(two.alice)
+    settings = two.alice.app.state.settings
+    two.alice.app.state.settings = settings.model_copy(
+        update={"step_up_window_seconds": 0}
+    )
+    try:
+        r = two.alice.client.patch(
+            f"/federation/peers/{peer.id}",
+            json={"level": "partner"},
+            headers=two.alice.auth,
+        )
+        assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+        assert _peer(two.alice).level == "friend"
+    finally:
+        two.alice.app.state.settings = settings
+    # With a recent passkey: raised. Lowering needs only the session.
+    r = two.alice.client.patch(
+        f"/federation/peers/{peer.id}",
+        json={"level": "partner"},
+        headers=two.alice.auth,
+    )
+    assert r.status_code == 200 and _peer(two.alice).level == "partner"
+    two.alice.app.state.settings = settings.model_copy(
+        update={"step_up_window_seconds": 0}
+    )
+    try:
+        r = two.alice.client.patch(
+            f"/federation/peers/{peer.id}",
+            json={"level": "friend"},
+            headers=two.alice.auth,
+        )
+        assert r.status_code == 200 and _peer(two.alice).level == "friend"
+    finally:
+        two.alice.app.state.settings = settings
+
+
+# --- review of slice 3 ---------------------------------------------------------------
+
+
+def test_a_rotation_survives_a_failed_send_and_reuses_its_staged_keys(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new keys are stored before any peer is told; a send that fails
+    with anything doesn't stop the swap; a retry reuses the same keys."""
+    from jarvis_core.federation import identity_for, stage_next_identity
+    from jarvis_executor import federation_send
+
+    _pair(two)
+    with two.alice.factory() as db, db.begin():
+        staged = stage_next_identity(db, two.alice.owner)
+        again = stage_next_identity(db, two.alice.owner)
+    assert staged.public == again.public  # reused, not regenerated
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise ValueError("not a WriteError")
+
+    monkeypatch.setattr(federation_send, "_send_envelope", broken)
+    r = two.alice.client.post("/federation/identity/rotate", headers=two.alice.auth)
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    row = _run(two, two.alice, approval_id)
+    assert row.exec_status == "executed" and row.exec_ref == "sent:0/1"
+    with two.alice.factory() as db:
+        now_keys = identity_for(db, two.alice.owner)
+        assert now_keys is not None and now_keys.public == staged.public
+
+
+def test_rotation_is_refused_while_a_pairing_is_pending(two: Two) -> None:
+    _invite(two)
+    _redeem(two, _invite(two))
+    r = two.alice.client.post("/federation/identity/rotate", headers=two.alice.auth)
+    assert r.status_code == 409 and r.json()["detail"] == "pairings_pending"
+
+
+def test_an_expired_pairing_cant_be_accepted(two: Two) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    _redeem(two, _invite(two))
+    (bob_row,) = _pending(two.bob)
+    r = _confirm(two, bob_row["number"])
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    _approve(two.alice, approval_id)
+    with two.alice.factory() as db, db.begin():
+        peer = db.scalar(
+            select(FederationPeer).where(FederationPeer.owner_id == two.alice.owner)
+        )
+        assert peer is not None
+        peer.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    row = _run(two, two.alice, approval_id)
+    assert row.exec_status == "refused" and row.exec_error == "no_pairing"
+    assert _pending(two.bob)[0]["number"]  # Bob is still pending: nothing sent
+
+
+def test_an_oversize_pairing_request_is_refused_before_reading(two: Two) -> None:
+    r = two.alice.client.post(
+        "/federation/pair",
+        content=b"x" * 10_000,
+        headers={"Host": ALICE_HOST, "X-Pair-MAC": "0" * 64},
+    )
+    assert r.status_code == 400 and r.json() == REFUSED
+
+
+def test_a_non_ascii_number_is_refused_not_a_crash(two: Two) -> None:
+    _redeem(two, _invite(two))
+    r = _confirm(two, "Ff11Ff12Ff13Ff14Ff15Ff16")  # full-width digits
+    assert r.status_code == 422
+
+
+def test_an_unknown_lookup_still_does_the_mac_work(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The timing floor hides most of it; this checks the work itself, so
+    removing the dummy MAC would fail here."""
+    from jarvis_core import federation_pairing
+
+    calls: list[bytes] = []
+    from jarvis_federation.pairing import mac_matches as real
+
+    def counting(key: bytes, body: bytes, mac: str) -> bool:
+        calls.append(key)
+        return real(key, body, mac)
+
+    monkeypatch.setattr(federation_pairing, "mac_matches", counting)
+    body = json.dumps({"step": "commit", "lookup": "ZZZZ"}).encode()
+    r = two.alice.client.post(
+        "/federation/pair",
+        content=body,
+        headers={"Host": ALICE_HOST, "X-Pair-MAC": "0" * 64},
+    )
+    assert r.status_code == 400 and len(calls) == 1
+
+
+def test_four_wrong_macs_leave_the_invite_usable(two: Two) -> None:
+    """Control for the five-tries test: four wrong, then the right code."""
+    from jarvis_federation.pairing import invite_key, request_mac
+
+    invite = parse_invite(_invite(two))
+    body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
+    for _ in range(4):
+        two.alice.client.post(
+            "/federation/pair",
+            content=body,
+            headers={
+                "Host": ALICE_HOST,
+                "X-Pair-MAC": request_mac(invite_key("ABCDEFGH"), body),
+            },
+        )
+    assert _redeem(two, invite.to_string()).exec_status == "executed"
+
+
+def test_every_path_the_federation_node_is_trusted_on_is_served(two: Two) -> None:
+    """Coordinator's re-review of #323: FEDERATION_PATHS (where the
+    federation node's X-Forwarded-For is believed) names only routes the
+    started app serves, so the list can't run ahead of the code."""
+    served = set(two.alice.app.openapi()["paths"])  # as app.py enumerates
+    assert served >= FEDERATION_PATHS, FEDERATION_PATHS - served

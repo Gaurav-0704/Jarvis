@@ -109,6 +109,12 @@ def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             # like a card number to the filter and be silently redacted.
             "number_id",
             "number_hash",
+            # Phase 10: a peer id, and an invite the owner pasted (a code for
+            # the inviter's pairing route, never sent itself; only HMACs
+            # derived from it leave). Random characters can look like a card
+            # or a code to the filter and be silently redacted.
+            "peer_id",
+            "invite",
         ):
             result = redact(value)
             kinds += [f.kind for f in result.findings]

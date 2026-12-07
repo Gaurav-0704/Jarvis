@@ -268,3 +268,48 @@ def test_an_unknown_handle_costs_a_signature_check_too(
     assert len(calls) == 2
     p.receive(p.send())  # control: a paired sender uses its real key
     assert len(calls) == 2
+
+
+def test_the_time_window_is_checked_before_any_handle_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coordinator's re-review of #323: a stale envelope with an unknown
+    handle is refused on time alone, with no recipient or peer lookup and no
+    throwaway-key check (ADR 0034 section 2, step 5 before steps 6-9). The
+    paired-handle bad_time tests above would pass with either order."""
+    lookups: list[str] = []
+    dummy: list[bytes] = []
+
+    class Counting:
+        def verify(self, signature: bytes, data: bytes) -> bool:
+            dummy.append(data)
+            return False
+
+    monkeypatch.setattr(env, "_DUMMY_PEER", Counting())
+    p = Pair()
+    me = Recipient(p.bob, MemoryReplayGuard())
+
+    def recipient(to: str) -> Recipient | None:
+        lookups.append("recipient")
+        return me if to == p.b else None
+
+    def peer(to: str, frm: str) -> Peer | None:
+        lookups.append("peer")
+        return Peer(p.alice.public, KINDS) if (to, frm) == (p.b, p.a) else None
+
+    def receive(wire: bytes) -> env.Opened:
+        return open_envelope(wire, recipient=recipient, peer=peer, now=NOW)
+
+    stale = NOW - WINDOW_SECONDS - 1
+    for wire in (
+        p.send(sender_handle=new_handle(), now=stale),  # unknown sender
+        p.send(recipient_handle=new_handle(), now=stale),  # unknown recipient
+    ):
+        with pytest.raises(Refused, match="bad_time"):
+            receive(wire)
+    assert lookups == [] and dummy == []
+    # Control: the same unknown sender in time is looked up and costs a
+    # throwaway check before it is refused.
+    with pytest.raises(Refused, match="unknown_peer"):
+        receive(p.send(sender_handle=new_handle()))
+    assert lookups == ["recipient", "peer"] and len(dummy) == 1

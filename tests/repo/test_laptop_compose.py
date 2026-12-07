@@ -290,7 +290,11 @@ def test_the_federation_node_serves_only_the_federation_paths(tmp_path: Path) ->
     )
     serve = json.loads(SERVE_FED.read_text())
     handlers = {p for site in serve["Web"].values() for p in site["Handlers"]}
-    assert handlers == {"/federation/inbox", "/.well-known/agent-card.json"}
+    assert handlers == {
+        "/federation/inbox",
+        "/federation/pair",
+        "/.well-known/agent-card.json",
+    }
     assert _check_fed("172.30.47", SERVE_FED).returncode == 0  # control
     # A config that also serves the app, or proxies elsewhere, is refused.
     for bad in (
