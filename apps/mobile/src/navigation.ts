@@ -50,6 +50,13 @@ export const TABS: Tab[] = [
     icon: 'construct-outline',
     phone: false,
   },
+  {
+    name: 'assistants',
+    title: 'Other assistants',
+    short: 'Assistants',
+    icon: 'git-network-outline',
+    phone: false,
+  },
   { name: 'activity', title: 'Activity', short: 'Activity', icon: 'pulse-outline', phone: false },
   { name: 'calendar', title: 'Calendar', short: 'Calendar', icon: 'calendar-outline', phone: false },
   { name: 'settings', title: 'Settings', short: 'Settings', icon: 'settings-outline', phone: false },

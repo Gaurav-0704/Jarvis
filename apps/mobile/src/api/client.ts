@@ -756,6 +756,77 @@ export class ApiClient {
 
   // Engineering items (Phase 7, #212, #214): read, discard, and propose
   // filing (an approval card; the executor files only after a passkey).
+  // --- Other assistants (Phase 10, ADR 0034) ---------------------------------
+
+  /** A one-time invite string (needs a recent passkey: step-up). */
+  createInvite() {
+    return this.request<{ invite: string; expires_in_seconds: number }>(
+      'POST',
+      '/federation/invites',
+    );
+  }
+
+  /** Redeem an invite: only a proposal; nothing is sent until approved. */
+  redeemInvite(invite: string, name: string | null, level: PeerLevel = 'friend') {
+    return this.request<{ approval_id: string }>('POST', '/federation/pairings', {
+      invite,
+      name,
+      level,
+    });
+  }
+
+  pairings() {
+    return this.request<Pairing[]>('GET', '/federation/pairings');
+  }
+
+  /** The inviter types the number the other owner read out. */
+  confirmPairing(id: string, number: string, name: string | null, level: PeerLevel = 'friend') {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/pairings/${encodeURIComponent(id)}/confirm`,
+      { number, name, level },
+    );
+  }
+
+  peers() {
+    return this.request<Peer[]>('GET', '/federation/peers');
+  }
+
+  /** Raising to partner needs a recent passkey (step-up). */
+  setPeerLevel(id: string, level: PeerLevel) {
+    return this.request<{ level: PeerLevel }>(
+      'PATCH',
+      `/federation/peers/${encodeURIComponent(id)}`,
+      { level },
+    );
+  }
+
+  /** Unpair at once; the peer isn't told. */
+  unpair(id: string) {
+    return this.request<void>('DELETE', `/federation/peers/${encodeURIComponent(id)}`);
+  }
+
+  /** Tell the peer, then unpair: a proposal. */
+  unpairWithNotice(id: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/notice`,
+    );
+  }
+
+  peerMessages() {
+    return this.request<PeerMessage[]>('GET', '/federation/messages');
+  }
+
+  /** Write to a paired assistant: a proposal for a passkey approval. */
+  writeToPeer(id: string, text: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/messages`,
+      { text },
+    );
+  }
+
   engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
     return this.request<Page<EngineeringItem>>('GET', `/engineering${qs({ cursor, status })}`);
   }
@@ -914,6 +985,40 @@ export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,
  * unless it touches a protected part of the assistant, a Claude Code prompt
  * the owner copies and runs themselves. */
+export type PeerLevel = 'friend' | 'partner';
+
+/** A pairing in progress. ``name`` is the other side's own choice:
+ * untrusted, shown only in quotes. */
+export interface Pairing {
+  id: string;
+  fingerprint: string;
+  name: string | null;
+  role: 'inviter' | 'redeemer' | null;
+  /** Redeemer side: read this to the inviter's owner. */
+  number: string | null;
+  ready_to_confirm: boolean;
+  expires_at: string | null;
+}
+
+export interface Peer {
+  id: string;
+  fingerprint: string;
+  name: string | null;
+  level: PeerLevel;
+}
+
+/** A message from another assistant. ``text`` is untrusted (rule 7). */
+export interface PeerMessage {
+  id: string;
+  peer_id: string;
+  peer_name: string | null;
+  sent_at: string;
+  received_at: string;
+  words: number;
+  text: string;
+  untrusted: true;
+}
+
 export interface EngineeringItem {
   id: string;
   task_id: string | null;
