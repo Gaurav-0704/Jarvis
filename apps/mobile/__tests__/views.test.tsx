@@ -51,15 +51,17 @@ describe('Approvals', () => {
     expect(screen.getByText('Action: email.draft')).toBeTruthy();
     expect(screen.getByText('Target: to:alex@example.com')).toBeTruthy();
     expect(screen.getByText('medium risk')).toBeTruthy();
-    for (const name of ['Approve', 'Reject']) {
+    // Each button names the request it acts on (#376), not just "Approve".
+    for (const name of ['Approve: Reply to Alex about Friday', 'Reject: Reply to Alex about Friday']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.getByText(NOT_YET)).toBeTruthy();
   });
 
   it('shows no controls for a decided approval', async () => {
     await render(<ApprovalCard approval={approval({ status: 'rejected' })} />);
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Approve: / })).toBeNull();
   });
 
   it('lists approvals from the API, with an empty state', async () => {
