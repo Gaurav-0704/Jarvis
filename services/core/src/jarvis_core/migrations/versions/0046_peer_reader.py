@@ -5,8 +5,8 @@
 ``read_at``. Existing rows: a ``message`` is ``pending`` (read on the next
 reader run), any other kind ``skipped``. ``jobs.kind`` gains ``peer_read``.
 
-Revision ID: 0047
-Revises: 0042
+Revision ID: 0046
+Revises: 0045
 Create Date: 2026-12-07
 """
 
@@ -17,8 +17,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0047"
-down_revision: str | None = "0042"
+revision: str = "0046"
+down_revision: str | None = "0045"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
