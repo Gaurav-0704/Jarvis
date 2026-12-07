@@ -359,6 +359,28 @@ describe('signed approvals (ADR 0022)', () => {
     expect(approveVerify).toHaveBeenCalledWith('a2', 'c2', { id: 'p' });
   });
 
+  it('stops checking when the card goes away', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    const approval = jest.fn(async () => ({ ...PENDING, status: 'approved', exec_status: 'executing' }));
+    await mount(<LiveApproval approval={{ ...PENDING, status: 'approved' }} pollMs={1} />, { approval });
+    await waitFor(() => expect(approval).toHaveBeenCalled());
+    await act(async () => {
+      screen.unmount();
+    });
+    const calls = approval.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(approval.mock.calls.length).toBe(calls);
+  });
+
+  it('does not wait on a standing or record-only approval', () => {
+    const { running } = jest.requireActual('../app/(tabs)/approvals');
+    const approved = { ...PENDING, status: 'approved' };
+    expect(running(approved)).toBe(true); // control
+    expect(running({ ...approved, mode: 'standing' })).toBe(false);
+    expect(running({ ...approved, executable: false })).toBe(false);
+    expect(running({ ...approved, exec_status: 'refused' })).toBe(false);
+  });
+
   it('offers Propose again only for a stop-switch refusal', async () => {
     const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
     await mount(

@@ -21,16 +21,20 @@ function messageFor(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.detail === 'expired') return 'This approval expired.';
     if (err.detail === 'not_pending') return 'This was already decided.';
-    if (err.detail === 'not_reproposable') return 'This one cannot be proposed again.';
+    if (err.detail === 'not_reproposable') {
+      return 'Already proposed again and approved, or it cannot be proposed again.';
+    }
     return `The server returned an error (${err.status}).`;
   }
   return 'Something went wrong.';
 }
 
-/** Approved, and the executor hasn't finished with it yet. */
-function running(a: Approval): boolean {
+/** Approved, and the executor hasn't finished with it yet. A standing
+ * approval or a record-only one never goes to the executor: nothing to wait for. */
+export function running(a: Approval): boolean {
   const exec = a.exec_status ?? 'none';
-  return a.status === 'approved' && (exec === 'none' || exec === 'executing');
+  if (a.status !== 'approved' || !a.executable || a.mode === 'standing') return false;
+  return exec === 'none' || exec === 'executing';
 }
 
 /** One approval with its own Approve (passkey) and Reject actions. Once

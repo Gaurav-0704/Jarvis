@@ -1188,6 +1188,8 @@ export interface Approval {
   exec_error?: string | null;
   /** False for record-only approvals made before signed approvals. */
   executable?: boolean;
+  /** "standing" (ADR 0038) never goes to the executor. */
+  mode?: 'once' | 'standing';
 }
 
 /** A page the executor fetched (ADR 0028). Its text is untrusted and is
