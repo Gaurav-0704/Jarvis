@@ -11,12 +11,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const vendor = join(here, '..', 'node_modules', '@expo', 'vector-icons', 'build', 'vendor', 'react-native-vector-icons');
 const font = readFileSync(join(vendor, 'Fonts', 'Ionicons.ttf'));
 const glyphMap = JSON.parse(readFileSync(join(vendor, 'glyphmaps', 'Ionicons.json'), 'utf8'));
-// Every icon src/navigation.ts names (a test checks the list matches).
+// Every icon src/navigation.ts names, and ones a tab in flight will (a test
+// checks each tab has its outline).
 const ICON_NAMES = [
   'chatbubbles-outline',
   'checkbox-outline',
   'hand-left-outline',
   'people-outline',
+  'mail-outline', // Inbox, #391 (Track A)
   'shield-checkmark-outline',
   'git-branch-outline',
   'create-outline',

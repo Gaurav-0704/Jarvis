@@ -22,10 +22,8 @@ function sources(dir: string): string[] {
 }
 
 describe('tab icons (#422)', () => {
-  it('has an outline for every icon a tab names, and no others', () => {
-    const named = new Set([...TABS, MORE].map((tab) => tab.icon));
-    expect(new Set(Object.keys(PATHS))).toEqual(named);
-    for (const name of named) expect(PATHS[name]).toMatch(/^M[\d. ]+.*Z$/);
+  it('has an outline for every icon a tab names', () => {
+    for (const tab of [...TABS, MORE]) expect(PATHS[tab.icon]).toMatch(/^M[\d. ]+.*Z$/);
   });
 
   it('draws in the font’s own box', () => {
