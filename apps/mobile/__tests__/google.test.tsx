@@ -10,7 +10,7 @@ import { GoogleSettings, isGoogleConsentUrl, receiptSummary } from '@/google/Goo
 import { routeFor, sourceLabel } from '@/sources';
 
 import EmailScreen, { itemLine } from '../app/email/[id]';
-import GoogleCallbackScreen, { callbackParams } from '../app/google-callback';
+import GoogleCallbackScreen, { callbackParams, forgetCallbackParams } from '../app/google-callback';
 
 const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
@@ -61,12 +61,16 @@ async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
-  await render(
+  const view = await render(
     <AuthProvider store={store} makeClient={() => client as unknown as ApiClient} passkeys={passkeys}>
       {ui}
     </AuthProvider>,
   );
-  return { client, passkeys };
+  return { client, passkeys, view, wrap: (child: ReactElement) => (
+    <AuthProvider store={store} makeClient={() => client as unknown as ApiClient} passkeys={passkeys}>
+      {child}
+    </AuthProvider>
+  ) };
 }
 
 describe('consent URL check', () => {
@@ -140,13 +144,15 @@ describe('GoogleSettings', () => {
   });
 });
 
-/** The browser's address bar, for the native test environment. */
+/** The browser's address bar, for the native test environment: a new page
+ * load at this URL. Clearing it empties the search, as a browser does. */
 function atUrl(search: string): jest.Mock {
-  const replaceState = jest.fn();
-  Object.assign(window, {
-    location: { search, pathname: '/app/google-callback' },
-    history: { replaceState },
+  forgetCallbackParams();
+  const location = { search, pathname: '/app/google-callback' };
+  const replaceState = jest.fn(() => {
+    location.search = '';
   });
+  Object.assign(window, { location, history: { replaceState } });
   return replaceState;
 }
 
@@ -169,6 +175,20 @@ describe('Google callback page', () => {
     expect(googleCallback).toHaveBeenCalledTimes(1);
     expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8');
     expect(replaceState).toHaveBeenCalledWith(null, '', '/app/google-callback');
+  });
+
+  it('a second mount on the same page load still has the code (#367)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = jest.fn(async () => ({
+      connected: true,
+      account: 'owner@example.com',
+      reconnected: false,
+    }));
+    const { view, wrap } = await mount(<GoogleCallbackScreen key="first" />, { googleCallback });
+    // A remount on the same page load (the sign-in gate re-rendering the route).
+    await view.rerender(wrap(<GoogleCallbackScreen key="second" />));
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8'));
+    expect(screen.queryByText(/link is incomplete/)).toBeNull();
   });
 
   it('explains a refused grant', async () => {

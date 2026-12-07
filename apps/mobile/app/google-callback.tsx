@@ -1,8 +1,9 @@
 /**
  * Where Google sends the browser after consent (#161). A static app page:
- * it reads `code` and `state` from the URL, removes them from the address
- * bar and history at once, and posts them to the core with this session and
- * its proof. The core checks the state belongs to this owner and session.
+ * it reads `code` and `state` from the URL once per page load (a second
+ * render or mount reuses them, #367), removes them from the address bar and
+ * history after the first render, and posts them to the core with this
+ * session and its proof. The core checks the state belongs to this owner and session.
  */
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
@@ -43,14 +44,28 @@ function messageFor(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong.';
 }
 
-/** Read the callback parameters once and clear them from the address bar. */
-function takeCallbackParams(): ReturnType<typeof callbackParams> {
-  const search = typeof window === 'undefined' ? '' : (window.location?.search ?? '');
-  if (typeof window !== 'undefined' && window.history) {
-    // The code is single-use, but keep it out of history and screenshots.
+// The address bar's query, read once per page load: clearing it must not
+// lose the code for a render or mount that comes after (#367).
+let taken: string | null = null;
+
+/** The callback parameters, read from the address bar the first time only. */
+export function takeCallbackParams(): ReturnType<typeof callbackParams> {
+  if (taken === null) {
+    taken = typeof window === 'undefined' ? '' : (window.location?.search ?? '');
+  }
+  return callbackParams(taken);
+}
+
+/** For tests: forget what was read (a new page load). */
+export function forgetCallbackParams(): void {
+  taken = null;
+}
+
+/** Keep the single-use code out of the address bar, history and screenshots. */
+function clearAddressBar(): void {
+  if (typeof window !== 'undefined' && window.history && window.location?.search) {
     window.history.replaceState(null, '', window.location.pathname);
   }
-  return callbackParams(search);
 }
 
 export default function GoogleCallbackScreen() {
@@ -60,6 +75,10 @@ export default function GoogleCallbackScreen() {
   const [params] = useState(takeCallbackParams);
   const [result, setResult] = useState<{ text: string; failed: boolean } | null>(null);
   const started = useRef(false);
+
+  useEffect(() => {
+    clearAddressBar(); // after the parameters were taken, never during render
+  }, []);
 
   useEffect(() => {
     if (started.current || 'error' in params) return;
