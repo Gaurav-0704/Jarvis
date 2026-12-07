@@ -21,13 +21,17 @@ export const KIND_LABEL: Record<Draft['kind'], string> = {
 export const DRAFTS_NOTE =
   'Drafts stay here. Nothing is posted or sent: copy one out and use it yourself.';
 
-/** Asked before a draft is discarded (#368): it can't be brought back. */
-export const DISCARD_CONFIRM = 'Discard this draft? It can’t be brought back.';
+/**
+ * Asked before a draft is discarded (#368). The row stays on the server as
+ * discarded, but the app has no way to bring it back.
+ */
+export const DISCARD_CONFIRM = 'Discard this draft? You can’t undo this here.';
 
 /**
  * Marketing & Content drafts (#138). Each can be edited (or the edit
- * cancelled), copied or discarded, after a confirmation (#368). There is deliberately no send, post, publish or schedule
- * control (owner decision 2026-12-05).
+ * cancelled), copied or discarded, after a confirmation (#368). There is
+ * deliberately no send, post, publish or schedule control (owner decision
+ * 2026-12-05).
  */
 export default function DraftsScreen() {
   const t = useTheme();
@@ -59,6 +63,7 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
   const [current, setCurrent] = useState(draft);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const [body, setBody] = useState(draft.body);
   const [note, setNote] = useState<string | null>(null);
   const where = [current.audience, current.channel].filter(Boolean).join(' · ');
@@ -79,12 +84,16 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
   }
 
   async function discard() {
-    setConfirming(false);
+    if (discarding) return; // a double tap sends one request (#368 review)
+    setDiscarding(true);
     try {
       await call((api) => api.discardDraft(current.id));
       onGone();
     } catch (err) {
+      setConfirming(false);
       setNote(errorText(err).replace("Couldn't load", "Couldn't discard"));
+    } finally {
+      setDiscarding(false);
     }
   }
 
@@ -131,8 +140,8 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
             {DISCARD_CONFIRM}
           </Text>
           <View style={styles.row}>
-            <Action label="Yes, discard" onPress={() => void discard()} danger />
-            <Action label="Keep it" onPress={() => setConfirming(false)} />
+            <Action label="Yes, discard" onPress={() => void discard()} disabled={discarding} danger />
+            <Action label="Keep it" onPress={() => setConfirming(false)} disabled={discarding} />
           </View>
         </View>
       ) : (

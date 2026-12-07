@@ -107,6 +107,27 @@ describe('Drafts (#138)', () => {
     expect(screen.queryByText('Faster onboarding')).toBeNull();
   });
 
+  // #368 review: a double tap on "Yes, discard" sends one request.
+  it('sends one discard on a double tap', async () => {
+    let done: () => void = () => undefined;
+    const discardDraft = jest.fn(
+      () => new Promise((resolve) => (done = () => resolve(draft({ status: 'discarded' })))),
+    );
+    await mount(<DraftsScreen />, {
+      drafts: jest.fn(async () => ({ items: [draft()], next_cursor: null })),
+      discardDraft,
+    });
+    await press('Discard');
+    await press('Yes, discard');
+    expect(screen.getByLabelText('Yes, discard')).toBeDisabled();
+    await press('Yes, discard');
+    expect(discardDraft).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      done();
+    });
+    expect(screen.queryByText('Faster onboarding')).toBeNull();
+  });
+
   // #368: an edit can be cancelled, and the next edit starts from the saved text.
   it('cancels an edit without saving', async () => {
     const editDraft = jest.fn();
