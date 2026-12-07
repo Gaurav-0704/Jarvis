@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,24 @@ from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.types import Scope
 
 APP_PREFIX = "/app"
+
+# Expo names every exported asset (fonts, images) after its content hash:
+# ``Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf``, with an optional
+# ``@2x`` density suffix. Such a name never changes content, so it is cached
+# for a year (#381). An asset without the hash is revalidated like the shell.
+_HASHED_ASSET = re.compile(
+    r"assets/(?:[^/]+/)*[^/]+\.[0-9a-f]{32}(?:@\dx)?\.[A-Za-z0-9]+"
+)
+# Build output: a missing file here is a 404, never the app shell (which
+# would then be cached under a file's URL).
+_BUILD_DIRS = ("_expo/", "assets/")
+
+
+def immutable(path: str) -> bool:
+    """Whether ``path`` (relative to ``/app/``) names a file whose content
+    can never change: a hashed bundle or a content-hashed asset."""
+    return path.startswith("_expo/static/") or bool(_HASHED_ASSET.fullmatch(path))
+
 
 # Public routes added only when the web app is mounted (rule 13 exception,
 # ADR 0005): the redirect to the app. The static files are a mount, not routes.
@@ -93,23 +112,29 @@ class SecurityHeaders(BaseHTTPMiddleware):
 class SpaFiles(StaticFiles):
     """Static files with an ``index.html`` fallback for app routes.
 
-    Only extension-less paths fall back (``/app/tasks``, ``/app/task/<id>``).
-    A missing asset (``/app/x.js``) stays a 404. Hashed bundles are cached
-    for a year; the HTML shell, the service worker and the manifest are
-    always revalidated so updates reach clients. A precompressed copy is
-    served when the browser accepts it (:func:`accepted_encodings`).
+    Only extension-less paths outside the build folders fall back
+    (``/app/tasks``, ``/app/task/<id>``). A missing asset (``/app/x.js``,
+    ``/app/_expo/static/x``, ``/app/assets/x``) stays a 404. Hashed bundles
+    are cached for a year; the HTML shell, the service worker and the manifest are
+    always revalidated so updates reach clients. Content-hashed assets (the
+    icon font, images) are cached like the bundles (#381). A precompressed
+    copy is served when the browser accepts it (:func:`accepted_encodings`).
     """
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
             response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            if exc.status_code != 404 or "." in Path(path).name:
+            if (
+                exc.status_code != 404
+                or "." in Path(path).name
+                or path.startswith(_BUILD_DIRS)
+            ):
                 raise
             response = await super().get_response("index.html", scope)
         if isinstance(response, FileResponse):
             response = self._precompressed(response, scope)
-        if path.startswith("_expo/static/"):
+        if immutable(path):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-cache"

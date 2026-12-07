@@ -80,6 +80,15 @@ export function inBar(tab: Tab, wide: boolean): boolean {
  * the base path explicitly means only it is stripped.
  */
 export function tabHref(name: string, web: boolean = Platform.OS === 'web'): string {
-  return `${web ? appBasePath() : ''}/${name}`;
+  return appHref(`/${name}`, web);
+}
+
+/**
+ * Any in-app path (`/approvals`, `/task/[id]`), safe under the web base
+ * path: every pushed path goes through this, so a route that starts with
+ * the base path's letters ("approvals" and "/app") is never cut (#363).
+ */
+export function appHref(path: string, web: boolean = Platform.OS === 'web'): string {
+  return `${web ? appBasePath() : ''}${path}`;
 }
 

@@ -24,6 +24,7 @@ from jarvis_core.web import (
 
 UUID_STUB = "00000000-0000-0000-0000-000000000001"
 INDEX = "<!doctype html><html><body><div id=root></div></body></html>"
+FONT_HASH = "b4eb097d35f44ed943676fd56f6bdc51"
 
 
 @pytest.fixture
@@ -33,6 +34,10 @@ def web_dir(tmp_path: Path) -> Path:
     static = tmp_path / "_expo" / "static" / "js"
     static.mkdir(parents=True)
     (static / "entry-abc123.js").write_text("console.log(1)")
+    fonts = tmp_path / "assets" / "node_modules" / "icons" / "Fonts"
+    fonts.mkdir(parents=True)
+    (fonts / f"Ionicons.{FONT_HASH}.ttf").write_bytes(b"font-bytes")
+    (fonts / "plain.ttf").write_bytes(b"font-bytes")
     return tmp_path
 
 
@@ -68,10 +73,72 @@ def test_assets_cached_and_missing_assets_404(web_client: TestClient) -> None:
     assert web_client.get("/app/sw.js").headers["cache-control"] == "no-cache"
 
 
-def test_no_path_traversal(web_client: TestClient) -> None:
-    for path in ("/app/../pyproject.toml", "/app/%2e%2e/%2e%2e/etc/passwd"):
+def test_content_hashed_assets_are_cached_like_bundles(web_client: TestClient) -> None:
+    """#381: the icon font (390 KB) was sent no-cache, revalidated on every
+    open. A content-hashed asset is immutable; an unhashed one is not."""
+    base = "/app/assets/node_modules/icons/Fonts"
+    r = web_client.get(f"{base}/Ionicons.{FONT_HASH}.ttf")
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    # Control: the same folder without a content hash is revalidated.
+    assert web_client.get(f"{base}/plain.ttf").headers["cache-control"] == "no-cache"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("_expo/static/js/web/entry-abc.js", True),
+        (f"assets/node_modules/a/Fonts/Ionicons.{FONT_HASH}.ttf", True),
+        (f"assets/node_modules/a/close-icon.{FONT_HASH}@2x.png", True),
+        ("assets/node_modules/a/plain.ttf", False),
+        (f"assets/x.{FONT_HASH[:31]}.ttf", False),  # too short to be a hash
+        (f"x.{FONT_HASH}.ttf", False),  # outside assets/
+        (f"assets/a/Ionicons.{FONT_HASH}.ttf\n", False),  # `$` would match
+        ("index.html", False),
+        ("sw.js", False),
+        ("manifest.json", False),
+    ],
+)
+def test_only_hashed_names_are_immutable(path: str, expected: bool) -> None:
+    from jarvis_core.web import immutable
+
+    assert immutable(path) is expected
+
+
+def test_no_path_traversal(web_client: TestClient, web_dir: Path) -> None:
+    secret = web_dir.parent / f"outside.{FONT_HASH}.ttf"
+    secret.write_text("SECRET")
+    # Positive control: the same file inside the export is served.
+    (web_dir / "assets" / secret.name).write_text("INSIDE")
+    assert web_client.get(f"/app/assets/{secret.name}").text == "INSIDE"
+    for path in (
+        "/app/../pyproject.toml",
+        "/app/%2e%2e/%2e%2e/etc/passwd",
+        f"/app/assets/../../{secret.name}",
+        f"/app/assets/%2e%2e/%2e%2e/{secret.name}",
+        f"/app/assets/..%2f..%2f{secret.name}",
+    ):
         r = web_client.get(path)
         assert "root:" not in r.text and "[project]" not in r.text
+        assert "SECRET" not in r.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/app/_expo/static/js/missing",
+        "/app/_expo/static/js/web/entry-gone",
+        "/app/assets/fonts/missing",
+    ],
+)
+def test_missing_build_files_404_not_the_shell(
+    web_client: TestClient, path: str
+) -> None:
+    """A dot-less miss under the build folders isn't an app route: serving the
+    shell there would cache it as an immutable file for a year."""
+    r = web_client.get(path)
+    assert r.status_code == 404 and "id=root" not in r.text
+    assert "immutable" not in r.headers.get("cache-control", "")
 
 
 def test_api_paths_still_require_auth(web_client: TestClient) -> None:

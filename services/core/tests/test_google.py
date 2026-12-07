@@ -1707,11 +1707,11 @@ def test_the_email_limit_setting(gapp: tuple[TestClient, FastAPI]) -> None:
     auth, owner = _register(client)
     other_auth, _ = _another_owner(app)
     got = client.get("/settings/email", headers=auth).json()
-    assert got == {"daily_limit": 40, "server_cap": 40, "effective": 40}
-    # Above the server ceiling: stored, but the ceiling applies.
+    assert got == {"daily_limit": 40, "server_cap": 200, "effective": 40}
+    # The owner may raise it to 200 with the default server ceiling (#369).
     r = client.put("/settings/email", headers=auth, json={"daily_limit": 120})
     assert r.status_code == 200, r.text
-    assert r.json() == {"daily_limit": 120, "server_cap": 40, "effective": 40}
+    assert r.json() == {"daily_limit": 120, "server_cap": 200, "effective": 120}
     for bad in (-1, 201):
         r = client.put("/settings/email", headers=auth, json={"daily_limit": bad})
         assert r.status_code == 422

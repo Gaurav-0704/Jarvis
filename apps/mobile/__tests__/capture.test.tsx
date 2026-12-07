@@ -7,6 +7,7 @@ import {
   type Me,
   type Message,
   type TaskSuggestions,
+  type TaskTurn,
 } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
@@ -65,7 +66,7 @@ describe('CaptureBox', () => {
 
   it('sends the trimmed text, clears the box and links to the task', async () => {
     const capture = jest.fn(async () => CAP);
-    await mount({ capture, taskMessages: jest.fn(async () => ({ items: [], next_cursor: null })) });
+    await mount({ capture, taskTurn: jest.fn(async () => WORKING) });
     await type('  told Sam about the drill ');
     await press();
     await waitFor(() => expect(screen.getByText(CAPTURED)).toBeTruthy());
@@ -79,6 +80,8 @@ describe('CaptureBox', () => {
   // straight to the suggestions waiting in its task.
   const reply: Message = { id: 'm2', task_id: 't1', role: 'assistant', body: 'Suggestions…', created_at: '' };
   const owner: Message = { ...reply, id: 'm1', role: 'user', body: CAP.body };
+  const WORKING: TaskTurn = { state: 'working', note: null };
+  const DONE: TaskTurn = { state: 'done', note: null };
   const waitingOne = {
     commitments: [{ id: 'c1', status: 'suggested' }],
     facts: [{ id: 'f1', status: 'dismissed' }],
@@ -87,12 +90,12 @@ describe('CaptureBox', () => {
   it('says "Filed" and links to the suggestions once the task has its answer', async () => {
     jest.useFakeTimers();
     try {
-      const taskMessages = jest
+      const taskTurn = jest
         .fn()
-        .mockResolvedValueOnce({ items: [owner], next_cursor: null }) // still working
-        .mockResolvedValue({ items: [reply, owner], next_cursor: null });
+        .mockResolvedValueOnce(WORKING) // still working
+        .mockResolvedValue(DONE);
       const taskSuggestions = jest.fn(async () => waitingOne);
-      await mount({ capture: jest.fn(async () => CAP), taskMessages, taskSuggestions });
+      await mount({ capture: jest.fn(async () => CAP), taskTurn, taskSuggestions });
       await type('Mom birthday is may 7');
       await press();
       expect(screen.getByText(CAPTURED)).toBeTruthy();
@@ -119,10 +122,10 @@ describe('CaptureBox', () => {
   it('says when there was nothing to accept, and when filing is slow', async () => {
     jest.useFakeTimers();
     try {
-      const taskMessages = jest.fn(async () => ({ items: [reply, owner], next_cursor: null }));
+      const taskTurn = jest.fn(async () => DONE);
       await mount({
         capture: jest.fn(async () => CAP),
-        taskMessages,
+        taskTurn,
         taskSuggestions: jest.fn(async () => ({ commitments: [], facts: [] })),
       });
       await type('just a thought');
@@ -133,7 +136,7 @@ describe('CaptureBox', () => {
       expect(screen.getByText('Filed. Nothing to accept this time.')).toBeTruthy();
       expect(screen.getByRole('link', { name: 'See the reply' })).toBeTruthy();
 
-      taskMessages.mockResolvedValue({ items: [owner], next_cursor: null });
+      taskTurn.mockResolvedValue(WORKING);
       await type('another');
       await press();
       await act(async () => {
@@ -141,6 +144,60 @@ describe('CaptureBox', () => {
       });
       expect(screen.getByText('Still filing.')).toBeTruthy();
       expect(screen.getByRole('link', { name: 'Open the task to follow it' })).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // #361: an assistant line ("Asking Life Admin.") is not the end of the
+  // turn; only the turn's own state is. A refusal says why.
+  it('waits for the turn to end, not for the first reply, and shows a refusal', async () => {
+    jest.useFakeTimers();
+    try {
+      const asking: Message = { ...reply, body: 'Asking Life Admin.' };
+      const refusal = 'Nothing usable came back for this one.';
+      const taskTurn = jest
+        .fn()
+        .mockResolvedValueOnce(WORKING)
+        .mockResolvedValue({ state: 'stopped', note: refusal });
+      await mount({
+        capture: jest.fn(async () => CAP),
+        taskMessages: jest.fn(async () => ({ items: [asking, owner], next_cursor: null })),
+        taskTurn,
+        taskSuggestions: jest.fn(async () => ({ commitments: [], facts: [] })),
+      });
+      await type('Mom birthday is may 7');
+      await press();
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_POLL_MS);
+      });
+      expect(screen.getByText(CAPTURED)).toBeTruthy();
+      expect(screen.queryByText('Filed. Nothing to accept this time.')).toBeNull();
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_POLL_MS);
+      });
+      expect(screen.getByText(refusal)).toBeTruthy();
+      expect(screen.queryByText('Filed. Nothing to accept this time.')).toBeNull();
+      expect(screen.getByRole('link', { name: 'See the reply' })).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('says so when filing failed', async () => {
+    jest.useFakeTimers();
+    try {
+      await mount({
+        capture: jest.fn(async () => CAP),
+        taskTurn: jest.fn(async () => ({ state: 'failed', note: null }) as TaskTurn),
+        taskSuggestions: jest.fn(async () => ({ commitments: [], facts: [] })),
+      });
+      await type('x');
+      await press();
+      await act(async () => {
+        jest.advanceTimersByTime(FILING_POLL_MS);
+      });
+      expect(screen.getByText(/Filing didn.t finish/)).toBeTruthy();
     } finally {
       jest.useRealTimers();
     }
