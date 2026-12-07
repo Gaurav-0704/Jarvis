@@ -13,6 +13,7 @@ import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
+import { appHref } from '@/navigation';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
 
@@ -141,7 +142,7 @@ export default function EmailScreen() {
                 <Text accessibilityRole="alert" style={{ color: t.text }}>
                   {notice}
                 </Text>
-                <Button label="Open Approvals" onPress={() => router.push('/approvals')} />
+                <Button label="Open Approvals" onPress={() => router.push(appHref('/approvals') as never)} />
               </View>
             )}
             <Text selectable style={{ color: t.text }}>
