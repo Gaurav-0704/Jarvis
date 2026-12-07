@@ -13,6 +13,7 @@ import { ApiError, RequestTimeoutError } from '@/api/client';
 import { onSignedOut, useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
+import { accessLabel } from '@/google/grants';
 import { useTheme } from '@/theme';
 
 /** The callback's parameters, from a URL search string. */
@@ -55,7 +56,8 @@ function messageFor(err: unknown): string {
 let taken: string | null = null;
 // The code is single-use: one redemption per code, shared by every mount
 // (a remount awaits the same promise and shows its result; #387 review).
-const redeemed = new Map<string, Promise<{ account: string }>>();
+type Redeemed = { account: string; access: string | null };
+const redeemed = new Map<string, Promise<Redeemed>>();
 // Mounted callback screens. The query and redemption are forgotten only when
 // the last one is gone AND the address is no longer the callback page: the
 // sign-in gate can swap the screen out for a while, on the same address,
@@ -86,8 +88,8 @@ onSignedOut(forgetCallbackParams);
 /** Redeem `code` once; every caller gets the same promise. */
 export function redeemOnce(
   code: string,
-  redeem: () => Promise<{ account: string }>,
-): Promise<{ account: string }> {
+  redeem: () => Promise<Redeemed>,
+): Promise<Redeemed> {
   let pending = redeemed.get(code);
   if (pending === undefined) {
     pending = redeem();
@@ -149,10 +151,22 @@ export default function GoogleCallbackScreen() {
   useEffect(() => {
     if ('error' in params) return;
     let live = true;
-    redeemOnce(params.code, () =>
-      redeemWithin((signal) => call((api) => api.googleCallback(params.code, params.state, signal))),
-    )
-      .then((done) => live && setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
+    redeemOnce(params.code, async () => {
+      const done = await redeemWithin((signal) =>
+        call((api) => api.googleCallback(params.code, params.state, signal)),
+      );
+      // Say what was granted, not always "read-only" (#375). Unknown: say nothing.
+      const status = await call((api) => api.googleStatus()).catch(() => null);
+      return { account: done.account, access: status ? accessLabel(status) : null };
+    })
+      .then(
+        (done) =>
+          live &&
+          setResult({
+            text: done.access ? `Connected ${done.account} (${done.access}).` : `Connected ${done.account}.`,
+            failed: false,
+          }),
+      )
       .catch((err: unknown) => live && setResult({ text: messageFor(err), failed: true }));
     return () => {
       live = false;

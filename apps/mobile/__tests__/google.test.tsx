@@ -59,6 +59,7 @@ async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest
     forgetKey: jest.fn(async () => undefined),
     stepUpOptions: jest.fn(async () => ({ challenge_id: 'c', options: {} })),
     stepUpVerify: jest.fn(async () => undefined),
+    googleStatus: jest.fn(async () => CONNECTED), // read-only unless a test says otherwise (#375)
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
