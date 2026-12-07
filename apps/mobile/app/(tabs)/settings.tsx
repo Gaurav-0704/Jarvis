@@ -18,6 +18,7 @@ import { OutboundSwitch } from '@/google/OutboundSwitch';
 import { PushSettings } from '@/push/PushSettings';
 import { SecurityReport } from '@/security/SecurityReport';
 import { isValidAssistantName } from '@/settings';
+import { AskFirst } from '@/spend/AskFirst';
 import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
 import { useAssistantName } from '@/useAssistantName';
@@ -164,6 +165,13 @@ export default function SettingsScreen() {
           help="Model calls stop when a cap is reached. Days and months follow your time zone."
         >
           <SpendSummary />
+        </Section>
+
+        <Section
+          title="Ask before spending"
+          help="Every plan says the most its reply can cost. Above this amount, nothing runs until you tap Go ahead. Raising it needs a passkey check."
+        >
+          <AskFirst assistantName={assistantName} />
         </Section>
 
         <Section

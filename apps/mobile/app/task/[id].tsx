@@ -8,6 +8,7 @@ import { Thread } from '@/chat/Thread';
 import { Screen } from '@/components/Screen';
 import { BUSINESS_QUICK } from '@/tasks/business';
 import { HeldItems } from '@/tasks/HeldItems';
+import { PlanConfirm } from '@/tasks/PlanConfirm';
 import { Suggestions } from '@/tasks/Suggestions';
 import { WebPages } from '@/tasks/WebPages';
 import { useTheme } from '@/theme';
@@ -70,6 +71,7 @@ export default function TaskScreen() {
           </Pressable>
         </View>
       )}
+      <PlanConfirm taskId={id} version={messages} />
       <Suggestions taskId={id} version={messages} highlight={focus === 'suggestions'} />
       <HeldItems taskId={id} />
       {task?.ceo === 'business' && <WebPages taskId={id} />}

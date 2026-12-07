@@ -8,6 +8,7 @@ gated toggle could never be turned off again.
 from __future__ import annotations
 
 import zoneinfo
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -20,7 +21,7 @@ from pydantic import (
 )
 from sqlalchemy import select
 
-from jarvis_core import audit
+from jarvis_core import audit, plan_cost
 from jarvis_core.audit import ref
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
@@ -33,6 +34,7 @@ from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
     DEFAULT_EMAIL_DAILY_LIMIT,
     DEFAULT_TIME_ZONE,
+    MAX_CONFIRM_ABOVE_USD,
     MAX_EMAIL_DAILY_LIMIT,
     UserSettings,
 )
@@ -346,3 +348,81 @@ def set_email_reading(
             },
         )
     return _email_reading(row.email_daily_limit, settings)
+
+
+class SpendingOut(BaseModel):
+    """The ask-first amount (ADR 0043 D4): a turn estimated above it waits
+    for the owner's "Go ahead". USD as a string, to the cent."""
+
+    confirm_above_usd: str
+    default_usd: str
+    is_default: bool
+
+
+class SpendingIn(BaseModel):
+    """Set the ask-first amount, or null for the default."""
+
+    confirm_above_usd: (
+        Annotated[
+            Decimal,
+            Field(ge=0, le=MAX_CONFIRM_ABOVE_USD, max_digits=6, decimal_places=2),
+        ]
+        | None
+    )
+
+
+def _spending(value: Decimal | None) -> SpendingOut:
+    return SpendingOut(
+        confirm_above_usd=plan_cost.dollars(
+            plan_cost.DEFAULT_CONFIRM_ABOVE_USD if value is None else value
+        ),
+        default_usd=plan_cost.dollars(plan_cost.DEFAULT_CONFIRM_ABOVE_USD),
+        is_default=value is None,
+    )
+
+
+@router.get("/spending")
+def get_spending(principal: CurrentPrincipal, db: DbSession) -> SpendingOut:
+    """The owner's ask-first amount. Never creates a row."""
+    value = db.scalar(
+        select(UserSettings.confirm_above_usd).where(
+            UserSettings.owner_id == principal.user_id
+        )
+    )
+    return _spending(value)
+
+
+@router.put("/spending")
+def set_spending(
+    body: SpendingIn,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> SpendingOut:
+    """Set the ask-first amount. Audited.
+
+    Raising it needs a recent passkey, as raising the email limit does: a
+    stolen session could otherwise let turns spend more without asking.
+    Lowering it never does: asking more often must be easy."""
+    row = _settings_row(db, principal)
+    default = plan_cost.DEFAULT_CONFIRM_ABOVE_USD
+    previous = row.confirm_above_usd
+    before = default if previous is None else previous
+    after = default if body.confirm_above_usd is None else body.confirm_above_usd
+    if after > before:
+        require_recent_auth(settings, principal)
+    if body.confirm_above_usd != previous:
+        row.confirm_above_usd = body.confirm_above_usd
+        db.flush()
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="settings.confirm_above_usd",
+            target="settings:confirm_above_usd",
+            details={
+                "from": plan_cost.dollars(before),
+                "to": plan_cost.dollars(after),
+            },
+        )
+    return _spending(row.confirm_above_usd)

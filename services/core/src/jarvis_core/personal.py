@@ -38,8 +38,9 @@ import uuid
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from functools import partial
-from typing import Any
+from typing import Any, NoReturn
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio.from_thread
@@ -55,7 +56,8 @@ from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.life_admin import DepartmentResult, ItemKind
 from jarvis_agents.output import AgentOutputError
-from jarvis_agents.personal_ceo import Verdict
+from jarvis_agents.personal_ceo import CeoPlan, Verdict
+from jarvis_agents.roles import Role
 from jarvis_agents.thread import ThreadMessage
 from jarvis_core import (
     audit,
@@ -63,6 +65,7 @@ from jarvis_core import (
     finance,
     gate,
     people,
+    plan_cost,
     scope_guard,
     verification,
 )
@@ -444,6 +447,21 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     thread = _thread(run.db, task)
     if not any(m.role == "user" for m in thread):
         return  # nothing from the owner to work on
+    given = owner_gave(m.text for m in thread if m.role == "user")
+
+    # A confirmed plan (ADR 0043 D4) runs as planned, within its amount;
+    # any other turn replaces a pause still waiting on this task.
+    resumed = start_turn(run)
+    if resumed is not None:
+        plan = CeoPlan(department=resumed.department, brief=resumed.brief, reply="")
+        within_confirmed(
+            run,
+            resumed,
+            partial(
+                _rounds, run, plan, today, time_zone, name, scope, fence, thread, given
+            ),
+        )
+        return
 
     plan = run.call(
         PERSONAL_CEO_ACTOR,
@@ -456,12 +474,26 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             thread=thread,
         ),
     )
-    given = owner_gave(m.text for m in thread if m.role == "user")
-    # Written before any facts are read: nothing from email was seen.
-    run.add(
-        "assistant",
-        run.checked(PERSONAL_CEO_ACTOR, plan.reply, PERSONAL_CHECKED, given=given),
+    estimate = (
+        None
+        if plan.department is None
+        else plan_cost.turn_estimate_usd(
+            run.gateway,
+            ceo=Ceo.PERSONAL,
+            department=plan.department,
+            scope=scope,
+            brief=plan.brief,
+            thread=thread,
+            rounds=MAX_REVISIONS + 1,
+            extra="".join(
+                f"{i} {t}" for i, t in _facts_for(run, plan.department, today)
+            ),
+        )
     )
+    # Written before any facts are read: nothing from email was seen. The
+    # budget line is code's, never the model's (ADR 0043 D1).
+    reply = run.checked(PERSONAL_CEO_ACTOR, plan.reply, PERSONAL_CHECKED, given=given)
+    run.add("assistant", f"{reply}\n\n{budget_line(run, estimate)}")
     run.record(
         PERSONAL_CEO_ACTOR,
         "agent.plan",
@@ -471,18 +503,128 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             "model_request_id": ref(plan.request_id),
         },
     )
+    if plan.department is None or estimate is None:
+        return
+    ask_first(run, plan.department, plan.brief, estimate)
+    _rounds(run, plan, today, time_zone, name, scope, fence, thread, given)
+
+
+def _facts_for(run: _Run, department: Department, today: date) -> list[tuple[str, str]]:
+    """Personal Finance sees code-rendered bill and order lines from the
+    inbox reader (never email text); Career and Life Admin see the thread
+    only (Phase 3 slice 5)."""
+    if department is not Department.PERSONAL_FINANCE:
+        return []
+    return finance.email_facts(run.db, run.owner_id, today)
+
+
+def budget_line(run: _Run, estimate: Decimal | None) -> str:
+    """The plan message's last line: what the rest of the turn may spend."""
+    left = plan_cost.left_today_usd(run.db, run.gateway, run.owner_id, run.clock.next())
+    return plan_cost.budget_line(estimate, left)
+
+
+def start_turn(run: _Run) -> plan_cost.Resumed | None:
+    """Take the confirmed plan waiting for this task, if any, and replace
+    any pause still pending (a new turn makes its old id ``other_turn``)."""
+    now = run.clock.next()
+    resumed = plan_cost.take_confirmed(run.db, run.owner_id, run.task_id, now)
+    plan_cost.supersede_open(run.db, run.owner_id, run.task_id, now)
+    run.db.commit()
+    return resumed
+
+
+def ask_first(run: _Run, department: Department, brief: str, estimate: Decimal) -> None:
+    """Stop before the department runs when the turn may spend more than
+    the owner's ask-first amount: store the plan and a single-use id the
+    app's "Go ahead" sends, and leave a note (ADR 0043 D4)."""
+    limit = plan_cost.threshold_usd(run.db, run.owner_id)
+    if estimate <= limit:
+        return
+    pause(run, department, brief, estimate, limit)
+
+
+def pause(
+    run: _Run, department: Department, brief: str, estimate: Decimal, limit: Decimal
+) -> NoReturn:
+    """See :func:`ask_first`. Ends the run as stopped; nothing has run."""
+    task = run.db.get(Task, run.task_id)
+    if task is None:  # pragma: no cover - the pass checked it
+        raise _Stop(NO_USABLE_RESULT)
+    row = plan_cost.new_pause(
+        run.db,
+        task=task,
+        run_id=run.run_id,
+        department=department,
+        brief=brief,
+        estimate=estimate,
+        now=run.clock.next(),
+    )
+    note = plan_cost.PAUSED.format(
+        estimate=plan_cost.dollars(estimate), limit=plan_cost.dollars(limit)
+    )
+    run.add("system", note)
+    run.record(
+        SYSTEM_ACTOR,
+        "plan.paused",
+        {
+            "confirmation": Ref.of("plan_confirmation", row.id),
+            "estimate_usd": plan_cost.dollars(estimate),
+            "limit_usd": plan_cost.dollars(limit),
+        },
+    )
+    raise _Stop("", posted=True)
+
+
+def within_confirmed(
+    run: _Run, resumed: plan_cost.Resumed, body: Callable[[], None]
+) -> None:
+    """Run a confirmed turn inside a budget envelope of exactly its amount,
+    through a capped gateway view: a call that doesn't fit what is left is
+    refused and the turn stops with the budget note. The amount is never
+    raised (ADR 0043 D4)."""
+    run.record(
+        SYSTEM_ACTOR,
+        "plan.resumed",
+        {
+            "confirmation": Ref.of("plan_confirmation", resumed.confirmation_id),
+            "estimate_usd": plan_cost.dollars(resumed.estimate_usd),
+        },
+    )
+    outer = run.gateway
+    try:
+        envelope = anyio.from_thread.run(
+            partial(
+                outer.hold_budget, run.owner_id, Role.DEPARTMENT, resumed.estimate_usd
+            )
+        )
+    except BudgetExceededError:
+        raise _Stop(BUDGET_REACHED) from None
+    run.gateway = outer.capped(envelope)
+    try:
+        body()
+    finally:
+        run.gateway = outer
+        anyio.from_thread.run(outer.release_budget, envelope)
+
+
+def _rounds(
+    run: _Run,
+    plan: CeoPlan,
+    today: date,
+    time_zone: str,
+    name: str,
+    scope: str,
+    fence: scope_guard.Scope,
+    thread: list[ThreadMessage],
+    given: frozenset[str],
+) -> None:
+    """The department's rounds for a planned turn: work, scope guard,
+    verification desk, CEO review; up to ``MAX_REVISIONS`` revisions."""
     if plan.department is None:
         return
-
     spec = departments.spec(plan.department)
-    # Personal Finance sees code-rendered bill and order lines from the
-    # inbox reader (never email text); Career and Life Admin see the thread
-    # only (Phase 3 slice 5).
-    facts = (
-        finance.email_facts(run.db, run.owner_id, today)
-        if plan.department is Department.PERSONAL_FINANCE
-        else []
-    )
+    facts = _facts_for(run, plan.department, today)
     allowed = ALLOWED_KINDS.get(plan.department)
     if facts:
         # A code-written marker: this task saw inbox-derived facts, so a
