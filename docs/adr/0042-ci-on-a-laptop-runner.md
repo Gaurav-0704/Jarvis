@@ -18,9 +18,9 @@ laptop already runs WSL2 Ubuntu and Docker Desktop for the laptop host.
 
 - Every job in `ci.yml`, `laptop-stack.yml` and `release.yml` runs on
   `[self-hosted, linux, x64, jarvis-ci]`.
-- One runner, `laptop-wsl-1`, registered to this repo only, runs as the WSL
-  user (not root) from the official `actions/runner` release, verified by its
-  published SHA-256. It connects out to GitHub only; nothing listens on the
+- One runner, `laptop-ci-1`, registered to this repo only, from the official
+  `actions/runner` release (SHA-256 checked). It runs as user `runner` in its
+  own WSL distro, `jarvis-ci` (see Isolation below). It connects out to GitHub only; nothing listens on the
   laptop (CLAUDE.md rule 13).
 - One runner, not several: jobs share one Docker engine, and the jobs use fixed
   host ports (Postgres service on 5432, the smoke test on 8765, probe-core's
@@ -33,8 +33,8 @@ laptop already runs WSL2 Ubuntu and Docker Desktop for the laptop host.
 
 - CI is free and unlimited, but runs only while the laptop is on and awake.
   A PR pushed while the laptop sleeps waits in the queue.
-- Jobs run on the owner's machine with the runner user's Docker access, which
-  is equivalent to root on the Docker engine. That is acceptable only while the
+- Jobs run on the owner's machine with Docker access inside `jarvis-ci`,
+  which is root in that distro. That is acceptable only while the
   repo is private and every PR comes from the owner's own sessions.
 - Release (`release.yml`) uses the production Railway token on the laptop.
   The token is a GitHub environment secret, given only to that job.
@@ -51,9 +51,10 @@ laptop already runs WSL2 Ubuntu and Docker Desktop for the laptop host.
 - **The release job stays on `ubuntu-24.04`**, so the production Railway token
   never reaches the shared laptop runner. Releases are rare and fit in the
   free monthly minutes.
-- **Next hardening step (zero cost):** move the runner out of the owner's
-  everyday Ubuntu into its own WSL distro, `jarvis-ci`. That distro has drive
-  automount and Windows interop off (so a job can't read C:/D: or call
-  `gh.exe` for the owner's token), its own Docker engine instead of Docker
-  Desktop's, and a `runner` user without sudo. WSL is not a hard boundary, so
-  this stops opportunistic code, not an attacker aiming at this setup.
+- **Isolation (zero cost):** the runner is not in the owner's everyday Ubuntu.
+  It has its own WSL distro, `jarvis-ci`, with drive automount and Windows
+  interop off (a job can't read C:/D: or call `gh.exe` for the owner's
+  token), its own Docker engine instead of Docker Desktop's (no reach into the
+  laptop host or dev containers), and a `runner` user without sudo. WSL is not
+  a hard boundary, so this stops opportunistic code, not an attacker aiming at
+  this setup.

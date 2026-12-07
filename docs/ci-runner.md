@@ -1,46 +1,62 @@
 # CI runner on the laptop
 
-CI runs on one self-hosted GitHub Actions runner in WSL2 Ubuntu on the laptop
-(ADR 0042, issue #420). It costs nothing in Actions minutes.
+CI runs on one self-hosted GitHub Actions runner on the laptop (ADR 0042,
+issue #420). It costs nothing in Actions minutes.
+
+## Isolation
+
+The runner lives in its own WSL distro, `jarvis-ci`, not in the everyday
+Ubuntu (Track D threat review):
+
+- imported from Canonical's official Ubuntu 24.04 WSL rootfs, checked by
+  SHA-256, stored in `D:\WSL\jarvis-ci`;
+- `/etc/wsl.conf`: no drive automount, no fstab mounts, Windows interop off,
+  no Windows PATH, so a job can't read C:/D: or run `gh.exe` or other Windows
+  programs;
+- its own Docker engine (`docker.io`), not Docker Desktop's, so jobs can't
+  reach the laptop host or the dev containers;
+- user `runner` (docker group, no sudo password).
+
+WSL isn't a hard security boundary (root in the distro could mount drives by
+hand), so this stops opportunistic code, not a targeted attack. Dependabot and
+fork PRs never run here: the "Trusted source" job fails them first.
 
 ## What is installed
 
 | Item | Where |
 |---|---|
-| Runner (official `actions/runner`, SHA-256 checked) | `~/ghrunner/r1` in WSL Ubuntu |
-| ICU library the runner needs (unpacked from Ubuntu's `libicu` package, no sudo) | `~/ghrunner/icu` |
-| Start script (starts the runner, restarts it if it exits) | `~/ghrunner/start.sh` |
-| Logs | `~/ghrunner/r1.log` and `~/ghrunner/r1/_diag/` |
-| Start at Windows sign-in (hidden window) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\jarvis-ci-runner.vbs` |
+| Runner `laptop-ci-1` (official `actions/runner` v2.338.2, SHA-256 checked) | `/home/runner/ghrunner/r1` in `jarvis-ci` |
+| Start script (waits for Docker, restarts the runner if it exits) | `/home/runner/ghrunner/start.sh` |
+| Logs | `/home/runner/ghrunner/r1.log`, `/home/runner/ghrunner/r1/_diag/` |
+| Start at Windows sign-in (hidden) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\jarvis-ci-runner.vbs` |
 
-Runner name `laptop-wsl-1`, labels `self-hosted, Linux, X64, jarvis-ci`.
-GitHub shows it under Settings > Actions > Runners.
+Labels: `self-hosted, Linux, X64, jarvis-ci`. GitHub shows it under
+Settings > Actions > Runners.
 
 ## Everyday
 
-- CI runs only while the laptop is on and awake. A queued job starts when the
-  laptop wakes.
-- Jobs run one at a time on purpose (fixed ports and image tags; ADR 0042).
+- CI runs only while the laptop is on and awake; queued jobs start when it
+  wakes. Jobs run one at a time on purpose (fixed ports and image tags).
+- `release.yml` stays on GitHub-hosted `ubuntu-24.04`, so the production
+  token never reaches the laptop.
 
 ## If the runner shows Offline
 
-1. Sign out of Windows and back in, or run the Startup script by hand:
-   `wscript "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\jarvis-ci-runner.vbs"`.
-2. If WSL itself doesn't respond (`wsl -l -v` hangs or errors), run
-   `wsl --shutdown`, then start Docker Desktop and the script again.
-3. Check `~/ghrunner/r1.log` for errors.
+1. Run the Startup script: `wscript "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\jarvis-ci-runner.vbs"`.
+2. If WSL doesn't respond (`wsl -l -v` errors), run `wsl --shutdown`, then
+   the script again (and start Docker Desktop for the dev containers).
+3. Check the logs: `wsl -d jarvis-ci -- tail -50 /home/runner/ghrunner/r1.log`.
 
-## Re-register (for example after removing it)
+## Re-register
 
-A registration token comes from
+Get a token with
 `gh api -X POST repos/Gaurav-0704/Jarvis/actions/runners/registration-token --jq .token`
-and goes straight into `./config.sh --unattended --url https://github.com/Gaurav-0704/Jarvis --token <token> --name laptop-wsl-1 --labels jarvis-ci`
-with `LD_LIBRARY_PATH=$HOME/ghrunner/icu/root/usr/lib/x86_64-linux-gnu`.
+and pipe it into
+`wsl -d jarvis-ci -- bash -lc 'read T; cd ~/ghrunner/r1 && ./config.sh --unattended --url https://github.com/Gaurav-0704/Jarvis --token "$T" --name laptop-ci-1 --labels jarvis-ci --replace'`.
 Never paste the token into chat or logs.
 
 ## Before the repo goes public
 
-Remove the runner (`./config.sh remove` with a removal token, or Settings >
-Actions > Runners > Remove) and move the jobs back to `ubuntu-24.04`, which is
-free for public repos. A self-hosted runner on a public repo would run fork
-PRs' code on the laptop.
+Remove the runner (Settings > Actions > Runners > Remove, then
+`wsl --unregister jarvis-ci`) and move the jobs back to `ubuntu-24.04`, which
+is free for public repos. See `docs/going-public.md`.
