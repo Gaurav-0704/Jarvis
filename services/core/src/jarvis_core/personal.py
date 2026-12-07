@@ -268,6 +268,9 @@ class _Run:
         self.task_id = task.id
         self.target = Ref.of("task", task.id)
         self.clock = Clock(now)
+        # The last system note this run left (#392): the one that ended it,
+        # when a step stops after posting its own notes.
+        self.last_note: uuid.UUID | None = None
 
     def checked(
         self,
@@ -331,6 +334,8 @@ class _Run:
         )
         self.db.add(row)
         self.db.flush()
+        if role == "system":
+            self.last_note = row.id
         return row
 
     def alive(self) -> None:
@@ -741,7 +746,8 @@ def _mark_failed(
     row.finished_at = at
     row.rerun = False
     note = OVERDUE if reason == "deadline" else INTERRUPTED
-    _note(db, row.owner_id, row.task_id, note, at)
+    row.outcome = "failed"
+    row.note_id = _note(db, row.owner_id, row.task_id, note, at)
     audit.append(
         db,
         owner_id=row.owner_id,
@@ -818,12 +824,18 @@ def claim_run(
 
 def _note(
     db: Session, owner_id: uuid.UUID, task_id: uuid.UUID, body: str, at: datetime
-) -> None:
-    db.add(
-        Message(
-            owner_id=owner_id, task_id=task_id, role="system", body=body, created_at=at
-        )
+) -> uuid.UUID:
+    """Leave a system note in the task's thread; returns its id."""
+    row = Message(
+        id=uuid.uuid4(),
+        owner_id=owner_id,
+        task_id=task_id,
+        role="system",
+        body=body,
+        created_at=at,
     )
+    db.add(row)
+    return row.id
 
 
 def _owner_today(db: Session, owner_id: uuid.UUID, now: datetime) -> tuple[date, str]:
@@ -872,6 +884,16 @@ def _one_pass(
         db.rollback()
         if not stop.posted:
             run.add("system", stop.note)
+        # The note that ended the run, for its outcome (#392): this stop's,
+        # or the last one a step posted (and committed) before stopping.
+        ended_by = run.last_note
+        kept = ended_by is not None and db.get(Message, ended_by) is not None
+        if run_id is not None and kept:
+            db.execute(
+                update(TaskRun)
+                .where(TaskRun.id == run_id, TaskRun.status == "running")
+                .values(note_id=ended_by)
+            )
         db.commit()
         return False
     return True
@@ -893,11 +915,28 @@ def _locked_run(
     return row
 
 
-def _settle(db: Session, row: TaskRun, status: str, now: datetime, why: str) -> None:
+def _settle(
+    db: Session,
+    row: TaskRun,
+    status: str,
+    now: datetime,
+    why: str,
+    note_id: uuid.UUID | None = None,
+) -> None:
     """Close a locked running row. A message that arrived and won't get a
-    pass is answered with a note: it's never dropped silently."""
+    pass is answered with a note: it's never dropped silently.
+
+    The outcome (#392) says how it ended: ``failed``; ``answered`` when it
+    ran to its answer (``why`` is "limit": no further pass to take); or
+    ``stopped`` when it ended early. ``note_id`` is the note that ended a
+    failed run; a stopped run's note was recorded when it stopped."""
     row.status = status
     row.finished_at = now
+    if status == "failed":
+        row.outcome = "failed"
+        row.note_id = note_id
+    else:
+        row.outcome = "answered" if why == "limit" else "stopped"
     if row.rerun:
         row.rerun = False
         if status == "done":  # a failed run already says to post again
@@ -946,13 +985,14 @@ def _finish(
     task_id: uuid.UUID,
     status: str,
     now: datetime,
+    note_id: uuid.UUID | None = None,
 ) -> None:
     """Close the run if it's still running (it stopped early or failed)."""
     try:
         row = _locked_run(db, run_id, owner_id, task_id)
         if row is None:
             return
-        _settle(db, row, status, now, "stopped")
+        _settle(db, row, status, now, "stopped", note_id)
         db.commit()
     except Exception:
         db.rollback()
@@ -1026,6 +1066,7 @@ def run_task(
     """
     with factory() as db, Heartbeat(factory, run_id):
         status = "done"
+        failed_note: uuid.UUID | None = None
         try:
             while _start_pass(db, run_id, owner_id, task_id):
                 if not _one_pass(db, gateway, owner_id, task_id, now(), run_id):
@@ -1041,12 +1082,13 @@ def run_task(
                 extra={"task": Ref.of("task", task_id), "error": type(exc).__name__},
             )
             try:
-                _note(db, owner_id, task_id, FAILED, now())
+                failed_note = _note(db, owner_id, task_id, FAILED, now())
                 db.commit()
             except Exception:
                 db.rollback()
+                failed_note = None
         finally:
-            _finish(db, run_id, owner_id, task_id, status, now())
+            _finish(db, run_id, owner_id, task_id, status, now(), failed_note)
 
 
 def fail_stale_runs(

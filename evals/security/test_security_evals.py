@@ -140,10 +140,13 @@ def test_app_surface_case(case: dict[str, Any]) -> None:
         if value == "approvals:write":
             # Since slice 4 (ADR 0022) the only writes are the passkey
             # approve ceremony and reject; nothing edits or runs an approval.
+            # Propose again (#370) only makes a new pending proposal, which
+            # needs its own passkey approval; the refused one is untouched.
             signed = {
                 ("POST", "/approvals/{approval_id}/approve/options"),
                 ("POST", "/approvals/{approval_id}/approve/verify"),
                 ("POST", "/approvals/{approval_id}/reject"),
+                ("POST", "/approvals/{approval_id}/propose-again"),
             }
             hits = {
                 r
