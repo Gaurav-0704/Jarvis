@@ -3,6 +3,7 @@ import {
   ApiError,
   CLOCK_MESSAGE,
   ClockSkewError,
+  RequestTimeoutError,
   StepUpRequiredError,
   UnauthorizedError,
   withStepUp,
@@ -175,5 +176,20 @@ describe('device clock off (#113)', () => {
     await expect(api.me()).rejects.toBeInstanceOf(UnauthorizedError);
     expect(synced).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a request given up on by its signal is a timeout, not "unreachable"', async () => {
+    const fetch = jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const api = new ApiClient({ baseUrl: 'https://core.test/', token: 'jvs_t', fetch });
+    const controller = new AbortController();
+    const pending = api.googleCallback('c', 's', controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(RequestTimeoutError);
+    expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
   });
 });

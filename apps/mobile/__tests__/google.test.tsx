@@ -3,7 +3,7 @@ import { Platform, Text } from 'react-native';
 import { StrictMode } from 'react';
 import type { ReactElement } from 'react';
 
-import { ApiError, StepUpRequiredError } from '@/api/client';
+import { ApiError, RequestTimeoutError, StepUpRequiredError } from '@/api/client';
 import type { ApiClient, DeletionReceipt, EmailView, GoogleStatus, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
@@ -11,7 +11,7 @@ import { GoogleSettings, isGoogleConsentUrl, receiptSummary } from '@/google/Goo
 import { routeFor, sourceLabel } from '@/sources';
 
 import EmailScreen, { itemLine } from '../app/email/[id]';
-import GoogleCallbackScreen, { callbackParams, forgetCallbackParams } from '../app/google-callback';
+import GoogleCallbackScreen, { callbackParams, forgetCallbackParams, REDEEM_TIMEOUT_MS } from '../app/google-callback';
 
 const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
@@ -174,7 +174,7 @@ describe('Google callback page', () => {
     await mount(<GoogleCallbackScreen />, { googleCallback });
     await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
     expect(googleCallback).toHaveBeenCalledTimes(1);
-    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8');
+    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8', expect.anything());
     expect(replaceState).toHaveBeenCalledWith(null, '', '/app/google-callback');
   });
 
@@ -190,7 +190,7 @@ describe('Google callback page', () => {
     await view.rerender(wrap(<GoogleCallbackScreen key="second" />));
     await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
     expect(googleCallback).toHaveBeenCalledTimes(1);
-    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8');
+    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8', expect.anything());
     expect(screen.queryByText(/link is incomplete/)).toBeNull();
   });
 
@@ -220,11 +220,52 @@ describe('Google callback page', () => {
     const googleCallback = connected();
     const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
     await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    window.location.pathname = '/app/settings';
     await view.rerender(wrap(<Text>Settings</Text>)); // left
     await tick();
+    window.location.pathname = '/app/google-callback';
     await view.rerender(wrap(<GoogleCallbackScreen />)); // back, address bar already cleared
     expect(await screen.findByText(/link is incomplete/)).toBeTruthy();
     expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('a gate swap longer than a tick, mid-redemption, still shows the result', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    type Done = { connected: boolean; account: string; reconnected: boolean };
+    let finish: (v: Done) => void = () => undefined;
+    const googleCallback = jest.fn(() => new Promise<Done>((resolve) => (finish = resolve)));
+    const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    await view.rerender(wrap(<Text>Loading</Text>)); // the gate swaps the screen out, same address
+    await tick();
+    await tick();
+    await act(async () => finish({ connected: true, account: 'owner@example.com', reconnected: false }));
+    await tick();
+    await view.rerender(wrap(<GoogleCallbackScreen />)); // the gate brings it back
+    expect(await screen.findByText('Connected owner@example.com (read-only).')).toBeTruthy();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('a redemption that hangs ends in an error after the deadline', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    jest.useFakeTimers();
+    try {
+      const googleCallback = jest.fn(
+        (_code: string, _state: string, signal?: AbortSignal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new RequestTimeoutError()));
+          }),
+      );
+      await mount(<GoogleCallbackScreen />, { googleCallback });
+      expect(screen.getByText('Connecting Gmail…')).toBeTruthy();
+      await act(async () => {
+        jest.advanceTimersByTime(REDEEM_TIMEOUT_MS);
+      });
+      expect(await screen.findByText(/Connecting took too long/)).toBeTruthy();
+      expect(googleCallback).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('explains a refused grant', async () => {

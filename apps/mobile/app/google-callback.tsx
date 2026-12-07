@@ -9,7 +9,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { ApiError } from '@/api/client';
+import { ApiError, RequestTimeoutError } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
@@ -26,7 +26,13 @@ export function callbackParams(search: string): { code: string; state: string } 
   return { code, state };
 }
 
+/** How long to wait for the core to redeem the code before saying so. */
+export const REDEEM_TIMEOUT_MS = 30_000;
+
 function messageFor(err: unknown): string {
+  if (err instanceof RequestTimeoutError) {
+    return 'Connecting took too long. Check Settings, and start again from there if Gmail isn’t connected.';
+  }
   if (err instanceof ApiError) {
     switch (err.detail) {
       case 'invalid_state':
@@ -50,9 +56,10 @@ let taken: string | null = null;
 // The code is single-use: one redemption per code, shared by every mount
 // (a remount awaits the same promise and shows its result; #387 review).
 const redeemed = new Map<string, Promise<{ account: string }>>();
-// Mounted callback screens; when the last one goes and none comes back on
-// the next tick, the page was left: forget the query and the redemption so
-// coming back in-app can't send an old code.
+// Mounted callback screens. The query and redemption are forgotten only when
+// the last one is gone AND the address is no longer the callback page: the
+// sign-in gate can swap the screen out for a while, on the same address,
+// while a redemption is in flight, and the remount must find it (#387 review).
 let mounted = 0;
 let leaving: ReturnType<typeof setTimeout> | undefined;
 
@@ -66,6 +73,8 @@ export function takeCallbackParams(): ReturnType<typeof callbackParams> {
 
 /** Forget what was read and redeemed (the page was left, or a new load). */
 export function forgetCallbackParams(): void {
+  if (leaving !== undefined) clearTimeout(leaving);
+  leaving = undefined;
   taken = null;
   redeemed.clear();
 }
@@ -81,6 +90,25 @@ export function redeemOnce(
     redeemed.set(code, pending);
   }
   return pending;
+}
+
+/** Whether the address bar still shows the callback page. */
+function onCallbackPage(): boolean {
+  return typeof window !== 'undefined' && (window.location?.pathname ?? '').endsWith('/google-callback');
+}
+
+/** Redeem with a deadline: a hung request ends in an error, not a spinner forever. */
+export async function redeemWithin<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  ms: number = REDEEM_TIMEOUT_MS,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Keep the single-use code out of the address bar, history and screenshots. */
@@ -105,10 +133,10 @@ export default function GoogleCallbackScreen() {
     return () => {
       mounted -= 1;
       if (mounted === 0) {
-        // A remount (React StrictMode, the sign-in gate) comes back at once.
+        // Wait a tick so a navigation away has updated the address.
         leaving = setTimeout(() => {
           leaving = undefined;
-          if (mounted === 0) forgetCallbackParams();
+          if (mounted === 0 && !onCallbackPage()) forgetCallbackParams();
         }, 0);
       }
     };
@@ -117,7 +145,9 @@ export default function GoogleCallbackScreen() {
   useEffect(() => {
     if ('error' in params) return;
     let live = true;
-    redeemOnce(params.code, () => call((api) => api.googleCallback(params.code, params.state)))
+    redeemOnce(params.code, () =>
+      redeemWithin((signal) => call((api) => api.googleCallback(params.code, params.state, signal))),
+    )
       .then((done) => live && setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
       .catch((err: unknown) => live && setResult({ text: messageFor(err), failed: true }));
     return () => {

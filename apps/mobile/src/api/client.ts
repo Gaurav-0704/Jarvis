@@ -101,6 +101,14 @@ export type EmailView = {
   }[];
 };
 
+/** The caller gave up waiting (its AbortSignal fired); the server may still have acted. */
+export class RequestTimeoutError extends Error {
+  constructor() {
+    super('The request took too long.');
+    this.name = 'RequestTimeoutError';
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -272,9 +280,10 @@ export class ApiClient {
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<T> {
     try {
-      return await this.send<T>(method, path, body, headers);
+      return await this.send<T>(method, path, body, headers, signal);
     } catch (err) {
       // The core refuses a proof before it does anything else, so a request
       // refused for the clock alone is safe to send again (#113).
@@ -283,7 +292,7 @@ export class ApiClient {
       if (!Number.isFinite(serverSeconds)) throw new ClockSkewError();
       this.prover.syncClock(serverSeconds);
       try {
-        return await this.send<T>(method, path, body, headers);
+        return await this.send<T>(method, path, body, headers, signal);
       } catch (again) {
         if (again instanceof ClockSkewError) throw new ClockSkewError();
         throw again;
@@ -296,6 +305,7 @@ export class ApiClient {
     path: string,
     body: unknown,
     headers: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const h: Record<string, string> = { Accept: 'application/json', ...headers };
     const url = this.baseUrl + path;
@@ -312,8 +322,10 @@ export class ApiClient {
         method,
         headers: h,
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       });
     } catch (err) {
+      if (signal?.aborted) throw new RequestTimeoutError(); // gave up, not unreachable
       markUnreachable(); // the laptop may be asleep (#145)
       throw err;
     }
@@ -491,11 +503,13 @@ export class ApiClient {
   }
 
   /** Finish connecting with what Google put on the callback URL. */
-  googleCallback(code: string, state: string) {
+  googleCallback(code: string, state: string, signal?: AbortSignal) {
     return this.request<{ connected: boolean; account: string; reconnected: boolean }>(
       'POST',
       '/google/callback',
       { code, state },
+      {},
+      signal,
     );
   }
 
