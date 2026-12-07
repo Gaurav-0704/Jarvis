@@ -120,5 +120,4 @@ const styles = StyleSheet.create({
   input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   add: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
   disabled: { opacity: 0.5 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 },
 });

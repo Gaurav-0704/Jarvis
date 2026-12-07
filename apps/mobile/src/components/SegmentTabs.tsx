@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '@/theme';
 
@@ -7,6 +7,10 @@ import { useTheme } from '@/theme';
  * list with the current tab selected (#376). Uses the `role` and `aria-*`
  * props: react-native-web ignores the `accessibilityState` object, so the
  * selected state was lost on the web build.
+ *
+ * On the web, Space selects a tab as Enter does: react-native-web only lets
+ * Space press elements with the "button" role, and a tab is expected to
+ * respond to both keys.
  */
 export function SegmentTabs<T extends string>({
   label,
@@ -32,6 +36,7 @@ export function SegmentTabs<T extends string>({
             aria-label={o.label}
             aria-selected={selected}
             onPress={() => onChange(o.value)}
+            {...spaceSelects(() => onChange(o.value))}
             style={[styles.chip, { borderColor: selected ? t.primary : t.border }]}
           >
             <Text style={{ color: selected ? t.primary : t.muted }}>{o.label}</Text>
@@ -40,6 +45,21 @@ export function SegmentTabs<T extends string>({
       })}
     </View>
   );
+}
+
+type KeyEvent = { key: string; preventDefault: () => void };
+
+/** Web only: Space selects the tab (react-native-web's Pressable takes onKeyDown). */
+function spaceSelects(select: () => void): object {
+  if (Platform.OS !== 'web') return {};
+  return {
+    onKeyDown: (e: KeyEvent) => {
+      if (e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault();
+        select();
+      }
+    },
+  };
 }
 
 const styles = StyleSheet.create({

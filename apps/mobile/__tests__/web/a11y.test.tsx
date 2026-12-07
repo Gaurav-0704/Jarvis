@@ -89,6 +89,16 @@ describe('filter tabs on the web build (#376)', () => {
     expect(after.find((t) => t.name === other.name)?.selected).toBe('true');
     expect(after.filter((t) => t.selected === 'true')).toHaveLength(1);
   });
+
+  it('Space selects a tab, as Enter does', async () => {
+    await show(<CommitmentsScreen />);
+    const other = tabs('Show commitments').find((t) => t.selected !== 'true')!;
+    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    await act(async () => other.el.dispatchEvent(space));
+    await act(async () => {});
+    expect(space.defaultPrevented).toBe(true); // the page doesn't scroll
+    expect(tabs('Show commitments').find((t) => t.name === other.name)?.selected).toBe('true');
+  });
 });
 
 describe('approval buttons on the web build (#376)', () => {
