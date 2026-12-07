@@ -172,10 +172,8 @@ def test_the_listener_hears_another_process_and_reconnects(
         # and wakes once more for what it may have missed meanwhile.
         with migrated_engine.begin() as conn:
             conn.execute(
-                text(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                    "WHERE query = 'LISTEN jarvis_jobs' AND pid <> pg_backend_pid()"
-                )
+                text("SELECT pg_terminate_backend(:pid)"),
+                {"pid": listener.backend_pid},
             )
         assert _wait(lambda: len(calls) >= 3)
         assert _wait(listener.connected.is_set)
@@ -273,21 +271,33 @@ def test_a_notification_from_another_process_wakes_the_worker(
 def test_a_lost_notification_is_picked_up_by_the_poll(
     jobs_app: Any, ran: Ran, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(app_module, "JOB_POLL_SECONDS", 1.0)
+    monkeypatch.setattr(app_module, "JOB_POLL_SECONDS", 2.0)
+    ticks: list[float] = []
+    real_tick = app_module._jobs_once
+
+    def counted(app: Any) -> None:
+        real_tick(app)
+        ticks.append(time.monotonic())
+
+    monkeypatch.setattr(app_module, "_jobs_once", counted)
     factory = jobs_app.state.session_factory
     owner = _owner(factory)
     with TestClient(jobs_app):
         _started(jobs_app)
         # No wake at all: neither the event nor a NOTIFY.
         monkeypatch.setattr(wakeup, "wake", lambda db: None)
+        # Right after a tick, so the next poll is ~2 s away, not inside the
+        # check below.
+        seen = len(ticks)
+        assert _wait(lambda: len(ticks) > seen, seconds=5)
         key = str(uuid.uuid4())
         with factory() as db, db.begin():
             jobs.enqueue(db, owner_id=owner, kind="execute", key=key)
         added = time.monotonic()
-        time.sleep(0.3)
+        time.sleep(0.5)
         assert key not in ran.keys  # not woken
-        assert _wait(lambda: key in ran.keys, seconds=3)
-        assert ran.keys[key] - added >= 0.3
+        assert _wait(lambda: key in ran.keys, seconds=5)
+        assert ran.keys[key] - added >= 0.5
 
 
 def test_a_failing_woken_run_does_not_stop_the_worker(
