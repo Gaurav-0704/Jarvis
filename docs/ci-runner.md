@@ -13,7 +13,8 @@ Ubuntu (Track D threat review):
 - `/etc/wsl.conf`: no drive automount, no fstab mounts, Windows interop off,
   no Windows PATH, so a job can't read C:/D: or run `gh.exe` or other Windows
   programs;
-- its own Docker engine (`docker.io`), not Docker Desktop's, so jobs can't
+- its own Docker engine (Ubuntu packages `docker.io`, `docker-compose-v2`,
+  `docker-buildx`), not Docker Desktop's, so jobs can't
   reach the laptop host or the dev containers;
 - user `runner` (docker group, no sudo password).
 
