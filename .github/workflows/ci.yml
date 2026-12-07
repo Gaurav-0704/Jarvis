@@ -12,6 +12,10 @@ on:
   schedule:
     - cron: "17 9 * * 1"
 
+# Every job runs on the free self-hosted runner on the laptop (ADR 0042, #420):
+# one runner, so jobs run one at a time and their fixed ports don't clash.
+# Before the repo goes public, move back to ubuntu-24.04 (docs/ci-runner.md).
+
 permissions:
   contents: read
 
@@ -33,7 +37,7 @@ jobs:
   # always run (repo tests read the docs and CLAUDE.md).
   changes:
     name: Changed areas
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 5
     outputs:
       code: ${{ steps.areas.outputs.code }}
@@ -75,7 +79,7 @@ jobs:
 
   python:
     name: Python (ruff, mypy, pytest)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     services:
       postgres:
@@ -127,7 +131,7 @@ jobs:
     # scripted fake model, on a fresh database. No network beyond the runner,
     # no keys; it never calls a real model.
     name: Smoke test (core + fake model)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     services:
       postgres:
@@ -165,7 +169,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Core image (build, run, probe)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -180,7 +184,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     name: TypeScript (eslint, tsc, jest)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,7 +218,7 @@ jobs:
 
   secret-scan:
     name: Secret scan (gitleaks)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,7 +239,7 @@ jobs:
     # A migration already on main has run (or will run) on staging and
     # production; it must never be edited or removed. Fix forward instead.
     name: Migrations on main unchanged
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,7 +253,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.deps == 'true'
     name: Dependency audit (pip-audit, npm audit)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -281,7 +285,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Security evals
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 15
     services:
       postgres:
@@ -324,7 +328,7 @@ jobs:
     name: CI result
     if: always()
     needs: [changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 2
     steps:
       - name: Check every job

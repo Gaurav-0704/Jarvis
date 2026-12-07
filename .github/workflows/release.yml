@@ -27,7 +27,7 @@ concurrency:
 jobs:
   deploy-production:
     name: Deploy core to Railway production
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64, jarvis-ci]
     timeout-minutes: 30
     environment: production
     steps:
