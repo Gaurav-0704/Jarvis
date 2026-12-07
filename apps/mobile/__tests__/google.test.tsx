@@ -3,9 +3,9 @@ import { Platform, Text } from 'react-native';
 import { StrictMode } from 'react';
 import type { ReactElement } from 'react';
 
-import { ApiError, RequestTimeoutError, StepUpRequiredError } from '@/api/client';
+import { ApiError, RequestTimeoutError, StepUpRequiredError, UnauthorizedError } from '@/api/client';
 import type { ApiClient, DeletionReceipt, EmailView, GoogleStatus, Me } from '@/api/client';
-import { AuthProvider } from '@/auth/AuthContext';
+import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { GoogleSettings, isGoogleConsentUrl, receiptSummary } from '@/google/GoogleSettings';
 import { routeFor, sourceLabel } from '@/sources';
@@ -266,6 +266,51 @@ describe('Google callback page', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('a redeem refused as signed out leaves nothing for the next sign-in', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = jest.fn(async () => {
+      throw new UnauthorizedError(401, 'unauthorized');
+    });
+    const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    await tick();
+    // Same tab, same address: the gate swaps the screen back after a sign-in.
+    await view.rerender(wrap(<GoogleCallbackScreen key="next-sign-in" />));
+    expect(await screen.findByText('The link is incomplete. Start again from Settings.')).toBeTruthy();
+    expect(screen.queryByText(/(401)/)).toBeNull();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('after sign-out, the next owner never sees the last result', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    let signOut: () => Promise<void> = async () => undefined;
+    function Probe() {
+      signOut = useAuth().signOut;
+      return null;
+    }
+    const googleCallback = connected();
+    const { view, wrap } = await mount(
+      <>
+        <Probe />
+        <GoogleCallbackScreen />
+      </>,
+      { googleCallback, logout: jest.fn(async () => undefined) },
+    );
+    expect(await screen.findByText('Connected owner@example.com (read-only).')).toBeTruthy();
+    await act(async () => signOut());
+    await view.rerender(
+      wrap(
+        <>
+          <Probe />
+          <GoogleCallbackScreen key="owner-b" />
+        </>,
+      ),
+    );
+    expect(await screen.findByText('The link is incomplete. Start again from Settings.')).toBeTruthy();
+    expect(screen.queryByText(/owner@example.com/)).toBeNull();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
   });
 
   it('explains a refused grant', async () => {

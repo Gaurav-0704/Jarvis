@@ -21,6 +21,18 @@ import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
 import { tokenStore as defaultStore } from './tokenStore';
 import type { TokenStore } from './tokenStore';
 
+const signedOutListeners = new Set<() => void>();
+
+/** Run `fn` each time the session ends (sign-out, or a 401). State kept
+ * outside React for one owner, like the Gmail callback's redemption, must
+ * not reach the next sign-in (#387 review). Returns the unsubscribe. */
+export function onSignedOut(fn: () => void): () => void {
+  signedOutListeners.add(fn);
+  return () => {
+    signedOutListeners.delete(fn);
+  };
+}
+
 export type AuthState =
   | { status: 'loading' }
   | { status: 'signedOut' }
@@ -104,6 +116,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     api.setToken(null);
     await api.forgetKey().catch(() => undefined);
     await store.clear();
+    for (const fn of [...signedOutListeners]) fn();
     setState({ status: 'signedOut' });
   }, [api, store]);
 

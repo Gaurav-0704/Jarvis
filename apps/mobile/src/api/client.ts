@@ -342,7 +342,12 @@ export class ApiClient {
       throw new ApiError(res.status, detail);
     }
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    try {
+      return (await res.json()) as T;
+    } catch (err) {
+      if (signal?.aborted) throw new RequestTimeoutError(); // gave up mid-body
+      throw err;
+    }
   }
 
   // Passkey ceremonies (public routes). The bootstrap token is sent only here.

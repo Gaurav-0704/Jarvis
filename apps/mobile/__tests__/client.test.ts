@@ -192,4 +192,19 @@ describe('device clock off (#113)', () => {
     await expect(pending).rejects.toBeInstanceOf(RequestTimeoutError);
     expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
   });
+
+  it('an abort while the body is read is a timeout too', async () => {
+    const controller = new AbortController();
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => {
+        controller.abort();
+        throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      },
+    }));
+    const api = new ApiClient({ baseUrl: 'https://core.test/', token: 'jvs_t', fetch: fetch as never });
+    await expect(api.googleCallback('c', 's', controller.signal)).rejects.toBeInstanceOf(RequestTimeoutError);
+  });
 });
