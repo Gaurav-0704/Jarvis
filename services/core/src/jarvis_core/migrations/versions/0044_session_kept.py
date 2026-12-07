@@ -4,10 +4,8 @@
 session's idle limit is ``JARVIS_SESSION_KEPT_IDLE_HOURS`` (default the
 whole 7 days); its expiry stays absolute. Existing sessions are not kept.
 
-The revision number is provisional until the coordinator assigns it.
-
 Revision ID: 0044
-Revises: 0042
+Revises: 0043
 Create Date: 2026-12-06
 """
 
@@ -19,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0044"
-down_revision: str | None = "0042"
+down_revision: str | None = "0043"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

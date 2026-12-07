@@ -371,7 +371,7 @@ def test_case(
         _set_session(engine, key, kept=True)
         assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 200
         caller, caller_key = owner.session()
-        path, body = (
+        path, switch = (
             ("/settings/kill-switch", {"enabled": True})
             if kind == "kept_kill_switch"
             else ("/settings/outbound", {"stopped": True})
@@ -379,7 +379,7 @@ def test_case(
         url = BASE + path
         r = c.put(
             path,
-            json=body,
+            json=switch,
             headers={
                 "Authorization": f"DPoP {caller}",
                 "DPoP": caller_key.proof("PUT", url, caller),
