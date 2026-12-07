@@ -237,8 +237,10 @@ class Settings(BaseSettings):
     gmail_sync_minutes: int = Field(default=15, ge=5, le=24 * 60)
     # The server ceiling on reader calls per owner per day in their time zone
     # (one model call per email). Each owner sets their own limit up to it
-    # (#351). Backlog (older than 48 hours) may use half of it (#345).
-    gmail_reader_daily_cap: int = Field(default=40, ge=0, le=1000)
+    # (#351; the owner's default is 40). Backlog (older than 48 hours) may
+    # use half of it (#345). Defaults to the owner maximum, 200, so the
+    # owner's setting is what applies unless an operator lowers it (#369).
+    gmail_reader_daily_cap: int = Field(default=200, ge=0, le=1000)
 
     @field_validator(
         "database_url",

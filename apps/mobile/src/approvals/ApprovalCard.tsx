@@ -27,7 +27,7 @@ const EXEC_TEXT: Record<string, string> = {
 
 const REFUSED_TEXT: Record<string, string> = {
   kill_switch: 'Not run: the kill switch is on.',
-  outbound_stopped: 'Not run: "Stop all outbound" is on.',
+  outbound_stopped: 'Not sent: outbound was stopped.',
   expired: 'Not run: the approval expired.',
   scope_missing: 'Not run: Google access for this was switched off.',
   not_connected: 'Not run: Gmail is not connected.',
@@ -35,6 +35,10 @@ const REFUSED_TEXT: Record<string, string> = {
   device_revoked: 'Not run: the passkey that approved it was removed.',
   invalid_payload: 'Not run: the request was no longer valid.',
 };
+
+/** Refusals by a switch the owner can turn off again: these can be proposed
+ * again (#370). Matches ``REPROPOSABLE`` in the core. */
+export const REPROPOSABLE = new Set(['outbound_stopped', 'kill_switch']);
 
 function refusedText(code: string | null | undefined): string {
   if (code && code.startsWith('rate_')) return 'Not run: too many actions for now (rate limit).';
@@ -94,11 +98,14 @@ export function ApprovalCard({
   approval: a,
   onApprove,
   onReject,
+  onProposeAgain,
   busy = false,
 }: {
   approval: Approval;
   onApprove?: () => void;
   onReject?: () => void;
+  /** Shown on a refusal by a stop switch only. */
+  onProposeAgain?: () => void;
   busy?: boolean;
 }) {
   const t = useTheme();
@@ -124,9 +131,25 @@ export function ApprovalCard({
         {a.expires_at ? ` · expires ${formatDateTime(a.expires_at)}` : ''}
       </CardMeta>
       {exec === 'refused' ? (
-        <Text accessibilityRole="alert" style={{ color: t.danger }}>
-          {refusedText(a.exec_error)}
-        </Text>
+        <>
+          <Text accessibilityRole="alert" style={{ color: t.danger }}>
+            {refusedText(a.exec_error)}
+          </Text>
+          {onProposeAgain && a.exec_error && REPROPOSABLE.has(a.exec_error) && (
+            <View style={styles.row}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Propose again"
+                accessibilityHint="Makes a new request that needs your passkey again"
+                disabled={busy}
+                onPress={onProposeAgain}
+                style={[styles.button, { borderColor: t.border }, busy && styles.off]}
+              >
+                <Text style={{ color: t.text }}>Propose again</Text>
+              </Pressable>
+            </View>
+          )}
+        </>
       ) : exec !== 'none' ? (
         <Text style={{ color: exec === 'failed' ? t.danger : t.muted }}>{EXEC_TEXT[exec]}</Text>
       ) : null}
