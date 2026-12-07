@@ -99,6 +99,9 @@ Agents read the owner's text and write suggestions. They have no tools and no ou
 | A swapped model | A poisoned weights file | Pinned SHA-256 at fetch and again at every start; refuses to run on a mismatch | **Done.** Unit test |
 | Someone else asks the redactor | A process on the laptop | Every route needs the shared token (constant-time); the network is shared only with the core | **Done** |
 
+## Accepted risks (Phase 11)
+- **BREACH on compressed API responses.** The Railway staging edge gzips the core's JSON API responses. Our own code compresses only `/app` (#395), never the API. A BREACH-style attack would need an observer on the network path who can see response sizes, plus a way to put chosen text into the same responses as a secret, and many requests. Accepted by the owner and the coordinator for now: there is one user and every connection is HTTPS. **Revisit before the repo goes public or the server goes multi-user.** Options then: turn off edge compression for the API, or pad responses.
+
 ## Accepted risks (Phase 4 slice 3)
 - The model misses some secrets (3 of 30 held-out) and over-redacts some text (a city inside an address). It is a second layer, not a guarantee.
 - Logs and the audit log use the regex filter only (they hold ids, not text, by design).
