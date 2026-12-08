@@ -197,6 +197,17 @@ describe('Google callback page', () => {
     });
     await waitFor(() => expect(screen.getByText(/more than read-only access/)).toBeTruthy());
   });
+
+  it('says when refusing the grant also ended the existing connection (#179)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    await mount(<GoogleCallbackScreen />, {
+      googleCallback: jest.fn(async () => {
+        throw new ApiError(400, 'scope_refused_reconnect');
+      }),
+    });
+    await waitFor(() => expect(screen.getByText(/more than read-only access/)).toBeTruthy());
+    expect(screen.getByText(/ended the existing Gmail connection/)).toBeTruthy();
+  });
 });
 
 describe('email view', () => {

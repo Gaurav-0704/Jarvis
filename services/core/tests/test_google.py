@@ -513,6 +513,98 @@ def test_refused_refresh_marks_the_connection_and_tells_the_owner(
         sync(factory, g_settings, owner, fake.client())
 
 
+def test_the_grant_lost_push_goes_out_after_the_commit(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#175: the push (network, seconds) is sent after the connection row and
+    audit locks are let go, so it sees the change already committed."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    with factory() as db, db.begin():
+        db.execute(update(GoogleConnection).values(access_expires_at=None))
+    fake.refresh_fails = True
+    seen: list[str] = []
+
+    def notify(db: Session, o: uuid.UUID, kind: push.Kind, now: datetime) -> None:
+        with factory() as other:  # another connection: sees committed rows only
+            seen.append(other.scalars(select(GoogleConnection.status)).one())
+
+    with pytest.raises(GoogleAuthError):
+        sync(factory, g_settings, owner, fake.client(), notify=notify)
+    assert seen == ["needs_reconnect"]
+
+
+def test_a_wider_grant_for_the_connected_account_marks_it_for_reconnect(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#179: refusing a wider grant revokes it, and Google's revocation ends
+    the whole grant for that account, so the stored one is gone too."""
+    client, app = gapp
+    auth, owner = _register(client)
+    _connect_via_api(client, auth)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    fake.codes.add("4/good-code-123")  # the first connect spent it
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused_reconnect"
+    with app.state.session_factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+    assert (conn.status, conn.access_token) == ("needs_reconnect", None)
+    assert "google.grant_lost" in _actions(app.state.session_factory, owner)
+
+
+def test_a_refused_grant_is_revoked_even_if_the_connection_check_fails(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #179: the look-up before the revoke must never stop it."""
+    from sqlalchemy.exc import OperationalError
+
+    def broken(*_: object, **__: object) -> None:
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(oauth, "_connection_this_grant_ends", broken)
+    client, _ = gapp
+    auth, _ = _register(client)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused"
+    assert fake.revoked == ["1//refresh-token-abc"]
+
+
+def test_a_wider_grant_for_another_account_leaves_the_connection_alone(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    client, app = gapp
+    auth, _ = _register(client)
+    _connect_via_api(client, auth)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    fake.codes.add("4/good-code-123")  # the first connect spent it
+    fake.account = "someone-else@example.com"
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused"
+    with app.state.session_factory() as db:
+        assert db.scalars(select(GoogleConnection.status)).one() == "active"
+
+
 def test_a_refresh_with_a_wider_scope_is_revoked(
     factory: sessionmaker[Session],
     g_settings: Settings,
@@ -915,9 +1007,23 @@ def test_an_egress_block_is_audited_and_notified_once_per_host_per_day(
     told: list[push.Kind] = []
     day = datetime(2026, 12, 4, 12, tzinfo=UTC)
     clock = [day]
-    handler = egress_events.make_handler(
-        factory, lambda db, o, kind, now: told.append(kind), now=lambda: clock[0]
-    )
+    committed_when_told: list[int] = []
+
+    def notify(db: Session, o: uuid.UUID, kind: push.Kind, now: datetime) -> None:
+        told.append(kind)
+        with factory() as other:  # another connection: committed rows only
+            committed_when_told.append(
+                int(
+                    other.scalar(
+                        select(func.count())
+                        .select_from(AuditLogEntry)
+                        .where(AuditLogEntry.action == "egress.blocked")
+                    )
+                    or 0
+                )
+            )
+
+    handler = egress_events.make_handler(factory, notify, now=lambda: clock[0])
     egress.set_block_handler(handler)
     try:
         client = egress.client(
@@ -934,6 +1040,8 @@ def test_an_egress_block_is_audited_and_notified_once_per_host_per_day(
     finally:
         egress.set_block_handler(None)
     assert told == [push.Kind.EGRESS_BLOCKED, push.Kind.EGRESS_BLOCKED]
+    # #175: each push went out after its audit entry was committed.
+    assert committed_when_told == [1, 3]
     with factory() as db:
         entries = db.scalars(
             select(AuditLogEntry)
@@ -1295,6 +1403,35 @@ def test_concurrent_first_connects_do_not_500_or_cut_off_the_winner(
         assert db.scalars(select(GoogleConnection)).one().status == "active"
 
 
+def test_a_busy_disconnect_stays_retryable_if_its_audit_entry_fails(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #253: a failed audit write must not turn 503 into 500."""
+    from jarvis_core import audit
+
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connect_via_api(client, auth)
+    grants = iter(range(100))
+
+    def reconnect_every_time(request: Any) -> None:
+        if request.url.path == "/revoke":
+            with factory() as db, db.begin():
+                row = db.scalars(
+                    select(GoogleConnection).where(GoogleConnection.owner_id == owner)
+                ).one()
+                row.refresh_token = f"1//grant-{next(grants)}"
+
+    def broken(*_: object, **__: object) -> None:
+        raise RuntimeError("audit unavailable")
+
+    fake.on_request = reconnect_every_time
+    monkeypatch.setattr(audit, "append", broken)
+    r = client.post("/google/disconnect", headers=auth)
+    assert r.status_code == 503 and r.json()["detail"] == "disconnect_busy"
+
+
 def test_a_disconnect_that_keeps_losing_is_retryable_not_404(
     gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
 ) -> None:
@@ -1317,6 +1454,15 @@ def test_a_disconnect_that_keeps_losing_is_retryable_not_404(
     r = client.post("/google/disconnect", headers=auth)
     assert r.status_code == 503 and r.json()["detail"] == "disconnect_busy"
     assert r.headers["retry-after"] == "5"
+    # #253: grants were revoked at Google, so the refusal is on record.
+    with factory() as db:
+        busy = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "google.disconnect.busy",
+            )
+        ).one()
+    assert busy.details == {"rounds": 3, "revocations": ["revoked"] * 3}
     fake.on_request = None
     with factory() as db:
         assert db.scalar(
