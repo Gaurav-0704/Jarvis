@@ -950,3 +950,117 @@ def test_a_tracker_link_redacts_the_same_on_a_second_pass() -> None:
     once = redact(url).text
     assert "abc123def4567" not in once
     assert redact(once).text == once
+
+
+# --- #458: links next to password and sign-in words --------------------------------
+
+_LINK_TOKEN = "a8Fk" + "29dLq0ZpX7vB3nM2"
+_LONG = "abcDEF123456" + "ghiJKL789xyz"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Sign in: https://app.example.com/magic/{_LINK_TOKEN}",
+        f"sign-in link https://x.example/magic/{_LINK_TOKEN}",
+        f"login at https://x.example/magic/{_LINK_TOKEN}",
+        f"password: https://x.example/reset?token={_LINK_TOKEN}",
+        f"key: https://x.example/k?code={_LINK_TOKEN}",
+        f"Your password https://x.example/reset-password/{_LINK_TOKEN} expires",
+        f"https://example.com/reset-password/{_LINK_TOKEN}?x=1.",
+        f"login: admin / https://b.example/magic/{_LONG}",
+        f"https://x.example/x?password={_LONG}&pw=Hunter22!",
+        f"[Sign in](https://app.example.com/magic/{_LINK_TOKEN})",
+        f"Sign in: <https://app.example.com/magic/{_LINK_TOKEN}>.",
+        f"Reset your password [here](https://x.example/reset/{_LINK_TOKEN})",
+        f"[Reset password](https://x.example/reset-password/{_LINK_TOKEN}).",
+        "Sign in: https://x.example/?card=4111111111111111",
+        "pw: <https://x.example/?pin=1234>",
+        "https://x.example/?pw=Hunter22!",
+    ],
+)
+def test_a_redacted_link_is_stable_on_a_second_pass(text: str) -> None:
+    """The executor reruns the filter on approved text and refuses on any
+    finding (ADR 0022 D5). The second pass used to read the rest of the
+    link as a PASSWORD ("Sign in: https:/[REDACTED:PASSWORD]")."""
+    once = redact_text(text)
+    assert _LINK_TOKEN not in once and _LONG not in once
+    assert "4111111111111111" not in once and "Hunter22!" not in once
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_a_word_after_a_password_url_is_not_a_password() -> None:
+    text = "https://example.com/reset-password then /help"
+    assert redact_text(text) == text
+
+
+def test_a_url_tail_after_a_password_word_is_redacted_stably() -> None:
+    """Over-redaction is the safe side: "?x=1." may be a secret."""
+    once = redact_text("https://example.com/reset-password?x=1.")
+    assert "x=1" not in once
+    assert redact_text(once) == once
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("Go to https://app.example.com/reset-password Hunter22!", "Hunter22!"),
+        ("https://x.example/password is Hunter22!", "Hunter22!"),
+        ("see /settings/password Tr0ub4dor&3", "Tr0ub4dor&3"),
+        ("www.x.example/password Hunter22!", "Hunter22!"),
+        ("https://x.example/pw/Hunter22!", "Hunter22!"),
+        (f"https://x.example/reset-password#{_LONG} now", _LONG),
+        ("password: https://user:Hunter22!@x.example", "Hunter22!"),
+        ("password: www.Hunter22!", "Hunter22!"),
+        ("login: admin //Hunter22!", "Hunter22!"),
+        ("https://x.example/login?user=a&pw=Hunter22", "Hunter22"),
+        ("user/password: hunter2", "hunter2"),
+        ("https://x.example/reset-password: Hunter22x", "Hunter22x"),
+        ("Sign in: admin / Tr0ub4dor&3", "Tr0ub4dor&3"),
+        ("https://x.example/password fluffybunny", "fluffybunny"),
+        ("https://x.example/reset-password correcthorsebattery", "correcthorsebattery"),
+        ("https://x.example/password\nsecretword", "secretword"),
+        # Literal markers next to real values (second #458 review).
+        (
+            "https://x.example/?c=4111111111111111" + marker("URL_TOKEN"),
+            "4111111111111111",
+        ),
+        ("https://x.example/?ssn=123-45-6789" + marker("URL_TOKEN"), "123-45-6789"),
+        ("https://x.example/?pw=Hunter22!" + marker("URL_TOKEN"), "Hunter22!"),
+        ("https://x.example/password:Hunter22!" + marker("URL_TOKEN"), "Hunter22!"),
+        (
+            "password [Hunter22!](https://x.example/a/" + marker("URL_TOKEN") + ")",
+            "Hunter22!",
+        ),
+        ("x " + marker("PASSWORD") + "abc1", "abc1"),
+        # A marker glued to a secret outside a link doesn't hide it.
+        ("password: Hunter22" + marker("URL_TOKEN"), "Hunter22"),
+    ],
+)
+def test_passwords_near_urls_are_still_redacted(text: str, secret: str) -> None:
+    """Controls for #458 (several from its review): only a link's own
+    redacted token, and a plain word after a password URL, are let through."""
+    once = redact_text(text)
+    assert secret not in once
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("password: https://user:Hunter22!@host.com/x/[REDACTED]", "Hunter22!"),
+        ("password: https://x.com/Hunter22!/[REDACTED]", "Hunter22!"),
+        ("PASSWORD: https://x.com/#Hunter22![REDACTED]", "Hunter22!"),
+        ("password: https://x.com/=Hunter22![REDACTED]", "Hunter22!"),
+        ("pw: (https://user:Hunter22!@host.com/x/[REDACTED])", "Hunter22!"),
+        ('password: "https://x.com/Hunter22!/[REDACTED]"', "Hunter22!"),
+        ("password: https://x.com/sunshine/[REDACTED]", "sunshine"),
+        ("password: https://x.com/sunshine/" + marker("URL_TOKEN"), "sunshine"),
+    ],
+)
+def test_a_typed_marker_never_hides_a_password_on_a_first_pass(
+    text: str, secret: str
+) -> None:
+    """#468 review: the link-around-a-marker skip runs only on a recheck of
+    the filter's own output (``recheck=True``), never on raw text."""
+    assert secret not in redact_text(text)

@@ -604,6 +604,37 @@ def test_a_dlp_finding_is_refused_by_the_executor(
     assert _run(owner, fake, approval_id) == "refused:dlp_finding"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2",
+        "Reset your password [here](https://x.example/reset/a8Fk" + "29dLq0ZpX7vB3nM2)",
+    ],
+)
+def test_an_approved_draft_with_a_redacted_link_is_sent(
+    owner: Owner, fake: FakeGoogle, body: str
+) -> None:
+    """#458: the executor's recheck of the redacted draft finds nothing new
+    (it used to read the rest of the link as a password and refuse)."""
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake, body=body)
+    assert _approve(owner, approval_id).status_code == 200
+    assert _run(owner, fake, approval_id) == "executed"
+
+
+def test_only_top_level_strings_are_rechecked() -> None:
+    """#468 review: list items had no proposal-time pass, so a marker typed
+    into one doesn't hide a password; a top-level string is the proposal's
+    redacted output and is rechecked as such."""
+    from jarvis_executor.run import _dlp_findings
+
+    typed = "password: https://x.example/sunshine/[REDACTED]"
+    produced = "Sign in: https://app.example.com/magic/[REDACTED:URL_TOKEN]"
+    assert _dlp_findings({"body": produced}) == []
+    assert _dlp_findings({"lines": [typed]}) == ["PASSWORD"]
+    assert _dlp_findings({"body": typed}) == []  # the proposal pass redacts it first
+
+
 def test_the_proposal_step_redacts_before_the_owner_signs(
     owner: Owner, fake: FakeGoogle
 ) -> None:
