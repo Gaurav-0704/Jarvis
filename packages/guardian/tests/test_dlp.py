@@ -1476,7 +1476,7 @@ def test_a_card_one_group_per_list_item_is_redacted() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "my number 123.45.6789 thanks",
+        "ssn: 123.45.6789 thanks",
         "SSN 123 45 6789 thanks",
         "SSN: 123" + _NBSP + "45" + _NBSP + "6789",
         "Applicant 123" + _EN + "45" + _EN + "6789 ok",
@@ -1496,6 +1496,8 @@ def test_an_ssn_with_odd_separators_is_redacted(text: str) -> None:
         "Your OTP: 48" + _ZWSP + "29" + _ZWSP + "13",
         "Your code: 482" + _NBSP + "913",
         "Your code: 482" + _THIN + "913",
+        "code 4\t8\t2\t9\t1\t3",
+        "Your code is 4  8  2  9  1  3",
     ],
 )
 def test_a_code_with_odd_spacing_is_redacted(text: str) -> None:
@@ -1511,6 +1513,74 @@ def test_a_code_with_odd_spacing_is_redacted(text: str) -> None:
 def test_an_iban_with_odd_separators_is_redacted(sep: str) -> None:
     iban = sep.join(["DE89", "3704", "0044", "0532", "0130", "00"])
     assert _stable(f"Pay to {iban} by Friday") == f"Pay to {marker('IBAN')} by Friday"
+
+
+# Characters whose NFKC form is several characters or a digit: 1/4, 1/5, a
+# superscript 2, circled 1, "1." and "(1)" in one character, ffi, m-squared.
+_EXPANDING = [
+    chr(c) for c in (0xBC, 0x2155, 0xB2, 0x2460, 0x2488, 0x2474, 0xFB03, 0x33A1)
+]
+
+
+@pytest.mark.parametrize("ch", _EXPANDING, ids=lambda c: f"U{ord(c):04X}")
+def test_a_character_that_expands_to_digits_never_glues_onto_a_value(ch: str) -> None:
+    """#504 review: "4111111111111111" + "1/4" read as 17+ digits and leaked;
+    "1/5" between an account and an SSN broke the recheck."""
+    card, ssn = "4111" + "1111" * 3, "123-45-6789"
+    for text in (
+        card + ch,
+        f"{ssn}{ch}{ssn}",
+        f"{ch}{ssn}",
+        f"card 4111 1111 1111 1111{ch}4111 1111 1111 1111",
+        f"otp 4111{ch}{ssn}",
+    ):
+        out = _stable(text)
+        assert card not in out and "6789" not in out and "1111 1111" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1" + _ZWSP + "4111" + "1111" * 3,  # an invisible character as the only gap
+        "ref 9_123-45-6789",
+        "IBAN GB82 WEST 1234 5698 7654 32_123-45-6789",
+        "sort code 123-45-6789_1111otp:",
+    ],
+)
+def test_folding_never_glues_a_value_to_its_neighbour(text: str) -> None:
+    """#504 review: each round reads the text as well as the view."""
+    out = _stable(text)
+    assert "4111111" not in out and "45-6789" not in out, out
+
+
+# Format characters (invisible operators, bidi controls, the Arabic letter
+# mark), combining marks, a variation selector and a tag, Hangul fillers, the
+# braille blank: gone in the view.
+_MORE_INVISIBLE = [
+    chr(c)
+    for c in (
+        *(0x2061, 0x2064, 0x034F, 0x061C, 0x200E, 0x200F, 0x202A, 0x202E, 0x2066),
+        *(0xFE0F, 0xE0020, 0x0301, 0x115F, 0x3164, 0xFFA0, 0x2800),
+    )
+]
+# Line and paragraph separators, next-line, vertical tab, form feed, a lone
+# carriage return: a space. Hyphenation point, middle dot, modifier minus,
+# hyphen bullet: a dash.
+_MORE_SEPARATORS = [chr(c) for c in (0x2028, 0x2029, 0x85, 0x0B, 0x0C, 0x0D)] + [
+    chr(c) for c in (0x2027, 0xB7, 0x2D7, 0x2043)
+]
+
+
+@pytest.mark.parametrize(
+    "ch", _MORE_INVISIBLE + _MORE_SEPARATORS, ids=lambda c: f"U{ord(c):04X}"
+)
+def test_more_invisible_characters_and_separators(ch: str) -> None:
+    out = _stable("card " + ch.join(_CARD_GROUPS_4))
+    assert "1111" not in out, out
+    out = _stable("ssn: 123" + ch + "45" + ch + "6789")
+    assert "6789" not in out, out
+    if ch in _MORE_INVISIBLE:
+        assert "2913" not in _stable("Your code is 48" + ch + "2913")
 
 
 def test_findings_and_markers_apply_to_the_original_text() -> None:
@@ -1529,6 +1599,7 @@ def test_findings_and_markers_apply_to_the_original_text() -> None:
         "Totals:    1200    3400    5600",
         "- 5 apples\n- 3 pears\n- 12 plums",
         "version 1.2.3 released 2026.12.08",
+        "version 123.45.6789",
         "phone 555" + _NBSP + "123" + _NBSP + "4567",
         "123 45 6789 is a ticket number",
         "Price " + "".join(chr(0xFF11 + i) for i in range(3)) + " yen",

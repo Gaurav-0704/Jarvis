@@ -10,18 +10,19 @@ outbound message:
   the 76 countries in the IBAN table also length and shape checked, and cut
   at their length, so a group written right after one doesn't hide it; a
   failed candidate is retried from its next group, so a decoy doesn't either
-* ``SSN``: US social security numbers (``123-45-6789``, ``123.45.6789``, or
-  9 digits after an SSN keyword, grouped or not), excluding invalid ranges
-
-The rules read a normalised view of the text (#504): Unicode spaces and
-dashes folded, invisible characters dropped, NFKC. Findings and markers
-apply to the original text.
+* ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
+  SSN keyword, grouped by spaces, dots or dashes or not), excluding invalid
+  ranges
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
 * ``OTP``: one-time codes near an OTP keyword (either order)
 * ``PASSWORD``: values after ``password``/``passcode``/``PIN`` keywords
 * ``URL_TOKEN``: one-time tokens in URLs (password-reset, magic sign-in,
   verification links): token-named query and fragment values, and long
   path segments after a reset/sign-in/verify segment. The host stays.
+
+The rules read the text and a normalised view of it (#504: Unicode spaces
+and dashes folded, invisible characters dropped); findings and markers
+apply to the original text.
 
 Only the sensitive value is replaced (``[REDACTED:KIND]``); the keyword stays
 so the text remains readable. Findings record kind and position, never the
@@ -448,7 +449,9 @@ _QUANTITY_AFTER = re.compile(
 )
 _AMOUNT_BEFORE = re.compile(r"(?i)(?:[$€£₹¥]|\b(?:of|amount|total|sum|worth))\s*$")
 _CODE_VERB = re.compile(r"(?i)(?:verification|verify|enter|type|disarm|keypad)\b")
-_GROUPED = re.compile(r"\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}")
+_GROUPED = re.compile(
+    r"\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}|\d(?:[ \t]\d){3,15}"
+)
 
 
 def _grouped_code(m: re.Match[str]) -> bool:
@@ -674,12 +677,13 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         lambda m: 13 <= len(_digits(m)) <= 19 and _card_like(m),
     ),
     (
-        # Dashes, or dots (#504: "123.45.6789"); spaces only after an SSN
-        # word (below): "123 45 6789" alone is too often something else.
+        # Dashes only: dots and spaces need an SSN word (below, #504):
+        # "123 45 6789" or "version 123.45.6789" alone is too often
+        # something else.
         "SSN",
-        re.compile(r"(?<![\d.-])(\d{3})([-.])(\d{2})\2(\d{4})(?![\d-]|\.\d)"),
+        re.compile(r"(?<![\d-])(\d{3})-(\d{2})-(\d{4})(?![\d-])"),
         0,
-        lambda m: _ssn_valid(m.group(1), m.group(3), m.group(4)),
+        lambda m: _ssn_valid(m.group(1), m.group(2), m.group(3)),
     ),
     (
         # 9 digits after an SSN word, together or in 3-2-4 groups with the
@@ -725,8 +729,9 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|best[äa]tigungscode|sicherheitscode|verifizierungscode|anmeldecode"
             r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
             r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
-            # #504: or one digit at a time, "4 8 2 9 1 3".
-            r"[^\d\n]{0,20}?(\d{4,8}|\d(?: \d){3,7})\b"
+            # #504: or one digit at a time, "4 8 2 9 1 3" (a space or a tab;
+            # up to 16, so a longer run leaves no digit behind).
+            r"[^\d\n]{0,20}?(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
         ),
         1,
         None,
@@ -868,7 +873,9 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         re.compile(
             r"(?i)\b(?:code|otp|pin|passcode|verification|verify|enter|type"
             r"|disarm|keypad)\b[^\n.\d]{0,25}?"
-            r"(?<![\d-])(\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}|\d{4,8})"
+            # #504: one digit at a time with spaces or tabs, "4 8 2 9 1 3".
+            r"(?<![\d-])(\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}"
+            r"|\d(?:[ \t]\d){3,15}|\d{4,8})"
             # Not the start of a longer grouped number: "code 555 123 4567"
             # is a phone number, not "555 123".
             r"(?![\d-]|[ ]\d)"
@@ -1363,57 +1370,71 @@ def _plain_link_text(part: str) -> bool:
     )
 
 
-# --- #504: the rules read a normalised view of the text ----------------------------
-# A card, SSN or code written with odd separators ("4111\u00a01111...",
-# "4111\u200b1111...", "4111_1111_...", an en dash, thin spaces, a run of
+# --- #504: the rules also read a normalised view of the text -----------------------
+# A card, SSN or code written with odd separators (a no-break space, a
+# zero-width space, a soft hyphen, an en dash, thin spaces, "_", a run of
 # spaces, one group per list item) slipped past rules written for ASCII
-# spaces and dashes. The rules now run on a view of the text where:
-# - zero-width characters and the soft hyphen are gone;
-# - each other non-ASCII character is NFKC-normalised (full-width digits and
-#   letters become ASCII), any decimal digit becomes 0-9, any Unicode space
-#   becomes " " and any dash or minus sign becomes "-";
+# spaces and dashes. Each round now runs the rules twice: on the text, as
+# before, and on a view of it where:
+# - invisible characters are gone: format characters (Cf: zero-width, bidi
+#   controls, the soft hyphen), combining marks (Mn, Me: variation selectors
+#   too), Hangul fillers and the braille blank;
+# - any Unicode space, line or paragraph separator, vertical tab, form feed,
+#   next-line and lone carriage return is " ";
+# - any dash, minus sign, hyphenation point or middle dot is "-";
+# - any decimal digit is 0-9;
+# - another character is NFKC-normalised only when that gives one character
+#   and no digit (full-width letters and punctuation become ASCII); "1/4" or a
+#   circled digit stays as it is, so it never glues digits to a value;
 # - a run of spaces and tabs is one space;
-# - "_" between two digits is "-";
-# - a list bullet ("- ", "* ", "\u2022 ") at the start of a line, before a
-#   digit, is gone, so one group per list item reads as a card split across
-#   lines (#120).
-# Each view character keeps the span of the original it came from, so the
-# spans found in the view map back to the original text: findings point
-# into it, and the markers replace the original characters (the invisible
-# ones inside a value go with it). The output's own view is the redacted
-# view, so the recheck agrees.
-_INVISIBLE = frozenset("\u00ad\u180e\u200b\u200c\u200d\u2060\ufeff")
-_MINUS = frozenset("\u2212\u2796\ufe63\uff0d")
+# - "_" next to a digit is a space;
+# - a list bullet ("- ", "* ", a bullet character) at the start of a line,
+#   before a digit, is gone, so one group per list item reads as a card split
+#   across lines (#120).
+# Each view character keeps the span of the original it came from, so spans
+# found in the view map back to the text, and the round's spans are the union
+# of both. The text pass keeps every catch the rules made before (a separator
+# the view drops can also glue a value to its neighbour). The rounds run on
+# the redacted text itself, so the recheck agrees by construction.
+_DROP = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+_DASH = frozenset("\u2212\u2796\ufe63\uff0d\u2027\u00b7\u02d7\u2043")
+_AS_SPACE = frozenset("\x0b\x0c\r\x85")
 _VIEW_EDIT = re.compile(
     r"(?P<bullet>^[ \t]*[-*+\u2022\u2023\u2043\u2219\u25aa\u25e6\u00b7][ \t]+(?=\d))"
     r"|(?P<spaces>[ \t]{2,})"
-    r"|(?P<under>(?<=\d)_(?=\d))"
-    r"|(?P<other>[^\x00-\x7f]+)",
+    r"|(?P<under>(?<=\d)_|_(?=\d))"
+    r"|(?P<other>(?:[^\x00-\x7f]|[\x0b\x0c]|\r(?!\n))+)",
     re.MULTILINE,
 )
 
 
 def _view_char(ch: str) -> str:
-    """What one non-ASCII character reads as in the view ("" for none)."""
-    if ch in _INVISIBLE:
+    """What one character of an ``other`` run reads as in the view ("" for
+    none)."""
+    if ch in _AS_SPACE:
+        return " "
+    kind = unicodedata.category(ch)
+    if kind in ("Cf", "Mn", "Me") or ch in _DROP:
         return ""
-    out = []
-    for c in unicodedata.normalize("NFKC", ch):
-        if c.isascii():
-            out.append(c)
-        elif c.isdecimal():
-            out.append(str(unicodedata.decimal(c)))
-        elif unicodedata.category(c) == "Zs":
-            out.append(" ")
-        elif unicodedata.category(c) == "Pd" or c in _MINUS:
-            out.append("-")
-        else:
-            out.append(c)
-    return "".join(out)
+    if kind in ("Zs", "Zl", "Zp"):
+        return " "
+    if kind == "Pd" or ch in _DASH:
+        return "-"
+    if kind == "Nd":
+        return str(unicodedata.decimal(ch))
+    folded = unicodedata.normalize("NFKC", ch)
+    if len(folded) != 1 or folded.isdigit():
+        return ch  # "1/4", a circled or superscript digit: not a digit here
+    kind = unicodedata.category(folded)
+    if kind == "Zs":
+        return " "
+    if kind == "Pd":
+        return "-"
+    return folded
 
 
 def _normalised(text: str) -> tuple[str, list[int], list[int]] | None:
-    """The view of ``text`` the rules read (#504), with, for each view
+    """The view of ``text`` the rules also read (#504), with, for each view
     character, where its original starts and ends in ``text``. None when the
     view is ``text`` itself."""
     if _VIEW_EDIT.search(text) is None:
@@ -1441,19 +1462,14 @@ def _normalised(text: str) -> tuple[str, list[int], list[int]] | None:
             starts.extend(range(pos, a))
             ends.extend(range(pos + 1, a + 1))
             last = text[a - 1]
-        if m.lastgroup == "spaces":
+        if m.lastgroup in ("spaces", "under"):
             space(a, b)
-        elif m.lastgroup == "under":
-            out.append("-")
-            starts.append(a)
-            ends.append(b)
-            last = "-"
         elif m.lastgroup == "other":
             for i in range(a, b):
-                for c in _view_char(text[i]):
-                    if c == " ":
-                        space(i, i + 1)
-                        continue
+                c = _view_char(text[i])
+                if c == " ":
+                    space(i, i + 1)
+                elif c:
                     out.append(c)
                     starts.append(i)
                     ends.append(i + 1)
@@ -1476,7 +1492,7 @@ def _normalised(text: str) -> tuple[str, list[int], list[int]] | None:
 # in the text is swept up as a code (grouped codes too), and the chain ends.
 # Over-redaction only in text that chains this many codes.
 _ROUNDS_BEFORE_SWEEP = 8
-_SWEEP = re.compile(r"[0-9]+")
+_SWEEP = re.compile(r"\d+")  # any script (#504)
 
 
 def redact(text: str, *, recheck: bool = False) -> RedactionResult:
@@ -1498,21 +1514,10 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     out. The rounds after the first skip what the recheck skips (#458): the
     first round already saw the raw text.
 
-    #504: the rules read a normalised view of ``text`` (see
+    #504: each round also reads a normalised view of the text (see
     :func:`_normalised`); findings and markers apply to ``text`` itself.
     """
-    view = _normalised(text)
-    if view is None:
-        spans = _fixed_point(text, recheck=recheck)
-    else:
-        seen, starts, ends = view
-        spans = _merged(
-            [
-                (starts[s], ends[e - 1], k)
-                for s, e, k in sorted(_fixed_point(seen, recheck=recheck))
-            ],
-            [],
-        )
+    spans = _fixed_point(text, recheck=recheck)
     if not spans:
         return RedactionResult(text=text, findings=())
     out, _ = _rebuilt(text, spans)
@@ -1596,6 +1601,20 @@ def _merged(
 
 
 def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
+    """One round: every rule over ``text`` and over its normalised view
+    (#504), the union of what both find, in ``text``."""
+    spans = _rules_pass(text, recheck=recheck)
+    view = _normalised(text)
+    if view is None:
+        return spans
+    seen, starts, ends = view
+    more = [
+        (starts[s], ends[e - 1], k) for s, e, k in _rules_pass(seen, recheck=recheck)
+    ]
+    return _merged(spans, more) if more else spans
+
+
+def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     """One round of every rule over ``text``: the spans to redact."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
     # so positions in findings refer to the input. URL tokens first: a token
