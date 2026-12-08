@@ -246,11 +246,18 @@ async function detailOf(res: Response): Promise<string> {
   }
 }
 
+/** How long a push config read is reused (`ApiClient.pushConfig`). */
+export const PUSH_CONFIG_REUSE_MS = 5000;
+
 export class ApiClient {
   private readonly baseUrl: string;
   private token: string | null;
   private readonly fetchImpl: Fetch;
   private readonly prover: Prover | null;
+  /** GETs in flight, so two screens asking at once share one request. */
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  /** The last push config read, reused briefly (see `pushConfig`). */
+  private recentPushConfig: { key: string; at: number; value: Promise<PushConfig> } | null = null;
 
   constructor(opts: ClientOptions) {
     this.baseUrl = (opts.baseUrl ?? apiBaseUrl()).replace(/\/+$/, '');
@@ -274,12 +281,45 @@ export class ApiClient {
     await this.prover?.forget();
   }
 
-  /** Low-level request. Throws a typed ApiError on any non-2xx response. */
-  async request<T>(
+  /** Low-level request. Throws a typed ApiError on any non-2xx response.
+   *
+   * A plain GET already in flight for the same path and session is shared
+   * rather than sent twice (#384: Settings asked for `/push/config` twice
+   * on open). Writes, GETs with extra headers and requests with an abort
+   * signal (one caller giving up must not cancel another) are always sent. */
+  request<T>(
     method: string,
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (
+      method !== 'GET' ||
+      body !== undefined ||
+      Object.keys(headers).length > 0 ||
+      signal !== undefined
+    ) {
+      // A push write may change what the push config says about this device.
+      if (method !== 'GET' && path.startsWith('/push')) this.recentPushConfig = null;
+      return this.sendOnce<T>(method, path, body, headers, signal);
+    }
+    const key = `${this.token ?? ''} ${path}`;
+    const pending = this.inflight.get(key);
+    if (pending) return pending as Promise<T>;
+    const sent = this.sendOnce<T>(method, path, body, headers).finally(() => {
+      if (this.inflight.get(key) === sent) this.inflight.delete(key);
+    });
+    this.inflight.set(key, sent);
+    return sent;
+  }
+
+  /** One request, sent again once if the core refused only the clock. */
+  private async sendOnce<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    headers: Record<string, string>,
     signal?: AbortSignal,
   ): Promise<T> {
     try {
@@ -658,8 +698,22 @@ export class ApiClient {
   }
 
   // Web push for this device (#32)
-  pushConfig() {
-    return this.request<PushConfig>('GET', '/push/config');
+  /** This device's push config. Opening the app reads it twice a moment
+   * apart (renewal, and Settings), so a read from the last few seconds is
+   * reused unless `fresh` (#384). A `/push` write through this client drops it. */
+  pushConfig({ fresh = false }: { fresh?: boolean } = {}): Promise<PushConfig> {
+    const key = this.token ?? '';
+    const recent = this.recentPushConfig;
+    if (!fresh && recent && recent.key === key && Date.now() - recent.at < PUSH_CONFIG_REUSE_MS) {
+      return recent.value;
+    }
+    const value = this.request<PushConfig>('GET', '/push/config');
+    const entry = { key, at: Date.now(), value };
+    this.recentPushConfig = entry;
+    value.catch(() => {
+      if (this.recentPushConfig === entry) this.recentPushConfig = null;
+    });
+    return value;
   }
 
   putPushSubscription(sub: { endpoint: string; keys: { p256dh: string; auth: string } }) {
@@ -717,6 +771,11 @@ export class ApiClient {
   }
 
   // Approvals (read-only until the executor exists), decisions, calendar, activity
+  /** Tab badge counts (#390). Read-only: unlike `approvals()`, marks nothing seen. */
+  badges() {
+    return this.request<{ approvals_waiting: number }>('GET', '/badges');
+  }
+
   approvals(opts: { status?: ApprovalStatus; cursor?: string | null } = {}) {
     return this.request<Page<Approval>>('GET', `/approvals${qs(opts)}`);
   }
@@ -771,6 +830,77 @@ export class ApiClient {
 
   discardDraft(id: string) {
     return this.request<Draft>('POST', `/drafts/${encodeURIComponent(id)}/discard`);
+  }
+
+  // --- Other assistants (Phase 10, ADR 0034) ---------------------------------
+
+  /** A one-time invite string (needs a recent passkey: step-up). */
+  createInvite() {
+    return this.request<{ invite: string; expires_in_seconds: number }>(
+      'POST',
+      '/federation/invites',
+    );
+  }
+
+  /** Redeem an invite: only a proposal; nothing is sent until approved. */
+  redeemInvite(invite: string, name: string | null, level: PeerLevel = 'friend') {
+    return this.request<{ approval_id: string }>('POST', '/federation/pairings', {
+      invite,
+      name,
+      level,
+    });
+  }
+
+  pairings() {
+    return this.request<Pairing[]>('GET', '/federation/pairings');
+  }
+
+  /** The inviter types the number the other owner read out. */
+  confirmPairing(id: string, number: string, name: string | null, level: PeerLevel = 'friend') {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/pairings/${encodeURIComponent(id)}/confirm`,
+      { number, name, level },
+    );
+  }
+
+  peers() {
+    return this.request<Peer[]>('GET', '/federation/peers');
+  }
+
+  /** Raising to partner needs a recent passkey (step-up). */
+  setPeerLevel(id: string, level: PeerLevel) {
+    return this.request<{ level: PeerLevel }>(
+      'PATCH',
+      `/federation/peers/${encodeURIComponent(id)}`,
+      { level },
+    );
+  }
+
+  /** Unpair at once; the peer isn't told. */
+  unpair(id: string) {
+    return this.request<void>('DELETE', `/federation/peers/${encodeURIComponent(id)}`);
+  }
+
+  /** Tell the peer, then unpair: a proposal. */
+  unpairWithNotice(id: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/notice`,
+    );
+  }
+
+  peerMessages() {
+    return this.request<PeerMessage[]>('GET', '/federation/messages');
+  }
+
+  /** Write to a paired assistant: a proposal for a passkey approval. */
+  writeToPeer(id: string, text: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/messages`,
+      { text },
+    );
   }
 
   // Engineering items (Phase 7, #212, #214): read, discard, and propose
@@ -929,6 +1059,40 @@ export interface Page<T> {
 
 export type TaskStatus = 'open' | 'done' | 'cancelled';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
+
+export type PeerLevel = 'friend' | 'partner';
+
+/** A pairing in progress. ``name`` is the other side's own choice:
+ * untrusted, shown only in quotes. */
+export interface Pairing {
+  id: string;
+  fingerprint: string;
+  name: string | null;
+  role: 'inviter' | 'redeemer' | null;
+  /** Redeemer side: read this to the inviter's owner. */
+  number: string | null;
+  ready_to_confirm: boolean;
+  expires_at: string | null;
+}
+
+export interface Peer {
+  id: string;
+  fingerprint: string;
+  name: string | null;
+  level: PeerLevel;
+}
+
+/** A message from another assistant. ``text`` is untrusted (rule 7). */
+export interface PeerMessage {
+  id: string;
+  peer_id: string;
+  peer_name: string | null;
+  sent_at: string;
+  received_at: string;
+  words: number;
+  text: string;
+  untrusted: true;
+}
 
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,
  * unless it touches a protected part of the assistant, a Claude Code prompt

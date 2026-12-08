@@ -16,6 +16,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { formatDateTime } from '@/format';
+import { onEmailChecked } from '@/google/emailCheck';
 import { accessSentence } from '@/google/grants';
 import { useTheme } from '@/theme';
 
@@ -84,6 +85,20 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
       .catch((err: unknown) => active && setError(messageFor(err)));
     return () => {
       active = false;
+    };
+  }, [fetchStatus]);
+
+  // A finished email check changes the counts and last sync (#371).
+  useEffect(() => {
+    let active = true; // a fetch still in flight after unmount sets nothing
+    const off = onEmailChecked(() => {
+      fetchStatus()
+        .then((s) => active && setStatus(s))
+        .catch(() => undefined); // keep what's shown; the next open reloads
+    });
+    return () => {
+      active = false;
+      off();
     };
   }, [fetchStatus]);
 

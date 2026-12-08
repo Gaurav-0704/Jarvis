@@ -66,7 +66,7 @@ export function Thread({
   );
   // Agent results arrive in the background: check for new messages while the
   // thread is open, and when it's opened again or the app comes back.
-  useRefreshOnFocus(list.refreshTop, THREAD_POLL_MS);
+  useRefreshOnFocus(list.refreshTop, { everyMs: THREAD_POLL_MS });
   // The web build doesn't use `inverted`: react-native-web 0.21 flipped the
   // list three times, showing the thread upside down (#81). It lists the
   // messages oldest first, keeps to the newest one at the bottom, and loads
