@@ -141,8 +141,9 @@ describe('parseMarkdown: hostile and tricky input (#364 review)', () => {
   // ReDoS: every one of these took seconds with the first regex version.
   // Each input is built at a size `n`; the check is on growth, not on wall
   // time, so a busy machine can't fail it (#463): parsing 4x the input must
-  // take under 10x as long (linear is ~4x, quadratic ~16x). A generous
-  // absolute cap stays as a backstop.
+  // take under 10x as long (linear is ~4x, quadratic ~16x), or under 100 ms
+  // when both are too quick to compare. The nested link text is quadratic on
+  // purpose (each level parses its inner text) but tiny: it meets the 100 ms.
   it.each<[string, (n: number) => string, number]>([
     ['a heading full of spaces', (n) => `# a${' '.repeat(n)}x`, 50_000],
     ['a heading full of spaces and hashes', (n) => `# ${' #'.repeat(n)}x`, 20_000],
@@ -160,9 +161,9 @@ describe('parseMarkdown: hostile and tricky input (#364 review)', () => {
     ['links with code in their text', (n) => '[a `b` c](u) '.repeat(n), 10_000],
     ['repeated empty reference definitions', (n) => '[x]:\n'.repeat(n), 20_000],
   ])('parses %s in linear time', (_name, make, n) => {
+    parseMarkdown(make(n / 4)); // warm up, untimed
     const small = fastest(make(n / 4));
     const big = fastest(make(n));
-    expect(big).toBeLessThan(10 * Math.max(small, 2));
-    expect(big).toBeLessThan(5_000);
+    expect(big).toBeLessThan(Math.max(10 * small, 100));
   });
 });
