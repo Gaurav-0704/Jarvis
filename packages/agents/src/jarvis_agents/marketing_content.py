@@ -7,6 +7,8 @@ from the task thread and returns typed drafts, checked here:
 * each draft has a fixed **kind** (post, email, article, page copy,
   outline), a title, the audience and channel the owner asked for, and a
   **body** of copy;
+* a **cost** for its channel (ADR 0043 D3): a level the owner sees as a
+  label, and short text that is shown only when it cites a source;
 * every factual statement in the body is also listed in its **facts**,
   word for word, each citing the owner messages it comes from (rule 6).
   Code checks that each fact appears in the body, so the verifier checks
@@ -43,11 +45,14 @@ from jarvis_agents.output import (
 )
 from jarvis_agents.roles import Role
 from jarvis_agents.strategy_research import (
+    COST_SCHEMA,
     MAX_TEXT_CHARS,
+    Cost,
     cited_sources,
     clean_questions,
     exact_fields,
     nonempty_text,
+    parse_cost,
     sourced_questions,
 )
 
@@ -72,7 +77,7 @@ class DraftKind(StrEnum):
 
 _STRINGS = {"type": "array", "items": {"type": "string"}}
 _FACT_FIELDS = ("text", "sources")
-_DRAFT_FIELDS = ("kind", "title", "audience", "channel", "body", "facts")
+_DRAFT_FIELDS = ("kind", "title", "audience", "channel", "cost", "body", "facts")
 
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -87,6 +92,7 @@ RESULT_SCHEMA: dict[str, Any] = {
                     "title": {"type": "string"},
                     "audience": {"type": "string"},
                     "channel": {"type": "string"},
+                    "cost": COST_SCHEMA,
                     "body": {"type": "string"},
                     "facts": {
                         "type": "array",
@@ -131,6 +137,8 @@ class Draft:
     channel: str
     body: str
     facts: tuple[Fact, ...]
+    # None only for a draft parsed before costs existed (ADR 0043 D3).
+    cost: Cost | None = None
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,8 @@ class ContentResult:
     prompt_ref: str = ""
     # Questions dropped for carrying a figure the owner never gave (#174).
     dropped_questions: int = 0
+    # Cost texts held back for citing nothing (ADR 0043 D3, rule 6).
+    costs_held: int = 0
 
     def as_data(self, refs: Mapping[str, str] | None = None) -> str:
         """The result as JSON, for the CEO's review (code-serialised)."""
@@ -157,6 +167,7 @@ class ContentResult:
                         "title": d.title,
                         "audience": d.audience,
                         "channel": d.channel,
+                        **_cost_data(d, refs),
                         "body": d.body,
                         "facts": [
                             {
@@ -175,6 +186,18 @@ class ContentResult:
         )
 
 
+def _cost_data(d: Draft, refs: Mapping[str, str]) -> dict[str, Any]:
+    if d.cost is None:
+        return {}
+    return {
+        "cost": {
+            "level": d.cost.level.value,
+            "text": d.cost.text,
+            "sources": [refs.get(s, s) for s in d.cost.sources],
+        }
+    }
+
+
 def _fact(raw: object, known: Mapping[str, str], body: str) -> Fact:
     data = exact_fields(raw, _FACT_FIELDS, "fact")
     text = nonempty_text(data["text"], "fact text", MAX_TEXT_CHARS)
@@ -185,7 +208,8 @@ def _fact(raw: object, known: Mapping[str, str], body: str) -> Fact:
     return Fact(text=text, sources=cited_sources(data["sources"], known))
 
 
-def _draft(raw: object, known: Mapping[str, str]) -> Draft:
+def _draft(raw: object, known: Mapping[str, str]) -> tuple[Draft, bool]:
+    """A draft, and whether its cost text was held back."""
     data = exact_fields(raw, _DRAFT_FIELDS, "draft")
     try:
         kind = DraftKind(data["kind"])
@@ -196,7 +220,8 @@ def _draft(raw: object, known: Mapping[str, str]) -> Draft:
     facts = tuple(
         _fact(f, known, body) for f in clean_list(data["facts"], "facts", MAX_FACTS)
     )
-    return Draft(
+    cost, held = parse_cost(data["cost"], known)
+    draft = Draft(
         kind=kind,
         title=" ".join(nonempty_text(data["title"], "title", MAX_TITLE_CHARS).split()),
         audience=" ".join(
@@ -207,17 +232,20 @@ def _draft(raw: object, known: Mapping[str, str]) -> Draft:
         ),
         body=body,
         facts=facts,
+        cost=cost,
     )
+    return draft, held
 
 
 def parse_result(text: str, known_sources: Mapping[str, str]) -> ContentResult:
     """Check the department's JSON answer (see the module docstring)."""
     data = load_object(text, RESULT_SCHEMA["required"], "marketing content")
     summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
-    drafts = tuple(
+    parsed = [
         _draft(d, known_sources)
         for d in clean_list(data["drafts"], "drafts", MAX_DRAFTS)
-    )
+    ]
+    drafts = tuple(d for d, _ in parsed)
     questions = clean_questions(data["questions"])
     asked = len(data["questions"]) if isinstance(data["questions"], list) else 0
     if not (summary and (drafts or questions)):
@@ -229,6 +257,7 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> ContentResult:
         questions=questions,
         # Statements posing as questions were dropped (#194).
         dropped_questions=max(asked - len(questions), 0),
+        costs_held=sum(held for _, held in parsed),
     )
 
 
@@ -280,4 +309,5 @@ async def run[R: Reservation](
         - len(questions),
         request_id=response.request_id,
         prompt_ref=prompt.ref,
+        costs_held=result.costs_held,
     )
