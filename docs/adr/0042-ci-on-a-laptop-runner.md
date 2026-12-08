@@ -1,6 +1,6 @@
 # ADR 0042: CI runs on a self-hosted runner on the laptop
 
-Status: accepted (owner decision, 2026-12-07)
+Status: superseded (2026-12-08, #475): the repository went public, so CI is back on GitHub-hosted `ubuntu-24.04` runners, which are free for public repositories, and the laptop runner was removed. Accepted 2026-12-07 (owner decision).
 Issue: #420
 
 ## Context
