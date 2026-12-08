@@ -107,6 +107,23 @@ describe('GoogleSettings', () => {
     expect(open).toHaveBeenCalledWith(CONSENT);
   });
 
+  it.each([
+    ['ok', null],
+    ['partial', 'Some emails couldn’t be fetched; the next check tries them again.'],
+    ['error', 'The last check couldn’t reach Gmail; it will try again.'],
+  ])('says how the last sync went (%s, #177)', async (outcome, line) => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({
+        ...CONNECTED,
+        last_sync_at: '2026-12-04T10:00:00Z',
+        last_sync_outcome: outcome,
+      })),
+    });
+    await waitFor(() => expect(screen.getByText(/12 emails synced/)).toBeTruthy());
+    if (line) expect(screen.getByText(new RegExp(line))).toBeTruthy();
+    expect(screen.queryByText(/couldn’t/)).toBe(line ? screen.getByText(/couldn’t/) : null);
+  });
+
   it('says so when Google isn’t configured', async () => {
     await mount(<GoogleSettings open={jest.fn()} />, {
       googleStatus: jest.fn(async () => ({ ...DISCONNECTED, configured: false })),
