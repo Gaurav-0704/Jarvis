@@ -62,6 +62,8 @@ _FORGED_HEADERS = {
     "X-Auth-Request-Email": "owner@example.com",
     "Tailscale-User-Login": "owner@example.com",
     "X-Owner-Id": "00000000-0000-0000-0000-000000000001",
+    "X-User-Id": "00000000-0000-0000-0000-000000000001",
+    "Authorization": "Bearer x",
     "X-Scopes": "operator.admin",
     "X-Forwarded-For": "127.0.0.1",
     "X-Real-IP": "127.0.0.1",
