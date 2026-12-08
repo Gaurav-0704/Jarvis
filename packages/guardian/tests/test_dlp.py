@@ -1638,10 +1638,6 @@ def test_digits_one_at_a_time_after_a_verb_are_not_a_code(text: str) -> None:
 # --- #504 lows: code chains past markers and lines; 2-digit card groups ---------------
 
 
-def _codes(n: int) -> list[str]:
-    return [str(482913 + i * 68294) for i in range(n)]
-
-
 def _luhn_three_codes() -> list[str]:
     """Three six-digit codes that together pass the card checksum."""
     head = "48291355120777331"
