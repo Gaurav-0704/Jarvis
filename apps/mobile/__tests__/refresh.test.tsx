@@ -16,6 +16,7 @@ import {
   bundlesOf,
   CHECK_EVERY_MS,
   newVersionDeployed,
+  reloadWhenReady,
   runningBundles,
   versionChecker,
 } from '@/refresh/appVersion';
@@ -295,5 +296,59 @@ describe('a new deploy is picked up', () => {
     await check();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[1]).toEqual(['/', { cache: 'no-store', credentials: 'omit' }]);
+  });
+});
+
+describe('reload into a new deploy once the service worker holds it (#407 review)', () => {
+  /** A worker that answers `prepare-update` on the port it is given. */
+  function worker(answer: { ready: boolean } | null) {
+    const posted: unknown[] = [];
+    return {
+      posted,
+      container: {
+        controller: {
+          postMessage(message: unknown, transfer: Transferable[]) {
+            posted.push(message);
+            if (answer) (transfer[0] as MessagePort).postMessage(answer);
+          },
+        },
+      },
+    };
+  }
+
+  it('without a service worker, reloads at once', async () => {
+    const reload = jest.fn();
+    await expect(reloadWhenReady(reload, { controller: null })).resolves.toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the worker to store the build, and reloads once it is ready', async () => {
+    const reload = jest.fn();
+    const w = worker({ ready: true });
+    await expect(reloadWhenReady(reload, w.container)).resolves.toBe(true);
+    expect(w.posted).toEqual([{ type: 'prepare-update' }]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload while the core is unreachable', async () => {
+    const reload = jest.fn();
+    const answer = { ready: false, reason: 'unreachable' };
+    await expect(reloadWhenReady(reload, worker(answer).container)).resolves.toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads when the core answered but the worker can't store the build (#407 final review)", async () => {
+    // Online, the reload gets the new build from the network; staying on
+    // the old one would ask again on every return.
+    const reload = jest.fn();
+    const answer = { ready: false, reason: 'cannot-store' };
+    await expect(reloadWhenReady(reload, worker(answer).container)).resolves.toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload when the worker never answers', async () => {
+    const reload = jest.fn();
+    await expect(reloadWhenReady(reload, worker(null).container, 50)).resolves.toBe(false);
+    expect(reload).not.toHaveBeenCalled();
   });
 });
