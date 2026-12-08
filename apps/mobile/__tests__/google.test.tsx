@@ -15,7 +15,7 @@ import GoogleCallbackScreen, { callbackParams, forgetCallbackParams, REDEEM_TIME
 
 const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: mockReplace }),
+  useRouter: () => ({ push: jest.fn(), replace: mockReplace, canGoBack: () => true }),
   useLocalSearchParams: () => ({ id: 'e1' }),
   Stack: { Screen: () => null },
 }));
