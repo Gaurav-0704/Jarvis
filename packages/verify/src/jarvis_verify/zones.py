@@ -17,11 +17,12 @@ abbreviations (``ET``, ``PST``, ``CET``, ``JST`` ...). A bare offset
 Two-letter US forms (``ET``, ``CT``, ``MT``, ``PT``) are also words ("3pm
 PT appointment" is physical therapy, #105): they count only in upper case
 and at the end of a clause (a date word may follow). A time right before
-one that doesn't count is unverifiable, never plain. A four-digit offset counts only after an HH:MM
-clock, when it is a real UTC offset and can't be the end of a range
-("10:00 -1200", #251). A bare "1200Z" needs a time word before it. Offsets
-must be real ones and other zone abbreviations make a time unverifiable,
-both from dateparser's table (``zone_data``, data only, BSD-3-Clause).
+one that doesn't count is unverifiable, never plain. A four-digit offset
+counts only after an HH:MM clock, when it is a real UTC offset and can't
+be the end of a range ("10:00 -1200", #251). A bare "1200Z" needs a
+time word before it. Offsets must be real ones and other zone
+abbreviations make a time unverifiable, both from dateparser's table
+(``zone_data``, data only, BSD-3-Clause).
 """
 
 from __future__ import annotations
