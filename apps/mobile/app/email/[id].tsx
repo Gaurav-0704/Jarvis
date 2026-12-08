@@ -93,7 +93,15 @@ export default function EmailScreen() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ headerShown: true, title: 'Email' }} />
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          title: 'Email',
+          // Follow the theme, like the task and person pages (#377).
+          headerStyle: { backgroundColor: t.surface },
+          headerTintColor: t.text,
+        }}
+      />
       <ScrollView contentContainerStyle={styles.content}>
         {error && (
           <Text accessibilityRole="alert" style={{ color: t.danger }}>
