@@ -692,6 +692,44 @@ def test_a_locked_live_invite_is_not_under_the_global_cap(
         assert refused.value.code == code and asked == cap
 
 
+@pytest.mark.parametrize("gone", ["ended", "swept"])
+def test_an_ended_or_swept_invites_lookup_is_under_the_global_cap(
+    two: Two, gone: str
+) -> None:
+    """#491 review: only a live invite is exempt from the global cap. Once the
+    invite ended (its key cleared) or the sweep deleted it, its lookup is as
+    unknown as any other. Control: the same lookup, live, is never asked."""
+    from jarvis_core import federation_pairing
+
+    invite = parse_invite(_invite(two))
+    settings = two.alice.app.state.settings
+    asked: list[str] = []
+
+    def over() -> bool:
+        asked.append("cap")
+        return True
+
+    def step() -> str:
+        asked.clear()
+        body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
+        refuse = federation_pairing._Refuse
+        with two.alice.factory() as db, pytest.raises(refuse) as refused:
+            federation_pairing.pair_step(
+                db, settings, body, "0" * 64, datetime.now(UTC), over_global=over
+            )
+        code: str = refused.value.code
+        return code
+
+    assert step() != "busy" and asked == []  # control: live, never asked
+    with two.alice.factory() as db, db.begin():
+        row = db.scalars(select(FederationInvite)).one()
+        if gone == "ended":
+            row.end()
+        else:
+            db.delete(row)
+    assert step() == "busy" and asked == ["cap"]
+
+
 # --- after pairing ------------------------------------------------------------
 
 
