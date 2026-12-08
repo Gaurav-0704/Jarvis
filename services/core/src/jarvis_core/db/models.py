@@ -20,6 +20,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -139,6 +140,11 @@ class AuthSession(Base):
     # Last request on this session; a session idle past the setting ends.
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # "Keep me signed in on this device" (#397, ADR 0041): the idle limit is
+    # the kept one (default the whole 7 days); the expiry stays absolute.
+    kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
 
@@ -827,6 +833,8 @@ class ChecklistItem(Base):
 
 
 TASK_RUN_STATUSES = ("running", "done", "failed")
+# How a finished run ended (#392): set by code when it closes.
+TASK_RUN_OUTCOMES = ("answered", "stopped", "failed")
 
 
 class TaskRun(Base):
@@ -842,6 +850,10 @@ class TaskRun(Base):
     __tablename__ = "task_runs"
     __table_args__ = (
         CheckConstraint(_in("status", TASK_RUN_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "outcome IS NULL OR " + _in("outcome", TASK_RUN_OUTCOMES),
+            name="outcome_valid",
+        ),
         Index(
             "uq_task_runs_one_running",
             "task_id",
@@ -849,6 +861,8 @@ class TaskRun(Base):
             postgresql_where=text("status = 'running'"),
         ),
         Index("ix_task_runs_status", "status"),
+        # For the SET NULL when a note is deleted (#392).
+        Index("ix_task_runs_note_id", "note_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -870,6 +884,12 @@ class TaskRun(Base):
     # process is gone (see personal.fail_stale_runs).
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How it ended (#392), null while running; and the system message that
+    # ended a stopped or failed run, if one was left.
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    note_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
 
 
 class Capture(Base):
@@ -912,6 +932,15 @@ class Approval(Base):
         CheckConstraint(_in("exec_status", EXEC_STATUSES), name="exec_status_valid"),
         CheckConstraint(_in("mode", APPROVAL_MODES), name="mode_valid"),
         Index("ix_approvals_owner_created", "owner_id", "created_at"),
+        # A proposal made again from a refused one (#370) names its parent,
+        # always of the same owner (#401): the key below can only point there.
+        UniqueConstraint("owner_id", "id", name="uq_approvals_owner_id_id"),
+        ForeignKeyConstraint(
+            ["owner_id", "proposed_from"],
+            ["approvals.owner_id", "approvals.id"],
+            name="fk_approvals_proposed_from_same_owner",
+        ),
+        Index("ix_approvals_owner_id_proposed_from", "owner_id", "proposed_from"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -957,6 +986,8 @@ class Approval(Base):
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     exec_ref: Mapped[str | None] = mapped_column(String(128))
     exec_error: Mapped[str | None] = mapped_column(String(64))
+    # The refused approval this one was proposed again from (#370, #401).
+    proposed_from: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class OutboundEvent(Base):

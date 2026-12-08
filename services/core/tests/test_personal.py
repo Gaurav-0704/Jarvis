@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import anyio
 import pytest
+from sealed_check import is_envelope
 from signing_client import SigningTestClient as TestClient
 from softauthn import issue_session
 from sqlalchemy import Engine, select, text, update
@@ -98,6 +99,7 @@ def handoff(**kw: Any) -> str:
 
 def plan(**kw: str) -> str:
     base = {
+        "cost": "free",
         "department": "life_admin",
         "brief": "Make a reminder to buy Maya's gift, due before Friday.",
         "reply": "I've asked Life Admin for a reminder.",
@@ -211,7 +213,7 @@ def test_handoff_is_planned_worked_and_reviewed(
         ("agent:life_admin", "agent.work"),
         ("agent:personal_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "personal_ceo_plan@2"
+    assert entries[0].details["prompt"] == "personal_ceo_plan@3"
     assert entries[1].details["items"] == 1
     assert entries[2].details["verdict"] == "accept"
     assert entries[2].details["level"] == "L3"
@@ -387,6 +389,8 @@ def test_unexpected_error_leaves_a_note_and_logs_no_text(
         _, _, _, task = _start(client, migrated_engine, app_settings, script)
     last = _thread(migrated_engine, task)[-1]
     assert (last.role, last.body) == ("system", personal.FAILED)
+    (run,) = _runs(migrated_engine, task.id)  # #392: the outcome, set by code
+    assert (run.status, run.outcome, run.note_id) == ("failed", "failed", last.id)
     # Positive control: the failure record itself was captured.
     assert any(r.getMessage() == "personal task failed" for r in caplog.records)
     for rec in caplog.records:
@@ -610,6 +614,8 @@ def test_startup_sweep_fails_only_runs_with_a_stale_heartbeat(
     (dead_run,) = _runs(migrated_engine, dead)
     assert dead_run.status == "failed" and dead_run.finished_at is not None
     assert _notes(migrated_engine, dead) == [personal.INTERRUPTED]
+    assert dead_run.outcome == "failed" and dead_run.note_id is not None
+    assert live_run.outcome is None
     with Session(migrated_engine) as db:
         (entry,) = db.scalars(
             select(AuditLogEntry).where(
@@ -709,12 +715,40 @@ def test_a_message_past_the_pass_limit_gets_a_note(
     (after,) = _runs(migrated_engine, task_id)
     assert (after.status, after.rerun) == ("done", False)
     assert _notes(migrated_engine, task_id) == [personal.UNANSWERED_LIMIT]
+    # It ran to its answer; the note after it doesn't change that (#392).
+    assert (after.outcome, after.note_id) == ("answered", None)
+
+
+def test_a_run_on_a_closed_task_stops_with_no_note(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#392 review: the owner closed the task; the run stops without a note
+    (none was left), and the turn says stopped with none."""
+    owner, h = _owner(migrated_engine, app_settings)
+    task_id = _task_with_run(migrated_engine, owner, beat_ago="1 second")
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(update(Task).where(Task.id == task_id).values(status="done"))
+    (row,) = _runs(migrated_engine, task_id)
+    app: Any = client.app
+    _install(client, FakeProvider(responder=StepScript()))
+    personal.run_task(
+        app.state.session_factory,
+        app.state.gateway,
+        owner_id=owner,
+        task_id=task_id,
+        run_id=row.id,
+    )
+    (run,) = _runs(migrated_engine, task_id)
+    assert (run.status, run.outcome, run.note_id) == ("done", "stopped", None)
+    assert _notes(migrated_engine, task_id) == []
+    turn = client.get(f"/tasks/{task_id}/turn", headers=h).json()
+    assert turn == {"state": "stopped", "note": None}
 
 
 def test_a_message_waiting_on_a_stopped_run_gets_a_note(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
-    owner, _ = _owner(migrated_engine, app_settings)
+    owner, h = _owner(migrated_engine, app_settings)
     with Session(migrated_engine) as db, db.begin():
         db.execute(
             update(UserSettings)
@@ -738,7 +772,12 @@ def test_a_message_waiting_on_a_stopped_run_gets_a_note(
         orchestrator.PAUSED_MID_RUN,
         personal.UNANSWERED_STOPPED,
     ]
-    assert _runs(migrated_engine, task_id)[0].status == "done"
+    (run,) = _runs(migrated_engine, task_id)
+    assert (run.status, run.outcome) == ("done", "stopped")
+    # #392: the turn shows the note that stopped the run, not the
+    # unanswered-message note written after it.
+    turn = client.get(f"/tasks/{task_id}/turn", headers=h).json()
+    assert turn == {"state": "stopped", "note": orchestrator.PAUSED_MID_RUN}
 
 
 @pytest.mark.parametrize(
@@ -876,6 +915,10 @@ def test_a_run_past_its_deadline_writes_nothing_more(
     assert run.status == "failed"
     bodies = [(m.role, m.body) for m in _thread(migrated_engine, task)]
     assert bodies[-1] == ("system", personal.OVERDUE)
+    # #392: failed in-run by the deadline, with its note as the outcome.
+    assert run.outcome == "failed"
+    turn = client.get(f"/tasks/{task.id}/turn", headers=h).json()
+    assert turn == {"state": "failed", "note": personal.OVERDUE}
     assert not [b for r, b in bodies if r == "assistant"]  # the plan wasn't shown
 
 
@@ -1196,7 +1239,7 @@ def test_the_task_keeps_its_structured_scope_sealed(
             text("SELECT title, scope, scope_people FROM tasks WHERE id = :i"),
             {"i": task.id},
         ).one()
-    assert all(v.startswith("v1:") and "Maya" not in v for v in raw)
+    assert all(is_envelope(v) for v in raw)  # sealed, not plain (#511)
 
 
 def test_an_injected_extra_item_is_held_back_and_audited(

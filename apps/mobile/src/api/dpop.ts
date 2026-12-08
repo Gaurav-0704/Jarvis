@@ -38,6 +38,9 @@ export interface KeyStorage {
 }
 
 const ID_KEY = 'core.dpop';
+/** Where the current key id is kept per tab (sessionStorage). */
+export const DPOP_ID_KEY = ID_KEY;
+const KEPT = 'kept-session';
 const DB_NAME = 'core-dpop';
 const STORE = 'keys';
 const ALG = { name: 'ECDSA', namedCurve: 'P-256' } as const;
@@ -186,6 +189,37 @@ export function browserKeyStorage(): KeyStorage {
     },
     delete: async (id) => {
       await idb('readwrite', (s) => s.delete(id));
+    },
+  };
+}
+
+/** A kept session (ADR 0041): the token, its key's id and its expiry, kept
+ * in IndexedDB next to the non-extractable key, so it survives the app being
+ * closed. Useless without that key (every request needs its proof). */
+export interface KeptRecord {
+  token: string;
+  keyId: string | null;
+  expiresAt: string;
+}
+
+export interface KeptStorage {
+  get(): Promise<KeptRecord | null>;
+  put(record: KeptRecord): Promise<void>;
+  delete(): Promise<void>;
+}
+
+/** The kept-session record in the keys database (same store, fixed key). */
+export function browserKeptStorage(): KeptStorage {
+  return {
+    get: async () => {
+      const value = (await idb('readonly', (s) => s.get(KEPT))) as KeptRecord | undefined;
+      return value && typeof value.token === 'string' ? value : null;
+    },
+    put: async (record) => {
+      await idb('readwrite', (s) => s.put(record, KEPT));
+    },
+    delete: async () => {
+      await idb('readwrite', (s) => s.delete(KEPT));
     },
   };
 }

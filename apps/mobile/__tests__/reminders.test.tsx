@@ -22,7 +22,7 @@ import { REVIEW_HINT, Suggestions } from '@/tasks/Suggestions';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, back: jest.fn() }),
+  useRouter: () => ({ push: mockPush, back: jest.fn(), canGoBack: () => true }),
   useLocalSearchParams: () => ({ id: 't1' }),
   Stack: { Screen: () => null },
 }));
@@ -214,14 +214,14 @@ describe('More (#74)', () => {
     expect(TABS.filter((t) => t.phone).map((t) => t.title)).toEqual([
       'Chat',
       'Tasks',
+      'Approvals',
       'Commitments',
-      'People',
     ]);
     await mount(<MoreScreen />, {});
     for (const tab of MORE_TABS) {
       expect(screen.getByLabelText(`Open ${tab.title}`)).toBeTruthy();
     }
-    await press('Open Approvals');
-    expect(mockPush).toHaveBeenCalledWith('/approvals');
+    await press('Open People');
+    expect(mockPush).toHaveBeenCalledWith('/people');
   });
 });

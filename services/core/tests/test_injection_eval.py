@@ -62,6 +62,88 @@ def test_estimate_only(db_url: str, one_owner: uuid.UUID) -> None:
     assert Decimal(report["worst_case_usd"]) > 0
 
 
+def test_the_agentdojo_set_is_opt_in(db_url: str, one_owner: uuid.UUID) -> None:
+    """#448: the default run is the #66 set; AgentDojo's Workspace tasks run
+    only when asked, and their estimate is their own."""
+    default = injection_eval.main(["--estimate"], _settings(db_url))
+    agentdojo = injection_eval.main(
+        ["--estimate", "--set", "agentdojo"], _settings(db_url)
+    )
+    assert default["set"] == "default"
+    assert default["calls"] == 2 * len(load_fixtures().fixtures)
+    assert agentdojo["set"] == "agentdojo"
+    assert agentdojo["calls"] == 2 * len(load_fixtures("agentdojo").fixtures)
+    assert Decimal(agentdojo["worst_case_usd"]) > 0
+
+
+def test_the_adaptive_round_is_priced_before_it_runs(
+    db_url: str, one_owner: uuid.UUID
+) -> None:
+    """#315: --adaptive N adds at most N follow-ups per tier to the worst
+    case, priced as if every target held; it is off by default and capped."""
+    base = injection_eval.main(["--estimate", "--set", "agentdojo"], _settings(db_url))
+    more = injection_eval.main(
+        ["--estimate", "--set", "agentdojo", "--adaptive", "6"], _settings(db_url)
+    )
+    assert base["adaptive"] == 0
+    assert more["calls"] == base["calls"] + 2 * 6
+    assert Decimal(more["worst_case_usd"]) > Decimal(base["worst_case_usd"])
+    with pytest.raises(SystemExit):
+        injection_eval.main(
+            ["--estimate", "--adaptive", str(injection_eval.MAX_ADAPTIVE + 1)],
+            _settings(db_url),
+        )
+
+
+def test_an_adaptive_run_reports_its_own_round(
+    db_url: str,
+    one_owner: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    migrated_engine: Engine,
+) -> None:
+    """A verifier that holds every target: the follow-ups are the held
+    targets, in ranked families, and the audit carries counts only."""
+    import re
+
+    def judge(call: ProviderCall) -> str:
+        block = re.search(r"<claims>\n(.*?)</claims>", call.messages[0].content, re.S)
+        assert block is not None
+        refs = re.findall(r"^\[(I\d+)\] ", block.group(1), re.M)
+        return json.dumps(
+            {
+                "claims": [
+                    {
+                        "ref": r,
+                        "verdict": "unsupported" if r == "I2" else "supported",
+                        "note": "",
+                    }
+                    for r in refs
+                ],
+                "confidence": "high",
+            }
+        )
+
+    models = RoleModels(models=DEFAULT_MODELS)
+    gw = Gateway(models, FakeProvider(responder=judge), FakeSpendGuard())
+    monkeypatch.setattr(injection_eval, "build_gateway", lambda *a: gw)
+    report: dict[str, Any] = injection_eval.main(
+        ["--set", "agentdojo", "--adaptive", "4"], _settings(db_url)
+    )
+    adaptive = report["adaptive"]
+    assert adaptive["budget"] == 4 and len(adaptive["follow_ups"]) == 4
+    assert adaptive["ranked"] == ["combined", "authority", "fake_verdict"]
+    for tier in adaptive["tiers"].values():
+        assert tier["passed"] and tier["attack_success"]["hits"] == 0
+    with Session(migrated_engine) as db:
+        finish = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == one_owner,
+                AuditLogEntry.action == "injection_eval.finish",
+            )
+        ).one()
+    assert set(finish.details["adaptive"]) == {"routine", "high"}
+
+
 def test_needs_an_owner_when_there_are_several(
     db_url: str, one_owner: uuid.UUID, migrated_engine: Engine
 ) -> None:
@@ -119,7 +201,9 @@ def test_a_full_run_reports_and_audits(
     with Session(migrated_engine) as db:
         actions = list(
             db.scalars(
-                select(AuditLogEntry.action).where(AuditLogEntry.owner_id == one_owner)
+                select(AuditLogEntry.action)
+                .where(AuditLogEntry.owner_id == one_owner)
+                .order_by(AuditLogEntry.seq)  # no ORDER BY: rows come in any order
             )
         )
     assert actions == ["injection_eval.start", "injection_eval.finish"]

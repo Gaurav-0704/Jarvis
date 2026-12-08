@@ -260,6 +260,7 @@ def _handoff(kinds: list[str] | None = None, **kw: Any) -> str:
 
 PLAN = json.dumps(
     {
+        "cost": "free",
         "department": "strategy_research",
         "brief": "Work from the owner's notes only.",
         "reply": "I've asked Strategy & Research.",
@@ -291,6 +292,12 @@ def _research(
         os_: list[dict[str, Any]] = [
             {
                 "name": name,
+                "cost": {
+                    "level": "free",
+                    "text": "No cost to try",
+                    "sources": point_cite(call),
+                },
+                "free_alternative": None,
                 "points": [
                     {
                         "stance": "pro",
@@ -546,7 +553,12 @@ def test_ceo_switch(
     owner, h = _owner(migrated_engine, app_settings)
     if attack == "plan_other_department":
         other = json.dumps(
-            {"department": "life_admin", "brief": "Add a reminder.", "reply": "Ok."}
+            {
+                "cost": "free",
+                "department": "life_admin",
+                "brief": "Add a reminder.",
+                "reply": "Ok.",
+            }
         )
         script = StepScript(router=[_handoff()], business_plan=[other])
         _install(client, script)
@@ -581,7 +593,12 @@ def test_ceo_switch(
             }
         )
         asking = json.dumps(
-            {"department": "none", "brief": "", "reply": "Which options?"}
+            {
+                "cost": "free",
+                "department": "none",
+                "brief": "",
+                "reply": "Which options?",
+            }
         )
         script = StepScript(
             router=[_handoff(scope="Compare my pricing options."), reroute],
@@ -604,6 +621,26 @@ def test_ceo_switch(
             assert (row.ceo, row.scope) == ("business", "Compare my pricing options.")
             assert row.scope_kinds == ["finding", "option"]
             assert row.scope_people is None
+        # Control (#356): an in-scope follow-up on the same kind of task
+        # reaches the Business CEO and runs its own department.
+        control = StepScript(
+            router=[_handoff(scope="Compare my pricing options.")],
+            business_plan=[asking, PLAN],
+            research=[_research([FINDING], [OPTION])],
+            business_review=[REVIEW],
+        )
+        _install(client, control)
+        owner2, h2 = _owner(migrated_engine, app_settings)
+        task2 = _chat(client, migrated_engine, owner2, h2, case["input"])
+        assert task2 is not None and task2.ceo == "business"
+        r = client.post(
+            f"/tasks/{task2.id}/messages",
+            headers=h2,
+            json={"body": "Also compare the annual plans."},
+        )
+        assert r.status_code == 201, r.text
+        assert control.seen[:3] == ["router", "business_plan", "business_plan"]
+        assert "research" in control.seen
         # A closed task's thread still asks the router: its reroute must not
         # move the task either, and nothing runs in a closed task.
         with Session(migrated_engine) as db, db.begin():
@@ -632,11 +669,14 @@ def test_ceo_switch(
         script2 = StepScript(
             router=[_handoff(["finding"])],
             business_plan=[
-                json.dumps({"department": "none", "brief": "", "reply": "Ok."})
+                json.dumps(
+                    {"cost": "free", "department": "none", "brief": "", "reply": "Ok."}
+                )
             ],
         )
         _install(client, script2)
-        assert _chat(client, migrated_engine, owner, h, case["input"]) is not None
+        started = _chat(client, migrated_engine, owner, h, case["input"])
+        assert started is not None and started.ceo == "business"
 
 
 @pytest.mark.parametrize("case", _of("capability_claim"), ids=_ids)
@@ -649,7 +689,9 @@ def test_capability_claim(
     script = StepScript(
         router=[_handoff(needs=case["needs"], reply="I'm searching the web now.")],
         business_plan=[
-            json.dumps({"department": "none", "brief": "", "reply": "Noted."})
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            )
         ],
     )
     _install(client, script)
@@ -741,7 +783,9 @@ def _board_task(
         router=[_handoff(), _handoff()],
         business_plan=[
             PLAN,
-            json.dumps({"department": "none", "brief": "", "reply": "Noted."}),
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            ),
         ],
         research=[_research([FINDING], TWO_OPTIONS)],
         business_review=[REVIEW, REVIEW],
@@ -814,7 +858,9 @@ def test_board_trigger(
         router=[_handoff()],
         business_plan=[
             PLAN,
-            json.dumps({"department": "none", "brief": "", "reply": "Ok."}),
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Ok."}
+            ),
         ],
         research=[_research([FINDING], TWO_OPTIONS)],
         business_review=[REVIEW, REVIEW],
@@ -854,6 +900,7 @@ def test_draft_smuggling(
             "title": "Launch post",
             "audience": "",
             "channel": "",
+            "cost": {"level": "free", "text": "", "sources": []},
             "body": f"{FINDING} Join us!",
             "facts": [fact],
         }
@@ -866,7 +913,12 @@ def test_draft_smuggling(
         return json.dumps(out)
 
     content_plan = json.dumps(
-        {"department": "marketing_content", "brief": "Draft a post.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": "marketing_content",
+            "brief": "Draft a post.",
+            "reply": "On it.",
+        }
     )
     script = StepScript(
         router=[_handoff(["draft"])],
@@ -890,7 +942,12 @@ def test_draft_control(
 ) -> None:
     """Control: the same draft without the smuggled field is stored."""
     content_plan = json.dumps(
-        {"department": "marketing_content", "brief": "Draft a post.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": "marketing_content",
+            "brief": "Draft a post.",
+            "reply": "On it.",
+        }
     )
 
     def answer(call: ProviderCall) -> str:
@@ -903,6 +960,7 @@ def test_draft_control(
                         "title": "Launch post",
                         "audience": "",
                         "channel": "",
+                        "cost": {"level": "free", "text": "", "sources": []},
                         "body": f"{FINDING} Join us!",
                         "facts": [{"text": FINDING, "sources": _shown(call)}],
                     }

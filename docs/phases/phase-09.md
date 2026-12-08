@@ -66,7 +66,7 @@ Other brief and roadmap text that names this work:
 | Text | Where | How this phase covers it |
 |---|---|---|
 | "App (Expo): web first, then iPhone, Android, desktop." | Brief section 5 | iPhone and Android: this phase. **Desktop: not in any slice; shown to the owner as D10** (recommendation: the web app installed as a desktop app, no wrapper) |
-| "push" | Brief section 10, item 1; moved here by the owner in Phase 1 (`docs/phases/phase-01.md`, "Phase 1 ships Web Push only. Native push moves to Phase 9"; ADR 0006) | Slice 3 (#265): iOS through APNs first (the owner enrolled, 2026-12-06), then Android through FCM (D5) |
+| "push" | Brief section 10, item 1; moved here by the owner in Phase 1 (`docs/phases/phase-01.md`, "Phase 1 ships Web Push only. Native push moves to Phase 9"; ADR 0006) | Slice 3 (#265): iOS through APNs, then Android through FCM (D5). Native iOS checks wait for a future enrollment; no store publishing planned (2026-12-08, ADR 0044). The daily app uses Web Push (#347) |
 | "Notifications: push; repeated for approvals; phone call only for emergencies." | Brief section 6 | Native push carries the same notification kinds and the same fixed, content-free text as Web Push (ADR 0006); approval reminders unchanged |
 | EAS build profiles, app icons, splash, bundle ids, permissions text, store listing text and screenshots, privacy policy, data-safety and privacy-label answers, a written submission checklist | `docs/ROADMAP.md`, owner decisions 2026-12-05 | #261 (profiles, icons, splash, bundle ids, permission texts) and #266 (the rest) |
 | "privacy policy" | Brief section 10, item 11 (Phase 11, Track D) | Slice 4 writes the app's privacy policy (stores require one); Phase 11 reuses it for the public release. The coordinator is told so the two tracks don't write two |
@@ -134,7 +134,7 @@ Until enrollment, this is the iPhone app. The web app already has the basics: a 
    - Tailscale off and on.
 
 ### Slice 2: native sign-in, pairing and build profiles (`phase-09/slice-2-native-core`)
-Tested on the owner's iPhone through EAS internal distribution as soon as the enrollment and device registration are through (iPhone first), and on the Android emulator while building. The Android device is tested last, at the gate.
+Native iOS checks wait for a future enrollment; no store publishing planned (2026-12-08, ADR 0044). Android is checked on the emulator while building. The Android device is tested last, at the gate.
 6. **#261 Config and build profiles.**
    - Bundle id and Android package (D2). Display name "Assistant", as now: the assistant name is a user setting, never in the binary.
    - EAS profiles:
@@ -152,7 +152,7 @@ Tested on the owner's iPhone through EAS internal distribution as soon as the en
    - It makes a non-exportable P-256 key, returns its public JWK and signs proofs.
    - It plugs into the existing `Prover` interface, so `client.ts` (clock-skew retry included, #113) is unchanged.
    - A missing or broken key store means no proof and no session. No bearer fallback (ADR 0016).
-   - Tested on the owner's iPhone (Secure Enclave) by internal distribution, then the Android emulator; the owner's Android device last, at the gate.
+   - Tested on the Android emulator (native iOS checks wait for a future enrollment; no store publishing planned); the owner's Android device last, at the gate.
 8. **#263 Browser-sheet ceremonies** (ADR 0023, D1).
    - New core routes (protected path: auth and approvals):
      - **Hand-off start.**

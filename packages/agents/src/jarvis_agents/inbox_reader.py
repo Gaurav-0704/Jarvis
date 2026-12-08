@@ -42,9 +42,10 @@ CURRENCIES = ("USD", "EUR", "GBP", "CAD", "AUD", "INR", "JPY", "CHF")
 PAST_DAYS = 60
 FUTURE_DAYS = 400
 MAX_AMOUNT = Decimal("10000000")
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
-_AMOUNT = re.compile(r"\d{1,9}(?:\.\d{1,2})?")
+# ASCII digits only: \d also matches digits of other scripts (#445).
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+_AMOUNT = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,2})?")
 ITEM_FIELDS = ("kind", "date", "time", "amount", "currency")
 
 _NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}

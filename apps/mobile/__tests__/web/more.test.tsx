@@ -19,7 +19,9 @@ import { MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../../app/(tabs)/activity';
 import DraftsScreen from '../../app/(tabs)/drafts';
+import InboxScreen from '../../app/(tabs)/inbox';
 import EngineeringScreen from '../../app/(tabs)/engineering';
+import AssistantsScreen from '../../app/(tabs)/assistants';
 import ApprovalsScreen from '../../app/(tabs)/approvals';
 import CalendarScreen from '../../app/(tabs)/calendar';
 import CommitmentsScreen from '../../app/(tabs)/commitments';
@@ -30,9 +32,6 @@ import MoreScreen from '../../app/(tabs)/more';
 import PeopleScreen from '../../app/(tabs)/people';
 import SettingsScreen from '../../app/(tabs)/settings';
 import TasksScreen from '../../app/(tabs)/tasks';
-
-// Icon fonts are bundled assets, not available to jsdom.
-jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 const EMPTY = { items: [], next_cursor: null };
@@ -53,7 +52,11 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     decisions: async () => EMPTY,
     activity: async () => EMPTY,
     drafts: async () => EMPTY,
+    emails: async () => EMPTY,
     engineeringItems: async () => EMPTY,
+    pairings: async () => [],
+    peers: async () => [],
+    peerMessages: async () => [],
     calendarEvents: async () => [],
     settings: async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' }),
     devices: async () => [],
@@ -113,7 +116,9 @@ const ROUTES = {
   '(tabs)/approvals': ApprovalsScreen,
   '(tabs)/decisions': DecisionsScreen,
   '(tabs)/drafts': DraftsScreen,
+  '(tabs)/inbox': InboxScreen,
   '(tabs)/engineering': EngineeringScreen,
+  '(tabs)/assistants': AssistantsScreen,
   '(tabs)/activity': ActivityScreen,
   '(tabs)/calendar': CalendarScreen,
   '(tabs)/settings': SettingsScreen,
@@ -147,10 +152,12 @@ async function click(label: string) {
 }
 
 const SHOWN: Record<string, string> = {
-  approvals: 'Nothing waiting for approval',
+  people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  inbox: 'No emails yet',
   engineering: 'No engineering items yet',
+  assistants: 'No other assistants yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
   settings: 'Assistant name',
@@ -184,5 +191,22 @@ describe('web build, phone width', () => {
     expect(pathname()).toBe(`/${name}`);
     expect(text()).toContain(SHOWN[name]!);
     expect(text()).not.toMatch(/Unmatched Route/i);
+  });
+});
+
+describe('browser tab title (#382)', () => {
+  it('names the open screen with the owner’s assistant name', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/tasks`);
+    expect(document.title).toBe('Tasks · Friday');
+    await click('More');
+    await click('Open People');
+    expect(document.title).toBe('People · Friday');
+  });
+
+  it('Chat is the assistant itself', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/`);
+    expect(document.title).toBe('Friday');
   });
 });

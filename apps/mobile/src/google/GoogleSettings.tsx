@@ -16,6 +16,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { formatDateTime } from '@/format';
+import { onEmailChecked } from '@/google/emailCheck';
 import { useTheme } from '@/theme';
 
 const CONSENT_PREFIX = 'https://accounts.google.com/o/oauth2/v2/auth?';
@@ -29,6 +30,13 @@ export function isGoogleConsentUrl(url: string): boolean {
 export function openConsentPage(url: string): void {
   if (!isGoogleConsentUrl(url)) throw new Error('Not a Google consent page.');
   window.location.assign(url);
+}
+
+/** What the last sync's outcome adds to the status line (#177); nothing when it went fine. */
+function syncNote(outcome: string | null): string {
+  if (outcome === 'partial') return ' Some emails couldn’t be fetched; the next check tries them again.';
+  if (outcome === 'error') return ' The last check couldn’t reach Gmail; it will try again.';
+  return '';
 }
 
 function messageFor(err: unknown): string {
@@ -83,6 +91,20 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
       .catch((err: unknown) => active && setError(messageFor(err)));
     return () => {
       active = false;
+    };
+  }, [fetchStatus]);
+
+  // A finished email check changes the counts and last sync (#371).
+  useEffect(() => {
+    let active = true; // a fetch still in flight after unmount sets nothing
+    const off = onEmailChecked(() => {
+      fetchStatus()
+        .then((s) => active && setStatus(s))
+        .catch(() => undefined); // keep what's shown; the next open reloads
+    });
+    return () => {
+      active = false;
+      off();
     };
   }, [fetchStatus]);
 
@@ -151,7 +173,8 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
             {status.status === 'needs_reconnect'
               ? 'Google no longer accepts this connection. Disconnect, then connect again.'
               : `Read-only. ${status.emails} emails synced, ${status.open_items} open items.` +
-                (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '')}
+                (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '') +
+                syncNote(status.last_sync_outcome)}
           </CardMeta>
           {status.status === 'active' && Platform.OS === 'web' && (
             <View style={styles.wrap}>

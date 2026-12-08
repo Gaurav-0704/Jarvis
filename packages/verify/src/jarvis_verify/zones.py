@@ -13,6 +13,16 @@ Recognised zones: ``UTC``/``GMT`` with an optional offset (``UTC+5:30``),
 abbreviations (``ET``, ``PST``, ``CET``, ``JST`` ...). A bare offset
 (``10:00-12:00``) is read as a range, not a zone. Ambiguous abbreviations
 (``IST``, ``CST``, ``BST``) are read as listed below.
+
+Two-letter US forms (``ET``, ``CT``, ``MT``, ``PT``) are also words ("3pm
+PT appointment" is physical therapy, #105): they count only in upper case
+and at the end of a clause (a date word may follow). A time right before
+one that doesn't count is unverifiable, never plain. A four-digit offset
+counts only after an HH:MM clock, when it is a real UTC offset and can't
+be the end of a range ("10:00 -1200", #251). A bare "1200Z" needs a
+time word before it. Offsets must be real ones and other zone
+abbreviations make a time unverifiable, both from dateparser's table
+(``zone_data``, data only, BSD-3-Clause).
 """
 
 from __future__ import annotations
@@ -21,6 +31,8 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from jarvis_verify.zone_data import ABBREVIATION_OFFSETS, UTC_OFFSETS
 
 _ABBREVIATIONS: dict[str, str] = {
     "et": "America/New_York",
@@ -53,7 +65,42 @@ _ABBREVIATIONS: dict[str, str] = {
     "nzst": "Pacific/Auckland",
     "nzdt": "Pacific/Auckland",
 }
-_ABBR = "|".join(sorted(_ABBREVIATIONS, key=len, reverse=True))
+# Abbreviations that are also words: upper case only, and only at the end of
+# a clause (#105). The rest match in any case.
+_WORDLIKE = ("et", "ct", "mt", "pt")
+# Not followed, on the same line, by another word bar a few connectors and
+# date words: "3pm PT Monday", "3PM ET Dec 4" are zones (#470 review).
+_CLAUSE_END = (
+    r"(?![ \t]+(?!(?:on|at|to|for|and|or|until|till|today|tomorrow|tmrw|tonight"
+    r"|is|was|please|sharp|this|next"
+    r"|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?"
+    r"|sat(?:urday)?|sun(?:day)?"
+    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    r"|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)"
+    r"[a-z])"
+)
+_ABBR_LONG = "|".join(
+    sorted((a for a in _ABBREVIATIONS if a not in _WORDLIKE), key=len, reverse=True)
+)
+_ABBR_SHORT = rf"(?-i:{'|'.join(a.upper() for a in _WORDLIKE)})\b{_CLAUSE_END}"
+_ABBR = rf"(?:{_ABBR_LONG})\b|{_ABBR_SHORT}"
+# Other zone abbreviations (dateparser's table): not converted, but a time
+# next to one is unverifiable. Upper case and clause end, since many are
+# words ("CAT", "EAT", "ART").
+_OTHER_ABBR = "|".join(
+    sorted(
+        (
+            a
+            for a in ABBREVIATION_OFFSETS
+            if a.isalpha()
+            and a.isupper()
+            and a.lower() not in _ABBREVIATIONS
+            and a not in ("UTC", "GMT", "UT")
+        ),
+        key=len,
+        reverse=True,
+    )
+)
 # "London time", "Pacific time", "Eastern Standard Time", "Universal Time".
 _NAMED: dict[str, str] = {
     "universal": "UTC",
@@ -110,15 +157,22 @@ _NOT_AFTER_BARE = (
     r"(?!(?:on|at|to|for|and|or|until|till|today|tomorrow|tonight|is|was"
     r"|please|sharp)\b)[a-z]"
 )
+# After a four-digit offset: no zone, time or range marker, or the four
+# digits are a range's end time ("from 10:00 -1100 GMT", #251).
+_NOT_A_TIME_AFTER = (
+    rf"(?!\s*(?:utc|gmt|z\b|{_ABBR}|[ap]\.?m\b|[\-{chr(0x2013)}{chr(0x2014)}]"
+    r"|to\b|till\b|until\b))"
+)
 _ZONE = (
     rf"(?:(?:utc|gmt)(?:\s*{_OFFSET})?(?![a-z])|z\b"
     # #114: dotted "U.T.C." / "G.M.T.", and a four-digit offset after a time
-    # ("15:00 +0000"). It needs a space before it: "10:00-12:00" and
-    # "10:00-1200" stay ranges.
+    # ("15:00 +0000"). #251: only right after an HH:MM clock and a space
+    # ("10:00-12:00" and "10:00-1200" stay ranges), with no time after it.
     r"|(?:u\.t\.c|g\.m\.t)\.?(?![a-z])"
-    rf"|(?<=\s)[+\-{_MINUS}](?:[01]\d|2[0-3])[0-5]\d(?![\d:.])"
+    rf"|(?<=\d[:h]\d\d\s)[+\-{_MINUS}](?:[01]\d|2[0-3])[0-5]\d(?![\d:.])"
+    rf"{_NOT_A_TIME_AFTER}"
     rf"|(?:{_NAMED_RE})\s+time\b"
-    rf"|[A-Z][a-z]+/[A-Za-z_]+(?:/[A-Za-z_]+)?|(?:{_ABBR})\b"
+    rf"|[A-Z][a-z]+/[A-Za-z_]+(?:/[A-Za-z_]+)?|{_ABBR}"
     # A bare US zone word only when no other word follows it, bar a few
     # connectors: "3 PM Eastern on Dec 4", but not "10am in central
     # London", "3pm mountain view office" or "Central European Time".
@@ -163,8 +217,22 @@ _RANGE_START = re.compile(
 # A word that looks like a zone right after a time the parser didn't read:
 # the time is unverifiable, so a claim can't rely on it.
 _ZONE_HINT = re.compile(
-    rf"[\s,(]*(?:in\s+)?(?:utc|gmt|z\b|{_ABBR}\b"
+    rf"[\s,(]*(?:in\s+)?(?:utc|gmt|z\b|(?:{_ABBR_LONG})\b"
+    # ET/CT/MT/PT in any case and before any word: not converted unless they
+    # end a clause, but a time right before one is never plain (fails closed,
+    # #470 review). "3pm PT appointment" is unverifiable, not 3pm owner time.
+    rf"|(?:{'|'.join(_WORDLIKE)})\b"
+    rf"|(?-i:(?:{_OTHER_ABBR})\b){_CLAUSE_END}"
+    # A four-digit offset not read as one (a possible range end, or not a
+    # real offset): the time can't be trusted either way (#251).
+    rf"|[+\-{_MINUS}]\d{{4}}(?![\d:.])"
     r"|(?-i:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+[Tt]ime\b))",
+    re.IGNORECASE,
+)
+# Words that make "1200Z" a time: "at 0900Z", "departs 1500Z" (#251).
+_TIME_WORD_BEFORE = re.compile(
+    r"\b(?:at|by|from|until|till|to|before|after|starts?|ends?|begins?|time"
+    r"|eta|etd|departs?|arrives?|departure|arrival|check-in)\s*:?\s*$",
     re.IGNORECASE,
 )
 MAX_ZONED = 50  # zoned times read per source; past it the source is unverifiable
@@ -238,10 +306,12 @@ def _zone(token: str) -> tzinfo | None:
         if not m.group(1):
             return UTC
         hours, minutes = int(m.group(2)), int(m.group(3) or 0)
-        if hours > 14 or minutes > 59:
-            return None
         delta = timedelta(hours=hours, minutes=minutes)
-        return timezone(-delta if m.group(1) == "-" else delta)
+        offset = -delta if m.group(1) == "-" else delta
+        # Only offsets some place uses (dateparser's table): "UTC+5:17" isn't one.
+        if int(offset.total_seconds()) not in UTC_OFFSETS:
+            return None
+        return timezone(offset)
     if "/" in t:
         try:
             return ZoneInfo(t)
@@ -347,6 +417,16 @@ def _zoned(
     return ZonedTime(start, end, said, day, moment.astimezone(owner_zone))
 
 
+def _could_end_a_range(token: str | None, said: time) -> bool:
+    """True for a minus four-digit offset that also reads as a later clock
+    time: "10:00 -1200" may be 10:00 to 12:00. "15:00 -0500" can't be (05:00
+    is earlier), so it stays an offset."""
+    t = (token or "").strip().replace(_MINUS, "-")
+    if not re.fullmatch(r"-\d{4}", t):
+        return False
+    return time(int(t[1:3]), int(t[3:5])) > said
+
+
 def find(text: str, today: date, owner_zone: tzinfo) -> list[ZonedTime]:
     """Every time in ``text`` that names its zone, converted, in order. The
     start of a range ("10-11pm UTC") takes the range's zone. At most
@@ -363,6 +443,12 @@ def find(text: str, today: date, owner_zone: tzinfo) -> list[ZonedTime]:
         )
         if said is None or zone is None:
             continue
+        if _could_end_a_range(m.group("zone"), said):
+            continue  # "10:00 -1200": left unverifiable by _ZONE_HINT (#251)
+        if m.group("zone4z") and not _TIME_WORD_BEFORE.search(
+            text, max(0, m.start() - 20), m.start()
+        ):
+            continue  # "Room 1200z", "model 1500Z" (#251)
         if m.group("isod"):
             # An ISO timestamp carries its own date: never a nearby one.
             try:
