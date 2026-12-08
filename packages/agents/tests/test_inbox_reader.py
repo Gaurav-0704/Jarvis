@@ -25,6 +25,15 @@ from jarvis_agents.output import AgentOutputError
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 
 RECEIVED = date(2026, 12, 4)
+# Zero in scripts whose digits Python's \d also matches (#445).
+ARABIC_INDIC = 0x0660
+DEVANAGARI = 0x0966
+FULLWIDTH = 0xFF10
+
+
+def _other_digits(text: str, zero: int) -> str:
+    """``text`` with its ASCII digits written in another script."""
+    return text.translate({ord("0") + d: zero + d for d in range(10)})
 
 
 def _answer(*items: dict[str, Any]) -> str:
@@ -87,6 +96,38 @@ def test_good_answers_parse() -> None:
         ),
         _answer({"date": "2026-12-15", "amount": "5", "currency": "XBT"}),
         _answer({"date": 20261215}),
+        # Digits of other scripts match \d but are not a date, time or amount
+        # (#445): Arabic-Indic, Devanagari and fullwidth. The date is also refused
+        # by date.fromisoformat; the pattern refuses it first.
+        _answer({"date": _other_digits("2026-12-15", ARABIC_INDIC)}),
+        _answer(
+            {
+                "kind": "meeting",
+                "date": "2026-12-08",
+                "time": "1" + _other_digits("5", DEVANAGARI) + ":30",
+            }
+        ),
+        _answer(
+            {
+                "kind": "meeting",
+                "date": "2026-12-08",
+                "time": "15:3" + _other_digits("0", ARABIC_INDIC),
+            }
+        ),
+        _answer(
+            {
+                "date": "2026-12-15",
+                "amount": _other_digits("84", FULLWIDTH),
+                "currency": "USD",
+            }
+        ),
+        _answer(
+            {
+                "date": "2026-12-15",
+                "amount": "1." + _other_digits("5", ARABIC_INDIC),
+                "currency": "USD",
+            }
+        ),
         _answer({"kind": "deadline"}),
         _answer({"date": "2026-12-15"}, {"date": "2026-12-15"}),
         _answer(*({"kind": "order"} for _ in range(4))),

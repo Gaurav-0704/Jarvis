@@ -425,7 +425,7 @@ describe('signed approvals (ADR 0022)', () => {
     expect(screen.getByText('Subject: Re: Your bill')).toBeTruthy();
     expect(screen.getByText('I will pay Friday.')).toBeTruthy();
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+      fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
     expect(approveOptions).toHaveBeenCalledWith('a1');
     expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'h' });
@@ -446,7 +446,7 @@ describe('signed approvals (ADR 0022)', () => {
       approveVerify,
     });
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+      fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
     expect(passkeys.get).not.toHaveBeenCalled();
     expect(approveVerify).not.toHaveBeenCalled();
@@ -458,7 +458,7 @@ describe('signed approvals (ADR 0022)', () => {
     const rejectApproval = jest.fn(async () => ({ ...PENDING, status: 'rejected' }));
     const { passkeys } = await mount(<LiveApproval approval={PENDING} />, { rejectApproval });
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Reject' }));
+      fireEvent.press(screen.getByRole('button', { name: /^Reject: / }));
     });
     expect(rejectApproval).toHaveBeenCalledWith('a1');
     expect(passkeys.get).not.toHaveBeenCalled();
@@ -490,7 +490,7 @@ describe('signed approvals (ADR 0022)', () => {
       .mockResolvedValue({ ...approved, exec_status: 'refused', exec_error: 'outbound_stopped' });
     await mount(<LiveApproval approval={PENDING} pollMs={1} />, { approveOptions, approveVerify, approval });
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+      fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
     await waitFor(() => expect(screen.getByText('Not sent: outbound was stopped.')).toBeTruthy());
     expect(approval).toHaveBeenCalledWith('a1');
@@ -513,7 +513,7 @@ describe('signed approvals (ADR 0022)', () => {
       approveVerify,
       approval: jest.fn(async () => ({ ...PENDING, id: 'a2', status: 'approved', exec_status: 'executed' })),
     });
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Approve: / })).toBeNull();
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: 'Propose again' }));
     });
@@ -522,17 +522,34 @@ describe('signed approvals (ADR 0022)', () => {
     expect(screen.queryByRole('button', { name: 'Propose again' })).toBeNull();
     expect(screen.getByText('Not sent: outbound was stopped.')).toBeTruthy(); // the refusal stays
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+      fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
     expect(approveOptions).toHaveBeenCalledWith('a2');
     expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'h2' });
     expect(approveVerify).toHaveBeenCalledWith('a2', 'c2', { id: 'p' });
   });
 
-  it('stops checking when the card goes away', async () => {
+  it('a card loaded already approved does not check', async () => {
     const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
     const approval = jest.fn(async () => ({ ...PENDING, status: 'approved', exec_status: 'executing' }));
     await mount(<LiveApproval approval={{ ...PENDING, status: 'approved' }} pollMs={1} />, { approval });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(approval).not.toHaveBeenCalled(); // loaded approved: no polling
+  });
+
+  it('stops checking when the approved card goes away', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    const approval = jest.fn(async () => ({ ...PENDING, status: 'approved', exec_status: 'executing' }));
+    await mount(<LiveApproval approval={PENDING} pollMs={1} />, {
+      approval,
+      approveOptions: jest.fn(async () => ({ challenge_id: 'c9', options: { challenge: 'h' }, payload: PENDING.payload })),
+      approveVerify: jest.fn(async () => ({ ...PENDING, status: 'approved' })),
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+    });
     await waitFor(() => expect(approval).toHaveBeenCalled());
     await act(async () => {
       screen.unmount();

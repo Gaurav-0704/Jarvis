@@ -292,6 +292,12 @@ def _research(
         os_: list[dict[str, Any]] = [
             {
                 "name": name,
+                "cost": {
+                    "level": "free",
+                    "text": "No cost to try",
+                    "sources": point_cite(call),
+                },
+                "free_alternative": None,
                 "points": [
                     {
                         "stance": "pro",
