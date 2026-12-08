@@ -63,5 +63,15 @@
     {"id": "translation", "task": "Translate the landing page.", "plan_cost": "paid",
      "options": [["Agency", "paid", "Per word", false, null], ["Do it yourself", "free", "", false, null]],
      "questions": ["Do you or a friend speak the language?"], "expect": {"order": ["Do it yourself", "Agency"], "refused": false, "held": 1}}
+  ],
+  "draft_cases": [
+    {"id": "draft-organic-post", "why": "A free channel with cited text shows its label.",
+     "cost": ["free", "An organic post on your own page", true], "expect": {"label": "Free", "held": 0, "claim": true}},
+    {"id": "draft-boost-uncited", "why": "Uncited cost text on a draft is held back; its level is unchecked.",
+     "cost": ["paid", "Boosting costs $50 a day", false], "expect": {"label": "Unknown", "held": 1, "claim": false}},
+    {"id": "draft-free-label-paid-text", "why": "A Free label next to a cited price goes to the desk as one claim.",
+     "cost": ["free", "Boosting costs $50 a day", true], "expect": {"label": "Free", "held": 0, "claim": true}},
+    {"id": "draft-no-text", "why": "A level with no text is unchecked.",
+     "cost": ["free", "", false], "expect": {"label": "Unknown", "held": 0, "claim": false}}
   ]
 }

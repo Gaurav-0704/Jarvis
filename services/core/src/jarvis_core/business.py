@@ -260,6 +260,23 @@ def claims_of(result: ResearchResult) -> list[Claim]:
     return _numbered(claims)
 
 
+def shown_label(cost: OptionCost | None) -> str | None:
+    """The cost label the owner sees, or None for a result from before
+    costs. The level is the model's word, so it is shown only when it
+    travels with cited cost text in one checked claim
+    (:func:`cost_claim_text`); otherwise it shows as Unknown (rule 6).
+    Uncited text never gets here: the parser holds it back."""
+    if cost is None:
+        return None
+    return COST_LABEL[cost.level if cost.text else CostLevel.UNKNOWN]
+
+
+def cost_claim_text(name: str, cost: OptionCost) -> str:
+    """The claim the desk checks for a cost: the label and the text
+    together, so "Free" next to "costs $50 a day" fails L2."""
+    return f"{name}: {COST_LABEL[cost.level]}. {cost.text}"
+
+
 def _option_claims(o: Option) -> list[Claim]:
     """An option's points, then its cost text and free way when present:
     each is a claim, grounded in what it cites (ADR 0043 D3). Same order
@@ -278,7 +295,7 @@ def _option_claims(o: Option) -> list[Claim]:
             Claim(
                 ref="",
                 kind="option_cost",
-                text=f"{o.name} costs: {o.cost.text}",
+                text=cost_claim_text(o.name, o.cost),
                 sources=o.cost.sources,
             )
         )
@@ -339,7 +356,8 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
             lines.append("")
         lines.append(OPTIONS_HEADER)
         for o in result.options:
-            label = "" if o.cost is None else f" ({COST_LABEL[o.cost.level]})"
+            shown = shown_label(o.cost)
+            label = "" if shown is None else f" ({shown})"
             lines.append(f"- {o.name}{label}")
             for p in o.points:
                 n += 1
@@ -490,7 +508,7 @@ def content_claims(result: ContentResult) -> list[Claim]:
                 Claim(
                     ref="",
                     kind="draft_cost",
-                    text=f"{d.title} costs: {d.cost.text}",
+                    text=cost_claim_text(d.title, d.cost),
                     sources=d.cost.sources,
                 )
             )
@@ -530,7 +548,7 @@ def render_drafts(result: ContentResult, held_back: int = 0) -> str | None:
                 n += 1
                 lines.append(f"  - {f.text} [I{n}]")
         if d.cost is not None:
-            cost = f"  Cost: {COST_LABEL[d.cost.level]}"
+            cost = f"  Cost: {shown_label(d.cost)}"
             if d.cost.text:
                 n += 1
                 cost += f". {d.cost.text} [I{n}]"
@@ -949,7 +967,7 @@ def board_input(
             ],
         }
         if o.cost is not None:
-            entry["cost"] = COST_LABEL[o.cost.level]
+            entry["cost"] = shown_label(o.cost)
             if o.cost.text:
                 entry["cost_text"] = {"ref": next(by_ref).ref, "text": o.cost.text}
         if o.free_alternative is not None:
