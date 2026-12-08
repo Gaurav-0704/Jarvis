@@ -1,6 +1,6 @@
 # ADR 0004: App session storage, the WebAuthn bridge, and CORS
 
-Status: proposed (Phase 1, issue #26). Accepted when the Phase 1 PR merges.
+Status: proposed (Phase 1, issue #26). Accepted when the Phase 1 PR merges. Decision 1 is superseded for devices the owner marks "Keep me signed in on this device" by [ADR 0041](0041-keep-signed-in.md).
 
 ## Context
 The Expo app (web first) signs in with passkeys against the core (ADR 0002) and then sends a bearer session token. Three questions:

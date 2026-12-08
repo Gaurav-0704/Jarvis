@@ -158,6 +158,9 @@ export default function SettingsScreen() {
                 run(async () => {
                   setSettings(await call((api) => api.setKillSwitch(on)));
                   setSecurityVersion((v) => v + 1);
+                  // The server ended kept sessions (ADR 0041): drop this
+                  // device's stored copy too.
+                  if (on) await refresh().catch(() => undefined);
                   return on ? 'Kill switch on. Agents are stopped.' : 'Kill switch off.';
                 })
               }

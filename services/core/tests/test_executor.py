@@ -48,6 +48,7 @@ from jarvis_executor import execute
 from jarvis_executor import limits as limits_mod
 from jarvis_executor.google_write import WriteError
 from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref
 
 BILL_HTML = "<p>Your bill is due.</p>"
 
@@ -1274,6 +1275,191 @@ def test_an_unknown_stored_zone_is_refused_not_utc(
             db.scalars(select(Approval).where(Approval.owner_id == owner.owner)).all()
             == []
         )
+
+
+# --- the parent link (#401) ------------------------------------------------------
+
+
+def _other_owners_approval(o: Owner) -> uuid.UUID:
+    from jarvis_core.db.models import User
+
+    other = uuid.uuid4()
+    with o.factory() as db, db.begin():
+        db.add(User(id=other, owner_id=other, display_name="Other"))
+        db.flush()
+        return approvals.propose(
+            db,
+            owner_id=other,
+            actor="user:other",
+            action="calendar.event.create",
+            payload={
+                "title": "Theirs",
+                "start": "2026-12-08T15:00:00+00:00",
+                "end": "2026-12-08T16:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary="Theirs",
+            target="Assistant calendar",
+            source_ref=None,
+        ).id
+
+
+def test_a_proposal_made_again_names_its_parent(owner: Owner, fake: FakeGoogle) -> None:
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    new = uuid.UUID(_propose_again(owner, old).json()["id"])
+    with owner.factory() as db:
+        child, parent = db.get(Approval, new), db.get(Approval, old)
+        assert child is not None and parent is not None
+        assert child.proposed_from == old
+        assert parent.proposed_from is None  # control: the original has none
+
+
+def test_a_parent_must_be_the_same_owners(owner: Owner, fake: FakeGoogle) -> None:
+    """The key is (owner_id, proposed_from): another owner's approval can't
+    be named as a parent, whatever the code does."""
+    from sqlalchemy.exc import IntegrityError
+
+    mine = _approved_draft(owner, fake)
+    theirs = _other_owners_approval(owner)
+    with owner.factory() as db, db.begin():
+        child = approvals.propose(
+            db,
+            owner_id=owner.owner,
+            actor="user:x",
+            action="calendar.event.create",
+            payload={
+                "title": "Mine",
+                "start": "2026-12-08T15:00:00+00:00",
+                "end": "2026-12-08T16:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary="Mine",
+            target="Assistant calendar",
+            source_ref=None,
+        ).id
+    with pytest.raises(IntegrityError), owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval).where(Approval.id == child).values(proposed_from=theirs)
+        )
+    with owner.factory() as db, db.begin():  # control: the owner's own works
+        db.execute(
+            update(Approval).where(Approval.id == child).values(proposed_from=mine)
+        )
+
+
+def _backfill(o: Owner) -> None:
+    """Run migration 0045's backfill SQL (the module name isn't importable)."""
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    import jarvis_core
+
+    path = (
+        Path(jarvis_core.__file__).parent
+        / "migrations/versions/0045_approval_proposed_from.py"
+    )
+    spec = importlib.util.spec_from_file_location("m0045", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with o.factory() as db, db.begin():
+        db.execute(text(migration.BACKFILL))
+
+
+def test_the_migration_fills_in_parents_from_the_audit_log(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """Children made before 0045 get their parent from the audit entry."""
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    new = uuid.UUID(_propose_again(owner, old).json()["id"])
+    with owner.factory() as db, db.begin():  # as it was before the column
+        db.execute(update(Approval).values(proposed_from=None))
+    _backfill(owner)
+    with owner.factory() as db:
+        child, parent = db.get(Approval, new), db.get(Approval, old)
+        assert child is not None and parent is not None
+        assert child.proposed_from == old
+        assert parent.proposed_from is None  # control
+
+
+def _own_approval(o: Owner, title: str) -> uuid.UUID:
+    with o.factory() as db, db.begin():
+        return approvals.propose(
+            db,
+            owner_id=o.owner,
+            actor="user:x",
+            action="calendar.event.create",
+            payload={
+                "title": title,
+                "start": "2026-12-08T15:00:00+00:00",
+                "end": "2026-12-08T16:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary=title,
+            target="Assistant calendar",
+            source_ref=None,
+        ).id
+
+
+def _claim_parent(o: Owner, child: uuid.UUID, details: dict[str, Any]) -> None:
+    """An audit entry, in the owner's own chain, saying ``child`` was proposed
+    again from whatever ``details`` names."""
+    from jarvis_core import audit
+
+    with o.factory() as db, db.begin():
+        audit.append(
+            db,
+            owner_id=o.owner,
+            actor="user:x",
+            action="approval.proposed_again",
+            target=Ref.of("approval", child),
+            details=details,
+        )
+
+
+def test_the_backfill_never_links_another_owners_approval(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """An audit entry in my chain naming someone else's approval leaves my
+    approval unlinked (the join is on the same owner, and the key would refuse
+    it anyway)."""
+    theirs = _other_owners_approval(owner)
+    child = _own_approval(owner, "Mine")
+    mine = _own_approval(owner, "Mine too")
+    _claim_parent(owner, child, {"from": Ref.of("approval", theirs)})
+    _backfill(owner)
+    with owner.factory() as db:
+        row = db.get(Approval, child)
+        assert row is not None and row.proposed_from is None
+    _claim_parent(owner, child, {"from": Ref.of("approval", mine)})  # control
+    _backfill(owner)
+    with owner.factory() as db:
+        row = db.get(Approval, child)
+        assert row is not None and row.proposed_from == mine
+
+
+@pytest.mark.parametrize(
+    "details",
+    [{}, {"from": "approval:not-a-uuid"}, {"from": "garbage"}, {"other": "x"}],
+    ids=["missing", "bad-uuid", "no-kind", "other-key"],
+)
+def test_a_malformed_audit_entry_is_skipped_by_the_backfill(
+    owner: Owner, fake: FakeGoogle, details: dict[str, Any]
+) -> None:
+    """No error and no link when ``details.from`` is missing or isn't an
+    approval id: the comparison is text to text, so nothing is cast."""
+    child = _own_approval(owner, "Mine")
+    _claim_parent(owner, child, details)
+    _backfill(owner)
+    with owner.factory() as db:
+        row = db.get(Approval, child)
+        assert row is not None and row.proposed_from is None
 
 
 def _ask(o: Owner, item_id: uuid.UUID, minutes: int | None = None) -> uuid.UUID:

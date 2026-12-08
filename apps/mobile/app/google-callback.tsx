@@ -1,15 +1,16 @@
 /**
  * Where Google sends the browser after consent (#161). A static app page:
- * it reads `code` and `state` from the URL, removes them from the address
- * bar and history at once, and posts them to the core with this session and
- * its proof. The core checks the state belongs to this owner and session.
+ * it reads `code` and `state` from the URL once per page load (a second
+ * render or mount reuses them, #367), removes them from the address bar and
+ * history after the first render, and posts them to the core with this
+ * session and its proof. The core checks the state belongs to this owner and session.
  */
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { ApiError } from '@/api/client';
-import { useAuth } from '@/auth/AuthContext';
+import { ApiError, RequestTimeoutError } from '@/api/client';
+import { onSignedOut, useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
 import { useTheme } from '@/theme';
@@ -25,7 +26,13 @@ export function callbackParams(search: string): { code: string; state: string } 
   return { code, state };
 }
 
+/** How long to wait for the core to redeem the code before saying so. */
+export const REDEEM_TIMEOUT_MS = 30_000;
+
 function messageFor(err: unknown): string {
+  if (err instanceof RequestTimeoutError) {
+    return 'Connecting took too long. Check Settings, and start again from there if Gmail isn’t connected.';
+  }
   if (err instanceof ApiError) {
     switch (err.detail) {
       case 'invalid_state':
@@ -48,14 +55,76 @@ function messageFor(err: unknown): string {
   return err instanceof Error ? err.message : 'Something went wrong.';
 }
 
-/** Read the callback parameters once and clear them from the address bar. */
-function takeCallbackParams(): ReturnType<typeof callbackParams> {
-  const search = typeof window === 'undefined' ? '' : (window.location?.search ?? '');
-  if (typeof window !== 'undefined' && window.history) {
-    // The code is single-use, but keep it out of history and screenshots.
+// The address bar's query, read once per page load: clearing it must not
+// lose the code for a render or mount that comes after (#367).
+let taken: string | null = null;
+// The code is single-use: one redemption per code, shared by every mount
+// (a remount awaits the same promise and shows its result; #387 review).
+const redeemed = new Map<string, Promise<{ account: string }>>();
+// Mounted callback screens. The query and redemption are forgotten only when
+// the last one is gone AND the address is no longer the callback page: the
+// sign-in gate can swap the screen out for a while, on the same address,
+// while a redemption is in flight, and the remount must find it (#387 review).
+let mounted = 0;
+let leaving: ReturnType<typeof setTimeout> | undefined;
+
+/** The callback parameters, read from the address bar the first time only. */
+export function takeCallbackParams(): ReturnType<typeof callbackParams> {
+  if (taken === null) {
+    taken = typeof window === 'undefined' ? '' : (window.location?.search ?? '');
+  }
+  return callbackParams(taken);
+}
+
+/** Forget what was read and redeemed (the page was left, or a new load). */
+export function forgetCallbackParams(): void {
+  if (leaving !== undefined) clearTimeout(leaving);
+  leaving = undefined;
+  taken = null;
+  redeemed.clear();
+}
+
+// A session that ends forgets it all: the next sign-in on this tab (maybe
+// another owner) must never see this one's result (#387 review).
+onSignedOut(forgetCallbackParams);
+
+/** Redeem `code` once; every caller gets the same promise. */
+export function redeemOnce(
+  code: string,
+  redeem: () => Promise<{ account: string }>,
+): Promise<{ account: string }> {
+  let pending = redeemed.get(code);
+  if (pending === undefined) {
+    pending = redeem();
+    redeemed.set(code, pending);
+  }
+  return pending;
+}
+
+/** Whether the address bar still shows the callback page. */
+function onCallbackPage(): boolean {
+  return typeof window !== 'undefined' && (window.location?.pathname ?? '').endsWith('/google-callback');
+}
+
+/** Redeem with a deadline: a hung request ends in an error, not a spinner forever. */
+export async function redeemWithin<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  ms: number = REDEEM_TIMEOUT_MS,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Keep the single-use code out of the address bar, history and screenshots. */
+function clearAddressBar(): void {
+  if (typeof window !== 'undefined' && window.history && window.location?.search) {
     window.history.replaceState(null, '', window.location.pathname);
   }
-  return callbackParams(search);
 }
 
 export default function GoogleCallbackScreen() {
@@ -64,14 +133,35 @@ export default function GoogleCallbackScreen() {
   const { call } = useAuth();
   const [params] = useState(takeCallbackParams);
   const [result, setResult] = useState<{ text: string; failed: boolean } | null>(null);
-  const started = useRef(false);
 
   useEffect(() => {
-    if (started.current || 'error' in params) return;
-    started.current = true;
-    call((api) => api.googleCallback(params.code, params.state))
-      .then((done) => setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
-      .catch((err: unknown) => setResult({ text: messageFor(err), failed: true }));
+    clearAddressBar(); // after the parameters were taken, never during render
+    mounted += 1;
+    if (leaving !== undefined) clearTimeout(leaving);
+    leaving = undefined;
+    return () => {
+      mounted -= 1;
+      if (mounted === 0) {
+        // Wait a tick so a navigation away has updated the address.
+        leaving = setTimeout(() => {
+          leaving = undefined;
+          if (mounted === 0 && !onCallbackPage()) forgetCallbackParams();
+        }, 0);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if ('error' in params) return;
+    let live = true;
+    redeemOnce(params.code, () =>
+      redeemWithin((signal) => call((api) => api.googleCallback(params.code, params.state, signal))),
+    )
+      .then((done) => live && setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
+      .catch((err: unknown) => live && setResult({ text: messageFor(err), failed: true }));
+    return () => {
+      live = false;
+    };
   }, [call, params]);
 
   const failed = 'error' in params || (result?.failed ?? false);

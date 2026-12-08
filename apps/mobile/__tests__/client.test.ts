@@ -4,6 +4,7 @@ import {
   CLOCK_MESSAGE,
   ClockSkewError,
   PUSH_CONFIG_REUSE_MS,
+  RequestTimeoutError,
   StepUpRequiredError,
   UnauthorizedError,
   withStepUp,
@@ -184,6 +185,36 @@ describe('device clock off (#113)', () => {
     expect(synced).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it('a request given up on by its signal is a timeout, not "unreachable"', async () => {
+    const fetch = jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const api = new ApiClient({ baseUrl: 'https://core.test/', token: 'jvs_t', fetch });
+    const controller = new AbortController();
+    const pending = api.googleCallback('c', 's', controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(RequestTimeoutError);
+    expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+  });
+
+  it('an abort while the body is read is a timeout too', async () => {
+    const controller = new AbortController();
+    const fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => {
+        controller.abort();
+        throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      },
+    }));
+    const api = new ApiClient({ baseUrl: 'https://core.test/', token: 'jvs_t', fetch: fetch as never });
+    await expect(api.googleCallback('c', 's', controller.signal)).rejects.toBeInstanceOf(RequestTimeoutError);
+  });
 });
 
 describe('shared reads (#384)', () => {
@@ -217,6 +248,17 @@ describe('shared reads (#384)', () => {
     api.setToken('jvs_other');
     await Promise.all([first, api.devices()]);
     expect(calls).toHaveLength(4);
+  });
+
+  it('never shares a GET that carries an abort signal', async () => {
+    const { api, calls } = setup([reply(200, []), reply(200, [])]);
+    const signal = new AbortController().signal;
+    await Promise.all([
+      api.request('GET', '/devices', undefined, {}, signal),
+      api.request('GET', '/devices'),
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.init?.signal).toBe(signal);
   });
 
   it('a failed GET is not shared with the next one', async () => {

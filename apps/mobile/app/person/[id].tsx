@@ -2,6 +2,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { useBackFallback } from '@/components/BackFallback';
 import { usePageTitle } from '@/pageTitle';
 import type { Fact, PersonCard } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
@@ -28,6 +29,7 @@ function factLine(f: Fact): string {
 export default function PersonScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  const back = useBackFallback('/people'); // after a reload, Back opens the tab (#380)
   usePageTitle('Person'); // generic: no personal data in the browser tab (#382)
   const router = useRouter();
   const { call } = useAuth();
@@ -63,6 +65,7 @@ export default function PersonScreen() {
         options={{
           headerShown: true,
           title: card?.person.name ?? 'Person',
+          ...back,
           headerStyle: { backgroundColor: t.surface },
           headerTintColor: t.text,
         }}
