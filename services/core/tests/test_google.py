@@ -1982,6 +1982,7 @@ def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
         worker = threading.Thread(target=run_disconnect)
         worker.start()
         worker.join(timeout=2)
+        assert worker.is_alive()  # waiting for the build's lock
     worker.join(timeout=30)
     assert not worker.is_alive() and not errors
     with factory() as db:
