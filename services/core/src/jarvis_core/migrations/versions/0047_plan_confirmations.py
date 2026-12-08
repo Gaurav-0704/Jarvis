@@ -5,7 +5,8 @@
 * ``plan_confirmations``: one row per paused turn. The id is the single-use
   "Go ahead" the app sends, bound to its owner, task and turn. ``plan`` is
   sealed (it holds the CEO's brief). At most one pending or confirmed row
-  per task.
+  per task. ``board_usd`` is the Board's share of the estimate;
+  ``seen_message_id`` the newest owner message the plan saw.
 
 Revision ID: 0047
 Revises: 0046
@@ -45,6 +46,8 @@ def upgrade() -> None:
         sa.Column("status", sa.String(16), nullable=False, server_default="pending"),
         sa.Column("plan", sa.Text(), nullable=False),
         sa.Column("estimate_usd", sa.Numeric(12, 6), nullable=False),
+        sa.Column("board_usd", sa.Numeric(12, 6), nullable=False, server_default="0"),
+        sa.Column("seen_message_id", UUID(as_uuid=True), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -59,6 +62,16 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "estimate_usd >= 0", name="ck_plan_confirmations_estimate_valid"
+        ),
+        sa.CheckConstraint(
+            "board_usd >= 0 AND board_usd <= estimate_usd",
+            name="ck_plan_confirmations_board_valid",
+        ),
+        sa.ForeignKeyConstraint(
+            ["seen_message_id"],
+            ["messages.id"],
+            name="fk_plan_confirmations_seen_message_id_messages",
+            ondelete="SET NULL",
         ),
         sa.ForeignKeyConstraint(
             ["owner_id"],

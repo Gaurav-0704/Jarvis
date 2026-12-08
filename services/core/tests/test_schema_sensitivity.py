@@ -101,6 +101,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "settings.time_zone": "an IANA zone name",
     "task_runs.status": CODE,
     "tasks.status": CODE,
+    "plan_confirmations.status": CODE,
     "tasks.scope_kinds": "item kind codes",
     "tasks.ceo": CODE,
     "engineering_items.kind": CODE,

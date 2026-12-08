@@ -165,6 +165,11 @@ class _Stop(Exception):  # noqa: N818 - control flow, not an error
         self.posted = posted
 
 
+class _Paused(_Stop):
+    """The turn stopped before its department to ask first (ADR 0043 D4):
+    nothing has run, and a step after it in the same pass waits too."""
+
+
 def render_reply(reply: str, questions: Sequence[str]) -> str:
     """The CEO's reply and the department's questions, marked as not
     verified. Posted as its own message, without a verification."""
@@ -444,14 +449,17 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
     fence = scope_guard.Scope.of(task)  # fixed when the task started (#58)
+    # Read before the thread: a message landing in between is in the thread
+    # but not "seen", so its pause is refused (safe), never the reverse.
+    seen = plan_cost.last_owner_message(run.db, task)
     thread = _thread(run.db, task)
     if not any(m.role == "user" for m in thread):
         return  # nothing from the owner to work on
     given = owner_gave(m.text for m in thread if m.role == "user")
 
     # A confirmed plan (ADR 0043 D4) runs as planned, within its amount;
-    # any other turn replaces a pause still waiting on this task.
-    resumed = start_turn(run)
+    # a new turn replaces a pause still waiting on this task.
+    resumed = take_resumed(run)
     if resumed is not None:
         plan = CeoPlan(department=resumed.department, brief=resumed.brief, reply="")
         within_confirmed(
@@ -463,6 +471,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         )
         return
 
+    new_turn(run)
     plan = run.call(
         PERSONAL_CEO_ACTOR,
         partial(
@@ -505,7 +514,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     )
     if plan.department is None or estimate is None:
         return
-    ask_first(run, plan.department, plan.brief, estimate)
+    ask_first(run, plan.department, plan.brief, estimate, seen)
     _rounds(run, plan, today, time_zone, name, scope, fence, thread, given)
 
 
@@ -524,28 +533,50 @@ def budget_line(run: _Run, estimate: Decimal | None) -> str:
     return plan_cost.budget_line(estimate, left)
 
 
-def start_turn(run: _Run) -> plan_cost.Resumed | None:
-    """Take the confirmed plan waiting for this task, if any, and replace
-    any pause still pending (a new turn makes its old id ``other_turn``)."""
-    now = run.clock.next()
-    resumed = plan_cost.take_confirmed(run.db, run.owner_id, run.task_id, now)
-    plan_cost.supersede_open(run.db, run.owner_id, run.task_id, now)
+def take_resumed(run: _Run) -> plan_cost.Resumed | None:
+    """Take (consume) the confirmed plan waiting for this task, if any.
+    Called only by a pass that runs a work step, so a pass without one
+    leaves it for the pass that does."""
+    resumed = plan_cost.take_confirmed(
+        run.db, run.owner_id, run.task_id, run.clock.next()
+    )
     run.db.commit()
     return resumed
 
 
-def ask_first(run: _Run, department: Department, brief: str, estimate: Decimal) -> None:
+def new_turn(run: _Run) -> None:
+    """A new plan is about to be made: a pause still pending on this task
+    is replaced (its id becomes ``other_turn``). Only a new turn does this."""
+    plan_cost.supersede_open(run.db, run.owner_id, run.task_id, run.clock.next())
+    run.db.commit()
+
+
+def ask_first(
+    run: _Run,
+    department: Department,
+    brief: str,
+    estimate: Decimal,
+    seen: uuid.UUID | None,
+    board_usd: Decimal = Decimal(0),
+) -> None:
     """Stop before the department runs when the turn may spend more than
     the owner's ask-first amount: store the plan and a single-use id the
-    app's "Go ahead" sends, and leave a note (ADR 0043 D4)."""
+    app's "Go ahead" sends, bound to ``seen`` (the newest owner message
+    the plan saw), and leave a note (ADR 0043 D4)."""
     limit = plan_cost.threshold_usd(run.db, run.owner_id)
     if estimate <= limit:
         return
-    pause(run, department, brief, estimate, limit)
+    pause(run, department, brief, estimate, limit, seen, board_usd)
 
 
 def pause(
-    run: _Run, department: Department, brief: str, estimate: Decimal, limit: Decimal
+    run: _Run,
+    department: Department,
+    brief: str,
+    estimate: Decimal,
+    limit: Decimal,
+    seen: uuid.UUID | None,
+    board_usd: Decimal,
 ) -> NoReturn:
     """See :func:`ask_first`. Ends the run as stopped; nothing has run."""
     task = run.db.get(Task, run.task_id)
@@ -559,6 +590,8 @@ def pause(
         brief=brief,
         estimate=estimate,
         now=run.clock.next(),
+        seen_message_id=seen,
+        board_usd=board_usd,
     )
     note = plan_cost.PAUSED.format(
         estimate=plan_cost.dollars(estimate), limit=plan_cost.dollars(limit)
@@ -573,16 +606,17 @@ def pause(
             "limit_usd": plan_cost.dollars(limit),
         },
     )
-    raise _Stop("", posted=True)
+    raise _Paused("", posted=True)
 
 
 def within_confirmed(
     run: _Run, resumed: plan_cost.Resumed, body: Callable[[], None]
 ) -> None:
-    """Run a confirmed turn inside a budget envelope of exactly its amount,
-    through a capped gateway view: a call that doesn't fit what is left is
-    refused and the turn stops with the budget note. The amount is never
-    raised (ADR 0043 D4)."""
+    """Run a confirmed turn's rounds inside a budget envelope of exactly
+    their share of the amount (the Board's share, if any, is held by the
+    Board), through a capped gateway view: a call that doesn't fit what is
+    left is refused and the turn stops with the budget note. The amount is
+    never raised (ADR 0043 D4)."""
     run.record(
         SYSTEM_ACTOR,
         "plan.resumed",
@@ -594,9 +628,7 @@ def within_confirmed(
     outer = run.gateway
     try:
         envelope = anyio.from_thread.run(
-            partial(
-                outer.hold_budget, run.owner_id, Role.DEPARTMENT, resumed.estimate_usd
-            )
+            partial(outer.hold_budget, run.owner_id, Role.DEPARTMENT, resumed.work_usd)
         )
     except BudgetExceededError:
         raise _Stop(BUDGET_REACHED) from None
@@ -689,7 +721,7 @@ def _rounds(
                 },
             )
             if not kept and not result.questions:
-                notes = scope_guard.revision_note(fence, blocked)
+                notes = plan_cost.cap_notes(scope_guard.revision_note(fence, blocked))
                 continue
             result = replace(result, items=tuple(kept))
         # Verification desk (#56): L0 and L1 in code, then the independent
@@ -708,7 +740,9 @@ def _rounds(
         )
         if not desk.passed:
             _store_round(run, desk, round_no, claims)
-            notes = "\n".join(n for c in checks for n in c.notes) or "Check the items."
+            notes = plan_cost.cap_notes(
+                "\n".join(n for c in checks for n in c.notes) or "Check the items."
+            )
             continue
         review = run.call(
             spec.ceo_actor,
@@ -797,7 +831,7 @@ def _rounds(
         _store_round(run, report(STAKES, *checks, l3), round_no, claims)
         if review.verdict is Verdict.REJECT:
             break
-        notes = review.notes
+        notes = plan_cost.cap_notes(review.notes)
     raise _Stop(NOT_ACCEPTED)
 
 

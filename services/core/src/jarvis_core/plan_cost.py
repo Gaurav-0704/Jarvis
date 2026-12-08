@@ -31,32 +31,42 @@ from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from jarvis_agents import departments, prompts
 from jarvis_agents.departments import Ceo, Department
 from jarvis_agents.gateway import Gateway
+from jarvis_agents.personal_ceo import MAX_REPLY_CHARS
 from jarvis_agents.roles import Role
 from jarvis_agents.thread import ThreadMessage
 from jarvis_agents.thread import render as threads_render
-from jarvis_core.db.models import PlanConfirmation, Task, UserSettings
+from jarvis_core.db.models import Message, PlanConfirmation, Task, UserSettings
 from jarvis_core.llm.spend import DbSpendGuard, current_spend
 
 # Gaurav chose option A on 2026-12-07 (ADR 0043, decided question 1): a
-# department turn can cost up to about $0.53 at worst, so $0.25 would pause
+# department turn can cost up to about $0.74 at worst, so $0.25 would pause
 # nearly every turn. NULL in settings means this default.
 DEFAULT_CONFIRM_ABOVE_USD = Decimal("1.00")
 CONFIRM_TTL = timedelta(minutes=15)
 CENTS = Decimal("0.01")
 
 # Inputs a round can carry that aren't known when the turn is planned, as
-# bytes (the token estimate counts two bytes a token, so these are already
-# about double): revision notes, and the department's result (at most its
-# output cap, about four bytes a token) quoted to the verifier and the CEO
-# review. Known extra input (inbox facts, read pages) is passed in.
-NOTES_PAD = 4_000
-BYTES_PER_OUTPUT_TOKEN = 4
+# bytes (the token estimate counts bytes): revision notes, capped by code at
+# NOTES_MAX_BYTES (:func:`cap_notes`), and the department's result, at most
+# its output cap at BYTES_PER_OUTPUT_TOKEN (JSON-escaped non-ASCII text runs
+# about 6 bytes a token), quoted to the verifier and the CEO review. Known
+# extra input (inbox facts, read pages) is passed in.
+NOTES_MAX_BYTES = 4_000
+NOTES_PAD = NOTES_MAX_BYTES
+BYTES_PER_OUTPUT_TOKEN = 6
+NOTES_CUT = " [notes cut]"
+# A confirmed turn's thread also has the plan's reply (code-clamped to
+# MAX_REPLY_CHARS, at most 4 bytes a character in UTF-8) and the
+# code-written lines after it (not-verified mark, budget line, message
+# refs): every call of the resumed turn carries them.
+UTF8_MAX_BYTES = 4
+RESUME_LINES_BYTES = 1_024
 
 REVIEW_PROMPTS = {
     Ceo.PERSONAL: "personal_ceo_review",
@@ -73,12 +83,30 @@ BUDGET_PREFIX = "Model budget:"
 
 @dataclass(frozen=True)
 class Resumed:
-    """A confirmed plan: run exactly this, within ``estimate_usd``."""
+    """A confirmed plan: run exactly this, within ``estimate_usd``, of
+    which ``board_usd`` is the Board's share (0: no Board was asked)."""
 
     confirmation_id: uuid.UUID
     department: Department
     brief: str
     estimate_usd: Decimal
+    board_usd: Decimal = Decimal(0)
+
+    @property
+    def work_usd(self) -> Decimal:
+        """The department rounds' hard cap."""
+        return self.estimate_usd - self.board_usd
+
+
+def cap_notes(text: str) -> str:
+    """Revision notes as the next round gets them: at most
+    ``NOTES_MAX_BYTES`` in UTF-8, cut on a character with a marker, so
+    the estimate's pad for them holds (verifier notes join one per claim)."""
+    raw = text.encode()
+    if len(raw) <= NOTES_MAX_BYTES:
+        return text
+    keep = raw[: NOTES_MAX_BYTES - len(NOTES_CUT.encode())]
+    return keep.decode(errors="ignore") + NOTES_CUT
 
 
 def dollars(amount: Decimal, rounding: str = ROUND_CEILING) -> str:
@@ -135,7 +163,7 @@ def turn_estimate_usd(
     spec = departments.spec(department)
     thread_text = threads_render(thread)
     result_pad = "x" * (gateway.output_cap(Role.DEPARTMENT) * BYTES_PER_OUTPUT_TOKEN)
-    shared = scope + brief + thread_text + extra
+    shared = scope + brief + thread_text + resume_pad() + extra
     department_in = prompts.load(spec.prompt).text + shared + "x" * NOTES_PAD
     verifier_in = prompts.load("verifier").text + shared + result_pad
     review_in = prompts.load(REVIEW_PROMPTS[ceo]).text + shared + result_pad
@@ -148,6 +176,52 @@ def turn_estimate_usd(
         + gateway.worst_case_usd(Role.CEO, review_in)
     )
     return one_round * rounds
+
+
+def resume_pad() -> str:
+    """What a confirmed turn's thread has that the planned one didn't."""
+    return "x" * (MAX_REPLY_CHARS * UTF8_MAX_BYTES + RESUME_LINES_BYTES)
+
+
+def last_owner_message(db: Session, task: Task) -> uuid.UUID | None:
+    """The newest owner message on the task (or the chat message it
+    started from): what a plan made now has seen."""
+    found = db.scalar(
+        select(Message.id)
+        .where(
+            Message.owner_id == task.owner_id,
+            Message.task_id == task.id,
+            Message.role == "user",
+        )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+    return found if found is not None else task.origin_message_id
+
+
+def newer_owner_message(db: Session, row: PlanConfirmation) -> bool:
+    """Whether an owner message the plan didn't see is on the task: one
+    other than the seen message, at or after its time (ties count as newer,
+    so a race refuses). No seen message recorded: treated as newer."""
+    if row.seen_message_id is None:
+        return True
+    seen_at = (
+        select(Message.created_at)
+        .where(Message.id == row.seen_message_id)
+        .scalar_subquery()
+    )
+    found = db.scalar(
+        select(Message.id)
+        .where(
+            Message.owner_id == row.owner_id,
+            Message.task_id == row.task_id,
+            Message.role == "user",
+            Message.id != row.seen_message_id,
+            Message.created_at >= func.coalesce(seen_at, func.now()),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 def supersede_open(
@@ -190,6 +264,7 @@ def take_confirmed(
         department=Department(data["department"]),
         brief=str(data["brief"]),
         estimate_usd=row.estimate_usd,
+        board_usd=row.board_usd,
     )
 
 
@@ -214,9 +289,12 @@ def new_pause(
     brief: str,
     estimate: Decimal,
     now: datetime,
+    seen_message_id: uuid.UUID | None,
+    board_usd: Decimal = Decimal(0),
 ) -> PlanConfirmation:
     """Store a paused plan. Any older pending one is superseded first, so
-    at most one id per task can be confirmed."""
+    at most one id per task can be confirmed. It expires CONFIRM_TTL after
+    now in database time, the clock the confirm checks it against."""
     supersede_open(db, task.owner_id, task.id, now)
     row = PlanConfirmation(
         id=uuid.uuid4(),
@@ -226,8 +304,10 @@ def new_pause(
         status="pending",
         plan=json.dumps({"department": department.value, "brief": brief}),
         estimate_usd=estimate,
+        board_usd=board_usd,
+        seen_message_id=seen_message_id,
         created_at=now,
-        expires_at=now + CONFIRM_TTL,
+        expires_at=func.now() + CONFIRM_TTL,
     )
     db.add(row)
     db.flush()

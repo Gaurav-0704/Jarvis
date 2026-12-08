@@ -10,9 +10,10 @@ refused, and nothing runs, when the id is:
 
 * another owner's, or for another task: 404;
 * already used: 409 ``used``;
-* replaced by a newer turn on the task, or followed by a newer owner
-  message: 409 ``other_turn``;
-* past its expiry: 409 ``stale``.
+* replaced by a newer turn on the task, or followed by an owner message
+  the plan didn't see (any but the one it recorded, ``seen_message_id``):
+  409 ``other_turn``;
+* past its expiry, by database time: 409 ``stale``.
 
 Confirming marks the row used in the same locked transaction that queues
 the run, so a replayed request does nothing. The run then holds exactly the
@@ -22,19 +23,19 @@ confirmed amount as a hard cap. Audited with ids and codes only.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from jarvis_agents.gateway import Gateway
 from jarvis_core import audit, plan_cost
 from jarvis_core.api.chat import Factory, get_gateway, queue_ceo_run
 from jarvis_core.api.tasks import owned_task
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
-from jarvis_core.db.models import Message, PlanConfirmation
+from jarvis_core.db.models import PlanConfirmation
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
@@ -57,20 +58,6 @@ class ConfirmedOut(BaseModel):
     status: str
 
 
-def _newer_owner_message(db: DbSession, row: PlanConfirmation) -> bool:
-    found = db.scalar(
-        select(Message.id)
-        .where(
-            Message.owner_id == row.owner_id,
-            Message.task_id == row.task_id,
-            Message.role == "user",
-            Message.created_at > row.created_at,
-        )
-        .limit(1)
-    )
-    return found is not None
-
-
 @router.get("/{task_id}/confirmation")
 def get_pending(
     task_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
@@ -82,11 +69,10 @@ def get_pending(
             PlanConfirmation.owner_id == principal.user_id,
             PlanConfirmation.task_id == task_id,
             PlanConfirmation.status == "pending",
+            PlanConfirmation.expires_at > func.now(),  # database time
         )
     )
-    if row is None or row.expires_at <= datetime.now(UTC):
-        return None
-    if _newer_owner_message(db, row):
+    if row is None or plan_cost.newer_owner_message(db, row):
         return None
     return PendingOut(
         id=row.id,
@@ -110,24 +96,24 @@ def confirm(
 ) -> ConfirmedOut:
     """Go ahead with exactly this paused turn, within its estimate."""
     owned_task(db, principal, task_id)
-    row = db.scalar(
-        select(PlanConfirmation)
+    found = db.execute(
+        select(PlanConfirmation, PlanConfirmation.expires_at > func.now())
         .where(
             PlanConfirmation.id == confirmation_id,
             PlanConfirmation.owner_id == principal.user_id,
             PlanConfirmation.task_id == task_id,
         )
-        .with_for_update()
-    )
-    if row is None:
+        .with_for_update(of=PlanConfirmation)
+    ).one_or_none()
+    if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
-    now = datetime.now(UTC)
+    row, fresh = found  # fresh: by database time, not this process's clock
     reason = None
     if row.status in ("confirmed", "consumed"):
         reason = "used"
-    elif row.status == "superseded" or _newer_owner_message(db, row):
+    elif row.status == "superseded" or plan_cost.newer_owner_message(db, row):
         reason = "other_turn"
-    elif row.expires_at <= now:
+    elif not fresh:
         reason = "stale"
     target = Ref.of("plan_confirmation", row.id)
     if reason is not None:
@@ -143,7 +129,7 @@ def confirm(
         db.commit()
         raise HTTPException(status.HTTP_409_CONFLICT, reason)
     row.status = "confirmed"
-    row.decided_at = now
+    row.decided_at = db.scalar(select(func.now()))
     audit.append(
         db,
         owner_id=principal.user_id,

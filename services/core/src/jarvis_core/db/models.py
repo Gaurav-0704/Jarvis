@@ -1438,7 +1438,12 @@ class PlanConfirmation(Base):
     to this owner, task and turn. ``plan`` keeps the CEO's checked plan
     (department and brief, as JSON), so the confirmed turn runs exactly the
     plan the estimate was made for. A confirmed turn runs inside a budget
-    envelope of exactly ``estimate_usd``. Written by service code only.
+    envelope of exactly ``estimate_usd``; ``board_usd`` of it is the
+    Board's share when the pass also had an "Ask the board" (the Board then
+    waits for the same tap). ``seen_message_id`` is the newest owner
+    message the plan saw: any later owner message makes the id
+    ``other_turn``. Expiry is checked against database time. Written by
+    service code only.
 
     Statuses: ``pending`` (waiting for the owner), ``confirmed`` (tapped,
     the run hasn't picked it up yet), ``consumed`` (the turn ran) and
@@ -1450,6 +1455,9 @@ class PlanConfirmation(Base):
     __table_args__ = (
         CheckConstraint(_in("status", PLAN_CONFIRMATION_STATUSES), name="status_valid"),
         CheckConstraint("estimate_usd >= 0", name="estimate_valid"),
+        CheckConstraint(
+            "board_usd >= 0 AND board_usd <= estimate_usd", name="board_valid"
+        ),
         Index(
             "uq_plan_confirmations_one_open",
             "task_id",
@@ -1472,6 +1480,12 @@ class PlanConfirmation(Base):
     )
     plan: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     estimate_usd: Mapped[Decimal] = mapped_column(USD, nullable=False)
+    board_usd: Mapped[Decimal] = mapped_column(
+        USD, nullable=False, default=Decimal(0), server_default="0"
+    )
+    seen_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
     created_at: Mapped[datetime] = _created_at()
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
