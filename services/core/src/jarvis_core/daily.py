@@ -73,6 +73,7 @@ from jarvis_core.db.models import (
     Commitment,
     EmailItem,
     EmailMessage,
+    GoogleConnection,
     Message,
     Person,
     PersonFact,
@@ -187,7 +188,17 @@ def daily_task(db: Session, owner_id: uuid.UUID) -> Task:
 
 def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
     """The day's checklist, in code from accepted records. Rebuilt in
-    place, so a retried job gives the same result. Returns its length."""
+    place, so a retried job gives the same result. Returns its length.
+
+    Holds the owner's Google connection row (share lock) until the caller
+    commits: a disconnect locks it to delete, so it waits for this build and
+    then deletes the email rows the build added, instead of leaving them
+    pointing at deleted email (#180)."""
+    db.execute(
+        select(GoogleConnection.id)
+        .where(GoogleConnection.owner_id == owner_id)
+        .with_for_update(read=True)
+    )
     db.execute(
         delete(ChecklistItem).where(
             ChecklistItem.owner_id == owner_id, ChecklistItem.day == day
