@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import re
 import secrets
 import uuid
@@ -41,9 +42,15 @@ from jarvis_core.google.client import (
     GoogleError,
     auth_url,
 )
-from jarvis_core.google.connection import ALLOWED_SCOPES, scope_ok
+from jarvis_core.google.connection import (
+    ALLOWED_SCOPES,
+    mark_needs_reconnect,
+    scope_ok,
+)
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref
+
+logger = logging.getLogger(__name__)
 
 STATE_TTL = timedelta(minutes=10)
 MAX_OPEN_STATES = 5
@@ -173,6 +180,30 @@ def _spend_state(
     return verifier, wanted
 
 
+def _connection_this_grant_ends(
+    factory: sessionmaker[Session],
+    client: GoogleClient,
+    owner_id: uuid.UUID,
+    access_token: str,
+) -> uuid.UUID | None:
+    """The owner's stored connection, if revoking this new grant also ends it:
+    it does unless the new grant is for another account. When the account
+    can't be read, assume the same one (fail closed: a reconnect, not a
+    connection that looks fine but no longer works)."""
+    with factory() as db:
+        row = db.scalar(
+            select(GoogleConnection).where(GoogleConnection.owner_id == owner_id)
+        )
+        if row is None or row.status != "active":
+            return None
+        stored = (row.id, row.account_email)
+    try:
+        email, _ = client.profile(access_token)
+    except GoogleError:
+        return stored[0]
+    return stored[0] if email.lower() == stored[1].lower() else None
+
+
 def finish(
     factory: sessionmaker[Session],
     settings: Settings,
@@ -209,6 +240,13 @@ def finish(
     if not scope_ok(tokens.scope, wanted) or tokens.refresh_token is None:
         # More (or other) than gmail.readonly, or no offline access: refuse
         # and give the grant back so nothing holds it.
+        try:
+            ended = _connection_this_grant_ends(
+                factory, client, owner_id, tokens.access_token
+            )
+        except Exception:  # the revoke below must run whatever happens here
+            logger.exception("could not check the stored Google connection")
+            ended = None
         client.revoke(tokens.refresh_token or tokens.access_token)
         with factory() as db, db.begin():
             audit.append(
@@ -224,6 +262,13 @@ def finish(
                 },
                 now=at,
             )
+        if ended is not None:
+            # Google ends the whole grant for the account, the stored one too
+            # (#179): stop using it now and say so, not at the next refresh.
+            mark_needs_reconnect(
+                factory, owner_id, ended, reason="scope_refused", notify=None, now=at
+            )
+            raise ConnectError("scope_refused_reconnect")
         raise ConnectError("scope_refused")
     try:
         email, history_id = client.profile(tokens.access_token)

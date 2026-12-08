@@ -89,7 +89,12 @@ def handoff(kinds: list[str] | None = None) -> str:
 
 def plan(department: str) -> str:
     return json.dumps(
-        {"department": department, "brief": "From the notes.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": department,
+            "brief": "From the notes.",
+            "reply": "On it.",
+        }
     )
 
 
@@ -123,6 +128,12 @@ def research(call: ProviderCall, options: int = 2) -> str:
             "options": [
                 {
                     "name": n,
+                    "cost": {
+                        "level": "free",
+                        "text": "No cost to try",
+                        "sources": cited,
+                    },
+                    "free_alternative": None,
                     "points": [
                         {"stance": "pro", "text": "Margins are thin.", "sources": cited}
                     ],
@@ -520,7 +531,9 @@ def test_the_board_needs_research_first(
     script = StepScript(
         router=[handoff()],
         business_plan=[
-            json.dumps({"department": "none", "brief": "", "reply": "Which?"})
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Which?"}
+            )
         ],
     )
     _install(client, script)
@@ -561,7 +574,7 @@ def test_an_unverified_board_is_not_shown(
         client,
         migrated_engine,
         app_settings,
-        {"board": views, "verify": [_all_ok(), objection]},
+        {"board": views, "verify": [_all_ok(5), objection]},  # costs are claims too
     )
     _ask(client, h, task)
     bodies = _bodies(migrated_engine, task.id)
@@ -574,11 +587,12 @@ def test_an_unverified_board_is_not_shown(
     assert sorted(subjects) == [business.BOARD_SUBJECT, business.SUBJECT]
 
 
-def _all_ok() -> str:
+def _all_ok(n: int = 3) -> str:
     return json.dumps(
         {
             "claims": [
-                {"ref": f"I{i}", "verdict": "supported", "note": ""} for i in (1, 2, 3)
+                {"ref": f"I{i}", "verdict": "supported", "note": ""}
+                for i in range(1, n + 1)
             ],
             "confidence": "high",
         }
@@ -591,7 +605,11 @@ def test_ask_the_board_in_a_personal_task_goes_to_its_ceo(
     """Only a business task has a Board; in a personal task the words are a
     follow-up for the Personal CEO (#324), never the Board."""
     script = StepScript(
-        plan=[json.dumps({"department": "none", "brief": "", "reply": "Noted."})]
+        plan=[
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            )
+        ]
     )
     _install(client, script)
     _, h = _owner(migrated_engine, app_settings)
@@ -816,6 +834,8 @@ def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
                     "options": [
                         {
                             "name": n,
+                            "cost": {"level": "free", "text": "", "sources": []},
+                            "free_alternative": None,
                             "points": [
                                 {"stance": "pro", "text": "t", "sources": ["message:a"]}
                             ],

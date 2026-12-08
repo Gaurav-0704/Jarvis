@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -22,6 +24,7 @@ from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator, issue_session
 from sqlalchemy import Engine, delete, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
@@ -44,7 +47,7 @@ from jarvis_core.db.models import (
 from jarvis_core.google import categories, oauth, reader
 from jarvis_core.google import jobs as google_jobs
 from jarvis_core.google.client import GMAIL_READONLY, GoogleAuthError
-from jarvis_core.google.connection import NotConnectedError
+from jarvis_core.google.connection import NotConnectedError, access_token
 from jarvis_core.google.disconnect import disconnect
 from jarvis_core.google.sync import sync
 from jarvis_core.migrate import downgrade, upgrade
@@ -513,6 +516,98 @@ def test_refused_refresh_marks_the_connection_and_tells_the_owner(
         sync(factory, g_settings, owner, fake.client())
 
 
+def test_the_grant_lost_push_goes_out_after_the_commit(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#175: the push (network, seconds) is sent after the connection row and
+    audit locks are let go, so it sees the change already committed."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    with factory() as db, db.begin():
+        db.execute(update(GoogleConnection).values(access_expires_at=None))
+    fake.refresh_fails = True
+    seen: list[str] = []
+
+    def notify(db: Session, o: uuid.UUID, kind: push.Kind, now: datetime) -> None:
+        with factory() as other:  # another connection: sees committed rows only
+            seen.append(other.scalars(select(GoogleConnection.status)).one())
+
+    with pytest.raises(GoogleAuthError):
+        sync(factory, g_settings, owner, fake.client(), notify=notify)
+    assert seen == ["needs_reconnect"]
+
+
+def test_a_wider_grant_for_the_connected_account_marks_it_for_reconnect(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#179: refusing a wider grant revokes it, and Google's revocation ends
+    the whole grant for that account, so the stored one is gone too."""
+    client, app = gapp
+    auth, owner = _register(client)
+    _connect_via_api(client, auth)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    fake.codes.add("4/good-code-123")  # the first connect spent it
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused_reconnect"
+    with app.state.session_factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+    assert (conn.status, conn.access_token) == ("needs_reconnect", None)
+    assert "google.grant_lost" in _actions(app.state.session_factory, owner)
+
+
+def test_a_refused_grant_is_revoked_even_if_the_connection_check_fails(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #179: the look-up before the revoke must never stop it."""
+    from sqlalchemy.exc import OperationalError
+
+    def broken(*_: object, **__: object) -> None:
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(oauth, "_connection_this_grant_ends", broken)
+    client, _ = gapp
+    auth, _ = _register(client)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused"
+    assert fake.revoked == ["1//refresh-token-abc"]
+
+
+def test_a_wider_grant_for_another_account_leaves_the_connection_alone(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    client, app = gapp
+    auth, _ = _register(client)
+    _connect_via_api(client, auth)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    fake.codes.add("4/good-code-123")  # the first connect spent it
+    fake.account = "someone-else@example.com"
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused"
+    with app.state.session_factory() as db:
+        assert db.scalars(select(GoogleConnection.status)).one() == "active"
+
+
 def test_a_refresh_with_a_wider_scope_is_revoked(
     factory: sessionmaker[Session],
     g_settings: Settings,
@@ -915,9 +1010,23 @@ def test_an_egress_block_is_audited_and_notified_once_per_host_per_day(
     told: list[push.Kind] = []
     day = datetime(2026, 12, 4, 12, tzinfo=UTC)
     clock = [day]
-    handler = egress_events.make_handler(
-        factory, lambda db, o, kind, now: told.append(kind), now=lambda: clock[0]
-    )
+    committed_when_told: list[int] = []
+
+    def notify(db: Session, o: uuid.UUID, kind: push.Kind, now: datetime) -> None:
+        told.append(kind)
+        with factory() as other:  # another connection: committed rows only
+            committed_when_told.append(
+                int(
+                    other.scalar(
+                        select(func.count())
+                        .select_from(AuditLogEntry)
+                        .where(AuditLogEntry.action == "egress.blocked")
+                    )
+                    or 0
+                )
+            )
+
+    handler = egress_events.make_handler(factory, notify, now=lambda: clock[0])
     egress.set_block_handler(handler)
     try:
         client = egress.client(
@@ -934,6 +1043,8 @@ def test_an_egress_block_is_audited_and_notified_once_per_host_per_day(
     finally:
         egress.set_block_handler(None)
     assert told == [push.Kind.EGRESS_BLOCKED, push.Kind.EGRESS_BLOCKED]
+    # #175: each push went out after its audit entry was committed.
+    assert committed_when_told == [1, 3]
     with factory() as db:
         entries = db.scalars(
             select(AuditLogEntry)
@@ -1113,6 +1224,118 @@ def test_a_deleted_message_is_skipped_for_good(
         assert entry is not None and entry.details["gone"] == 1
 
 
+def test_mail_moved_into_the_inbox_is_synced(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#188: a message moved into INBOX (out of Spam or the archive) shows in
+    history as a label added, not a message added."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    fake.add(gmail_message("f2", plain="Already here"))
+    sync(factory, g_settings, owner, fake.client())  # first sync stores f2
+    fake.move_to_inbox(gmail_message("f1", plain="Out of the archive"))
+    fake.labels_added.append(("f2", ["STARRED"]))  # not a move into INBOX
+    fake.requests.clear()
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored, result.mode) == ("ok", 1, "incremental")
+    with factory() as db:
+        assert set(db.scalars(select(EmailMessage.gmail_id))) == {"f1", "f2"}
+    fetched = [u for _, u in fake.requests if "/messages/" in u]
+    assert fetched == ["gmail.googleapis.com/gmail/v1/users/me/messages/f1"]
+
+
+def test_a_message_answered_under_another_id_is_not_stored(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#487: asked for f3, Google answers with f4: neither is stored as f3,
+    and f4 isn't stored from an answer nobody asked for."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    fake.add(gmail_message("f3", plain="Asked for"), new=True)
+    fake.messages["f3"] = gmail_message("f4", plain="Not asked for")
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored, result.skipped) == ("ok", 0, 1)
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(EmailMessage)) == 0
+
+
+def test_a_google_error_while_listing_is_recorded_on_the_connection(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#177: a 503 from the History API ends the pass (the job retries), but
+    Settings must not keep saying the last sync was fine."""
+    from jarvis_core.google.client import GoogleError
+
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    with factory() as db:
+        before = db.scalars(select(GoogleConnection)).one().history_id
+    fake.add(gmail_message("f5", plain="Waiting"), new=True)
+    fake.history_fails = True
+    with pytest.raises(GoogleError):
+        sync(factory, g_settings, owner, fake.client())
+    with factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+        assert conn.last_sync_outcome == "error"
+        assert conn.history_id == before  # nothing skipped
+        assert conn.status == "active"  # not a reconnect
+    fake.history_fails = False
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored) == ("ok", 1)
+    with factory() as db:
+        assert db.scalars(select(GoogleConnection)).one().last_sync_outcome == "ok"
+
+
+def test_one_message_moved_in_again_and_again_doesnt_read_as_truncated(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """Review of #188: the same id repeated across history records counts
+    once toward the pass limit, so paging goes on instead of a resync."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    small = g_settings.model_copy(update={"gmail_initial_max": 2})
+    fake.history_page_size = 3
+    message = gmail_message("f6", plain="Archived, back, archived, back")
+    for _ in range(3):
+        fake.move_to_inbox(message)
+    fake.move_to_inbox(gmail_message("f7", plain="Also back"))
+    result = sync(factory, small, owner, fake.client())
+    assert (result.mode, result.stored) == ("incremental", 2)
+
+
+def test_a_failed_token_refresh_is_recorded_on_the_connection(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """Review of #177: a 503 from the token endpoint is not a reconnect, but
+    Settings must not keep saying the last sync was fine."""
+    from jarvis_core.google.client import GoogleError
+
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())
+    with factory() as db, db.begin():
+        db.execute(update(GoogleConnection).values(access_expires_at=None))
+    fake.token_unavailable = True
+    with pytest.raises(GoogleError):
+        sync(factory, g_settings, owner, fake.client())
+    with factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+        assert (conn.status, conn.last_sync_outcome) == ("active", "error")
+
+
 def test_a_failed_fetch_on_the_first_sync_stays_a_first_sync(
     factory: sessionmaker[Session],
     g_settings: Settings,
@@ -1183,6 +1406,35 @@ def test_concurrent_first_connects_do_not_500_or_cut_off_the_winner(
         assert db.scalars(select(GoogleConnection)).one().status == "active"
 
 
+def test_a_busy_disconnect_stays_retryable_if_its_audit_entry_fails(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #253: a failed audit write must not turn 503 into 500."""
+    from jarvis_core import audit
+
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connect_via_api(client, auth)
+    grants = iter(range(100))
+
+    def reconnect_every_time(request: Any) -> None:
+        if request.url.path == "/revoke":
+            with factory() as db, db.begin():
+                row = db.scalars(
+                    select(GoogleConnection).where(GoogleConnection.owner_id == owner)
+                ).one()
+                row.refresh_token = f"1//grant-{next(grants)}"
+
+    def broken(*_: object, **__: object) -> None:
+        raise RuntimeError("audit unavailable")
+
+    fake.on_request = reconnect_every_time
+    monkeypatch.setattr(audit, "append", broken)
+    r = client.post("/google/disconnect", headers=auth)
+    assert r.status_code == 503 and r.json()["detail"] == "disconnect_busy"
+
+
 def test_a_disconnect_that_keeps_losing_is_retryable_not_404(
     gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
 ) -> None:
@@ -1205,6 +1457,15 @@ def test_a_disconnect_that_keeps_losing_is_retryable_not_404(
     r = client.post("/google/disconnect", headers=auth)
     assert r.status_code == 503 and r.json()["detail"] == "disconnect_busy"
     assert r.headers["retry-after"] == "5"
+    # #253: grants were revoked at Google, so the refusal is on record.
+    with factory() as db:
+        busy = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "google.disconnect.busy",
+            )
+        ).one()
+    assert busy.details == {"rounds": 3, "revocations": ["revoked"] * 3}
     fake.on_request = None
     with factory() as db:
         assert db.scalar(
@@ -1852,3 +2113,159 @@ def test_check_on_open_reads_waiting_mail_and_respects_the_kill_switch(
         "checking": True,
     }
     assert _jobs(app, owner) == ["email_read", "gmail_sync"]
+
+
+# --- races with a disconnect (#180) --------------------------------------------------
+
+
+def test_a_disconnect_during_a_reader_call_stores_nothing(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("a1", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    original = inbox_reader.read_email
+
+    async def disconnect_then_read(*args: Any, **kwargs: Any) -> Any:
+        # Between _take_batch and _store: the reader holds no transaction.
+        await anyio.to_thread.run_sync(
+            lambda: disconnect(
+                factory, g_settings, fake.client(), owner_id=owner, actor="user:t"
+            )
+        )
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "read_email", disconnect_then_read)
+    outcome = _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+    assert outcome == "disconnected"
+    with factory() as db:
+        for model in (EmailItem, EmailMessage, GoogleConnection):
+            assert db.scalar(select(model.id).where(model.owner_id == owner)) is None
+    assert "email.read" not in _actions(factory, owner)
+
+
+def test_a_disconnect_and_reconnect_during_a_reader_call_stores_nothing(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("a2", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    original = inbox_reader.read_email
+
+    def disconnect_and_reconnect() -> None:
+        disconnect(factory, g_settings, fake.client(), owner_id=owner, actor="user:t")
+        _connection(factory, owner)
+        sync(factory, g_settings, owner, fake.client())  # the same mail, new rows
+
+    async def race_then_read(*args: Any, **kwargs: Any) -> Any:
+        await anyio.to_thread.run_sync(disconnect_and_reconnect)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "read_email", race_then_read)
+    _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+    with factory() as db:
+        assert (
+            db.scalar(select(EmailItem.id).where(EmailItem.owner_id == owner)) is None
+        )
+        statuses = db.scalars(
+            select(EmailMessage.read_status).where(EmailMessage.owner_id == owner)
+        ).all()
+    assert statuses == ["pending"]  # the new connection's copy, still to read
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_a_disconnect_during_a_token_refresh_keeps_nothing(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    reconnect: bool,
+) -> None:
+    owner = _owner(factory)
+    _connection(factory, owner)
+    with factory() as db, db.begin():
+        db.execute(update(GoogleConnection).values(access_expires_at=None))
+
+    def disconnect_midway(request: Any) -> None:
+        if request.url.path == "/token":
+            fake.on_request = None
+            disconnect(
+                factory, g_settings, fake.client(), owner_id=owner, actor="user:t"
+            )
+            if reconnect:
+                _connection(factory, owner)
+
+    fake.on_request = disconnect_midway
+    with pytest.raises(NotConnectedError):
+        access_token(factory, g_settings, owner, fake.client())
+    with factory() as db:
+        rows = db.scalars(
+            select(GoogleConnection).where(GoogleConnection.owner_id == owner)
+        ).all()
+    if reconnect:  # the new grant keeps its own tokens, not the refreshed one
+        assert [r.access_token for r in rows] == ["ya29.access-0"]
+    else:
+        assert rows == []  # not resurrected
+
+
+def _waiting_on_a_lock(factory: sessionmaker[Session], seconds: float = 30) -> bool:
+    """Whether another backend is seen waiting on a row lock, within
+    ``seconds``: a signal, not a sleep."""
+    deadline = time.monotonic() + seconds
+    with factory.kw["bind"].connect() as probe:
+        while time.monotonic() < deadline:
+            waiting = probe.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE "
+                    "datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+            probe.rollback()  # a fresh snapshot each time
+            if waiting:
+                return True
+            time.sleep(0.02)
+    return False
+
+
+def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("a3", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
+        "read:1"
+    )
+    receipts: list[Any] = []
+    errors: list[BaseException] = []
+
+    def run_disconnect() -> None:
+        try:
+            receipts.append(
+                disconnect(
+                    factory, g_settings, fake.client(), owner_id=owner, actor="user:t"
+                )
+            )
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+
+    with factory() as db, db.begin():
+        assert daily.build_checklist(db, owner, date(2025, 12, 14)) == 1
+        # The build hasn't committed: a disconnect now must wait for it, or
+        # the rows it is about to commit outlive the email they point to.
+        worker = threading.Thread(target=run_disconnect)
+        worker.start()
+        assert _waiting_on_a_lock(factory)  # the disconnect waits for the build
+        assert worker.is_alive()
+    worker.join(timeout=30)
+    assert not worker.is_alive() and not errors
+    with factory() as db:
+        assert (
+            db.scalar(select(ChecklistItem.id).where(ChecklistItem.owner_id == owner))
+            is None
+        )
+    assert receipts[0].counts["checklist_items"] == 1

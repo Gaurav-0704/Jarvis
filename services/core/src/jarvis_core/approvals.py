@@ -476,7 +476,8 @@ def propose_again(
     if row is None or row.owner_id != principal.user_id:
         raise ApprovalError("not_found")
     if (
-        row.exec_status != "refused"
+        row.status != "approved"
+        or row.exec_status != "refused"
         or row.exec_error not in REPROPOSABLE
         or row.mode != "once"
         or row.payload is None
@@ -485,6 +486,11 @@ def propose_again(
     # Proposals already made from this one (the audit log links them). One
     # still waiting is returned; one approved or run means it was proposed
     # again already, so the old card can't make a second copy (no double send).
+    # One rejected or expired doesn't count: the owner may propose again (it
+    # still needs a fresh passkey approval). The row lock above serialises
+    # concurrent calls, so they end with one pending proposal.
+    # TODO(#401): store the parent id on the approval row (needs a migration)
+    # instead of scanning audit details, which has no index.
     made = db.scalars(
         select(AuditLogEntry.target).where(
             AuditLogEntry.owner_id == principal.user_id,
