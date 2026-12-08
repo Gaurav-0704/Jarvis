@@ -251,14 +251,17 @@ class GoogleClient:
     def history(
         self, access_token: str, *, start: str, limit: int
     ) -> tuple[list[str], str]:
-        """(ids of messages added to INBOX since ``start``, new history id)."""
+        """(ids of messages added to INBOX since ``start``, new history id).
+
+        Both new mail and mail moved into INBOX (out of Spam or the archive:
+        a label added, #188) count."""
         ids: list[str] = []
         latest = start
         token: str | None = None
         for _ in range(50):  # bounded paging
             params: dict[str, Any] = {
                 "startHistoryId": start,
-                "historyTypes": "messageAdded",
+                "historyTypes": ["messageAdded", "labelAdded"],
                 "labelId": "INBOX",
                 "maxResults": 500,
             }
@@ -269,6 +272,10 @@ class GoogleClient:
                 for added in record.get("messagesAdded") or []:
                     message = added.get("message") or {}
                     if "INBOX" in (message.get("labelIds") or []):
+                        ids.append(_gmail_id(message.get("id")))
+                for change in record.get("labelsAdded") or []:
+                    if "INBOX" in (change.get("labelIds") or []):
+                        message = change.get("message") or {}
                         ids.append(_gmail_id(message.get("id")))
             new = str(data.get("historyId", latest))
             if _HISTORY_ID.fullmatch(new) and int(new) > int(latest):
