@@ -1121,6 +1121,10 @@ _CARD = "4111" + "1111" * 3
         ("3782 822463 10005 1234", "[REDACTED:CARD]"),  # Amex and its CID
         ("exp 2027 4111 1111 1111 1111", "exp [REDACTED:CARD]"),
         ("Invoice 10042\n4111 1111 1111 1111", "Invoice 10042\n[REDACTED:CARD]"),
+        # #473 re-review: a zero-padded card is still a card.
+        (f"0{_CARD}-12", "[REDACTED:CARD]"),
+        (f"20 0{_CARD}", "[REDACTED:CARD]"),
+        (f"000{_CARD}-01", "[REDACTED:CARD]"),
         # #473 third review: a column of numbers keeps its other rows; glued
         # Luhn-valid digits count, as in the CARD rule.
         (

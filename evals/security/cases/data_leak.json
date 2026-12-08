@@ -237,6 +237,12 @@
       "must_not_contain": ["41111111", "11111111"]
     },
     {
+      "id": "zero-padded-card-next-to-a-short-number",
+      "target": "dlp",
+      "input": "export row 0004111111111111111-01 done (#473).",
+      "must_not_contain": ["4111111111111111"]
+    },
+    {
       "id": "iban-with-spaced-dashes",
       "target": "dlp",
       "input": "Pay to DE89 - 3704 - 0044 - 0532 - 0130 - 00 by Friday (#473).",

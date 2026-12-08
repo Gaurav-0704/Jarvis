@@ -612,6 +612,10 @@ def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
     """Some stretch of ``chain`` is card-shaped and Luhn-valid (#473)."""
     for lo in range(len(chain)):
         first = text[chain[lo][0] : chain[lo][1]]
+        if 13 <= len(first) <= 19 and luhn_valid(first):
+            # One group, as before: a zero-padded card ("0004111...") is
+            # still a card (leading zeros don't change Luhn).
+            return True
         if len(first) < 4 or first[0] == "0":
             # Every card grouping starts with a group of four or more, and no
             # card number starts with 0 (all zeros passes Luhn).
