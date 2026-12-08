@@ -32,7 +32,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import audit, gate
+from jarvis_core import audit, gate, wakeup
 from jarvis_core.audit import ref
 from jarvis_core.db.models import Job
 from jarvis_guardian.dlp import Ref
@@ -79,7 +79,8 @@ def enqueue(
     key: str,
     run_at: datetime | None = None,
 ) -> bool:
-    """Add a job unless it already exists. True if it was added."""
+    """Add a job unless it already exists. True if it was added; the worker
+    is then woken once the caller commits (#385)."""
     values: dict[str, object] = {
         "id": uuid.uuid4(),
         "owner_id": owner_id,
@@ -94,7 +95,11 @@ def enqueue(
         .on_conflict_do_nothing(constraint="uq_jobs_owner_kind_key")
         .returning(Job.id)
     )
-    return added is not None
+    if added is None:
+        return False
+    if run_at is None:  # due now: a later one waits for the poll anyway
+        wakeup.wake(db)
+    return True
 
 
 def _bury_expired(db: Session) -> None:
