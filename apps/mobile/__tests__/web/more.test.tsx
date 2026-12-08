@@ -189,3 +189,20 @@ describe('web build, phone width', () => {
     expect(text()).not.toMatch(/Unmatched Route/i);
   });
 });
+
+describe('browser tab title (#382)', () => {
+  it('names the open screen with the owner’s assistant name', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/tasks`);
+    expect(document.title).toBe('Tasks · Friday');
+    await click('More');
+    await click('Open People');
+    expect(document.title).toBe('People · Friday');
+  });
+
+  it('Chat is the assistant itself', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/`);
+    expect(document.title).toBe('Friday');
+  });
+});
