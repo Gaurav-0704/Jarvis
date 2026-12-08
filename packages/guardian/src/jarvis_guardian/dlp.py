@@ -449,9 +449,10 @@ _QUANTITY_AFTER = re.compile(
 )
 _AMOUNT_BEFORE = re.compile(r"(?i)(?:[$€£₹¥]|\b(?:of|amount|total|sum|worth))\s*$")
 _CODE_VERB = re.compile(r"(?i)(?:verification|verify|enter|type|disarm|keypad)\b")
-_GROUPED = re.compile(
-    r"\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}|\d(?:[ \t]\d){3,15}"
-)
+# Code shapes that count after a verb ("enter 381-204"). Not one digit at a
+# time: "Type 1 2 3 4 5" is a sequence (#504 review); after a code noun it
+# counts ("code 4 8 2 9 1 3").
+_GROUPED = re.compile(r"\d{3}[ -]\d{3}|\d{2} \d{2} \d{2}|\d(?:-\d){3,7}")
 
 
 def _grouped_code(m: re.Match[str]) -> bool:
@@ -730,7 +731,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
             r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
             # #504: or one digit at a time, "4 8 2 9 1 3" (a space or a tab;
-            # up to 16, so a longer run leaves no digit behind).
+            # up to 16 digits).
             r"[^\d\n]{0,20}?(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
         ),
         1,
@@ -1408,14 +1409,18 @@ _VIEW_EDIT = re.compile(
 )
 
 
-def _view_char(ch: str) -> str:
+def _invisible(ch: str) -> bool:
+    return unicodedata.category(ch) in ("Cf", "Mn", "Me") or ch in _DROP
+
+
+def _view_char(ch: str, invisible: str) -> str:
     """What one character of an ``other`` run reads as in the view ("" for
-    none)."""
+    none). An invisible character reads as ``invisible``."""
     if ch in _AS_SPACE:
         return " "
+    if _invisible(ch):
+        return invisible
     kind = unicodedata.category(ch)
-    if kind in ("Cf", "Mn", "Me") or ch in _DROP:
-        return ""
     if kind in ("Zs", "Zl", "Zp"):
         return " "
     if kind == "Pd" or ch in _DASH:
@@ -1433,9 +1438,12 @@ def _view_char(ch: str) -> str:
     return folded
 
 
-def _normalised(text: str) -> tuple[str, list[int], list[int]] | None:
+def _normalised(
+    text: str, invisible: str = ""
+) -> tuple[str, list[int], list[int]] | None:
     """The view of ``text`` the rules also read (#504), with, for each view
-    character, where its original starts and ends in ``text``. None when the
+    character, where its original starts and ends in ``text``. Invisible
+    characters read as ``invisible``: gone ("") or a space. None when the
     view is ``text`` itself."""
     if _VIEW_EDIT.search(text) is None:
         return None
@@ -1466,7 +1474,7 @@ def _normalised(text: str) -> tuple[str, list[int], list[int]] | None:
             space(a, b)
         elif m.lastgroup == "other":
             for i in range(a, b):
-                c = _view_char(text[i])
+                c = _view_char(text[i], invisible)
                 if c == " ":
                     space(i, i + 1)
                 elif c:
@@ -1602,16 +1610,25 @@ def _merged(
 
 def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     """One round: every rule over ``text`` and over its normalised view
-    (#504), the union of what both find, in ``text``."""
+    (#504), the union of what they find, in ``text``. With an invisible
+    character in the text, the view is read twice: once without it (a value
+    split by it: "4111<ZWSP>1111...") and once with a space for it (a value
+    glued by it to a neighbour: "2<ZWSP>4111<NBSP>1111...", #504 review)."""
     spans = _rules_pass(text, recheck=recheck)
-    view = _normalised(text)
-    if view is None:
-        return spans
-    seen, starts, ends = view
-    more = [
-        (starts[s], ends[e - 1], k) for s, e, k in _rules_pass(seen, recheck=recheck)
-    ]
-    return _merged(spans, more) if more else spans
+    views = [_normalised(text)]
+    if views[0] is not None and any(_invisible(c) for c in text if not c.isascii()):
+        views.append(_normalised(text, invisible=" "))
+    for view in views:
+        if view is None:
+            continue
+        seen, starts, ends = view
+        more = [
+            (starts[s], ends[e - 1], k)
+            for s, e, k in _rules_pass(seen, recheck=recheck)
+        ]
+        if more:
+            spans = _merged(spans, more)
+    return spans
 
 
 def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:

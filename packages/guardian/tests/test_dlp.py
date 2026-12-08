@@ -1610,3 +1610,25 @@ def test_findings_and_markers_apply_to_the_original_text() -> None:
 )
 def test_ordinary_text_with_odd_characters_is_left_alone(text: str) -> None:
     assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Exp 05/27" + _ZWSP + _NBSP.join(_CARD_GROUPS_4),
+        "Qty 2" + _ZWSP + _EN.join(_CARD_GROUPS_4),
+        _NBSP.join(_CARD_GROUPS_4) + _ZWSP + "2027",
+        "Ref 7" + chr(0x2060) + _THIN.join(["3782", "822463", "10005"]),
+    ],
+)
+def test_an_invisible_character_never_glues_a_neighbour_onto_a_card(text: str) -> None:
+    """#504 re-review: with odd separators only the view sees the card, and
+    there the dropped character glued the neighbour on. The view is also
+    read with a space for it."""
+    out = _stable(text)
+    assert marker("CARD") in out and "1111" not in out and "822463" not in out, out
+
+
+@pytest.mark.parametrize("text", ["Type 1 2 3 4 5", "Enter 1 2 3 4 for the floor"])
+def test_digits_one_at_a_time_after_a_verb_are_not_a_code(text: str) -> None:
+    assert redact(text).findings == ()
