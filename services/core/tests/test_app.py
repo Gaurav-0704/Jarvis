@@ -136,6 +136,31 @@ def test_deployed_env_requires_real_passkey_domain(
         settings.validate_for_environment()
 
 
+@pytest.mark.parametrize(
+    ("environment", "starts"),
+    [(Environment.STAGING, True), (Environment.PRODUCTION, False)],
+)
+def test_developer_tools_never_start_in_production(
+    environment: Environment, starts: bool
+) -> None:
+    """#378: the verifier eval spends model budget; production refuses the flag."""
+    settings = Settings(
+        environment=environment,
+        database_url=SecretStr("postgresql://u:p@h/d"),
+        encryption_keys=SecretStr(f"k1:{generate_key()}"),
+        name_hash_keys=SecretStr(f"k1:{generate_key()}"),
+        rp_id="app.example.com",
+        allowed_origins=["https://app.example.com"],
+        client_ip_source="peer",
+        developer_tools=True,
+    )
+    if starts:
+        settings.validate_for_environment()  # control
+    else:
+        with pytest.raises(RuntimeError, match="JARVIS_DEVELOPER_TOOLS"):
+            settings.validate_for_environment()
+
+
 def test_railway_without_environment_refuses_to_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

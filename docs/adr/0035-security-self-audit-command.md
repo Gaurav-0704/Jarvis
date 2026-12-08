@@ -39,3 +39,25 @@ The probe sends each non-public route its own method with a placeholder id and n
 - **What changed:** the HTTP probe no longer builds its own `urllib` opener. It uses the egress allowlist's `self` purpose (`jarvis_guardian.egress.probing_self`), which allows exactly the probed origin (scheme, host and port).
 - **Its rules:** http and a private or loopback address are allowed for that origin only. Cloud metadata, multicast and unspecified addresses are refused. Redirects are refused and environment proxies ignored, as for every purpose.
 - **The exception it replaces:** the probe is no longer an exception in `tests/repo/test_egress_boundary.py` or `test_no_fetch.py`.
+
+## Update (#449, 2026-12-07): compared with OpenClaw's audit-check catalogue
+OpenClaw's `security audit` documents about 140 check ids (its docs `security/audit-checks.md`, `hardened-baseline.md` and `exposure-runbook.md`, read at commit `dcffb42`, MIT). We compared them family by family. Only the ideas were taken; no code or text was copied, so there's no `THIRD_PARTY_LICENSES.md` entry.
+
+**Taken: three new configuration checks** (evals in `self_audit.json`, each with a control; it now holds 66 cases):
+
+| New check | OpenClaw's check | What it reports |
+|---|---|---|
+| `config.client_ip` | `gateway.real_ip_fallback_enabled`, `gateway.trusted_proxies_missing`, `gateway.trusted_proxy_no_allowlist` | **fail** when the app takes the client address from the socket but uvicorn's `FORWARDED_ALLOW_IPS` includes `*` or a network holding every address such as `0.0.0.0/0` (anyone can then set the address the rate limits and the Guardian see by sending `X-Forwarded-For`); **warn** when it trusts any wider network (`10.0.0.0/8`, a tailnet `/10`: clients inside it can do the same; `JARVIS_TRUSTED_PROXIES` already refuses networks); **warn** when a client-IP header is trusted off Railway, where nothing is known to set it |
+| `config.secrets` | `gateway.token_placeholder_value`, `gateway.password_placeholder_value`, `gateway.token_too_short`, `gateway.password_too_short` | **fail** on a deployed instance (and **warn** on a local one) when a secret is a placeholder (`change-me`, `changeme`, `example`, `null`, `secret`, a bracketed blank like `<your token>`, and similar), including the database URLs' passwords, and a default database password (`postgres`, `jarvis`, `password`, `admin`, `root`); **warn** when a token the owner chooses (bootstrap, redactor, app role password) is under 24 characters, or a database password under 16 |
+| `config.key_reuse` | `hooks.token_reuse_gateway_token` | **fail** when one key is in two of the encryption, name-hash and audit keyrings, or when two secrets have the same value. Only variable names are printed |
+
+**Already covered:** allowed origins and wildcards (`gateway.control_ui.allowed_origins_*`: `config.origins`); auth on every route, loopback included (`gateway.bind_no_auth`, `gateway.loopback_no_auth`, `gateway.http.no_auth`: the HTTP probe, rule 13); auth rate limits (`gateway.auth_no_rate_limit`: always on, not configurable); the probe itself (`gateway.probe_failed`: a skipped probe is `skip`, never `pass`); secrets in config files (`config.secrets.*_in_config`: Jarvis reads secrets from the environment only, and the output is masked); dependency patches and pinned installs (`runtime.node_security_patch`, `*.installs_unpinned_npm_specs`, `*.installs_missing_integrity`: CI's `pip-audit`, `npm audit` and hash-locked installs).
+
+**Not applicable by design:**
+- Plugins, skills, hooks and their installs (`plugins.*`, `skills.*`, `hooks.*`): rule 12, there are none.
+- Exec, sandbox and tool policies (`tools.*`, `sandbox.*`, `agents.defaults.sandbox.*`, `gateway.tools.*`, `gateway.nodes.*`, `security.exposure.*`): agents have no execute tools, only proposals (rule 1); the policy-gate canaries check that.
+- Chat channels and their allowlists (`channels.*`), mDNS discovery, Tailscale serve and funnel (`discovery.*`, `gateway.tailscale*`), the browser relay and CDP (`browser.*`): none of these exist.
+- File permissions on a state directory, config, credentials and logs (`fs.*`): the server keeps no state on disk besides the audit checkpoints, which hold no secret, and runs in a container whose files only it reads. `fs.synced_dir` (state in a cloud-synced folder) was considered and dropped: from inside the container the host path can't be seen.
+- Session key overrides and cross-agent session access (`gateway.http.session_key_override_enabled`, `hooks.request_session_key*`, `security.trust_model.*`): sessions are device-bound and owner-scoped (rule 10); nothing lets a request pick a session.
+- Audit suppressions (`security.audit.suppressions*`): the self-audit has none to suppress.
+- Small models with tools (`models.small_params`): models are chosen per role by config (ADR 0007), and agents have no action tools.

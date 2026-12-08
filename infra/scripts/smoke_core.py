@@ -106,6 +106,7 @@ def answer(call: ProviderCall) -> str:
     if step == "plan":
         return json.dumps(
             {
+                "cost": "free",
                 "department": "life_admin",
                 "brief": "Record the promise as a commitment, due today.",
                 "reply": "Asking Life Admin.",
@@ -150,6 +151,7 @@ def answer(call: ProviderCall) -> str:
     if step == "business_plan" and "Draft a launch post" in text:
         return json.dumps(
             {
+                "cost": "free",
                 "department": "marketing_content",
                 "brief": "Draft one launch post from the notes.",
                 "reply": "Asking Marketing & Content.",
@@ -192,6 +194,7 @@ def answer(call: ProviderCall) -> str:
     if step == "business_plan":
         return json.dumps(
             {
+                "cost": "paid",  # exercises the free-first brief (ADR 0043 D2)
                 "department": "strategy_research",
                 "brief": "Pull the facts and lay out the pricing options.",
                 "reply": "Asking Strategy & Research.",
@@ -206,6 +209,12 @@ def answer(call: ProviderCall) -> str:
                 "options": [
                     {
                         "name": "Raise prices",
+                        "cost": {
+                            "level": "free",
+                            "text": "No cost to try",
+                            "sources": cited,
+                        },
+                        "free_alternative": None,
                         "points": [
                             {
                                 "stance": "pro",
@@ -216,6 +225,12 @@ def answer(call: ProviderCall) -> str:
                     },
                     {
                         "name": "Keep prices",
+                        "cost": {
+                            "level": "free",
+                            "text": "No cost to try",
+                            "sources": cited,
+                        },
+                        "free_alternative": None,
                         "points": [
                             {
                                 "stance": "con",

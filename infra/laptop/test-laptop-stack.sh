@@ -140,7 +140,7 @@ def call(auth):
     h = {"Content-Type": "application/json"}
     if auth:
         h["Authorization"] = "Bearer " + token
-    c.request("POST", "/redact", body=json.dumps({"texts": ["Her place is 14 Willow Lane, Springfield."]}), headers=h)
+    c.request("POST", "/redact", body=json.dumps({"texts": ["Her place is 14 Willow Lane, Springfield."], "scope": "stack-test"}), headers=h)
     r = c.getresponse()
     return r.status, r.read().decode()
 print(call(False)[0])

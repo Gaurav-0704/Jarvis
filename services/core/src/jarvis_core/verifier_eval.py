@@ -41,6 +41,14 @@ logger = logging.getLogger(__name__)
 JOB_KIND = "verifier_eval"
 ACTOR = "system:verifier_eval"
 ALLOWED_ENVIRONMENTS = frozenset({Environment.STAGING})
+
+
+def available(settings: Settings) -> bool:
+    """Staging with developer tools on (#378). Anywhere else the eval is
+    hidden in the app and refused here."""
+    return settings.environment in ALLOWED_ENVIRONMENTS and settings.developer_tools
+
+
 # A run queued this long never started (kill switch, no worker); a run
 # running this long is past the harness's own 15-minute deadline. Either
 # way it was stopped, and a new run may start.
@@ -91,6 +99,8 @@ def start(
     :class:`EvalRefusedError`."""
     if settings.environment not in ALLOWED_ENVIRONMENTS:
         raise EvalRefusedError("staging_only")
+    if not settings.developer_tools:
+        raise EvalRefusedError("developer_only")
     if gateway is None:
         raise EvalRefusedError("no_model")
     _fail_stale(db, owner_id)
@@ -195,7 +205,7 @@ def handler(gateway: Gateway[Any] | None, settings: Settings | None) -> jobs.Han
             if status == "running":
                 _finish(factory, run_id, status="failed", failure="interrupted")
             return "skipped"
-        if settings is None or settings.environment not in ALLOWED_ENVIRONMENTS:
+        if settings is None or not available(settings):
             _finish(factory, run_id, status="failed", failure="staging_only")
             return "refused"
         if gateway is None:

@@ -109,6 +109,18 @@ export class RequestTimeoutError extends Error {
   }
 }
 
+/** One row of the Inbox (#391): no sender address and no body. */
+export type InboxEmail = {
+  id: string;
+  received_at: string;
+  sender_domain: string;
+  subject: string;
+  read_status: string;
+  /** Why a skipped email wasn't read; null unless skipped. */
+  skip_reason: 'category' | 'lookup_failed' | null;
+  items: EmailView['items'];
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -590,6 +602,11 @@ export class ApiClient {
     return this.request<EmailReading>('PUT', '/settings/email', { daily_limit: dailyLimit });
   }
 
+  /** Recent synced emails, newest first (#391). */
+  emails(cursor?: string | null) {
+    return this.request<Page<InboxEmail>>('GET', `/email${qs({ cursor })}`);
+  }
+
   email(id: string) {
     return this.request<EmailView>('GET', `/email/${encodeURIComponent(id)}`);
   }
@@ -815,7 +832,7 @@ export class ApiClient {
     return this.request<Commitment>('PATCH', `/commitments/${encodeURIComponent(id)}`, patch);
   }
 
-  moveCommitment(id: string, action: 'accept' | 'complete' | 'dismiss') {
+  moveCommitment(id: string, action: CommitmentMove) {
     return this.request<Commitment>('POST', `/commitments/${encodeURIComponent(id)}/${action}`);
   }
 
@@ -1035,6 +1052,12 @@ export class ApiClient {
     return this.request<EvalRun>('POST', '/verifications/eval');
   }
 
+  /** Whether to show the verifier eval at all: staging with developer
+   * tools on only (#378). */
+  verifierEvalAvailable() {
+    return this.request<{ available: boolean }>('GET', '/verifications/eval/available');
+  }
+
   latestVerifierEval() {
     return this.request<EvalRun | null>('GET', '/verifications/eval/latest');
   }
@@ -1209,6 +1232,9 @@ export interface Commitment {
   created_at: string;
   completed_at: string | null;
 }
+
+/** The status moves on a commitment; reopen takes a done one back to open (#366). */
+export type CommitmentMove = 'accept' | 'complete' | 'reopen' | 'dismiss';
 
 export interface CommitmentPatch {
   who?: string;
