@@ -44,6 +44,9 @@ Only for:
 
 Otherwise keep working.
 
+## Zero-cost first
+Owner rule, 2026-12-07 (ADR 0044). Before proposing anything that costs money (a paid account, a plan upgrade, paid CI minutes, a model run), list the free option first, then the paid one with its cost. If there is no free option, say so. The GitHub Actions budget stays at $0.
+
 ## How to talk to the owner
 - Progress updates: 3 lines at most. No narration.
 - Plain words. Assume the owner has not seen the code.

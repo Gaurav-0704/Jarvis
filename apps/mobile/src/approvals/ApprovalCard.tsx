@@ -10,7 +10,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Approval } from '@/api/client';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
-import { formatDateTime } from '@/format';
+import { formatDateTime, formatRangeIn } from '@/format';
 import { useTheme } from '@/theme';
 
 const RISK_TONE = { low: 'ok', medium: 'warn', high: 'danger' } as const;
@@ -58,7 +58,7 @@ export function payloadLines(a: Approval): string[] {
   if (a.action === 'calendar.event.create') {
     return [
       `Event on your assistant's calendar: ${String(p.title ?? '')}`,
-      `${String(p.start ?? '')} to ${String(p.end ?? '')} (${String(p.time_zone ?? '')})`,
+      `${formatRangeIn(String(p.start ?? ''), String(p.end ?? ''), String(p.time_zone ?? ''))} (${String(p.time_zone ?? '')})`,
       'No guests are invited.',
     ];
   }
