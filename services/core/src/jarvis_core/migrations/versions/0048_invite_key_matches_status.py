@@ -8,21 +8,27 @@ check makes that hold for every write, so a live-looking invite with no key
 
 Rows that break it are ended first: a key without "ended" is cleared, and
 an invite with no key is marked ended. Both were unusable already. The
-downgrade drops the check only; it doesn't undo that repair.
+repair is idempotent: it matches only rows that break the check, so a second
+run changes nothing. It logs how many rows it ended (a count only, no ids or
+keys). It writes no audit entry: entries are HMAC-chained with the app's
+keyring (ADR 0015), which a migration doesn't hold. The downgrade drops the
+check only; it doesn't undo the repair.
 
-Revision ID: 0044
-Revises: 0043
+Revision ID: 0048
+Revises: 0047
 Create Date: 2026-12-08
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0044"
-down_revision: str | None = "0043"
+revision: str = "0048"
+down_revision: str | None = "0047"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -31,11 +37,17 @@ depends_on: str | Sequence[str] | None = None
 _NAME = "ck_federation_invites_key_matches_status"
 
 
+logger = logging.getLogger("alembic.runtime.migration")
+
+
 def upgrade() -> None:
-    op.execute(
-        "UPDATE federation_invites SET status = 'ended', key = NULL"
-        " WHERE (status = 'ended') <> (key IS NULL)"
+    repaired = op.get_bind().execute(
+        sa.text(
+            "UPDATE federation_invites SET status = 'ended', key = NULL"
+            " WHERE (status = 'ended') <> (key IS NULL)"
+        )
     )
+    logger.info("federation invites ended by 0048: %d", repaired.rowcount)
     op.create_check_constraint(
         op.f(_NAME), "federation_invites", "(status = 'ended') = (key IS NULL)"
     )

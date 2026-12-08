@@ -349,11 +349,11 @@ def test_ending_an_invite_passes_the_key_check(db: Session) -> None:
 def test_the_invite_key_migration_ends_broken_rows(
     db_url: str, migrated_engine: Engine
 ) -> None:
-    """Rows that break the check before 0044 are ended (their key cleared).
-    If the upgrade here fails, the shared test database is left at 0043 and
+    """Rows that break the check before 0048 are ended (their key cleared).
+    If the upgrade here fails, the shared test database is left at 0047 and
     later tests fail too: look at this test's error first."""
     owner: uuid.UUID | None = None
-    downgrade(db_url, "0043")
+    downgrade(db_url, "0047")
     try:
         with Session(migrated_engine) as db, db.begin():
             owner = _owner(db)
