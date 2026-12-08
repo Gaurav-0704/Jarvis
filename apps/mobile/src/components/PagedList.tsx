@@ -15,6 +15,8 @@ export interface PagedListProps<T> {
   emptyTitle: string;
   emptyBody?: string;
   header?: ReactElement;
+  /** Reload when an email check finishes (#371): only lists showing what a check writes. */
+  afterEmailCheck?: boolean;
 }
 
 /**
@@ -22,10 +24,18 @@ export interface PagedListProps<T> {
  * states. Pull to refresh (on the web too), and it reloads when its screen is
  * opened again or the app comes back (#76).
  */
-export function PagedList<T>({ list, keyOf, render, emptyTitle, emptyBody, header }: PagedListProps<T>) {
+export function PagedList<T>({
+  list,
+  keyOf,
+  render,
+  emptyTitle,
+  emptyBody,
+  header,
+  afterEmailCheck = false,
+}: PagedListProps<T>) {
   const t = useTheme();
   const pull = usePullToRefresh(list.refresh, list.refreshing);
-  useRefreshOnFocus(list.refresh);
+  useRefreshOnFocus(list.refresh, { afterEmailCheck });
   if (list.loading) {
     return <ActivityIndicator style={styles.flex} accessibilityLabel="Loading" />;
   }
