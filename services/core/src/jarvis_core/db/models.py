@@ -817,6 +817,8 @@ class ChecklistItem(Base):
 
 
 TASK_RUN_STATUSES = ("running", "done", "failed")
+# How a finished run ended (#392): set by code when it closes.
+TASK_RUN_OUTCOMES = ("answered", "stopped", "failed")
 
 
 class TaskRun(Base):
@@ -832,6 +834,10 @@ class TaskRun(Base):
     __tablename__ = "task_runs"
     __table_args__ = (
         CheckConstraint(_in("status", TASK_RUN_STATUSES), name="status_valid"),
+        CheckConstraint(
+            "outcome IS NULL OR " + _in("outcome", TASK_RUN_OUTCOMES),
+            name="outcome_valid",
+        ),
         Index(
             "uq_task_runs_one_running",
             "task_id",
@@ -839,6 +845,8 @@ class TaskRun(Base):
             postgresql_where=text("status = 'running'"),
         ),
         Index("ix_task_runs_status", "status"),
+        # For the SET NULL when a note is deleted (#392).
+        Index("ix_task_runs_note_id", "note_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -860,6 +868,12 @@ class TaskRun(Base):
     # process is gone (see personal.fail_stale_runs).
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How it ended (#392), null while running; and the system message that
+    # ended a stopped or failed run, if one was left.
+    outcome: Mapped[str | None] = mapped_column(String(16))
+    note_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
 
 
 class Capture(Base):
