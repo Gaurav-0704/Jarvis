@@ -564,19 +564,16 @@ def _card_like(m: re.Match[str]) -> bool:
 # #473: a Luhn-valid card next to other numbers ("qty 2 4111 1111 1111 1111",
 # "Visa 4111111111111111 05 2027", "DE89 4111 ...") is one long digit run to
 # the CARD rule, which fails Luhn on the whole run. After every rule, the
-# digit groups the rules left are chained (one space, tab, dash or line break
-# between groups; anything redacted breaks the chain, as its marker does on
-# the recheck), and every card-shaped stretch of a chain is tried:
-# - one group of 13-19 digits, on its own, or
-# - groups of 4-4-4-4, 4-6-5 or 4-4-4-4-3 whose neighbours in the chain don't
-#   carry the grouping on (three digits or fewer; a year such as 2027 after
-#   it), so a tracking number in groups of four is not a card.
-# What is tried must be Luhn-valid. A dash before the chain is a break here
-# ("ref-4111111111111111"), which the CARD rule doesn't allow.
+# digit groups the rules left are chained (up to three spaces or tabs, a dash
+# or a line break between groups; anything redacted breaks the chain, as its
+# marker does on the recheck). A chain is redacted whole when some stretch of
+# it is card-shaped (one group of 13-19 digits, or 4-4-4-4, 4-4-4-4-3, 4-6-5
+# groups) and Luhn-valid. Whole, so its neighbours can't form a new number on
+# the recheck: over-redaction rather than a leak (#473 review). A stretch
+# glued to letters at the chain's end ("1Z999...", an id) doesn't count.
 _DIGIT_GROUP = re.compile(r"[0-9]+")
-_CHAIN_GAP = re.compile(r"[ \t-]|[ \t]*\r?\n[ \t]*")
+_CHAIN_GAP = re.compile(r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*")
 _CARD_SHAPES = ((4, 4, 4, 4, 3), (4, 4, 4, 4), (4, 6, 5))
-_YEAR = re.compile(r"20[0-9]{2}")
 
 
 def _digit_chains(
@@ -612,40 +609,35 @@ def _free_edge(text: str, chain: list[tuple[int, int]], lo: int, hi: int) -> boo
     return not (hi == len(chain) and end < len(text) and text[end].isalpha())
 
 
+def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
+    """Some stretch of ``chain`` is card-shaped and Luhn-valid (#473)."""
+    sizes = [e - s for s, e in chain]
+    for lo in range(len(chain)):
+        stretches = [1] if 13 <= sizes[lo] <= 19 else []
+        stretches += [
+            len(shape)
+            for shape in _CARD_SHAPES
+            if tuple(sizes[lo : lo + len(shape)]) == shape
+        ]
+        for size in stretches:  # every shape, not only the first that fits
+            if not _free_edge(text, chain, lo, lo + size):
+                continue
+            start, end = chain[lo][0], chain[lo + size - 1][1]
+            if luhn_valid(re.sub(r"[^0-9]", "", text[start:end])):
+                return True
+    return False
+
+
 def _card_retry_spans(
     text: str, covered: list[tuple[int, int]]
 ) -> list[tuple[int, int]]:
-    """Card spans in digit chains the rules left (#473), left to right."""
-    found: list[tuple[int, int]] = []
-    for chain in _digit_chains(text, covered):
-        sizes = [e - s for s, e in chain]
-        n, lo = len(chain), 0
-        while lo < n:
-            hit = 0
-            if 13 <= sizes[lo] <= 19:
-                hit = 1
-            else:
-                for shape in _CARD_SHAPES:
-                    hi = lo + len(shape)
-                    if tuple(sizes[lo:hi]) != shape:
-                        continue
-                    before = sizes[lo - 1] if lo > 0 else 0
-                    after_ok = (
-                        hi == n
-                        or sizes[hi] <= 3
-                        or bool(_YEAR.fullmatch(text, chain[hi][0], chain[hi][1]))
-                    )
-                    if before <= 3 and after_ok:
-                        hit = len(shape)
-                        break
-            if hit and _free_edge(text, chain, lo, lo + hit):
-                start, end = chain[lo][0], chain[lo + hit - 1][1]
-                if luhn_valid(re.sub(r"[^0-9]", "", text[start:end])):
-                    found.append((start, end))
-                    lo += hit
-                    continue
-            lo += 1
-    return found
+    """Whole digit chains that hold a card (#473): the neighbours go too, so
+    no leftover digits form a new number on the recheck."""
+    return [
+        (chain[0][0], chain[-1][1])
+        for chain in _digit_chains(text, covered)
+        if _has_card(text, chain)
+    ]
 
 
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [

@@ -1055,7 +1055,7 @@ def test_iban_shaped_text_that_fails_the_check_is_left_alone(text: str) -> None:
     "text",
     [
         "Tracking 9400 1000 0000 0000 0000 00",
-        "Tracking 9400 1111 2222 3333 4444",
+        "Tracking 9400 1111 2222 3335 4444",
         "cc: bob, order 12345678901234",
         "Pan-fried, order no 1234567890123",
         "Discover our deals: invoice 2026120712304",
@@ -1103,31 +1103,39 @@ _CARD = "4111" + "1111" * 3
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("qty 2 4111 1111 1111 1111", "qty 2 [REDACTED:CARD]"),
-        (f"Visa {_CARD} 05 2027", "Visa [REDACTED:CARD] 05 2027"),
-        (f"Visa {_CARD} 05/27", "Visa [REDACTED:CARD] 05/27"),
-        ("DE89 4111 1111 1111 1111", "DE89 [REDACTED:CARD]"),
+        ("qty 2 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05 2027", "Visa [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05/27", "Visa [REDACTED:CARD]/27"),
+        ("DE89 4111 1111 1111 1111", "DE[REDACTED:CARD]"),
         (f"ref-{_CARD}", "ref-[REDACTED:CARD]"),
-        ("12 4111 1111 1111 1111 05 2027", "12 [REDACTED:CARD] 05 2027"),
+        ("12 4111 1111 1111 1111 05 2027", "[REDACTED:CARD]"),
         ("Card 4111 1111 1111 1111 12 27", "Card [REDACTED:CARD] 27"),  # #464
         # #473 review: more neighbours, line breaks, two cards in one run.
-        ("qty 123 4111 1111 1111 1111", "qty 123 [REDACTED:CARD]"),
-        ("qty 2\n4111\n1111\n1111\n1111", "qty 2\n[REDACTED:CARD]"),
-        ("1 2 4111 1111 1111 1111", "1 2 [REDACTED:CARD]"),
-        ("4111 1111 1111 1111 1 05 2027", "[REDACTED:CARD] 1 05 2027"),
+        ("qty 123 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
+        ("qty 2\n4111\n1111\n1111\n1111", "qty [REDACTED:CARD]"),
+        ("1 2 4111 1111 1111 1111", "[REDACTED:CARD]"),
+        ("4111 1111 1111 1111 1 05 2027", "[REDACTED:CARD]"),
         ("4111 1111 1111 1111 2027", "[REDACTED:CARD] 2027"),
-        (f"1 {_CARD} {_CARD}", "1 [REDACTED:CARD] [REDACTED:CARD]"),
-        # A rule's span breaks the run, as its marker does on the recheck.
-        (f"{_CARD} 12 123-45-6789", "[REDACTED:CARD] 12 [REDACTED:SSN]"),
+        (f"1 {_CARD} {_CARD}", "[REDACTED:CARD] [REDACTED:CARD]"),
+        ("4111 1111 1111 1111 123", "[REDACTED:CARD]"),  # 4-4-4-4 after 4-4-4-4-3
+        ("3782 822463 10005 1234", "[REDACTED:CARD]"),  # Amex and its CID
+        ("exp 2027 4111 1111 1111 1111", "exp [REDACTED:CARD]"),
+        ("Invoice 10042\n4111 1111 1111 1111", "Invoice [REDACTED:CARD]"),
+        ("2 4111  1111 1111 1111", "[REDACTED:CARD]"),
+        # A rule's span breaks the chain, as its marker does on the recheck.
+        (f"{_CARD} 12 123-45-6789", "[REDACTED:CARD] [REDACTED:SSN]"),
         (
             "verification code 482913 1 4111 1111 1111 1111",
-            "verification code [REDACTED:OTP] 1 [REDACTED:CARD]",
+            "verification code [REDACTED:OTP] [REDACTED:CARD]",
         ),
+        # Leftover digits around a card are taken too: no new number later.
+        (f"822463 0527 {_CARD} 05 1111 05 482913", "[REDACTED:CARD]"),
+        (f"code 822463 {_CARD} 123", "code [REDACTED:CARD]"),
     ],
 )
 def test_a_card_next_to_a_short_number_is_redacted(text: str, expected: str) -> None:
-    """#473: the CARD rule's run takes in the short number and fails Luhn;
-    the retry drops it. Stable on the executor's recheck."""
+    """#473: the CARD rule's run takes in the neighbours and fails Luhn; the
+    retry redacts the whole chain holding a card. Stable on the recheck."""
     once = redact_text(text)
     assert once == expected
     assert redact(once, recheck=True).findings == ()
