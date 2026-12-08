@@ -25,7 +25,8 @@ jest.mock('expo-router', () => {
   };
 });
 jest.mock('@/auth/AuthContext', () => ({
-  useAuth: () => ({ call: () => new Promise(() => undefined) }),
+  // `state` feeds the page title (#382), which these screens now set too.
+  useAuth: () => ({ state: { status: 'signedOut' }, call: () => new Promise(() => undefined) }),
 }));
 
 beforeEach(() => {
