@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 
+import { refreshBadges } from '@/badges';
 import { ApiError } from '@/api/client';
 import type { Approval } from '@/api/client';
 import { ApprovalCard } from '@/approvals/ApprovalCard';
@@ -82,6 +83,7 @@ export function LiveApproval({ approval, pollMs = POLL_MS }: { approval: Approva
       setError(messageFor(err));
     } finally {
       setBusy(false);
+      refreshBadges(); // the Approvals count changed (or may have): show it now (#390)
     }
   }
 

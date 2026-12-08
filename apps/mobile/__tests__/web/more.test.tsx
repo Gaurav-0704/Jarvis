@@ -149,7 +149,7 @@ async function click(label: string) {
 }
 
 const SHOWN: Record<string, string> = {
-  approvals: 'Nothing waiting for approval',
+  people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
   engineering: 'No engineering items yet',
@@ -196,8 +196,8 @@ describe('browser tab title (#382)', () => {
     await renderApp(`${BASE}/tasks`);
     expect(document.title).toBe('Tasks · Friday');
     await click('More');
-    await click('Open Approvals');
-    expect(document.title).toBe('Approvals · Friday');
+    await click('Open People');
+    expect(document.title).toBe('People · Friday');
   });
 
   it('Chat is the assistant itself', async () => {
