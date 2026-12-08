@@ -1776,6 +1776,11 @@ def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     return spans
 
 
+# Spans the second card retry reads through, in the order a replaced span's
+# kind is kept (#504 review, #522).
+_SOFT_KINDS = ("OTP", "PASSWORD")
+
+
 def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     """One round of every rule over ``text``: the spans to redact."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
@@ -1822,11 +1827,15 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     # #504 review: a code rule can take a group of a card ("code
     # 6011<TAB>1111\n<8 digits>": the line alone as a code), and the rest
     # stayed in plain text. Then the retry reads again, through spans taken
-    # as codes, and a card it finds there replaces them.
-    hard = sorted((s, e) for s, e, k in spans if k != "OTP")
-    codes = sorted((s, e) for s, e, k in spans if k == "OTP")
+    # as codes, and a card it finds there replaces them. #522: through spans
+    # taken as passwords too ("pin 4111 - 11 - 111111 - 1111": the first
+    # group alone as the PIN).
+    hard = sorted((s, e) for s, e, k in spans if k not in _SOFT_KINDS)
+    soft = sorted((s, e, k) for s, e, k in spans if k in _SOFT_KINDS)
+    codes = [(s, e) for s, e, _ in soft]
     code_starts = [s for s, _ in codes]
     dropped: set[tuple[int, int]] = set()
+    added: list[tuple[int, int, str]] = []
     for start, end in _card_retry_spans(text, hard):
         i = bisect.bisect_left(hard, (start, end))
         if (i > 0 and hard[i - 1][1] > start) or (i < len(hard) and hard[i][0] < end):
@@ -1834,20 +1843,24 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         # The codes it overlaps (spans never overlap each other, so they are
         # neighbours in start order), and the card grows to take them whole.
         j = max(bisect.bisect_left(code_starts, start) - 1, 0)
-        took = False
+        took: set[str] = set()
         while j < len(codes) and codes[j][0] < end:
             if codes[j][1] > start:
                 dropped.add(codes[j])
-                took = True
+                took.add(soft[j][2])
                 start, end = min(start, codes[j][0]), max(end, codes[j][1])
             j += 1
         hard.insert(bisect.bisect_left(hard, (start, end)), (start, end))
-        # It keeps the codes' kind: the next round reads "OTP" in the marker
-        # and goes on to the codes after it ("code 25833092\n80645\n542622
-        # sent", #504 review).
-        spans.append((start, end, "OTP" if took else "CARD"))
-    if dropped:
-        spans = [sp for sp in spans if sp[2] != "OTP" or (sp[0], sp[1]) not in dropped]
+        # It keeps the kind it replaced, a code's first: the next round reads
+        # "OTP" in the marker and goes on to the codes after it ("code
+        # 25833092\n80645\n542622 sent", #504 review).
+        kind = next((k for k in _SOFT_KINDS if k in took), "CARD")
+        added.append((start, end, kind))
+    # Added apart: a card the same span as the one it replaces must not go
+    # with it (#522: "pin -48412393-51144" lost its only marker).
+    spans = [
+        sp for sp in spans if sp[2] not in _SOFT_KINDS or (sp[0], sp[1]) not in dropped
+    ] + added
     return spans
 
 

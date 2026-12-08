@@ -184,6 +184,14 @@ Each view character keeps the span of the original characters it came from. A ro
   - Crafted 160 KB inputs aimed at the OTP gap take 0.15 s.
 - 25 new `data_leak.json` cases in this slice.
 
+### A card after a PIN or password word (#522)
+- **What leaked:** a card right after "pin", "PIN:", "passcode", "password" or "pwd", with its groups split by a dash and spaces (" - ", " -", "- "). 4-12 of its digits stayed in plain text. The PASSWORD rule took the first group alone as the PIN, and its span split the card's chain. The second card retry (#504) read only through code spans.
+- **Fix:** the second card retry also reads through password spans. A card found there replaces them, and the span keeps the kind it replaced, a code's first.
+- **Same-span fix:** a card whose span was exactly the span it replaced was dropped along with it. That left nothing redacted ("pin -48412393-51144"). New spans are now added after the replaced ones are removed.
+- **Tests:** 112 combinations of 7 words, 4 card shapes and 4 dash separators. 100 of them leaked on `main`; none leak now. There are 5 new `data_leak.json` cases, all of which leak on `main`.
+- **Fuzz** (30,000 mixes of password words, digit groups and dash separators, compared with `main`): none unstable, none redacts less. 83 redact more: digit groups next to a password value that pass Luhn with it are redacted as one span. Over-redaction near a password, accepted.
+- **Cost:** unchanged (100 KB of "pin 4111 - ..." takes 0.43 s, 0.42 s on `main`).
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).

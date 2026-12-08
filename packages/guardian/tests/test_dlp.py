@@ -1940,3 +1940,47 @@ def test_a_column_of_six_digit_ids_is_not_read_as_a_card() -> None:
     )
     ids = [first, "100001", "110002", last]
     assert redact("\n".join(ids)).findings == ()
+
+
+# --- #522: a card after a PIN or password word, split by " - " ---------------------
+
+
+@pytest.mark.parametrize(
+    "digits,shape",
+    [
+        (_CARD_16, (4, 2, 6, 4)),
+        (_CARD_16, (4, 4, 4, 4)),
+        (_CARD_16, (4, 4, 2, 4, 2)),
+        (_AMEX, (4, 6, 5)),
+    ],
+)
+@pytest.mark.parametrize(
+    "word", ["pin ", "PIN: ", "passcode ", "password ", "pwd ", "Password: ", "pin is "]
+)
+@pytest.mark.parametrize("sep", [" - ", "  -  ", " -", "- "])
+def test_a_card_after_a_password_word_split_by_dashes(
+    digits: str, shape: tuple[int, ...], word: str, sep: str
+) -> None:
+    """The PASSWORD rule took the first group alone as the PIN, and its span
+    split the card's chain: 4-12 digits stayed. The second card retry now
+    reads through password spans as it does through code spans."""
+    out = _stable(word + sep.join(_split(digits, shape)) + " thanks")
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_a_card_the_same_span_as_the_password_it_replaces_keeps_its_marker() -> None:
+    """#522 fuzz: a card span equal to the password span it replaced was
+    dropped with it, and nothing was left redacted."""
+    out = _stable("Password:- password - 25- pin -48412393-51144 - ")
+    assert "48412393" not in out and "51144" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN reset - see page 12 - 2024 guide",
+        "password policy - 12 characters - 3 tries",
+    ],
+)
+def test_password_words_near_short_numbers_are_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
