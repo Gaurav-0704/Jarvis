@@ -12,6 +12,9 @@ on:
   schedule:
     - cron: "17 9 * * 1"
 
+# GitHub-hosted runners: free for a public repository. The laptop runner
+# (ADR 0042) was retired when the repository went public (#475).
+
 permissions:
   contents: read
 
