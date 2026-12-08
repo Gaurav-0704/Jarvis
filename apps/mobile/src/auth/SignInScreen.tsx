@@ -9,6 +9,9 @@ import { useTheme } from '@/theme';
 import { useAuth } from './AuthContext';
 import { linkCodeFromHash, LinkThisDevice } from './LinkThisDevice';
 
+/** Used when the device name is left empty (#379). */
+export const DEFAULT_DEVICE = 'Web browser';
+
 type Mode = 'signIn' | 'setup' | 'recover' | 'link';
 
 function message(err: unknown, mode: Mode): string {
@@ -49,7 +52,10 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
   const [error, setError] = useState<string | null>(null);
   const [bootstrapToken, setBootstrapToken] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [deviceName, setDeviceName] = useState('Web browser');
+  // Empty, with the suggestion as a placeholder: a pre-filled value made
+  // typing append to it (#379).
+  const [deviceName, setDeviceName] = useState('');
+  const name = deviceName.trim() || DEFAULT_DEVICE;
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -72,8 +78,8 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
     );
   }
 
-  const canSetup = bootstrapToken.trim() && displayName.trim() && deviceName.trim();
-  const canRecover = code.trim() && deviceName.trim();
+  const canSetup = bootstrapToken.trim() && displayName.trim();
+  const canRecover = code.trim();
   const title = {
     signIn: 'Sign in',
     setup: 'First-time setup',
@@ -115,7 +121,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
           />
           <TextInput
             accessibilityLabel="Device name"
-            placeholder="Device name"
+            placeholder={`Device name (${DEFAULT_DEVICE})`}
             value={deviceName}
             onChangeText={setDeviceName}
             maxLength={100}
@@ -130,7 +136,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
               run(async () => {
                 const entered = code;
                 setCode('');
-                await recover({ code: entered, deviceName });
+                await recover({ code: entered, deviceName: name });
               })
             }
           >
@@ -170,7 +176,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
           />
           <TextInput
             accessibilityLabel="Device name"
-            placeholder="Device name"
+            placeholder={`Device name (${DEFAULT_DEVICE})`}
             value={deviceName}
             onChangeText={setDeviceName}
             maxLength={100}
@@ -183,7 +189,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             disabled={busy || !canSetup}
             onPress={() =>
               run(async () => {
-                await register({ bootstrapToken, displayName, deviceName });
+                await register({ bootstrapToken, displayName, deviceName: name });
                 setBootstrapToken('');
               })
             }

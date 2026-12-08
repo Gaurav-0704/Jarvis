@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
-from jarvis_core import audit, verification
+from jarvis_core import audit, orchestrator, verification
 from jarvis_core.api.common import (
     Cursor,
     Limit,
@@ -241,10 +241,12 @@ def task_turn(
 ) -> TurnOut:
     """The state of the task's latest turn.
 
-    A run that is still going is ``working``. Once it ended, the thread's
-    last message is its outcome: a system note means it stopped (or failed)
-    with that note. With no run at all, a system note (no model connected,
-    say) means it stopped; anything else means a run is still to start.
+    From the run's own outcome, set by code when it closed (#392), never
+    from whichever message came last: a finished run can be followed by
+    other system notes (an unanswered-message note, a released held item).
+    A run closed before outcomes were recorded is ``done`` or ``failed``
+    with no note. With no run at all, only the not-connected note ends the
+    turn; anything else means a run is still to start.
     """
     owned_task(db, principal, task_id)
     run = db.scalar(
@@ -253,17 +255,36 @@ def task_turn(
         .order_by(TaskRun.started_at.desc())
         .limit(1)
     )
-    if run is not None and run.status == "running":
-        return TurnOut(state="working")
-    last = db.scalar(
-        select(Message)
-        .where(Message.owner_id == principal.user_id, Message.task_id == task_id)
-        .order_by(Message.created_at.desc(), Message.id.desc())
-        .limit(1)
-    )
-    note = last.body if last is not None and last.role == "system" else None
     if run is None:
-        return TurnOut(state="stopped", note=note) if note else TurnOut(state="working")
-    if run.status == "failed":
+        last = db.scalar(
+            select(Message)
+            .where(Message.owner_id == principal.user_id, Message.task_id == task_id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
+        if last is not None and (last.role, last.body) == (
+            "system",
+            orchestrator.NOT_CONNECTED,
+        ):
+            return TurnOut(state="stopped", note=last.body)
+        return TurnOut(state="working")
+    if run.status == "running":
+        return TurnOut(state="working")
+    # The entity, not the column: bodies are decrypted on load.
+    row = (
+        db.scalar(
+            select(Message).where(
+                Message.owner_id == principal.user_id,
+                Message.id == run.note_id,
+                Message.role == "system",
+            )
+        )
+        if run.note_id is not None
+        else None
+    )
+    note = row.body if row is not None else None
+    if run.status == "failed" or run.outcome == "failed":
         return TurnOut(state="failed", note=note)
-    return TurnOut(state="stopped", note=note) if note else TurnOut(state="done")
+    if run.outcome == "stopped":
+        return TurnOut(state="stopped", note=note)
+    return TurnOut(state="done")

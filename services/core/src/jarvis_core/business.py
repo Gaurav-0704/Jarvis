@@ -85,7 +85,7 @@ from jarvis_core.db.models import (
     Message,
     Task,
 )
-from jarvis_core.orchestrator import assistant_name
+from jarvis_core.orchestrator import BUDGET_REACHED, PAUSED_MID_RUN, assistant_name
 from jarvis_core.personal import (
     MAX_REVISIONS,
     NO_USABLE_RESULT,
@@ -179,6 +179,15 @@ BOARD_NOT_ACCEPTED = (
     "The Business CEO didn't accept the Board's view, so nothing is shown. "
     "You can ask the board again."
 )
+# Stops that hold for the whole turn: once one step hits the kill switch or
+# the day's budget, the later steps don't start and the note is left once
+# (#340).
+TURN_STOPS = frozenset({PAUSED_MID_RUN, BUDGET_REACHED})
+# BOARD_NO_BUDGET is not a turn stop on purpose: the Board needs room for
+# six calls, and what is left may still cover a question. If the question
+# then finds the budget empty too, the owner already has a budget note, so
+# its own budget stop is recorded without a second note (#340 review).
+BUDGET_NOTES = frozenset({BUDGET_REACHED, BOARD_NO_BUDGET})
 _NOTES = {
     NO_USABLE_RESULT: BUSINESS_NO_USABLE_RESULT,
     NOT_ACCEPTED: BUSINESS_NOT_ACCEPTED,
@@ -573,8 +582,10 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        stopped = False
+        stopped = halted = budget_noted = False
         for _, step in sorted(steps):
+            if halted:
+                break
             # Each step stops on its own and the other request is still
             # answered in this pass, so a pending Board never fires later on
             # an unrelated message (review of #329). Its note is posted at
@@ -586,9 +597,12 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                     _board(run, task, today, time_zone, thread, pending_board)
             except _Stop as stop:
                 run.db.rollback()
-                run.add("system", _NOTES.get(stop.note, stop.note))
+                if not (budget_noted and stop.note in BUDGET_NOTES):
+                    run.add("system", _NOTES.get(stop.note, stop.note))
+                budget_noted = budget_noted or stop.note in BUDGET_NOTES
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
                 stopped = True
+                halted = stop.note in TURN_STOPS
         if stopped:
             # The turn still ends as stopped: the run takes no further pass,
             # as for any stop. The notes are already in the thread.
@@ -969,6 +983,9 @@ def _board(
 ) -> None:
     if _answered(run, request):
         return
+    # The kill switch is checked before anything else: a paused turn leaves
+    # no Board trace at all, not even a refusal or a budget hold (#340).
+    run.gate_open(BOARD_ACTOR)
     asked = {"request": Ref(request.source_id)}
     name = assistant_name(run.db, run.owner_id)
     stored = latest_research(run)

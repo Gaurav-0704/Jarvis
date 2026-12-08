@@ -771,6 +771,11 @@ export class ApiClient {
   }
 
   // Approvals (read-only until the executor exists), decisions, calendar, activity
+  /** Tab badge counts (#390). Read-only: unlike `approvals()`, marks nothing seen. */
+  badges() {
+    return this.request<{ approvals_waiting: number }>('GET', '/badges');
+  }
+
   approvals(opts: { status?: ApprovalStatus; cursor?: string | null } = {}) {
     return this.request<Page<Approval>>('GET', `/approvals${qs(opts)}`);
   }
