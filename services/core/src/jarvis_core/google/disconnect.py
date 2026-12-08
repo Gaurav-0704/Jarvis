@@ -118,7 +118,19 @@ def disconnect(
                 now=now or datetime.now(UTC),
             )
         return receipt
-    raise DisconnectBusyError  # kept changing: refuse rather than half-delete
+    # Kept changing: refuse rather than half-delete. Grants were revoked at
+    # Google all the same, so that goes on record (codes only, #253).
+    with factory() as db, db.begin():
+        audit.append(
+            db,
+            owner_id=owner_id,
+            actor=actor,
+            action="google.disconnect.busy",
+            target=Ref.of("google_connection", connection_id),
+            details={"rounds": MAX_REVOKE_ROUNDS, "revocations": outcomes},
+            now=now or datetime.now(UTC),
+        )
+    raise DisconnectBusyError
 
 
 def _overall(outcomes: list[str]) -> str:
