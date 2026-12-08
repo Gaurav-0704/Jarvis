@@ -158,7 +158,7 @@ export function ApprovalCard({
           <View style={styles.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Approve"
+              accessibilityLabel={`Approve: ${a.summary}`}
               accessibilityHint={live ? 'Asks for your passkey' : NOT_YET}
               disabled={!live || busy}
               onPress={onApprove}
@@ -168,7 +168,7 @@ export function ApprovalCard({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Reject"
+              accessibilityLabel={`Reject: ${a.summary}`}
               disabled={!live || busy}
               onPress={onReject}
               style={[styles.button, { borderColor: t.border }, (!live || busy) && styles.off]}

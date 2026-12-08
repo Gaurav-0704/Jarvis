@@ -35,7 +35,7 @@ it('rejecting refreshes the badge', async () => {
   mockReject.mockResolvedValue({ ...PENDING, status: 'rejected' });
   await render(<LiveApproval approval={PENDING} />);
   await act(async () => {
-    fireEvent.press(screen.getByLabelText('Reject'));
+    fireEvent.press(screen.getByLabelText(`Reject: ${PENDING.summary}`));
   });
   expect(mockReject).toHaveBeenCalledTimes(1);
   expect(mockRefresh).toHaveBeenCalledTimes(1);
