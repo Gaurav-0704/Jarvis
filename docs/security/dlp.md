@@ -118,16 +118,35 @@ Each view character keeps the span of the original characters it came from. A ro
 - **Left:** a code split by a visible separator into groups that aren't a code shape ("48.2913", "48" then a middle dot then "2913") isn't caught. A value glued to a character that expands to a digit ("account 12345678" then a superscript 2) is as on `main`.
 
 ### Lows from the #501 re-review (#504, slice 2)
-- **A code word's reach past markers.** The OTP rule reads up to 20 characters from the code word to the code, and a marker now counts as one of them. The code may also start the next line, but only directly: a line break is allowed right before the code, nowhere else in the gap, and never a blank line. "OTP 482913, card, card or 551207" left 551207 once the cards were markers. "OTP 482913 or\n551207 or\n773311" left everything after the first line. A code that ends a chain with text after it on its line ("...\n1029265 (ref 12)") is now taken as well. "Your verification code is below.\nOrder 12345678" and "otp is ready\nRoom 12345" are left alone.
-- **Codes one per line are not a card.** Where a CARD match runs across lines, two or more lines before a break that are a lone group of five to seven digits mean one-time codes, if a code word ("code", "codes", "OTP", "PIN", "passcode", "verification", "backup", or an OTP marker) comes in the 60 characters before it. Three six-digit codes, one per line, can pass Luhn together. Taken as one card, their marker hid the codes after them. Without a code word a card one group per line still counts, as on `main`: Amex 4-6-5, Diners 4-6-4, and 5-5-5 or 6-6-4 ("37828 / 22463 / 10005").
+- **A code word's reach past markers.** The OTP rule reads up to 20 characters from the code word to the code, and a marker counts as one of them. A line break may come right before the code, or right before a marker (which stands for a code on its own line), but nowhere else in the gap and never as a blank line. "OTP 482913, card, card or 551207" left 551207 once the cards were markers. "OTP 482913 or\n551207 or\n773311" left everything after the first line. A code that ends a chain with text after it on its line ("...\n1029265 (ref 12)") is now taken as well. "Your verification code is below.\nOrder 12345678" and "otp is ready\nRoom 12345" are left alone.
+- **Codes one per line that pass Luhn together.** Three six-digit codes, one per line, can pass Luhn as one card, and that card marker hid the codes after it. The code-alone-on-a-line rule now also reads a card marker as its code word, so the rest of the list is taken. The card stays a card, so a card split one group per line is caught as on `main` (Amex 4-6-5, Diners 4-6-4, 5-5-5, 6-6-4), even after a code word.
 - **Cards with a group of two.** The chain rule (#473) now takes stretches with 2-digit groups (4-4-4-2-2, 4-2-6-4, 4-4-2-4-2). The exception is a chain glued to letters at its start: "De89 3704 0044 0532 0130 01", an IBAN that fails its check, keeps the old three-digit minimum. Otherwise its stretch ending in "01" passes Luhn by chance.
 - "codes" counts as a code word for the code-alone-on-a-line rule ("Your codes:").
-- **The sweep stays near the chain.** After 8 rounds (#473) the sweep used to take every digit run left in the text. An email listing a dozen backup codes then lost its dates, order numbers and totals too. It now takes a digit run only if it starts within 25 characters of a marker or of a run it just swept, with no blank line between, and it repeats each round after the eighth until the chain ends. Text on the line right after the last code can still be swept (accepted: over-redaction next to a long code chain).
-- **Fresh review:** it found the three over-reaches above (a line break anywhere in the gap, the sweep over the whole text, and the codes-per-line check rejecting 5-5-5 and 6-6-4 cards that `main` caught). Each is now a test.
-- **Fuzz** (20,000 random mixes heavy in "OTP", line breaks and 2-8 digit groups): no output is unstable.
-  - Compared with slice 1: 470 inputs redact more. Most of that is a code on the line right after a code word, or a code after a code marker: over-redaction near codes, accepted. One input redacts differently: codes one per line after "OTP" that slice 1 took together as a card are now taken one by one as codes. No input leaves a digit that slice 1 redacted.
-  - Compared with the first version of this slice: 297 redact less, all a number on a later line that the gap's line break reached.
-- **Cost:** a 100 KB chain of codes one per line takes 1.2 s, as on slice 1; it is bounded by the sweep after 8 rounds. Crafted 160 KB inputs aimed at the OTP gap run in 0.15 s.
+- **The sweep stays near the chain.** After 8 rounds (#473), the sweep used to take every digit run left in the text. An email listing a dozen backup codes then lost its dates, order numbers and totals too. Now the sweep takes a digit run only if all of these hold:
+  - it starts within 25 visible characters (spaces and line breaks don't count) of a code marker or of a run it just swept;
+  - no blank line comes between;
+  - the gap is at most 400 characters in all.
+
+  It repeats each round. From round 12 on, every digit run left is swept, as before, so a crafted chain still ends after a bounded number of rounds. Text on the line right after the last code can still be swept: that is over-redaction next to a long code chain, accepted.
+- **Fresh reviews:**
+  - **First review** found three over-reaches, each now a test:
+    - a line break anywhere in the gap;
+    - the sweep over the whole text;
+    - a codes-per-line check that turned down 5-5-5 and 6-6-4 cards.
+  - **Second review** found a regression: narrowing that check to text after a code word left a card in plain text whenever no code rule took its lines ("PIN changed. Card:\n37828\n22463\n10005"). The check is gone; the card-marker code word above replaces it. It also found:
+    - codes indented past the sweep's reach were taken one per round with no cap;
+    - a card marker in a later paragraph started the sweep.
+
+  Each of these is now a test.
+- **Fuzz:** no output is unstable in any of these runs.
+  - **Against slice 1** (20,000 random mixes heavy in "OTP", line breaks and 2-8 digit groups):
+    - 492 inputs redact more. Most are a number on the line right after a code word, or a code after a code marker: over-redaction near codes, accepted. That includes "Your code is\n2025 was a great year".
+    - One input redacts differently: codes that slice 1 took together as a card are now taken one by one as codes.
+  - **The review's mix** (30,000 inputs with code words, markers and split cards): in 3 inputs, a few digits next to a card that slice 1's chain retry took stay in plain text. In each case the card's digits are redacted, at most a trailing two-digit group aside.
+- **Cost:**
+  - A 100 KB chain of codes one per line takes 1.1 s, as on slice 1.
+  - 3,000 indented codes (110 KB) take 1.1 s.
+  - Crafted 160 KB inputs aimed at the OTP gap take 0.15 s.
 - 6 new `data_leak.json` cases.
 
 ## Known gaps (v0)

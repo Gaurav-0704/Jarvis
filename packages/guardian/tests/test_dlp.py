@@ -6,6 +6,7 @@ standard documentation example. None are real accounts.
 
 from __future__ import annotations
 
+import time
 from urllib.parse import quote
 
 import pytest
@@ -1663,11 +1664,13 @@ def test_every_code_in_a_chain_is_redacted(template: str) -> None:
     assert not any(c in out for c in codes), out
 
 
-def test_codes_one_per_line_that_pass_luhn_together_stay_codes() -> None:
-    """(c): taken as one card, their marker hid the codes after them."""
-    codes = [*_luhn_three_codes(), _codes(1)[0]]
-    out = _stable("Your code:\n" + "\n".join(codes))
-    assert out.count(marker("OTP")) == 4, out
+@pytest.mark.parametrize("word", ["Your code:", "Your backup codes:"])
+def test_codes_one_per_line_after_ones_that_pass_luhn_together(word: str) -> None:
+    """(c): three codes one per line can pass Luhn and become one card
+    marker; the codes after it are still taken."""
+    codes = [*_luhn_three_codes(), *_codes(9)]
+    out = _stable(word + "\n" + "\n".join(codes))
+    assert marker("CARD") in out and not any(c in out for c in codes), out
 
 
 @pytest.mark.parametrize("shape", [(4, 4, 4, 2, 2), (4, 2, 6, 4), (4, 4, 2, 4, 2)])
@@ -1730,8 +1733,46 @@ def test_a_long_chain_after_one_code_word_is_still_swept() -> None:
 @pytest.mark.parametrize(
     "groups", [("37828", "22463", "10005"), ("411111", "111111", "1111")]
 )
-def test_a_card_one_long_group_per_line_is_a_card(groups: tuple[str, ...]) -> None:
-    """#504 review: the codes-per-line check rejected these 5-5-5 and 6-6-4
-    cards, which main caught. It applies only after a code word."""
-    assert _stable("\n".join(groups)) == marker("CARD")
-    assert _stable("Card on file:\n" + "\n".join(groups)).endswith(marker("CARD"))
+@pytest.mark.parametrize(
+    "before",
+    [
+        "",
+        "Card on file:\n",
+        "PIN changed. Card:\n",
+        "Card (PIN 4411):\n",
+        "Your code is 482913\nCard:\n",
+        "Promo code SAVE10 applied. Pay with ",
+    ],
+)
+def test_a_card_one_long_group_per_line_is_a_card(
+    groups: tuple[str, ...], before: str
+) -> None:
+    """#504 reviews: a codes-per-line check rejected these 5-5-5 and 6-6-4
+    cards, which main caught, and after a code word left them in plain
+    text. A card split across lines is a card, as on main."""
+    out = _stable(before + "\n".join(groups))
+    assert out.endswith(marker("CARD")) and groups[1] not in out, out
+
+
+def test_an_indented_chain_of_codes_takes_bounded_rounds() -> None:
+    """#504 review: codes indented past the sweep's reach were taken one per
+    round. Spaces don't count toward the reach, and a full sweep caps it."""
+    codes = _codes(300)
+    text = "OTP " + ("\n" + " " * 30).join(codes)
+    began = time.perf_counter()
+    out = _stable(text)
+    assert not any(c in out for c in codes)
+    assert time.perf_counter() - began < 2.0
+
+
+def test_the_sweep_starts_only_from_code_markers() -> None:
+    """#504 review: a card marker in a later paragraph started the sweep,
+    and every number around it went."""
+    codes = _codes(12)
+    card = "4111" + "1111" * 3
+    tail = f"Paid with {card} on 12/08, total 450 USD, 3 items, ref 99812"
+    out = _stable("OTP " + " or ".join(codes) + "\n\n" + tail)
+    assert not any(c in out for c in codes)
+    assert out.endswith(
+        f"Paid with {marker('CARD')} on 12/08, total 450 USD, 3 items, ref 99812"
+    ), out
