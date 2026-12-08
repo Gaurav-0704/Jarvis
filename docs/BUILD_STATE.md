@@ -2,25 +2,34 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-12-08 (from `gh pr list` and `gh issue list` that day). Merged since 2026-12-06: Phase 9 slice 3 (#347) and Home Screen fixes (#353); Phase 10 slices 2-3 (#323, #352); gate prep for Phases 5, 6, 7, 8 and 11 (#317, #342); email reading (#357, #398); QA fixes (#386, #388, #389, #393, #394, #395, #396); CI on the laptop runner (#421), then back to GitHub-hosted runners (#476).
-Repository: **public since 2026-12-08** (`docs/self-hosting/going-public.md` option (a)). **The app is not published:** no store enrollment, no App Store or Play listing. Standing decisions: ADR 0044.
-Current work: Phase 10 slice 4 (4a #434, 4b #443 open); QA fixes from the owner's daily use (PRs #399-#418, #423-#437); reuse-survey adoptions (#448-#453, PRs #455, #460, #461, #467, #469, #470, #477); cost-aware planning (#419, ADR 0043 in #432, slice a in #457). See `docs/ROADMAP.md`.
-Next step: owner reviews and merges the open PRs as CI turns green; the phase gates wait on the owner's checks.
+Last updated: 2026-12-08, `main` at `71ff76b` (through #524; from `gh pr list`, `gh issue list` and `git log` that day).
+- Merged on 2026-12-07 and 2026-12-08:
+  - Phase 10 slices 3, 4a and 4b (#352, #434, #443); Phase 9 native config and store-ready files (#456, #459) and phone tabs (#415).
+  - The QA fixes from the owner's daily use (PRs #386 to #439) and the reuse-survey adoptions (#455, #460, #461, #467, #469, #470, #477).
+  - Cost-aware planning #419: ADR 0043 (#432), slices a, b1, b2 and b3 (#457, #488, #494, #500).
+  - DLP hardening, #504 done (#482, #483, #501, #510, #520, #521, #523); link limits per link, #239 done (#524).
+  - CI back on GitHub-hosted runners (#476); the secret scan reads the PR's own history (#466).
+- Migrations on `main`: 0001 to 0049 (latest `0049_check_constraint_names`, #519).
+- Open PRs: #447 (reuse survey, docs) and #338 (Dependabot: `anthropic` 2.8.0 to 2.17.0, tracked in #518).
+
+Repository: **public since 2026-12-08** (`docs/self-hosting/going-public.md` option (a)). Going-public steps 14 (branch protection) and 15 (security features) done 2026-12-08; step 16 (Pages) skipped. **The app is not published:** no store enrollment, no App Store or Play listing. Standing decisions: ADR 0044. `docs/OWNER_ACTIONS.md` Open: none.
+Current work: Phase 10 slices 4c-4f (Track C). See `docs/ROADMAP.md`.
+Next step: the owner's gate checks, per phase in the last column below. Phases 3 to 11 are built and wait on them, except Phase 10, which needs slices 4c-4f first.
 
 | Phase | Name | Status | Issues | PRs | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|
-| 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | #2-#14 | #20 | Passed | None. Branch protection is now possible (OWNER_ACTIONS #1) |
+| 0 | Foundation | **merged** (2026-11-22, `4ece1cf`) | #2-#14 | #20 | Passed | None. Branch protection done 2026-12-08 (OWNER_ACTIONS #1) |
 | 1 | App Shell | **merged** (2026-11-23); tagged `v0.1.0` | #25-#35 | #39 | Passed | None |
 | 2 | Personal CEO | **merged**; tagged `v0.2.0` | #48-#63, #65 | #64, #93, #97 | Passed | None |
-| 3 | Google Integration | slices 1-5 and fix slice **merged** (#101, #102, #112, #182, #232, #247, #256); gate pack #318 merged | 22 open follow-ups (milestone "Phase 3 - Google") | QA and reuse PRs open: #470, #467, #461 | Pending | Slice 4 in-app checks; #118 real-model run 3 |
-| 4 | Laptop host, phone path, pairing | slices 1-3 **merged** (#196, #233, #278) | 5 open follow-ups | none open | Pending | Laptop setup |
-| 5 | Business CEO | **built; at the gate**: slices 1, 2, 3a, 3b merged (#170, #198, #267, #296), tests #355 | 14 open, incl. #419 cost-aware planning | #429, #428, #423, #412, #411, #432, #457 open | Pending | Gate checks (phase-05.md) |
-| 6 | Guardian Monitor | **built; at the gate**: slices 1-3 merged (#173, #195, #241), #225, #272 | #449 | #469 open | Pending | Gate checks; backups set up with the laptop |
+| 3 | Google Integration | **built; at the gate**: slices 1-5 and fix slice merged (#101, #102, #112, #182, #232, #247, #256); gate pack #318 | 12 open follow-ups (milestone "Phase 3 - Google") | none open | Pending | The gate-check form (`phase-03-gate-checks.md`) and the slice 4 click-through; the #118 high-tier re-run after the `anthropic` 2.17 upgrade (#518) |
+| 4 | Laptop host, phone path, pairing | **built; at the gate**: slices 1-3 merged (#196, #233, #278); link limits #239 (#524), revoke ends links #240 (#495) | 2 open (#153, #281) | none open | Pending | Pair the iPhone; use it over mobile data; check Tailnet Lock is on |
+| 5 | Business CEO | **built; at the gate**: slices 1, 2, 3a, 3b merged (#170, #198, #267, #296), tests #355; cost-aware planning #419 (#432, #457, #488, #494, #500) | 1 open (#419) | none open | Pending | Gate checks (phase-05.md) |
+| 6 | Guardian Monitor | **built; at the gate**: slices 1-3 merged (#173, #195, #241), #225, #272; self-audit checks #449 (#469) | none | none open | Pending | Gate checks; backups set up with the laptop |
 | 7 | Self-Upgrade | **built; at the gate**: slices 1-2 merged (#234, #305) | none | none open | Pending | Gate checks; GitHub fine-grained token |
 | 8 | Emergency | **built; at the gate**: slices 1-2 merged (#257, #285), #321, #343. Push alerts by default; Twilio calls built, off by default | none | none open | Pending | Gate checks. No Twilio number needed |
-| 9 | Native Apps | Step A, slice 1 (Home Screen app), slice 2a, slice 3 (Web Push) **merged** (#268, #283, #306, #347, #353). Re-planned: ends at "ready to publish later" (#314) | 19 open (QA and #261, #266) | #456, #459, #435, #415 and QA PRs open | Pending ("ready to submit"; native iOS checks wait for a future enrollment) | iPhone check list. No store enrollment planned |
-| 10 | Federation | Step A and slices 1-3 **merged** (#286, #300, #323, #352); slice 4a (#434) and 4b (#443) open | 14 open | #434, #443, #454, #455, #460 open | Pending | Slice 4 live check (two instances) |
-| 11 | Public Release | **built; at the gate**: slices 1-3 merged (#288, #292, #304), #290, #293, #294. **Repository public 2026-12-08**; CI on GitHub-hosted runners (#476); Pages skipped (D9 deferred) | 23 open | #447, #466, #474 and others open | Pending | Going-public steps 14-15 (confirm); release-signing key at the first release |
+| 9 | Native Apps | **built to "ready to publish later"**: Step A, slice 1 (Home Screen app), slice 2a, slice 3 (Web Push) merged (#268, #283, #306, #347, #353); store-ready files #261, #266 (#456, #459); phone tabs (#415). Re-planned (#313) | 5 open (#263, #270, #301, #375, #441) | none open | Pending ("ready to submit"; native iOS checks wait for a future enrollment) | iPhone check list. No store enrollment planned |
+| 10 | Federation | Step A and slices 1-3, 4a, 4b **merged** (#286, #300, #323, #352, #434, #443); **slices 4c-4f not built** | 3 open (#444, #450, #490) | none open | **Blocked** on slices 4c-4f | Slice 4 live check (two instances), after 4c-4f |
+| 11 | Public Release | **built; at the gate**: slices 1-3 merged (#288, #292, #304), #290, #293, #294. **Repository public 2026-12-08** (going-public steps 14-15 done; Pages skipped, D9 deferred); CI on GitHub-hosted runners (#476, #466) | 7 open (#516, #518, #522, #425, #446, #453, #525) | #447 open | Pending | Release-signing key (at the first release) |
 | 12 | UI redesign | **not started**. Last phase, after every other phase (owner decision 2026-12-06); Step A offers design options first | none yet | none | n/a | Choose a design option at Step A |
 
 ## Notes
@@ -399,3 +408,4 @@ Next step: owner reviews and merges the open PRs as CI turns green; the phase ga
 - 2026-12-05 evening: the owner's live slice 3 checks passed on staging (verified from logs: connect with step-up, ~130 emails synced, reader calls, Google revoke 200 on disconnect, reconnect, incremental history sync). Coordinator re-reviews this day found blockers in #182 (disconnect left email lines in briefs), #195 (leaked monitor lock) and a scope gap in #198 (Board budget not held); all fixed before merge. Migration numbers: 0027 Google (#182), 0028 drafts (#198).
 - 2026-12-06: Owner decisions recorded in the phase docs: Phase 8 D1-D9, Phase 9 D1-D13 (iPhone first, Android last; the Apple enrollment "yes" was replaced the same day by "no enrollment", #313), Phase 10 D1-D12, Phase 11 D1-D12, Phase 7 residual risk accepted, web research per-card approval only, backups D10-D12. Migrations on main: 0029 executor, 0030 device links, 0031 engineering, 0032 emergency calls, 0033 web pages. GitHub Actions now runs on a $10/month budget; CI runs once per push (#244).
 - 2026-12-08: repository made public (going-public.md option (a), history kept). CI back on GitHub-hosted runners (#476); the laptop runner is retired. GitHub Pages skipped: the privacy policy stays in the repository. No store enrollment; the app is not published. Phase 8 is push-only (Twilio built, off). Standing decisions recorded in ADR 0044 (#480).
+- 2026-12-08 (later): `main` at `71ff76b` (through #524); the only open PRs are #447 and #338. #504 (DLP) and #239 (link limits) are done and closed. Migrations reach 0049. `OWNER_ACTIONS.md` Open is empty: going-public steps 14 and 15 are done. Phases 3 to 9 and 11 wait on the owner's gate checks; Phase 10 waits on slices 4c-4f.

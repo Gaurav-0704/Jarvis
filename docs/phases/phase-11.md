@@ -1,6 +1,6 @@
 # Phase 11: Public release readiness
 
-Status: **built; at the gate (owner steps pending).** Step A #277, slice 1 #288, slice 2 #292, licences #294, laptop spend caps #293, slice 3 #304 (all merged). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status (2026-12-08): **built; at the gate.** Step A #277, slice 1 #288, slice 2 #292, licences #294, laptop spend caps #293, slice 3 #304 (all merged). **Repository public since 2026-12-08** (`going-public.md` option (a)): steps 1-15 done, step 16 (Pages) skipped; CI on GitHub-hosted runners (#476, #466). The one owner step left for the gate is the release-signing key (Gate steps for the owner, 3-4). Track D (security and operations) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 11 - Public Release` (#11). Step A issue: #273.
 Base: `main` at `4923eee`.
 Release tag at completion: `v0.11.0` (proposed at the gate; the owner tags). Making the repository public is a separate owner step after the gate, not part of any PR.
@@ -159,7 +159,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Owner actions
 1. Decisions D1-D12 above. Before slice 1: create a release-signing key (SSH or GPG) and give Claude its public fingerprint only (D3).
-2. At the gate: **ready to publish later, nothing public now.** Review the scan result, choose D10 (a) or (b) and set the commit email (D11) (`going-public.md` steps 1-8).
+2. At the gate: **ready to publish later, nothing public now.** Review the scan result, choose D10 (a) or (b) and set the commit email (D11) (`going-public.md` steps 1-8). **Done 2026-12-08:** option (a).
 3. Only when you decide to go public, later: make the repository public, apply branch protection (`OWNER_ACTIONS.md` #1), turn on the security features and GitHub Pages for the privacy policy (D9) (`going-public.md` steps 9-16). Done 2026-12-08 (option (a)); the Pages step was skipped. **D9 deferred 2026-12-08: no Pages site; policy stays in the repo** (ADR 0044).
 4. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
 
@@ -273,15 +273,15 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ### Known gaps
 - **No release can be applied yet:** `infra/release/allowed_signers` ships empty until the owner's release key is pinned (the coordinator holds the owner steps for the first release).
-- **PR #130's ref still holds the `_import/` notes.** Delete the branch, then choose D10 (flip visibility, or a fresh repository).
+- **PR #130's ref still holds the `_import/` notes.** Delete the branch, then choose D10 (flip visibility, or a fresh repository). D10 decided 2026-12-08: option (a), the existing repository made public with its history.
 - **The staging Railway host names** appear in four docs and become public with them. Every endpoint needs auth.
 - **One commit email** that isn't a no-reply address is in history (70 commits on `main`). D11 stops new ones.
 - **A commit that no ref points to** can still be fetched from GitHub by its id. No ref scan sees it.
 - **There is no CI job for the pre-publication scan:** the meaningful scan needs the owner's local lists.
 
 ### Gate steps for the owner
-1. Work through `docs/self-hosting/going-public.md` steps 1-8 (email, scan, branch, D10), and send back the step 5 summary and the step 7 choice.
-2. Do the remaining steps (9-16) only when you decide to go public. Nothing needs to be public for the gate.
+1. Work through `docs/self-hosting/going-public.md` steps 1-8 (email, scan, branch, D10), and send back the step 5 summary and the step 7 choice. **Done 2026-12-08** (option (a)).
+2. Do the remaining steps (9-16) only when you decide to go public. Nothing needs to be public for the gate. **Done 2026-12-08:** steps 9-15 done, step 16 skipped.
 3. When the coordinator sends the release-key steps:
    - create the key;
    - send back the public key line and the fingerprint;
