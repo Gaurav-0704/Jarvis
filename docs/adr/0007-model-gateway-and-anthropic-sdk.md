@@ -36,6 +36,15 @@ We only use one provider today. Model choice per role is already a config value 
 | 12 | **Each role has an output cap** (1024 / 4096 / 4096 / 1536 / 2048, overrides `JARVIS_MAX_TOKENS_*`, hard ceiling 32,000). A caller may ask for less, never more; a request above the cap is refused before any hold. Thinking tokens count toward it | Small worst-case holds (ADR 0010), and no role can ask for an unbounded answer |
 | 13 | **The high-stakes verifier is chosen by code** from what the result becomes (an approval proposal), never by an agent (ADR 0011) | An agent can't pick the cheaper check for itself |
 
+## Amendment: SDK upgraded to 2.17.0 (owner approval, 2026-12-08, #518)
+Decision 3's rule is unchanged. The owner approved moving the pin from 2.8.0 to `anthropic==2.17.0`, replacing Dependabot #338.
+- **Cooldown:** 2.17.0 was published 2026-12-03, so the PR was pushed only after it turned 7 days old (2026-12-10). No exception was made.
+- **Changelog check (2.9-2.17), against this adapter:** nothing breaks for it.
+  - It doesn't stream, uses no middleware or `transform_schema`, passes its own egress client, and sets `max_retries=0`.
+  - The exception fields it reads (`status_code`, `type`, `error_code`, the `request-id` header) and `_request_id` are unchanged.
+  - The SDK reads the same environment variables and files as 2.8.0.
+  - Its dependency requirements are the same, so relocking changed no transitive pin.
+
 ## Consequences
 - Adding another provider means writing a second `Provider` adapter behind the same gateway and adding its prices to the table. The boundary test then needs that SDK's module added explicitly.
 - SDK 2.x sends the API key as `Authorization: Bearer`, not `x-api-key`. A test checks that exactly one auth header is sent.
