@@ -605,6 +605,7 @@ def test_propose_redacts_a_real_list_payload_and_keeps_it_valid(
             target="github:owner/name",
             source_ref=None,
         )
+        assert row.payload is not None
         stored = json.loads(row.payload)
     assert stored["body"] == "Repro used card [REDACTED:CARD] by mistake."
     assert stored["labels"] == ["fix", "from-assistant"]
