@@ -387,10 +387,27 @@ describe('signed approvals (ADR 0022)', () => {
     expect(approveVerify).toHaveBeenCalledWith('a2', 'c2', { id: 'p' });
   });
 
-  it('stops checking when the card goes away', async () => {
+  it('a card loaded already approved does not check', async () => {
     const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
     const approval = jest.fn(async () => ({ ...PENDING, status: 'approved', exec_status: 'executing' }));
     await mount(<LiveApproval approval={{ ...PENDING, status: 'approved' }} pollMs={1} />, { approval });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(approval).not.toHaveBeenCalled(); // loaded approved: no polling
+  });
+
+  it('stops checking when the approved card goes away', async () => {
+    const { LiveApproval } = jest.requireActual('../app/(tabs)/approvals');
+    const approval = jest.fn(async () => ({ ...PENDING, status: 'approved', exec_status: 'executing' }));
+    await mount(<LiveApproval approval={PENDING} pollMs={1} />, {
+      approval,
+      approveOptions: jest.fn(async () => ({ challenge_id: 'c9', options: { challenge: 'h' }, payload: PENDING.payload })),
+      approveVerify: jest.fn(async () => ({ ...PENDING, status: 'approved' })),
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+    });
     await waitFor(() => expect(approval).toHaveBeenCalled());
     await act(async () => {
       screen.unmount();
