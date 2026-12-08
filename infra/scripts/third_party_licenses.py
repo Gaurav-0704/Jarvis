@@ -71,6 +71,14 @@ COPIED: tuple[tuple[str, str, str, str, str], ...] = (
         '"debit" (`us_bank_recognizer.py`) (#451)',
         "`packages/guardian/src/jarvis_guardian/dlp.py`",
     ),
+    (
+        "dateparser (github.com/scrapinghub/dateparser, v1.5.1, commit 4cb76b6)",
+        "BSD-3-Clause",
+        "Copyright (c) 2014, Scrapinghub\nAll rights reserved.",
+        "Time-zone abbreviations and their UTC offsets (`timezones.py`), as "
+        "data only, no dateparser code (#105, #251, #470)",
+        "`packages/verify/src/jarvis_verify/zone_data.py`",
+    ),
 )
 MIT_NOTICE = """\
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -90,6 +98,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE."""
+BSD3_NOTICE = """\
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of DateParser nor the names of its contributors may be used
+  to endorse or promote products derived from this software without specific
+  prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
+# Licence name as written above the notice, and the notice after the
+# copyright line. A copied source under any other licence fails the check.
+NOTICES = {
+    "MIT": ("MIT License", MIT_NOTICE),
+    "BSD-3-Clause": ("BSD 3-Clause License", BSD3_NOTICE),
+}
 _CLASSIFIERS = {
     "MIT License": "MIT",
     "Apache Software License": "Apache-2.0",
@@ -210,11 +249,12 @@ def render(python: list[Row], npm: list[Row]) -> str:
         "",
     ]
     for src, licence, copyright_line, _, _ in COPIED:
-        if licence != "MIT":
+        if licence not in NOTICES:
             msg = f"add the {licence} notice for {src}"
             raise ValueError(msg)
-        lines += [f"### {src}", "", "```", "MIT License", "", copyright_line, ""]
-        lines += [*MIT_NOTICE.splitlines(), "```", ""]
+        title, notice = NOTICES[licence]
+        lines += [f"### {src}", "", "```", title, "", *copyright_line.splitlines()]
+        lines += ["", *notice.splitlines(), "```", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 
