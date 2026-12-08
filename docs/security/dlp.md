@@ -117,6 +117,17 @@ Each view character keeps the span of the original characters it came from. A ro
 - **Cost:** text with odd characters is read twice per round. 200 KB takes 0.28-0.55 s, CJK being the slowest; plain ASCII with single spaces is unchanged at 0.16 s.
 - **Left:** a code split by a visible separator into groups that aren't a code shape ("48.2913", "48" then a middle dot then "2913") isn't caught. A value glued to a character that expands to a digit ("account 12345678" then a superscript 2) is as on `main`.
 
+### Lows from the #501 re-review (#504, slice 2)
+- **A code word's reach past markers.** The OTP rule reads up to 20 characters from the code word to the code, and a marker now counts as one of them. One line break may come in between too (not a blank line). "OTP 482913, card, card or 551207" left 551207 once the cards were markers. "OTP 482913 or\n551207 or\n773311" left everything after the first line. A code that ends a chain with text after it on its line ("...\n1029265 (ref 12)") is now taken as well.
+- **Codes one per line are not a card.** Where a CARD match runs across lines, at most one line before a break may be a lone group of five to seven digits. Three six-digit codes, one per line, can pass Luhn together. Taken as one card, their marker hid the codes after them. A card one group per line (Amex "3782 / 822463 / 10005", Diners 4-6-4) has one such line and still counts.
+- **Cards with a group of two.** The chain rule (#473) now takes stretches with 2-digit groups (4-4-4-2-2, 4-2-6-4, 4-4-2-4-2). The exception is a chain glued to letters at its start: "De89 3704 0044 0532 0130 01", an IBAN that fails its check, keeps the old three-digit minimum. Otherwise its stretch ending in "01" passes Luhn by chance.
+- "codes" counts as a code word for the code-alone-on-a-line rule ("Your codes:").
+- **Fuzz** (20,000 random mixes heavy in "OTP", line breaks and 2-8 digit groups, compared with slice 1): no output is unstable.
+  - 753 inputs redact more. Most of that is a number at the start of the line after a code word, or after a code marker: over-redaction near codes, accepted.
+  - 2 redact less. Both are codes one per line that slice 1 took together as a card; they are now taken one by one as codes.
+- **Cost:** a 100 KB chain of codes one per line takes 1.1 s. Slice 1 took 1.2 s, so it is unchanged; it is bounded by the sweep after 8 rounds. Crafted 160 KB inputs aimed at the new OTP gap run in 0.15-0.2 s.
+- 4 new `data_leak.json` cases.
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).

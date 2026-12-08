@@ -1632,3 +1632,67 @@ def test_an_invisible_character_never_glues_a_neighbour_onto_a_card(text: str) -
 @pytest.mark.parametrize("text", ["Type 1 2 3 4 5", "Enter 1 2 3 4 for the floor"])
 def test_digits_one_at_a_time_after_a_verb_are_not_a_code(text: str) -> None:
     assert redact(text).findings == ()
+
+
+# --- #504 lows: code chains past markers and lines; 2-digit card groups ---------------
+
+
+def _codes(n: int) -> list[str]:
+    return [str(482913 + i * 68294) for i in range(n)]
+
+
+def _luhn_three_codes() -> list[str]:
+    """Three six-digit codes that together pass the card checksum."""
+    head = "48291355120777331"
+    digits = next(head + d for d in "0123456789" if luhn_valid(head + d))
+    return [digits[:6], digits[6:12], digits[12:]]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "OTP {0}, {card}, {card} or {1}",  # (a): two markers past the window
+        "OTP {0} or\n{1} or\n{2}",  # (c): one code per line, text after each
+        "otp\n{0}\n{1}\n{2} (ref 12)",  # (c): the last one with text after it
+    ],
+)
+def test_every_code_in_a_chain_is_redacted(template: str) -> None:
+    codes = _codes(3)
+    card = "4111" + "1111" * 3
+    out = _stable(template.format(*codes, card=card))
+    assert not any(c in out for c in codes), out
+
+
+def test_codes_one_per_line_that_pass_luhn_together_stay_codes() -> None:
+    """(c): taken as one card, their marker hid the codes after them."""
+    codes = [*_luhn_three_codes(), _codes(1)[0]]
+    out = _stable("Your code:\n" + "\n".join(codes))
+    assert out.count(marker("OTP")) == 4, out
+
+
+@pytest.mark.parametrize("shape", [(4, 4, 4, 2, 2), (4, 2, 6, 4), (4, 4, 2, 4, 2)])
+def test_a_card_with_a_group_of_two_next_to_a_number(shape: tuple[int, ...]) -> None:
+    """(b): the chain rule stopped at any group shorter than three."""
+    digits, parts = "4111" + "1111" * 3, []
+    for n in shape:
+        parts.append(digits[:n])
+        digits = digits[n:]
+    assert _stable(f"qty 2 {' '.join(parts)} ok") == f"qty {marker('CARD')} ok"
+
+
+@pytest.mark.parametrize("sep", ["\n", "\n- "])
+def test_an_amex_one_group_per_line_is_still_a_card(sep: str) -> None:
+    amex = sep.join(["3782", "822463", "10005"])
+    assert marker("CARD") in _stable(f"card {amex}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "OTP settings updated.\n\nThanks, 2024 team",
+        "The OTP feature ships in Q3\nSee the 2024 roadmap",
+        "Order 1234 5678 90 12 shipped",
+    ],
+)
+def test_ordinary_text_near_the_chain_rules_is_left_alone(text: str) -> None:
+    assert redact(text).findings == ()

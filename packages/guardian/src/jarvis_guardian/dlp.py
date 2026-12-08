@@ -625,6 +625,11 @@ def _digit_chains(
 
 def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
     """Some stretch of ``chain`` is card-shaped and Luhn-valid (#473)."""
+    # #504: a group of two counts, except in a chain glued to letters at its
+    # start ("De89 3704 0044 0532 0130 01", an IBAN that fails its check):
+    # there a stretch ending in "01" passed Luhn by chance.
+    start = chain[0][0]
+    shortest = 3 if start > 0 and text[start - 1].isalpha() else 2
     for lo in range(len(chain)):
         first = text[chain[lo][0] : chain[lo][1]]
         if 13 <= len(first) <= 19 and luhn_valid(first):
@@ -638,14 +643,29 @@ def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
         digits = ""
         for hi in range(lo, min(lo + _CARD_GROUPS_MAX, len(chain))):
             group = text[chain[hi][0] : chain[hi][1]]
-            if len(group) < 3:
-                break  # no card grouping has a group shorter than three
+            if len(group) < shortest:
+                # A group of one isn't a card grouping; one of two is (#504:
+                # 4-4-4-2-2, 4-2-6-4, 4-4-2-4-2).
+                break
             digits += group
             if len(digits) > 19:
                 break
             if len(digits) >= 13 and luhn_valid(digits):
                 return True  # every stretch, not only the first that fits
     return False
+
+
+def _card_line_breaks(value: str) -> bool:
+    """Where a card match runs across lines (#120), at most one line before
+    a break is a lone group of five to seven digits. Two or more are
+    one-time codes, one per line: three of them can pass Luhn together, and
+    taken as one card their marker hid the codes after them (#504). A card
+    one group per line ("3782\\n822463\\n10005", Amex 4-6-5) has one."""
+    lone = 0
+    for line in value.split("\n")[:-1]:
+        group = line.strip(" \t\r")
+        lone += group.isdigit() and 5 <= len(group) <= 7
+    return lone < 2
 
 
 def _card_retry_spans(
@@ -675,7 +695,11 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
         ),
         0,
-        lambda m: 13 <= len(_digits(m)) <= 19 and _card_like(m),
+        lambda m: (
+            13 <= len(_digits(m)) <= 19
+            and _card_line_breaks(m.group(0))
+            and _card_like(m)
+        ),
     ),
     (
         # Dashes only: dots and spaces need an SSN word (below, #504):
@@ -730,9 +754,14 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|best[äa]tigungscode|sicherheitscode|verifizierungscode|anmeldecode"
             r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
             r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
+            # Up to 20 characters to the code; a marker counts as one, and one
+            # line break may come between (#504: "OTP 482913, <card>, <card>
+            # or 551207" and "OTP 482913 or\n551207 or\n773311" left the
+            # later codes once the first were markers).
+            r"(?:\[REDACTED:[A-Z_]+\]|[^\d\n]|\n(?![ \t]*\r?\n)){0,20}?"
             # #504: or one digit at a time, "4 8 2 9 1 3" (a space or a tab;
             # up to 16 digits).
-            r"[^\d\n]{0,20}?(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
+            r"(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
         ),
         1,
         None,
@@ -754,7 +783,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         # an address or a total is left alone (postal codes, amounts).
         "OTP",
         re.compile(
-            r"(?im)(?:\b(?:code|sign[- ]?in|log[- ]?in|enter|verif\w*|otp|pin"
+            r"(?im)(?:\b(?:codes?|sign[- ]?in|log[- ]?in|enter|verif\w*|otp|pin"
             r"|passcode|confirm\w*|c[óo]digo|codice|код)\b"
             r"|コード|码|碼|번호)"
             # At most 300 characters from the code word to the line end:
