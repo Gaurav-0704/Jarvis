@@ -654,12 +654,14 @@ def handlers(
     def nudge(factory: sessionmaker[Session], job: Claimed) -> str | None:
         # Code only: no model call, ever.
         day = _job_day(job)
-        # Built in a transaction of its own: the build holds the Google
-        # connection (#180), and posting below may wait on push services.
+        # One transaction: the build holds the Google connection (#180)
+        # until the nudge is posted, so a racing disconnect waits and then
+        # redacts it. Split in two, email lines could be posted after the
+        # disconnect's redaction pass (#509). A disconnect may wait behind
+        # the push sends; that is the price.
         with factory() as db, db.begin():
             ensure_checklist(db, job.owner_id, day)
             lines = checklist_lines(db, job.owner_id, day)
-        with factory() as db, db.begin():
             if not lines:
                 jobs.mark_done(db, job, "nothing_open")
                 return None

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -1952,6 +1953,25 @@ def test_a_disconnect_during_a_token_refresh_keeps_nothing(
         assert rows == []  # not resurrected
 
 
+def _waiting_on_a_lock(factory: sessionmaker[Session], seconds: float = 30) -> bool:
+    """Whether another backend is seen waiting on a row lock, within
+    ``seconds``: a signal, not a sleep."""
+    deadline = time.monotonic() + seconds
+    with factory.kw["bind"].connect() as probe:
+        while time.monotonic() < deadline:
+            waiting = probe.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE "
+                    "datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+            probe.rollback()  # a fresh snapshot each time
+            if waiting:
+                return True
+            time.sleep(0.02)
+    return False
+
+
 def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
     factory: sessionmaker[Session],
     g_settings: Settings,
@@ -1981,8 +2001,8 @@ def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
         # the rows it is about to commit outlive the email they point to.
         worker = threading.Thread(target=run_disconnect)
         worker.start()
-        worker.join(timeout=2)
-        assert worker.is_alive()  # waiting for the build's lock
+        assert _waiting_on_a_lock(factory)  # the disconnect waits for the build
+        assert worker.is_alive()
     worker.join(timeout=30)
     assert not worker.is_alive() and not errors
     with factory() as db:
