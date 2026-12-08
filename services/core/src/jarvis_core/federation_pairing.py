@@ -190,15 +190,17 @@ def _invite_for(db: Session, lookup: object) -> FederationInvite | None:
 
 
 def _live_lookup(db: Session, lookup: object) -> bool:
-    """Whether ``lookup`` names an invite whose key is still set, without
-    taking its lock: a row another request holds is still live, so it must
-    not fall under the global cap (#354 review)."""
+    """Whether ``lookup`` names an invite that has not ended (so its key is
+    still set), without taking its lock: a row another request holds is
+    still live, so it must not fall under the global cap (#354 review)."""
     if not isinstance(lookup, str) or len(lookup) != 4:
         return False
     found = db.scalar(
         select(FederationInvite.id).where(
             FederationInvite.lookup_hash == lookup_hash(lookup.upper()),
-            FederationInvite.key.is_not(None),
+            # Not the sealed key column (ADR 0009): end() clears the key
+            # and sets "ended" together, so this is the same test.
+            FederationInvite.status != "ended",
         )
     )
     return found is not None
