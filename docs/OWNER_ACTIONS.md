@@ -6,13 +6,17 @@ Status values: `pending`, `deferred`, `done`.
 
 ## Open
 
-### 1. Branch protection on `main` (now possible: the repo is public since 2026-12-08)
-- Status: **pending** (owner to do, or to confirm if already done).
+None (2026-12-08).
+
+## Done
+
+### 1. Branch protection on `main` (going-public step 14)
+- Status: **done** (2026-12-08). Ruleset "main" is active; the required status check is `CI result`, which fails if any CI job failed or was cancelled.
 - Phase: 0 (issue #2). Steps: `docs/self-hosting/going-public.md` **step 14**.
 - Why it was deferred: GitHub didn't enforce branch protection or rulesets on the private repo under the current plan. It does now.
 - Interim controls until then: `.claude/settings.json` blocks `git push origin main`, force-push and `gh pr merge` for Claude Code. All changes go through PRs that Gaurav merges.
 - Gaurav is the only collaborator and PRs are opened under his account. GitHub doesn't let you approve your own PR, so an approval requirement would block every merge: use **0** required approvals and Code Owners review off.
-- **Required status checks** are the current job names in `.github/workflows/ci.yml` (2026-12-08):
+- The ruleset requires `CI result` only; it aggregates the jobs below. Current job names in `.github/workflows/ci.yml` (2026-12-08):
   - `Changed areas`
   - `Python (ruff, mypy, pytest)`
   - `Smoke test (core + fake model)`
@@ -29,18 +33,16 @@ Status values: `pending`, `deferred`, `done`.
 - Alternative: tell Claude Code to apply the same settings with `gh api`.
 
 ### 13. GitHub security features on the public repo (going-public step 15)
-- Status: **pending** (owner to confirm).
+- Status: **done** (2026-12-08). Secret scanning and push protection are on (checked with the GitHub API). The owner turned on Dependabot alerts and private vulnerability reporting.
 - Steps: `docs/self-hosting/going-public.md` step 15: private vulnerability reporting, secret scanning with push protection, Dependabot alerts.
 - Step 16 (GitHub Pages for the privacy policy) is **skipped** (owner, 2026-12-08): the policy stays in the repository (ADR 0044).
-
-## Done
 
 ### 12. One-sitting setup for the parallel tracks (2026-12-05)
 - Status: **done** (closed 2026-12-08). Everything in the one-sitting list is done, deferred or no longer needed:
   - Google Cloud and OAuth: done (2026-12-05). Claude app at sign-in and power settings: done (2026-12-05).
   - Apple Developer and Google Play: **not planned** (owner decisions 2026-12-06 and 2026-12-08: the app is not published).
   - Twilio voice number: **not needed** (Phase 8 is push-only; Twilio calls are built but off by default, owner decision 2026-12-06).
-  - Phase 4 items (Tailscale, Device Encryption, offline backup key): part of the laptop setup at the Phase 4 gate. **Check with owner** whether any are already done.
+  - Phase 4 items (Tailscale, Device Encryption, offline backup key): part of the laptop setup at the Phase 4 gate: **done** (owner confirmed 2026-12-08).
 - Apple Developer enrollment and Google Play Console: **deferred** (owner decision 2026-12-05) until after months of personal use; Phase 9 builds store-ready, nothing is submitted.
 - Google Cloud project `Jarvis`, Gmail API enabled, consent screen in Testing with the owner as test user, OAuth client "Jarvis staging" (Web application) with no redirect URI yet (Phase 3 slice 3 gives the URI). Client ID and secret go only into the password manager and later Railway; Claude checks variable names only.
 - While the Google app is in Testing, refresh tokens last 7 days: reconnect Google weekly (owner accepted 2026-12-05).
@@ -51,7 +53,7 @@ Status values: `pending`, `deferred`, `done`.
 - Phase 4 (decisions 2026-12-05): Tailscale on the laptop and the phone (D1); Windows Device Encryption on (D5); the backup key stored offline in the password manager (D4). Exact steps come with the Phase 4 slice that needs them.
 
 ### 9. Name-hash key for staging, before merging the Phase 2 PR (#65)
-- Status: **done** (by evidence, 2026-12-08). Staging and production refuse to start without `JARVIS_NAME_HASH_KEYS` (`services/core/src/jarvis_core/settings.py`), and staging has run every phase since Phase 2. **Check with owner** that a copy of the keyring is kept outside Railway (step 3).
+- Status: **done** (by evidence, 2026-12-08). Staging and production refuse to start without `JARVIS_NAME_HASH_KEYS` (`services/core/src/jarvis_core/settings.py`), and staging has run every phase since Phase 2. The owner confirmed (2026-12-08) that a copy of the keyring is kept outside Railway (step 3).
 - Why: field-level encryption (ADR 0009) adds a second keyring, used for people-card name hashes. From the Phase 2 merge on, staging refuses to start without it, and migration 0013 needs it to encrypt existing rows.
 - Steps:
   1. Run `python -m jarvis_guardian.crypto generate`. It prints the key to your terminal only.

@@ -1,6 +1,6 @@
 # Going public: the owner's checklist
 
-**Done 2026-12-08: option (a)** (the existing repository was made public, history kept). Taking CI off the laptop runner (the step PR #426 proposed as a new step 12) was done via #476: CI is back on GitHub-hosted runners. Step 16 (GitHub Pages) was **skipped** by the owner: the privacy policy stays in the repository. Steps 14-15: the owner to confirm (`docs/OWNER_ACTIONS.md` #1 and #13). Decisions: ADR 0044. The steps below are kept as a record.
+**Done 2026-12-08: option (a)** (the existing repository was made public, history kept). Taking CI off the laptop runner (the step PR #426 proposed as a new step 12) was done via #476: CI is back on GitHub-hosted runners. Step 16 (GitHub Pages) was **skipped** by the owner: the privacy policy stays in the repository. Steps 14-15 **done** 2026-12-08: ruleset "main" requires `CI result`; secret scanning, push protection, Dependabot alerts and private vulnerability reporting are on (`docs/OWNER_ACTIONS.md` #1 and #13). Decisions: ADR 0044. The steps below are kept as a record.
 
 Phase 11 slice 3 (#276), decisions D10 and D11, ADR 0039. Nothing here changes the repository by itself: every step is yours, in the order below. The repository stays private until step 13.
 

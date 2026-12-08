@@ -5,7 +5,7 @@ Single source of truth for build progress. Claude Code updates this at every ste
 Last updated: 2026-12-08 (from `gh pr list` and `gh issue list` that day). Merged since 2026-12-06: Phase 9 slice 3 (#347) and Home Screen fixes (#353); Phase 10 slices 2-3 (#323, #352); gate prep for Phases 5, 6, 7, 8 and 11 (#317, #342); email reading (#357, #398); QA fixes (#386, #388, #389, #393, #394, #395, #396); CI on the laptop runner (#421), then back to GitHub-hosted runners (#476).
 Repository: **public since 2026-12-08** (`docs/self-hosting/going-public.md` option (a)). **The app is not published:** no store enrollment, no App Store or Play listing. Standing decisions: ADR 0044.
 Current work: Phase 10 slice 4 (4a #434, 4b #443 open); QA fixes from the owner's daily use (PRs #399-#418, #423-#437); reuse-survey adoptions (#448-#453, PRs #455, #460, #461, #467, #469, #470, #477); cost-aware planning (#419, ADR 0043 in #432, slice a in #457). See `docs/ROADMAP.md`.
-Next step: owner reviews and merges the open PRs as CI turns green; owner confirms going-public steps 14-15 (`docs/OWNER_ACTIONS.md` #1); the phase gates wait on the owner's checks.
+Next step: owner reviews and merges the open PRs as CI turns green; the phase gates wait on the owner's checks.
 
 | Phase | Name | Status | Issues | PRs | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|
