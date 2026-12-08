@@ -564,13 +564,13 @@ def _card_like(m: re.Match[str]) -> bool:
 # #473: a Luhn-valid card next to other numbers ("qty 2 4111 1111 1111 1111",
 # "Visa 4111111111111111 05 2027", "DE89 4111 ...") is one long digit run to
 # the CARD rule, which fails Luhn on the whole run. After every rule, the
-# digit groups the rules left are chained (up to three spaces or tabs, a dash
-# or a line break between groups; anything redacted breaks the chain, as its
+# digit groups the rules left are chained (up to three spaces or tabs, a dash,
+# or a line break after a group of four; anything redacted breaks it, as its
 # marker does on the recheck). A chain is redacted whole when some stretch of
 # it is card-shaped (one group of 13-19 digits, or 4-4-4-4, 4-4-4-4-3, 4-6-5
 # groups) and Luhn-valid. Whole, so its neighbours can't form a new number on
-# the recheck: over-redaction rather than a leak (#473 review). A stretch
-# glued to letters at the chain's end ("1Z999...", an id) doesn't count.
+# the recheck: over-redaction rather than a leak (#473 review). Luhn-valid
+# digits glued to letters count, as in the CARD rule.
 _DIGIT_GROUP = re.compile(r"[0-9]+")
 _CHAIN_GAP = re.compile(r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*")
 _CARD_SHAPES = ((4, 4, 4, 4, 3), (4, 4, 4, 4), (4, 6, 5))
@@ -591,22 +591,20 @@ def _digit_chains(
                 chains.append(chain)
             chain = []  # taken by a rule: a break, like its marker
             continue
-        if chain and not _CHAIN_GAP.fullmatch(text, chain[-1][1], start):
+        gap = _CHAIN_GAP.fullmatch(text, chain[-1][1], start) if chain else None
+        if chain and (
+            gap is None
+            # A line break joins only after a group of four, as in a card
+            # split across lines (#120): a column of numbers isn't one chain
+            # (#473 review: one card took a whole list with it).
+            or ("\n" in gap.group(0) and chain[-1][1] - chain[-1][0] != 4)
+        ):
             chains.append(chain)
             chain = []
         chain.append((start, end))
     if chain:
         chains.append(chain)
     return chains
-
-
-def _free_edge(text: str, chain: list[tuple[int, int]], lo: int, hi: int) -> bool:
-    """The stretch ``chain[lo:hi]`` isn't glued to letters at an end of the
-    chain ("1Z999...", an id), as in the CARD rule's #464 check."""
-    start, end = chain[lo][0], chain[hi - 1][1]
-    if lo == 0 and start > 0 and text[start - 1].isalpha():
-        return False
-    return not (hi == len(chain) and end < len(text) and text[end].isalpha())
 
 
 def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
@@ -620,8 +618,6 @@ def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
             if tuple(sizes[lo : lo + len(shape)]) == shape
         ]
         for size in stretches:  # every shape, not only the first that fits
-            if not _free_edge(text, chain, lo, lo + size):
-                continue
             start, end = chain[lo][0], chain[lo + size - 1][1]
             if luhn_valid(re.sub(r"[^0-9]", "", text[start:end])):
                 return True

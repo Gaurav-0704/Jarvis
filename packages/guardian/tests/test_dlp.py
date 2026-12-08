@@ -1112,7 +1112,7 @@ _CARD = "4111" + "1111" * 3
         ("Card 4111 1111 1111 1111 12 27", "Card [REDACTED:CARD] 27"),  # #464
         # #473 review: more neighbours, line breaks, two cards in one run.
         ("qty 123 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
-        ("qty 2\n4111\n1111\n1111\n1111", "qty [REDACTED:CARD]"),
+        ("qty 2\n4111\n1111\n1111\n1111", "qty 2\n[REDACTED:CARD]"),
         ("1 2 4111 1111 1111 1111", "[REDACTED:CARD]"),
         ("4111 1111 1111 1111 1 05 2027", "[REDACTED:CARD]"),
         ("4111 1111 1111 1111 2027", "[REDACTED:CARD] 2027"),
@@ -1120,7 +1120,15 @@ _CARD = "4111" + "1111" * 3
         ("4111 1111 1111 1111 123", "[REDACTED:CARD]"),  # 4-4-4-4 after 4-4-4-4-3
         ("3782 822463 10005 1234", "[REDACTED:CARD]"),  # Amex and its CID
         ("exp 2027 4111 1111 1111 1111", "exp [REDACTED:CARD]"),
-        ("Invoice 10042\n4111 1111 1111 1111", "Invoice [REDACTED:CARD]"),
+        ("Invoice 10042\n4111 1111 1111 1111", "Invoice 10042\n[REDACTED:CARD]"),
+        # #473 third review: a column of numbers keeps its other rows; glued
+        # Luhn-valid digits count, as in the CARD rule.
+        (
+            "Amounts\n12\n40\n4012888888881881\n55",
+            "Amounts\n12\n40\n[REDACTED:CARD]\n55",
+        ),
+        ("2 4111 1111 1111 1111a", "[REDACTED:CARD]a"),
+        (f"Visa: 2 {_CARD}x", "Visa: [REDACTED:CARD]x"),
         ("2 4111  1111 1111 1111", "[REDACTED:CARD]"),
         # A rule's span breaks the chain, as its marker does on the recheck.
         (f"{_CARD} 12 123-45-6789", "[REDACTED:CARD] [REDACTED:SSN]"),
