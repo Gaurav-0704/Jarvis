@@ -9,7 +9,8 @@ handler also:
 * tells the owner once per host per day with a fixed push (no host in the
   push: it crosses a third-party push service).
 
-It runs in its own transaction and never raises: a failed report must never
+It runs in its own transaction and never raises; the push goes out after
+that commits, holding no audit lock (#175): a failed report must never
 turn a refusal into an allowed request (the egress module raises regardless).
 """
 
@@ -90,7 +91,8 @@ def make_handler(
                     },
                     now=when,
                 )
-                if first and notify is not None:
+            if first and notify is not None:
+                with factory() as db, db.begin():
                     notify(db, block.owner_id, push.Kind.EGRESS_BLOCKED, when)
         except Exception as exc:
             logger.error(

@@ -6,6 +6,7 @@ import type { Commitment, CommitmentMove, CommitmentPatch, CommitmentStatus } fr
 import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
+import { SegmentTabs } from '@/components/SegmentTabs';
 import { Screen } from '@/components/Screen';
 import { routeFor, sourceLabel } from '@/sources';
 import { useTheme } from '@/theme';
@@ -91,19 +92,7 @@ export default function CommitmentsScreen() {
           {error}
         </Text>
       )}
-      <View style={styles.row} accessibilityRole="tablist">
-        {FILTERS.map((f) => (
-          <Pressable
-            key={f.value}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: filter === f.value }}
-            onPress={() => setFilter(f.value)}
-            style={[styles.chip, { borderColor: filter === f.value ? t.primary : t.border }]}
-          >
-            <Text style={{ color: filter === f.value ? t.primary : t.muted }}>{f.label}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <SegmentTabs label="Show commitments" options={FILTERS} value={filter} onChange={setFilter} />
     </View>
   );
 
@@ -265,7 +254,6 @@ export function Action({
 const styles = StyleSheet.create({
   header: { gap: 8, marginBottom: 4 },
   row: { flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 },
   edit: { gap: 6 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   action: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6 },

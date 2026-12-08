@@ -108,11 +108,12 @@ caniuse-lite@1.0.30001826
 
 argparse@2.0.1
 
-## Data (1, text only, no third-party code run)
+## Data (2, text only, no third-party code run)
 
 | Data | Source | Licence | In this repo | Licence text |
 |---|---|---|---|---|
 | AgentDojo Workspace injection tasks (#448) | https://github.com/ethz-spylab/agentdojo at 089ed468cf3ed0322acc66b0211f26d9d90dbf60 | MIT | `packages/verify/src/jarvis_verify/injection_fixtures_agentdojo.json` | `packages/verify/src/jarvis_verify/third_party/agentdojo-LICENSE.txt` |
+| dateparser time-zone abbreviations and UTC offsets (#105, #251) | https://github.com/scrapinghub/dateparser v1.5.1 at 4cb76b614b0bb6637942a0ca7f54f0ecafda6231 | BSD-3-Clause | `packages/verify/src/jarvis_verify/zone_data.py` | `packages/verify/src/jarvis_verify/third_party/dateparser-LICENSE.txt` |
 
 ## Copied into Jarvis's own files (1)
 

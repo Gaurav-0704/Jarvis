@@ -10,14 +10,14 @@ Implementation: `packages/guardian/src/jarvis_guardian/dlp.py` (issue #10). CLAU
 | Before every model call (system prompt and every message) | Since Phase 2, in the model gateway (`jarvis_agents.gateway`). There is no other path to a model (ADR 0007, `tests/repo/test_model_boundary.py`) |
 | Second layer before every model call, on the laptop (#155, ADR 0033) | The local redaction model sidecar (GLiNER edge, threshold 0.7) runs on the regex-redacted messages (not the code-written system prompt) and replaces what it finds with `[REDACTED:MODEL_<LABEL>]`. If it can't answer, the call is refused (fail closed). Railway staging runs without it |
 | Email before the inbox reader (Phase 3 slice 3) | Through the gateway, as above. Before that, code replaces every URL in the email with `link to <host> (not opened)` (`jarvis_core.untrusted.links.links_as_data`), so the reader never sees a path or query at all |
-| Before anything leaves (Gmail drafts, calendar events) | Phase 3 slice 4 (ADR 0022 D5), twice. When the proposal is made, its text fields are redacted, so the owner sees and signs the redacted version. The executor then runs the filter again and **refuses** (never silently redacts) if anything is found. Federation (Phase 10) will use the same step |
+| Before anything leaves (Gmail drafts, calendar events) | Phase 3 slice 4 (ADR 0022 D5), twice. When the proposal is made, every string in it is redacted (in lists and nested dicts too, #471) except exempt id keys, so the owner sees and signs the redacted version. The executor then runs the filter again and **refuses** (never silently redacts) if anything is found. Federation (Phase 10) will use the same step |
 
 Synced email is stored as the converter's visible text, sealed at rest (ADR 0009). It is not DLP-filtered at rest, because the owner opens it in the app as their own mail; every path from it to a model, a log or an audit entry goes through the filter.
 
 ## What it redacts
 | Kind | Detection | Check |
 |---|---|---|
-| `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment, or joined to such a word in its own segment (`/magic-<token>`, #178: the part after the word needs a run of 12+ characters between dashes, so slugs like `/auth-best-practices-for-2026` stay); in a parameter whose value is a whole percent-encoded URL, that URL is decoded once and searched the same way (#178) | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
+| `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment, or joined to such a word in its own segment (`/magic-<token>`, `/magic<token>`, #178: the run of token-like parts at the end goes, from the separator on, so `reset-password-` never sits against the marker; slugs like `/login-tips-2024-edition` stay); a percent-encoded link in a parameter or path segment is decoded up to three times and, if it carries a token, goes whole (#178) | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
 | `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four | Luhn |
 | `IBAN` | Country code, check digits, then 4-character groups | mod 97; for the 76 countries in the IBAN table (from Presidio, #451) also the length and the letters/digits layout, and the IBAN is cut at its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR") no longer hides it |
 | `SSN` | `123-45-6789`, or 9 digits after an SSN keyword | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
@@ -55,10 +55,10 @@ The executor reruns the filter on approved text, which is already redacted, and 
   - only punctuation or more URL follows the marker;
   - every part between the link's punctuation is plain (a word, a host, a number of at most 4 digits). A digit inside a word, a symbol or userinfo (`user:pw@`) is still flagged.
 - **Only the recheck skips.** Callers of `recheck=True`:
-  - the executor's check of an approved payload's top-level strings, which are the proposal's DLP output (`approvals._redact_strings`);
+  - the executor's check of an approved payload's strings, which are the proposal's DLP output (`approvals._redact_strings`);
   - the stability evals.
 
-  List items in a payload had no proposal-time pass, so they get the full check. Every first pass (proposals, model input, logs, outbound text) uses the default. A marker typed into raw text therefore never hides anything: "password: https://x.com/sunshine/[REDACTED]" is redacted at proposal time (#468 review).
+  Since #471 the proposal pass covers every string in a payload, in lists and nested dicts too, so the executor rechecks them all. The exempt id keys (`approvals.DLP_EXEMPT_KEYS`, shared by both passes) skip the filter only at the top level and only when their value is a string. Every first pass (proposals, model input, logs, outbound text) uses the default. A marker typed into raw text therefore never hides anything: "password: https://x.com/sunshine/[REDACTED]" is redacted at proposal time (#468 review).
 - **Trade-off:** where the first pass misses a plain word inside a link (`https://x.com/?card=sunshine&pw=...`), the recheck doesn't flag it either. A plain pass would have, through the credential-pair rule reading the whole link. Fuzz with typed markers: 89 of 30,000 inputs; no digit- or symbol-bearing secret is waved through.
 - Card, SSN and other rules never skip.
 - The keyword in a marker's own kind ("[REDACTED:PASSWORD]") followed only by markers is not a password rule match.
@@ -99,7 +99,7 @@ Over-redaction is preferred to a leak.
 - **Account numbers with no keyword at all are not caught** (decision, #120): in email, long bare digit runs are mostly order, invoice and tracking numbers, so a rule would redact far more than it protects. This waits for the local redaction model. Pinned by `test_account_numbers_without_a_keyword_are_a_known_gap`.
 - **A code inside a sentence with no code word** is not caught by the regex ("use 482913 to continue" now is, #155).
 - Keywords cover the languages above only.
-- URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify word, isn't caught. A link encoded twice (`%253A`) is decoded once only, so a token inside it isn't caught (pinned by `test_a_twice_encoded_url_is_a_known_gap`). The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
+- URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify word, isn't caught. A link encoded four or more times isn't decoded. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
 - Government ids are caught after their keyword (and for UK NI and Indian PAN, on their shape); a bare id with no keyword is left to the model.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.
 

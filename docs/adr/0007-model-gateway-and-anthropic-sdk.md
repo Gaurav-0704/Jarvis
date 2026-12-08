@@ -40,5 +40,5 @@ We only use one provider today. Model choice per role is already a config value 
 - Adding another provider means writing a second `Provider` adapter behind the same gateway and adding its prices to the table. The boundary test then needs that SDK's module added explicitly.
 - SDK 2.x sends the API key as `Authorization: Bearer`, not `x-api-key`. A test checks that exactly one auth header is sent.
 - Dependabot updates for `anthropic` should respect the 7-day cooldown (follow-up: configure `cooldown` in `.github/dependabot.yml`, a protected path).
-- #19 stays open for its last item (`npx @railway/cli` integrity in `release.yml`).
+- #19 stays open for its last item (`npx @railway/cli` integrity in `release.yml`). Done in #430 (2026-12-07): `release.yml` installs the CLI's release binary checked against a pinned SHA-256, with no npm.
 - The CLAUDE.md tech-stack line changes in the Phase 2 PR (owner review).

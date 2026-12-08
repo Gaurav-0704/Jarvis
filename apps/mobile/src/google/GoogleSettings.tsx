@@ -32,6 +32,13 @@ export function openConsentPage(url: string): void {
   window.location.assign(url);
 }
 
+/** What the last sync's outcome adds to the status line (#177); nothing when it went fine. */
+function syncNote(outcome: string | null): string {
+  if (outcome === 'partial') return ' Some emails couldn’t be fetched; the next check tries them again.';
+  if (outcome === 'error') return ' The last check couldn’t reach Gmail; it will try again.';
+  return '';
+}
+
 function messageFor(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 403) return 'That needs a fresh passkey check. Try again.';
@@ -166,7 +173,8 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
             {status.status === 'needs_reconnect'
               ? 'Google no longer accepts this connection. Disconnect, then connect again.'
               : `Read-only. ${status.emails} emails synced, ${status.open_items} open items.` +
-                (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '')}
+                (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '') +
+                syncNote(status.last_sync_outcome)}
           </CardMeta>
           {status.status === 'active' && Platform.OS === 'web' && (
             <View style={styles.wrap}>

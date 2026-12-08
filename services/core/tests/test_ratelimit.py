@@ -143,6 +143,28 @@ def test_rotating_ipv6_addresses_share_one_limit() -> None:
     assert [rl.check("b", k) for k in keys].count(None) == 3
 
 
+def test_a_client_only_check_leaves_the_global_budget_alone() -> None:
+    """#354: the pairing route applies the global cap itself, to lookups
+    with no live invite; its per-caller check doesn't touch it."""
+    rl = _limiter(per_ip=3, global_=2)
+    five = [rl.check("b", f"10.0.0.{i}", use_global=False) for i in range(5)]
+    assert five == [None] * 5  # past the global cap of 2
+    # Each caller still has its own limit: 10.0.0.1 has used 1 of 3.
+    assert [rl.check("b", "10.0.0.1", use_global=False) for _ in range(3)] == [
+        None,
+        None,
+        60,
+    ]
+    # The global budget is untouched: two global checks still pass.
+    assert [rl.over_global("b"), rl.over_global("b"), rl.over_global("b")] == [
+        False,
+        False,
+        True,
+    ]
+    CLOCK.now += 61
+    assert rl.over_global("b") is False  # the window slides
+
+
 def test_a_few_addresses_cannot_exhaust_the_global_limits() -> None:
     """Fewer than 50 flooding addresses leave room for the owner."""
     for bucket in (CEREMONY, RECOVERY):

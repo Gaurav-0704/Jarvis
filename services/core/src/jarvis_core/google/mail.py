@@ -18,7 +18,7 @@ from email.message import Message
 from email.utils import getaddresses
 from typing import Any
 
-from jarvis_core.google.client import GoogleError, iter_parts
+from jarvis_core.google.client import GMAIL_ID, GoogleError, iter_parts
 from jarvis_core.untrusted.visible_text import (
     MAX_HTML_CHARS,
     VisibleEmail,
@@ -151,6 +151,10 @@ def parse(message: dict[str, Any]) -> ParsedEmail:
         or not isinstance(payload, dict)
     ):
         raise GoogleError("malformed message")
+    # The client checks the ids it lists, not the ones inside the message it
+    # fetched; both go into String(32) columns (#187).
+    if not GMAIL_ID.fullmatch(gmail_id) or not GMAIL_ID.fullmatch(thread_id):
+        raise GoogleError("malformed message id")
     headers = _headers(payload)
     html: str | None = None
     plain: str | None = None
@@ -165,7 +169,7 @@ def parse(message: dict[str, Any]) -> ParsedEmail:
     view = visible_text(html, plain, source_ref=None)
     return ParsedEmail(
         gmail_id=gmail_id,
-        thread_id=thread_id[:32],
+        thread_id=thread_id,
         received_at=received,
         sender=_clean_line(headers.get("from", ""), MAX_SENDER_CHARS),
         sender_domain=sender_domain(headers.get("from", "")),

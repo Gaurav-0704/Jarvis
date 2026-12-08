@@ -7,7 +7,7 @@ import type { TokenStore } from '@/auth/tokenStore';
 import { Thread } from '@/chat/Thread';
 import { BUSINESS_QUICK } from '@/tasks/business';
 
-import DraftsScreen, { DRAFTS_NOTE } from '../app/(tabs)/drafts';
+import DraftsScreen, { DISCARD_CONFIRM, DRAFTS_NOTE } from '../app/(tabs)/drafts';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
@@ -108,15 +108,64 @@ describe('Drafts (#138)', () => {
     expect(screen.getByText('edited after checking')).toBeTruthy();
   });
 
-  it('discards a draft and removes it from the list', async () => {
+  // #368: Discard asks first; "Keep it" leaves the draft alone.
+  it('discards a draft only after a confirmation', async () => {
     const discardDraft = jest.fn(async () => draft({ status: 'discarded' }));
     await mount(<DraftsScreen />, {
       drafts: jest.fn(async () => ({ items: [draft()], next_cursor: null })),
       discardDraft,
     });
     await press('Discard');
+    expect(discardDraft).not.toHaveBeenCalled();
+    expect(screen.getByText(DISCARD_CONFIRM)).toBeTruthy();
+    await press('Keep it');
+    expect(discardDraft).not.toHaveBeenCalled();
+    expect(screen.queryByText(DISCARD_CONFIRM)).toBeNull();
+    expect(screen.getByText('Faster onboarding')).toBeTruthy();
+
+    await press('Discard');
+    await press('Yes, discard');
     expect(discardDraft).toHaveBeenCalledWith('d1');
     expect(screen.queryByText('Faster onboarding')).toBeNull();
+  });
+
+  // #368 review: a double tap on "Yes, discard" sends one request.
+  it('sends one discard on a double tap', async () => {
+    let done: () => void = () => undefined;
+    const discardDraft = jest.fn(
+      () => new Promise((resolve) => (done = () => resolve(draft({ status: 'discarded' })))),
+    );
+    await mount(<DraftsScreen />, {
+      drafts: jest.fn(async () => ({ items: [draft()], next_cursor: null })),
+      discardDraft,
+    });
+    await press('Discard');
+    await press('Yes, discard');
+    expect(screen.getByLabelText('Yes, discard')).toBeDisabled();
+    await press('Yes, discard');
+    expect(discardDraft).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      done();
+    });
+    expect(screen.queryByText('Faster onboarding')).toBeNull();
+  });
+
+  // #368: an edit can be cancelled, and the next edit starts from the saved text.
+  it('cancels an edit without saving', async () => {
+    const editDraft = jest.fn();
+    await mount(<DraftsScreen />, {
+      drafts: jest.fn(async () => ({ items: [draft()], next_cursor: null })),
+      editDraft,
+    });
+    const saved = draft().body;
+    await press('Edit');
+    fireEvent.changeText(await screen.findByLabelText('Draft text'), 'Scrap this.');
+    await press('Cancel');
+    expect(editDraft).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Draft text')).toBeNull();
+    expect(screen.getByText(saved)).toBeTruthy();
+    await press('Edit');
+    expect(screen.getByLabelText('Draft text').props.value).toBe(saved);
   });
 });
 

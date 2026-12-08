@@ -11,8 +11,14 @@ Inviter (A):
   handle and ``nA``) and **reveal** (``nB``, checked against ``H(nB)``).
   **Every refusal is the same 400 body and takes at least
   :data:`REFUSAL_FLOOR` seconds**, and an unknown lookup still does the HMAC
-  work, so neither the answer nor its timing tells whether an invite exists,
-  is used, or was guessed nearly right.
+  work (unless the global cap below refuses it first, which only saves a few
+  microseconds under the floor), so neither the answer nor its timing tells
+  whether an invite exists, is used, or was guessed nearly right.
+* Limits (#354): each caller has its own rate limit. The route's global cap
+  counts only requests whose lookup names no live invite, so a flood can't
+  block a real pairing; over it, the refusal is the same 400. Wrong MACs end
+  an invite only at :data:`MAX_ATTEMPTS`, more than one caller can send in
+  an invite's life, so a stranger can't end it either.
 * ``POST /federation/pairings/{id}/confirm``: A's owner types the number B's
   owner read to them (3 wrong tries end the pairing). A right number makes a
   ``federation.accept`` proposal; its passkey approval sends ``pair_accept``.
@@ -33,6 +39,7 @@ import hmac
 import json
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -51,7 +58,7 @@ from jarvis_core.auth.deps import (
     SettingsDep,
     require_principal,
 )
-from jarvis_core.auth.ratelimit import FEDERATION_PAIR, rate_limited
+from jarvis_core.auth.ratelimit import FEDERATION_PAIR, RateLimiter, rate_limited
 from jarvis_core.auth.service import require_recent_auth
 from jarvis_core.db.models import FederationInvite, FederationPeer
 from jarvis_core.federation import ensure_identity, identity_for, on_federation_host
@@ -76,7 +83,11 @@ from jarvis_federation.pairing import (
 
 INVITE_TTL = timedelta(minutes=10)
 PENDING_TTL = timedelta(minutes=10)
-MAX_ATTEMPTS = 5  # wrong MACs per invite
+# Wrong MACs per invite (#354). One caller can send at most 10 requests in
+# the 10 minutes an invite lives (the per-caller limit), so ending it takes
+# at least ten callers. The secret is 8 letters of 30 (~6.6e11 codes): 100
+# guesses succeed about once in 6.6 billion invites.
+MAX_ATTEMPTS = 100
 MAX_NUMBER_ATTEMPTS = 3  # wrong numbers per pending pairing
 REFUSAL_FLOOR = 0.25  # seconds: every refusal of the pairing route takes this long
 MAX_PAIR_BODY = 4096
@@ -178,12 +189,29 @@ def _invite_for(db: Session, lookup: object) -> FederationInvite | None:
     )
 
 
+def _live_lookup(db: Session, lookup: object) -> bool:
+    """Whether ``lookup`` names an invite that has not ended (so its key is
+    still set), without taking its lock: a row another request holds is
+    still live, so it must not fall under the global cap (#354 review)."""
+    if not isinstance(lookup, str) or len(lookup) != 4:
+        return False
+    found = db.scalar(
+        select(FederationInvite.id).where(
+            FederationInvite.lookup_hash == lookup_hash(lookup.upper()),
+            # Not the sealed key column (ADR 0009): end() clears the key
+            # and sets "ended" together, so this is the same test.
+            FederationInvite.status != "ended",
+        )
+    )
+    return found is not None
+
+
 def _check_mac(
     db: Session, invite: FederationInvite | None, raw: bytes, mac: str, now: datetime
 ) -> bytes:
     """The invite's key if ``mac`` is right. A missing invite still does the
     HMAC work (on a throwaway key), so timing doesn't say it was missing. A
-    wrong MAC counts against the invite; the fifth ends it."""
+    wrong MAC counts against the invite; the :data:`MAX_ATTEMPTS`-th ends it."""
     sealed = invite.key if invite is not None else None
     key = base64.b64decode(sealed) if sealed is not None else new_nonce()
     ok = mac_matches(key, raw, mac)
@@ -200,16 +228,30 @@ def _check_mac(
     return key
 
 
+def _no_cap() -> bool:
+    return False
+
+
 def pair_step(
-    db: Session, settings: Settings, raw: bytes, mac: str, now: datetime
+    db: Session,
+    settings: Settings,
+    raw: bytes,
+    mac: str,
+    now: datetime,
+    over_global: Callable[[], bool] = _no_cap,
 ) -> dict[str, Any]:
-    """One step of the pairing exchange; :class:`_Refuse` on anything."""
+    """One step of the pairing exchange; :class:`_Refuse` on anything.
+    ``over_global`` is asked only for a lookup with no live invite (#354)."""
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
         body = None
     lookup = body.get("lookup") if isinstance(body, dict) else None
     invite = _invite_for(db, lookup)
+    if (invite is None or invite.key is None) and (
+        not _live_lookup(db, lookup) and over_global()
+    ):
+        raise _Refuse("busy")  # the flood's own bucket, not the invite's
     _check_mac(db, invite, raw, mac, now)  # before anything else is looked at
     if invite is None:  # pragma: no cover - _check_mac refused already
         raise _Refuse("no_invite")
@@ -313,7 +355,9 @@ def _reveal(
     return {"ok": True}
 
 
-@public_router.post(PAIR_PATH, dependencies=[Depends(rate_limited(FEDERATION_PAIR))])
+@public_router.post(
+    PAIR_PATH, dependencies=[Depends(rate_limited(FEDERATION_PAIR, use_global=False))]
+)
 async def pair_route(request: Request) -> JSONResponse:
     """The one pre-pairing route. Every refusal: the same body, status, and
     at least :data:`REFUSAL_FLOOR` seconds."""
@@ -362,7 +406,15 @@ def _run_step(
 ) -> dict[str, Any]:
     with request.app.state.session_factory() as db:
         try:
-            answer = pair_step(db, settings, raw, mac, now)
+            limiter: RateLimiter = request.app.state.rate_limiter
+            answer = pair_step(
+                db,
+                settings,
+                raw,
+                mac,
+                now,
+                over_global=lambda: limiter.over_global(FEDERATION_PAIR),
+            )
         except _Refuse:
             db.rollback()  # a counted wrong MAC was committed already
             raise

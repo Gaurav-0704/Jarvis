@@ -98,7 +98,9 @@ def mark_needs_reconnect(
     notify: Notify | None,
     now: datetime,
 ) -> None:
-    """Google refused the grant: stop syncing, audit, tell the owner once."""
+    """Google refused the grant: stop syncing, audit, tell the owner once.
+    The push goes out after the commit: it can take seconds per device, and
+    must not hold the connection row or the audit lock meanwhile (#175)."""
     with factory() as db, db.begin():
         row = lock_connection(db, owner_id, connection_id)
         if row is None or row.status == "needs_reconnect":
@@ -116,7 +118,8 @@ def mark_needs_reconnect(
             details={"reason": reason},
             now=now,
         )
-        if notify is not None:
+    if notify is not None:
+        with factory() as db, db.begin():
             notify(db, owner_id, push.Kind.GOOGLE_DISCONNECTED, now)
 
 
