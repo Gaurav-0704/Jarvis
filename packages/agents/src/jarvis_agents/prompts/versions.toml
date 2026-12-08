@@ -40,7 +40,7 @@ sha256 = "4238eefcd06a1e8ca51b13ffe050e356e0a04d0047d20f7503b7af13da476e99"
 
 [marketing_content]
 version = 2
-sha256 = "a10b634d37b1732f0009dcfb71d833a97336d648f60a5b0ca8e856f6a7138c8f"
+sha256 = "d626ff27a6795ad78991b0bb8ed37b98de8cc80d52109e66da0ce58c79c8ec9c"
 
 [board_member]
 version = 1
