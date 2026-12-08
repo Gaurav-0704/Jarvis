@@ -1403,3 +1403,232 @@ def test_an_iban_with_spaced_dashes_or_no_break_spaces(sep: str) -> None:
     once = redact_text(f"Pay to {iban} by Friday")
     assert once == "Pay to [REDACTED:IBAN] by Friday"
     assert redact(once, recheck=True).findings == ()
+
+
+# --- #504: a normalised view (Unicode separators, invisible characters) --------------
+# Odd characters are built with chr() so the source stays ASCII.
+
+_NBSP, _ZWSP, _SHY, _EN, _EM = (
+    chr(0xA0),
+    chr(0x200B),
+    chr(0xAD),
+    chr(0x2013),
+    chr(0x2014),
+)
+_THIN, _NNBSP, _IDEO, _MINUS_SIGN = chr(0x2009), chr(0x202F), chr(0x3000), chr(0x2212)
+_BULLET = chr(0x2022)
+_CARD_GROUPS_4 = ["4111", "1111", "1111", "1111"]
+
+
+def _stable(text: str) -> str:
+    """Redact ``text``; the executor's recheck of the output finds nothing."""
+    out = redact_text(text)
+    assert redact(out, recheck=True).findings == (), out
+    return out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        "_",
+        _NBSP,
+        _ZWSP,
+        " " + _ZWSP,
+        _SHY,
+        _EN,
+        _EM,
+        _MINUS_SIGN,
+        _THIN,
+        _NNBSP,
+        _IDEO,
+        "    ",
+        " " * 12,
+        "\t  ",
+        "\n- ",
+        "\n" + _BULLET + " ",
+        "\n  * ",
+    ],
+    ids=lambda s: "+".join(f"U{ord(c):04X}" for c in s),
+)
+def test_a_card_with_any_separator_is_redacted(sep: str) -> None:
+    card = sep.join(_CARD_GROUPS_4)
+    text = f"Pay with {card} by Friday"
+    result = redact(text)
+    assert result.text.count(marker("CARD")) == 1, result.text
+    assert "1111" not in result.text
+    # The finding covers the original characters, separators included.
+    [found] = result.findings
+    assert text[found.start : found.end] == card
+    assert redact(result.text, recheck=True).findings == ()
+
+
+def test_a_card_in_full_width_digits_is_redacted() -> None:
+    card = "".join(chr(0xFF10 + int(d)) for d in "".join(_CARD_GROUPS_4))
+    assert _stable(f"card {card} ok") == f"card {marker('CARD')} ok"
+
+
+def test_a_card_one_group_per_list_item_is_redacted() -> None:
+    items = "\n".join(f"- {g}" for g in _CARD_GROUPS_4)
+    out = _stable(f"My card:\n{items}\nthanks")
+    assert "1111" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssn: 123.45.6789 thanks",
+        "SSN 123 45 6789 thanks",
+        "SSN: 123" + _NBSP + "45" + _NBSP + "6789",
+        "Applicant 123" + _EN + "45" + _EN + "6789 ok",
+        "id 123-" + _ZWSP + "45-6789 ok",
+        "social security number 123.45.6789",
+    ],
+)
+def test_an_ssn_with_odd_separators_is_redacted(text: str) -> None:
+    out = _stable(text)
+    assert marker("SSN") in out and "6789" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your verification code is 4 8 2 9 1 3.",
+        "Your OTP: 48" + _ZWSP + "29" + _ZWSP + "13",
+        "Your code: 482" + _NBSP + "913",
+        "Your code: 482" + _THIN + "913",
+        "code 4\t8\t2\t9\t1\t3",
+        "Your code is 4  8  2  9  1  3",
+    ],
+)
+def test_a_code_with_odd_spacing_is_redacted(text: str) -> None:
+    out = _stable(text)
+    assert marker("OTP") in out and "913" not in out and "1 3" not in out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["  -  ", _THIN, _NNBSP + "-" + _NNBSP, _EN],
+    ids=["spaced", "thin", "nnbsp", "en"],
+)
+def test_an_iban_with_odd_separators_is_redacted(sep: str) -> None:
+    iban = sep.join(["DE89", "3704", "0044", "0532", "0130", "00"])
+    assert _stable(f"Pay to {iban} by Friday") == f"Pay to {marker('IBAN')} by Friday"
+
+
+# Characters whose NFKC form is several characters or a digit: 1/4, 1/5, a
+# superscript 2, circled 1, "1." and "(1)" in one character, ffi, m-squared.
+_EXPANDING = [
+    chr(c) for c in (0xBC, 0x2155, 0xB2, 0x2460, 0x2488, 0x2474, 0xFB03, 0x33A1)
+]
+
+
+@pytest.mark.parametrize("ch", _EXPANDING, ids=lambda c: f"U{ord(c):04X}")
+def test_a_character_that_expands_to_digits_never_glues_onto_a_value(ch: str) -> None:
+    """#504 review: "4111111111111111" + "1/4" read as 17+ digits and leaked;
+    "1/5" between an account and an SSN broke the recheck."""
+    card, ssn = "4111" + "1111" * 3, "123-45-6789"
+    for text in (
+        card + ch,
+        f"{ssn}{ch}{ssn}",
+        f"{ch}{ssn}",
+        f"card 4111 1111 1111 1111{ch}4111 1111 1111 1111",
+        f"otp 4111{ch}{ssn}",
+    ):
+        out = _stable(text)
+        assert card not in out and "6789" not in out and "1111 1111" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1" + _ZWSP + "4111" + "1111" * 3,  # an invisible character as the only gap
+        "ref 9_123-45-6789",
+        "IBAN GB82 WEST 1234 5698 7654 32_123-45-6789",
+        "sort code 123-45-6789_1111otp:",
+    ],
+)
+def test_folding_never_glues_a_value_to_its_neighbour(text: str) -> None:
+    """#504 review: each round reads the text as well as the view."""
+    out = _stable(text)
+    assert "4111111" not in out and "45-6789" not in out, out
+
+
+# Format characters (invisible operators, bidi controls, the Arabic letter
+# mark), combining marks, a variation selector and a tag, Hangul fillers, the
+# braille blank: gone in the view.
+_MORE_INVISIBLE = [
+    chr(c)
+    for c in (
+        *(0x2061, 0x2064, 0x034F, 0x061C, 0x200E, 0x200F, 0x202A, 0x202E, 0x2066),
+        *(0xFE0F, 0xE0020, 0x0301, 0x115F, 0x3164, 0xFFA0, 0x2800),
+    )
+]
+# Line and paragraph separators, next-line, vertical tab, form feed, a lone
+# carriage return: a space. Hyphenation point, middle dot, modifier minus,
+# hyphen bullet: a dash.
+_MORE_SEPARATORS = [chr(c) for c in (0x2028, 0x2029, 0x85, 0x0B, 0x0C, 0x0D)] + [
+    chr(c) for c in (0x2027, 0xB7, 0x2D7, 0x2043)
+]
+
+
+@pytest.mark.parametrize(
+    "ch", _MORE_INVISIBLE + _MORE_SEPARATORS, ids=lambda c: f"U{ord(c):04X}"
+)
+def test_more_invisible_characters_and_separators(ch: str) -> None:
+    out = _stable("card " + ch.join(_CARD_GROUPS_4))
+    assert "1111" not in out, out
+    out = _stable("ssn: 123" + ch + "45" + ch + "6789")
+    assert "6789" not in out, out
+    if ch in _MORE_INVISIBLE:
+        assert "2913" not in _stable("Your code is 48" + ch + "2913")
+
+
+def test_findings_and_markers_apply_to_the_original_text() -> None:
+    card = _ZWSP.join(_CARD_GROUPS_4)
+    text = f"{_NBSP}x {card} y {chr(0xFB01)}"  # an NBSP before, a ligature after
+    result = redact(text)
+    [found] = result.findings
+    assert text[found.start : found.end] == card
+    assert result.text == f"{_NBSP}x {marker('CARD')} y {chr(0xFB01)}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Meeting at 10" + _EN + "12 in room 4" + _THIN + "B",
+        "Totals:    1200    3400    5600",
+        "- 5 apples\n- 3 pears\n- 12 plums",
+        "version 1.2.3 released 2026.12.08",
+        "version 123.45.6789",
+        "phone 555" + _NBSP + "123" + _NBSP + "4567",
+        "123 45 6789 is a ticket number",
+        "Price " + "".join(chr(0xFF11 + i) for i in range(3)) + " yen",
+        chr(0x4F60) + chr(0x597D) + chr(0xFF0C) + chr(0x4E16) + chr(0x754C),
+        chr(0x1F468) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467) + " hi",
+        "file_2024_0001.txt and snake_case_name",
+    ],
+)
+def test_ordinary_text_with_odd_characters_is_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Exp 05/27" + _ZWSP + _NBSP.join(_CARD_GROUPS_4),
+        "Qty 2" + _ZWSP + _EN.join(_CARD_GROUPS_4),
+        _NBSP.join(_CARD_GROUPS_4) + _ZWSP + "2027",
+        "Ref 7" + chr(0x2060) + _THIN.join(["3782", "822463", "10005"]),
+    ],
+)
+def test_an_invisible_character_never_glues_a_neighbour_onto_a_card(text: str) -> None:
+    """#504 re-review: with odd separators only the view sees the card, and
+    there the dropped character glued the neighbour on. The view is also
+    read with a space for it."""
+    out = _stable(text)
+    assert marker("CARD") in out and "1111" not in out and "822463" not in out, out
+
+
+@pytest.mark.parametrize("text", ["Type 1 2 3 4 5", "Enter 1 2 3 4 for the floor"])
+def test_digits_one_at_a_time_after_a_verb_are_not_a_code(text: str) -> None:
+    assert redact(text).findings == ()
