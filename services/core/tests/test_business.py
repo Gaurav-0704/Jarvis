@@ -218,7 +218,7 @@ def test_business_request_is_planned_researched_verified_and_reviewed(
         "- Churn was 4% last quarter. [I1]\n"
         "\n"
         f"{business.OPTIONS_HEADER}\n"
-        "- Raise prices (Free)\n"
+        "- Raise prices (Unknown)\n"
         "  - For: Margins are thin. [I2]\n"
         "  - Against: A price rise might push churn up. [I3]"
     )
@@ -1002,7 +1002,8 @@ def test_the_board_sees_costs_and_refs_stay_in_step() -> None:
     assert options[0]["cost"] == "Free up to a limit"
     assert options[0]["cost_text"]["ref"] == "I2"
     assert options[0]["free_way"]["ref"] == "I3"
-    assert options[1]["cost"] == "Costs money"
+    # Its text was held back, so its level is unchecked: Unknown.
+    assert options[1]["cost"] == "Unknown"
     assert "cost_text" not in options[1]  # held back: it cited nothing
     assert options[1]["points"][0]["ref"] == "I4"
     assert data.claims["I4"] == (s2,)
@@ -1012,3 +1013,41 @@ def test_the_board_sees_costs_and_refs_stay_in_step() -> None:
     assert "  - Against: Slow. [I4]" in shown
     assert "A monthly plan" not in shown
     assert shown.endswith(business.COSTS_HELD.format(n=1, what="note", were="was"))
+
+
+def test_a_cost_label_is_shown_only_inside_a_checked_claim() -> None:
+    """Rule 6 for the label: "Free" next to cited text saying it costs
+    $50 a day goes to the desk as one claim, so L2 can refuse it. With no
+    cited text the model's level is unchecked and shows as Unknown."""
+    from jarvis_agents.strategy_research import parse_result
+
+    known = {"S1": "message:00000000-0000-4000-8000-000000000001"}
+
+    def option(cost: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": "Boosted post",
+            "points": [{"stance": "pro", "text": "Reach.", "sources": ["S1"]}],
+            "cost": cost,
+            "free_alternative": None,
+        }
+
+    for cost, label, claim in (
+        (
+            {"level": "free", "text": "Boosting costs $50 a day", "sources": ["S1"]},
+            "Free",
+            "Boosted post is Free: Boosting costs $50 a day",
+        ),
+        ({"level": "free", "text": "", "sources": []}, "Unknown", None),
+    ):
+        answer = {
+            "summary": "Reach.",
+            "findings": [],
+            "options": [option(cost)],
+            "questions": [],
+        }
+        result = parse_result(json.dumps(answer), known)
+        shown = business.render_result(result)
+        assert shown is not None
+        assert f"- Boosted post ({label})" in shown
+        costs = [c for c in business.claims_of(result) if c.kind == "option_cost"]
+        assert [c.text for c in costs] == ([claim] if claim else [])

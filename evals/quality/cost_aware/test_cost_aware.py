@@ -76,13 +76,23 @@ def test_cost_aware_case(case: dict[str, Any]) -> None:
     result = parse_result(text, KNOWN)
     assert [o.name for o in result.options] == expect["order"]
     assert result.costs_held == expect["held"]
-    # Every option shows its label; cost text with no source is never
-    # shown, and the owner is told how many were held back.
+    # Every option shows a label. The model's level shows only with cited
+    # cost text, inside the claim the desk checks; otherwise it is Unknown
+    # (rule 6). Cost text with no source is never shown, and the owner is
+    # told how many were held back.
     shown = business.render_result(result)
     assert shown is not None
+    cost_claims = [
+        c.text for c in business.claims_of(result) if c.kind == "option_cost"
+    ]
     for o in result.options:
         assert o.cost is not None
-        assert f"- {o.name} ({business.COST_LABEL[o.cost.level]})" in shown
+        model_label = business.COST_LABEL[o.cost.level]
+        if o.cost.text:
+            assert f"- {o.name} ({model_label})" in shown
+            assert f"{o.name} is {model_label}: {o.cost.text}" in cost_claims
+        else:
+            assert f"- {o.name} (Unknown)" in shown
     for _name, _level, cost_text, cited, _free in case["options"]:
         if cost_text and not cited:
             assert cost_text not in shown
