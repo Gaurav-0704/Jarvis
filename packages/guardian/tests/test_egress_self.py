@@ -61,6 +61,12 @@ def test_a_bad_probe_url_is_refused() -> None:
         ("192.168.1.20", True),
         ("169.254.169.254", False),  # never a cloud metadata service
         ("::ffff:169.254.169.254", False),
+        ("2002:a9fe:a9fe::1", False),  # 6to4 of the metadata address (#181)
+        ("2002:6464:64c8::1", False),  # 6to4 of Alibaba's 100.100.100.200
+        ("::ffff:0:a9fe:a9fe", False),  # SIIT IPv4-translated metadata
+        ("2001:0:4136:e378:8000:63bf:5601:5601", False),  # Teredo client: metadata
+        ("64:ff9b:1::a9fe:a9fe", False),  # local-use NAT64 (RFC 8215)
+        ("::ffff:0:a00:5", True),  # SIIT of a private address: still this network
         ("fd00:ec2::254", False),
         ("100.100.100.200", False),  # Alibaba Cloud metadata
         ("fd20:ce::254", False),  # Google Cloud metadata (IPv6)

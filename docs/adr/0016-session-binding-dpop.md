@@ -1,6 +1,6 @@
 # ADR 0016: Sessions bound to a client key (DPoP-style proofs) and an idle timeout
 
-Status: proposed in the Phase 3 PR `phase-03/slice-2b-session-audit` (2026-11-30), for the owner's review. Issue #17. The owner chose a DPoP-style proof (RFC 9449) on every authenticated request (2026-11-30). Supersedes the "bearer token" part of ADR 0002 and ADR 0004 for the web app.
+Status: proposed in the Phase 3 PR `phase-03/slice-2b-session-audit` (2026-11-30), for the owner's review. Issue #17. The owner chose a DPoP-style proof (RFC 9449) on every authenticated request (2026-11-30). Supersedes the "bearer token" part of ADR 0002 and ADR 0004 for the web app. For devices the owner marks "Keep me signed in on this device", the per-tab key id of decision 1 and the idle limit of decision 6 are changed by [ADR 0041](0041-keep-signed-in.md).
 
 ## Context
 A session was bound to a device *record*, not to anything the client holds. A token copied out of the browser (an extension, a malicious script for a moment, a log, a screenshot of storage) worked from anywhere until it expired (7 days) or the device was revoked. There was no idle timeout.

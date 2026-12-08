@@ -121,6 +121,13 @@ class VerifyIn(BaseModel):
     credential: dict[str, Any]
 
 
+class KeepVerifyIn(VerifyIn):
+    """A sign-in ceremony's response, and whether to keep this device signed
+    in (ADR 0041). Never on recovery."""
+
+    keep: bool = False
+
+
 class SessionOut(BaseModel):
     """A new session token (shown once)."""
 
@@ -128,6 +135,8 @@ class SessionOut(BaseModel):
     expires_at: datetime
     user_id: uuid.UUID
     device_id: uuid.UUID
+    # "Keep me signed in on this device" (ADR 0041).
+    kept: bool = False
 
 
 class DeviceOut(BaseModel):
@@ -148,6 +157,9 @@ class MeOut(BaseModel):
     display_name: str
     assistant_name: str
     device_id: uuid.UUID
+    # Whether this session is kept (ADR 0041): the app forgets its stored
+    # copy when it isn't (e.g. after the kill switch).
+    kept: bool = False
 
 
 def _ceremony(cid: uuid.UUID, options_json: str) -> CeremonyOut:
@@ -156,7 +168,11 @@ def _ceremony(cid: uuid.UUID, options_json: str) -> CeremonyOut:
 
 def _session_out(s: service.IssuedSession) -> SessionOut:
     return SessionOut(
-        token=s.token, expires_at=s.expires_at, user_id=s.user_id, device_id=s.device_id
+        token=s.token,
+        expires_at=s.expires_at,
+        user_id=s.user_id,
+        device_id=s.device_id,
+        kept=s.kept,
     )
 
 
@@ -196,7 +212,7 @@ def register_options(
 
 @public_router.post("/register/verify", dependencies=CeremonyLimit)
 def register_verify(
-    body: VerifyIn,
+    body: KeepVerifyIn,
     request: Request,
     db: DbSession,
     settings: SettingsDep,
@@ -213,6 +229,7 @@ def register_verify(
             challenge_id=body.challenge_id,
             credential=body.credential,
             jkt=proof.jkt,
+            kept=body.keep,
         )
     except service.AuthError:
         raise fail_unauthorized(db) from None
@@ -229,7 +246,7 @@ def login_options(db: DbSession, settings: SettingsDep) -> CeremonyOut:
 
 @public_router.post("/login/verify", dependencies=CeremonyLimit)
 def login_verify(
-    body: VerifyIn, request: Request, db: DbSession, settings: SettingsDep
+    body: KeepVerifyIn, request: Request, db: DbSession, settings: SettingsDep
 ) -> SessionOut:
     """Login step 2: verify the passkey assertion, return a session bound to
     the key that signed the request's proof."""
@@ -241,6 +258,7 @@ def login_verify(
             challenge_id=body.challenge_id,
             credential=body.credential,
             jkt=proof.jkt,
+            kept=body.keep,
         )
     except service.AuthError:
         raise fail_unauthorized(db) from None
@@ -320,6 +338,7 @@ def me(principal: CurrentPrincipal, db: DbSession) -> MeOut:
         display_name=user.display_name,
         assistant_name=prefs.assistant_name if prefs else DEFAULT_ASSISTANT_NAME,
         device_id=principal.device_id,
+        kept=principal.kept,
     )
 
 
@@ -450,6 +469,8 @@ class LinkClaimIn(BaseModel):
     """The new device asks whether the owner confirmed it."""
 
     link_id: uuid.UUID
+    # Keep the new device signed in (ADR 0041).
+    keep: bool = False
 
 
 class LinkWaitingOut(BaseModel):
@@ -541,7 +562,9 @@ def link_claim(
     session once the owner confirmed (202 while waiting, 410 when ended)."""
     proof = _binding_proof(request, settings)
     try:
-        result = link.claim(db, settings, link_id=body.link_id, jkt=proof.jkt)
+        result = link.claim(
+            db, settings, link_id=body.link_id, jkt=proof.jkt, kept=body.keep
+        )
     except service.AuthError:
         raise fail_unauthorized(db) from None
     owner = db.scalar(select(DeviceLink.owner_id).where(DeviceLink.id == body.link_id))
@@ -566,7 +589,10 @@ def start_link(
 ) -> LinkStartOut:
     """Start linking a new device (step-up). The code is shown once."""
     response.headers["Cache-Control"] = "no-store"
-    started = link.start(db, settings, principal)
+    try:
+        started = link.start(db, settings, principal)
+    except service.AuthError:
+        raise UNAUTHORIZED from None  # its device was revoked meanwhile (#240)
     return LinkStartOut(
         link_id=started.link_id, code=started.code, expires_at=started.expires_at
     )

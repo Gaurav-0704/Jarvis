@@ -10,7 +10,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Approval } from '@/api/client';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
-import { formatDateTime } from '@/format';
+import { formatDateTime, formatRangeIn } from '@/format';
 import { useTheme } from '@/theme';
 
 const RISK_TONE = { low: 'ok', medium: 'warn', high: 'danger' } as const;
@@ -58,7 +58,7 @@ export function payloadLines(a: Approval): string[] {
   if (a.action === 'calendar.event.create') {
     return [
       `Event on your assistant's calendar: ${String(p.title ?? '')}`,
-      `${String(p.start ?? '')} to ${String(p.end ?? '')} (${String(p.time_zone ?? '')})`,
+      `${formatRangeIn(String(p.start ?? ''), String(p.end ?? ''), String(p.time_zone ?? ''))} (${String(p.time_zone ?? '')})`,
       'No guests are invited.',
     ];
   }
@@ -76,6 +76,38 @@ export function payloadLines(a: Approval): string[] {
     return [
       `Read ${urls.length} web page${urls.length === 1 ? '' : 's'} for research. Nothing is sent; links in them are not opened.`,
       ...urls.map((u) => `• ${u}`),
+    ];
+  }
+  // Other assistants (Phase 10). The card shows everything that is sent,
+  // in full: an approval must never hide part of what it authorises
+  // (OpenClaw GHSA-xww8-gqvh-92x9 family, #450). The invite is a
+  // credential and is never shown.
+  if (a.action === 'federation.message') {
+    return [
+      'A message to one paired assistant, sealed so only it can read it. Nothing else is sent.',
+      String(p.text ?? ''),
+    ];
+  }
+  if (a.action === 'federation.pair') {
+    return [
+      "Sends your assistant's public keys, a new address for this pairing and the name below to the assistant that made the invite.",
+      `Level: ${String(p.level ?? 'friend')}`,
+      `Your name for it: ${p.name == null ? '(none)' : String(p.name)}`,
+    ];
+  }
+  if (a.action === 'federation.accept') {
+    return [
+      'Accepts this pairing and tells the other assistant.',
+      `Level: ${String(p.level ?? 'friend')}`,
+      `Your name for it: ${p.name == null ? '(none)' : String(p.name)}`,
+    ];
+  }
+  if (a.action === 'federation.unpair_notice') {
+    return ['Tells the paired assistant the pairing is over, then unpairs. Nothing else is sent.'];
+  }
+  if (a.action === 'federation.key_rotation') {
+    return [
+      "New keys for your assistant. Every paired assistant gets a hand-over signed with the old key; nothing else is sent.",
     ];
   }
   if (a.action === 'call.owner_verify') {
@@ -158,7 +190,7 @@ export function ApprovalCard({
           <View style={styles.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Approve"
+              accessibilityLabel={`Approve: ${a.summary}`}
               accessibilityHint={live ? 'Asks for your passkey' : NOT_YET}
               disabled={!live || busy}
               onPress={onApprove}
@@ -168,7 +200,7 @@ export function ApprovalCard({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Reject"
+              accessibilityLabel={`Reject: ${a.summary}`}
               disabled={!live || busy}
               onPress={onReject}
               style={[styles.button, { borderColor: t.border }, (!live || busy) && styles.off]}

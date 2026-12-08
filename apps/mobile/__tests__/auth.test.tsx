@@ -74,6 +74,27 @@ describe('AuthProvider', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
   });
 
+  it('says a saved session is being checked while /auth/me is in flight (#384)', async () => {
+    let answer: (me: Me) => void = () => undefined;
+    const api = fakeApi({ me: jest.fn(() => new Promise<Me>((resolve) => (answer = resolve))) });
+    await mount(memoryStore('jvs_saved'), api);
+    await waitFor(() => expect(ctx.state).toEqual({ status: 'loading', resuming: true }));
+    expect(api.setToken).toHaveBeenCalledWith('jvs_saved');
+    await act(async () => answer(ME));
+    expect(screen.getByTestId('state')).toHaveTextContent('in:Friday');
+  });
+
+  it('a first load without a saved session is never "resuming"', async () => {
+    const seen: unknown[] = [];
+    function Watch() {
+      seen.push(useAuth().state);
+      return null;
+    }
+    await mount(memoryStore(), fakeApi(), <Watch />);
+    await waitFor(() => expect(seen.at(-1)).toEqual({ status: 'signedOut' }));
+    expect(seen.some((s) => (s as { resuming?: boolean }).resuming)).toBe(false);
+  });
+
   it('clears a stored token the server rejects', async () => {
     const store = memoryStore('jvs_stale');
     const api = fakeApi({ me: jest.fn(async () => Promise.reject(new UnauthorizedError(401, 'unauthorized'))) });
@@ -105,7 +126,7 @@ describe('AuthProvider', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
     await act(() => ctx.signIn());
     expect(passkeys.get).toHaveBeenCalledWith({ challenge: 'AQ' });
-    expect(api.loginVerify).toHaveBeenCalledWith('c1', { id: 'cred' });
+    expect(api.loginVerify).toHaveBeenCalledWith('c1', { id: 'cred' }, false); // a browser tab: not kept by default
     expect(store.value).toBe('jvs_new');
     expect(screen.getByTestId('state')).toHaveTextContent('in:Friday');
   });
@@ -117,7 +138,7 @@ describe('AuthProvider', () => {
     await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
     await act(() => ctx.register({ bootstrapToken: 'boot', displayName: 'Gaurav', deviceName: 'Laptop' }));
     expect(api.registerOptions).toHaveBeenCalledWith('boot', 'Gaurav', 'Laptop');
-    expect(api.registerVerify).toHaveBeenCalledWith('boot', 'c1', { id: 'new' });
+    expect(api.registerVerify).toHaveBeenCalledWith('boot', 'c1', { id: 'new' }, false);
     expect(store.value).toBe('jvs_new');
   });
 
@@ -236,5 +257,98 @@ describe('recovery with a one-time code (#16)', () => {
       fireEvent.press(screen.getByRole('button', { name: 'Recover and create passkey' }));
     });
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Too many tries/));
+  });
+});
+
+describe('web: the saved session is checked as the app loads (#384)', () => {
+  /** AuthContext loaded as on web, with a saved token and a fake client. */
+  function loadAsWeb(meCall: jest.Mock) {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const React = require('react');
+    const RN = require('react-native');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const made: { me: jest.Mock; setToken: jest.Mock }[] = [];
+    // react-native as on web, for this module only: the test's own React and
+    // react-native objects, with Platform.OS 'web'.
+    const web = Object.create(RN, {
+      Platform: { value: Object.assign(Object.create(RN.Platform), { OS: 'web' }) },
+    });
+    let mod!: typeof import('@/auth/AuthContext');
+    let client!: typeof import('@/api/client');
+    jest.isolateModules(() => {
+      jest.doMock('react', () => React);
+      jest.doMock('react-native', () => web);
+      jest.doMock('@/auth/tokenStore', () => ({
+        tokenStore: { load: async () => 'jvs_saved', save: async () => {}, clear: async () => {} },
+      }));
+      jest.doMock('@/api/dpop', () => ({ defaultProver: () => null }));
+      jest.doMock('@/api/client', () => {
+        client = jest.requireActual('@/api/client');
+        class FakeClient {
+          me = meCall;
+          setToken = jest.fn();
+          forgetKey = jest.fn(async () => undefined);
+          constructor() {
+            made.push(this);
+          }
+        }
+        return { ...client, ApiClient: FakeClient };
+      });
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      mod = require('@/auth/AuthContext');
+    });
+    return { mod, made, client };
+  }
+
+  function State({ use }: { use: () => AuthContextValue }) {
+    const s = use().state;
+    return <Text testID="state">{s.status === 'signedIn' ? `in:${s.me.assistant_name}` : s.status}</Text>;
+  }
+
+  it('asks /auth/me before the first render, and the provider uses that answer', async () => {
+    const meCall = jest.fn(async () => ME);
+    const { mod, made } = loadAsWeb(meCall);
+    await act(async () => {});
+    // Already asked, with the saved token, before anything rendered.
+    expect(made).toHaveLength(1);
+    expect(made[0]!.setToken).toHaveBeenCalledWith('jvs_saved');
+    expect(meCall).toHaveBeenCalledTimes(1);
+    render(
+      <mod.AuthProvider passkeys={passkeys}>
+        <State use={mod.useAuth} />
+      </mod.AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Friday'));
+    // The provider adopted the early client and answer: no second client or call.
+    expect(made).toHaveLength(1);
+    expect(meCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 401 on the early check signs out', async () => {
+    const meCall = jest.fn();
+    const { mod, client } = loadAsWeb(meCall);
+    // The module's own error class, so the provider recognises the 401. The
+    // early check calls me() only after the token loads, so this is in time.
+    meCall.mockImplementation(async () => Promise.reject(new client.UnauthorizedError(401, 'unauthorized')));
+    render(
+      <mod.AuthProvider passkeys={passkeys}>
+        <State use={mod.useAuth} />
+      </mod.AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('signedOut'));
+    expect(meCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('a provider with test seams never takes the early answer', async () => {
+    const meCall = jest.fn(async () => ME);
+    const { mod } = loadAsWeb(meCall);
+    const own = fakeApi({ me: jest.fn(async () => ({ ...ME, assistant_name: 'Own' })) });
+    render(
+      <mod.AuthProvider store={memoryStore('jvs_other')} passkeys={passkeys} makeClient={() => own}>
+        <State use={mod.useAuth} />
+      </mod.AuthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('in:Own'));
+    expect(own.me).toHaveBeenCalledTimes(1);
   });
 });

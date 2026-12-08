@@ -2,6 +2,8 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useBackFallback } from '@/components/BackFallback';
+import { usePageTitle } from '@/pageTitle';
 import type { Task } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Thread } from '@/chat/Thread';
@@ -17,6 +19,8 @@ import { errorText } from '@/usePaged';
 export default function TaskScreen() {
   const { id, focus } = useLocalSearchParams<{ id: string; focus?: string }>();
   const t = useTheme();
+  const back = useBackFallback('/tasks'); // after a reload, Back opens the tab (#380)
+  usePageTitle('Task'); // generic: no personal data in the browser tab (#382)
   const { call } = useAuth();
   const [task, setTask] = useState<Task | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +52,7 @@ export default function TaskScreen() {
         options={{
           headerShown: true,
           title: task?.title ?? 'Task',
+          ...back,
           headerStyle: { backgroundColor: t.surface },
           headerTintColor: t.text,
         }}

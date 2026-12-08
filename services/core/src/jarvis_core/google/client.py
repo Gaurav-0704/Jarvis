@@ -25,7 +25,8 @@ GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 # The only scope this system ever asks for (CLAUDE.md rule 3).
 GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 
-_GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
+# A Gmail message or thread id: lower-case hex, as long as its column at most.
+GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
 _HISTORY_ID = re.compile(r"[0-9]{1,30}")
 _PAGE_TOKEN = re.compile(r"[A-Za-z0-9_\-.~]{1,512}")
 
@@ -251,14 +252,17 @@ class GoogleClient:
     def history(
         self, access_token: str, *, start: str, limit: int
     ) -> tuple[list[str], str]:
-        """(ids of messages added to INBOX since ``start``, new history id)."""
+        """(ids of messages added to INBOX since ``start``, new history id).
+
+        Both new mail and mail moved into INBOX (out of Spam or the archive:
+        a label added, #188) count."""
         ids: list[str] = []
         latest = start
         token: str | None = None
         for _ in range(50):  # bounded paging
             params: dict[str, Any] = {
                 "startHistoryId": start,
-                "historyTypes": "messageAdded",
+                "historyTypes": ["messageAdded", "labelAdded"],
                 "labelId": "INBOX",
                 "maxResults": 500,
             }
@@ -270,11 +274,15 @@ class GoogleClient:
                     message = added.get("message") or {}
                     if "INBOX" in (message.get("labelIds") or []):
                         ids.append(_gmail_id(message.get("id")))
+                for change in record.get("labelsAdded") or []:
+                    if "INBOX" in (change.get("labelIds") or []):
+                        message = change.get("message") or {}
+                        ids.append(_gmail_id(message.get("id")))
             new = str(data.get("historyId", latest))
             if _HISTORY_ID.fullmatch(new) and int(new) > int(latest):
                 latest = new
             token = _page_token(data.get("nextPageToken"))
-            if token is None or len(ids) >= limit:
+            if token is None or len(set(ids)) >= limit:  # an id may repeat
                 break
         if token is not None or len(set(ids)) > limit:
             # Truncated: the response's historyId is the mailbox's current one,
@@ -315,7 +323,7 @@ def _json(response: egress.Response) -> dict[str, Any]:
 
 
 def _gmail_id(value: object) -> str:
-    if not isinstance(value, str) or not _GMAIL_ID.fullmatch(value):
+    if not isinstance(value, str) or not GMAIL_ID.fullmatch(value):
         raise GoogleError("malformed message id")
     return value
 

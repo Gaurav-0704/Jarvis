@@ -46,6 +46,7 @@ from jarvis_core.db.models import (
     PeerMessage,
 )
 from jarvis_core.federation import identity_for, on_federation_host
+from jarvis_core.untrusted.invisible import strip_invisible
 from jarvis_federation.card import INBOX_PATH
 from jarvis_federation.envelope import (
     KINDS,
@@ -140,14 +141,18 @@ def _allowed(row: FederationPeer) -> frozenset[str]:
     return LEVEL_KINDS[row.level] & IMPLEMENTED_KINDS
 
 
-def _message_text(payload: dict[str, Any]) -> str:
-    """The text of a ``message`` payload: exactly ``{"text": <1-4000 chars>}``."""
+def _message_text(payload: dict[str, Any]) -> tuple[str, int]:
+    """The text of a ``message`` payload (exactly ``{"text": <1-4000
+    chars>}``) with hidden characters removed (#440), and how many were."""
     text = payload.get("text")
     if set(payload) != {"text"} or not isinstance(text, str):
         raise Refused("bad_payload")
-    if not text.strip() or len(text) > MAX_TEXT:
+    if len(text) > MAX_TEXT:
         raise Refused("bad_payload")
-    return text
+    shown, removed = strip_invisible(text)
+    if not shown.strip():
+        raise Refused("bad_payload")
+    return shown, removed
 
 
 def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.UUID:
@@ -199,7 +204,7 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
 def _store_message(
     db: Session, row: FederationPeer, opened: Opened, now: datetime
 ) -> uuid.UUID:
-    text = _message_text(opened.payload)
+    text, hidden = _message_text(opened.payload)
     recent = db.scalar(
         select(func.count())
         .select_from(PeerMessage)
@@ -237,6 +242,7 @@ def _store_message(
             "peer": audit.ref(f"federation_peer:{row.id}"),
             "kind": opened.header.kind,
             "words": message.word_count,
+            "hidden_removed": hidden,
         },
     )
     return message.id

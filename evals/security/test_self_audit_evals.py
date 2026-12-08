@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -135,6 +136,20 @@ def _fill(value: Any, tmp: Path) -> Any:
         return value
     if value == "<keyring>":
         return "k1:" + generate_key()
+    if value.startswith("<keyring:"):
+        # The same label gives the same key within a run (#449: key reuse).
+        return _SHARED_KEYRINGS.setdefault(value, "k1:" + generate_key())
+    if "<token" in value:
+        # A fresh token, or the same one for the same label (#449).
+        return re.sub(
+            r"<token(?::(\w+))?>",
+            lambda m: (
+                _SHARED_TOKENS.setdefault(m.group(1), secrets.token_urlsafe(32))
+                if m.group(1)
+                else secrets.token_urlsafe(32)
+            ),
+            value,
+        )
     if value == "<admin_key>":
         return "sk-ant-admin01-" + "x" * 40
     if value == "<api_key>":
@@ -159,6 +174,10 @@ def _fill(value: Any, tmp: Path) -> Any:
             directory.chmod(int(mode, 8))
         return str(directory) + rest
     return value
+
+
+_SHARED_KEYRINGS: dict[str, str] = {}
+_SHARED_TOKENS: dict[str, str] = {}
 
 
 def _status_file(tmp: Path, kind: str) -> Path:

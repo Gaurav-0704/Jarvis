@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, type EngineeringItem, type GitHubStatus } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { copyText } from '@/clipboard';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
@@ -26,7 +27,7 @@ export const OWNER_ONLY_TEXT =
 
 /**
  * Engineering items (Phase 7, #212, #214): a GitHub issue draft and a Claude
- * Code prompt per request. Copy (web), Discard, and, for the instance
+ * Code prompt per request. Copy, Discard, and, for the instance
  * operator, File on GitHub: that only asks for an approval; the executor
  * files after the owner's passkey (ADR 0040). There is no send or run.
  */
@@ -95,15 +96,9 @@ function ItemCard({
   const [confirming, setConfirming] = useState(false);
 
   async function copy() {
-    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (!item.prompt || !clip) {
-      setNote('Open the prompt and select the text to copy it.');
-      return;
-    }
-    try {
-      await clip.writeText(item.prompt);
+    if (item.prompt && (await copyText(item.prompt))) {
       setNote('Prompt copied. Paste it into Claude Code.');
-    } catch {
+    } else {
       setNote('Open the prompt and select the text to copy it.');
     }
   }
@@ -162,7 +157,7 @@ function ItemCard({
         {!item.owner_only && (
           <Action label={open ? 'Hide prompt' : 'Show prompt'} onPress={() => setOpen(!open)} />
         )}
-        {!item.owner_only && Platform.OS === 'web' && (
+        {!item.owner_only && (
           <Action label="Copy prompt" onPress={() => void copy()} />
         )}
         {item.status !== 'draft' ? null : confirming ? (

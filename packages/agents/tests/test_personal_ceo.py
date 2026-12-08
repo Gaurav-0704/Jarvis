@@ -23,8 +23,10 @@ from jarvis_agents.life_admin import (
 )
 from jarvis_agents.output import AgentOutputError, quote
 from jarvis_agents.personal_ceo import (
+    FREE_FIRST,
     PLAN_SCHEMA,
     REVIEW_SCHEMA,
+    PlanCost,
     Verdict,
     parse_plan,
     parse_review,
@@ -71,7 +73,12 @@ def _result(**kw: Any) -> str:
 
 
 def _plan(**kw: str) -> str:
-    base = {"department": "life_admin", "brief": "Make a reminder.", "reply": "On it."}
+    base = {
+        "cost": "free",
+        "department": "life_admin",
+        "brief": "Make a reminder.",
+        "reply": "On it.",
+    }
     base.update(kw)
     return json.dumps(base)
 
@@ -125,6 +132,22 @@ def test_plan_with_department() -> None:
     assert plan.brief == "Make a reminder."
 
 
+def test_a_plan_says_how_the_task_would_be_done_and_free_first_is_code_set() -> None:
+    """ADR 0043 D2: the plan's cost is an enum. Unless it is free, code
+    appends the free-first instruction to the brief, so a thread can't drop it."""
+    free = parse_plan(_plan())
+    assert (free.cost, free.brief) == (PlanCost.FREE, "Make a reminder.")
+    for cost in ("metered", "paid", "unknown"):
+        plan = parse_plan(_plan(cost=cost))
+        assert plan.cost is PlanCost(cost)
+        assert plan.brief == f"Make a reminder.\n\n{FREE_FIRST}"
+    # The brief's own limit still holds before the instruction is added.
+    full = parse_plan(_plan(cost="paid", brief="x" * 1200))
+    assert full.brief.endswith(FREE_FIRST)
+    # No department: no brief, whatever the cost.
+    assert parse_plan(_plan(department="none", cost="paid")).brief == ""
+
+
 def test_plan_without_department_drops_the_brief() -> None:
     plan = parse_plan(_plan(department="none", brief="x", reply="Which Maya?"))
     assert plan.department is None and plan.brief == ""
@@ -138,8 +161,18 @@ def test_plan_without_department_drops_the_brief() -> None:
         _plan(department="life_admin", brief=""),
         _plan(reply=""),
         _plan(brief="x" * 1201),
-        json.dumps({"department": "none", "reply": "x"}),
-        json.dumps({"department": "none", "brief": "", "reply": "x", "tool": "send"}),
+        _plan(cost="cheap"),
+        json.dumps({"department": "life_admin", "brief": "b", "reply": "r"}),
+        json.dumps({"cost": "free", "department": "none", "reply": "x"}),
+        json.dumps(
+            {
+                "cost": "free",
+                "department": "none",
+                "brief": "",
+                "reply": "x",
+                "tool": "send",
+            }
+        ),
     ],
 )
 def test_bad_plan_is_refused(text: str) -> None:
@@ -302,7 +335,7 @@ async def test_steps_use_their_roles_prompts_and_schemas() -> None:
     )
     assert review.verdict is Verdict.ACCEPT
     assert (plan.prompt_ref, result.prompt_ref, review.prompt_ref) == (
-        "personal_ceo_plan@2",
+        "personal_ceo_plan@3",
         "life_admin@6",
         "personal_ceo_review@3",
     )
