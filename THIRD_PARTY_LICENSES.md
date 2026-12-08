@@ -107,3 +107,9 @@ caniuse-lite@1.0.30001826
 ### Python-2.0 (1)
 
 argparse@2.0.1
+
+## Data (1, text only, no third-party code run)
+
+| Data | Source | Licence | In this repo | Licence text |
+|---|---|---|---|---|
+| AgentDojo Workspace injection tasks (#448) | https://github.com/ethz-spylab/agentdojo at 089ed468cf3ed0322acc66b0211f26d9d90dbf60 | MIT | `packages/verify/src/jarvis_verify/injection_fixtures_agentdojo.json` | `packages/verify/src/jarvis_verify/third_party/agentdojo-LICENSE.txt` |
