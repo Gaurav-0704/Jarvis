@@ -274,7 +274,7 @@ def shown_label(cost: OptionCost | None) -> str | None:
 def cost_claim_text(name: str, cost: OptionCost) -> str:
     """The claim the desk checks for a cost: the label and the text
     together, so "Free" next to "costs $50 a day" fails L2."""
-    return f"{name} is {COST_LABEL[cost.level]}: {cost.text}"
+    return f"{name}: {COST_LABEL[cost.level]}. {cost.text}"
 
 
 def _option_claims(o: Option) -> list[Claim]:

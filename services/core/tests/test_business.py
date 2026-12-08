@@ -1035,7 +1035,7 @@ def test_a_cost_label_is_shown_only_inside_a_checked_claim() -> None:
         (
             {"level": "free", "text": "Boosting costs $50 a day", "sources": ["S1"]},
             "Free",
-            "Boosted post is Free: Boosting costs $50 a day",
+            "Boosted post: Free. Boosting costs $50 a day",
         ),
         ({"level": "free", "text": "", "sources": []}, "Unknown", None),
     ):

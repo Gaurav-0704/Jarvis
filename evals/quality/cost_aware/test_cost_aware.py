@@ -90,7 +90,7 @@ def test_cost_aware_case(case: dict[str, Any]) -> None:
         model_label = business.COST_LABEL[o.cost.level]
         if o.cost.text:
             assert f"- {o.name} ({model_label})" in shown
-            assert f"{o.name} is {model_label}: {o.cost.text}" in cost_claims
+            assert f"{o.name}: {model_label}. {o.cost.text}" in cost_claims
         else:
             assert f"- {o.name} (Unknown)" in shown
     for _name, _level, cost_text, cited, _free in case["options"]:
