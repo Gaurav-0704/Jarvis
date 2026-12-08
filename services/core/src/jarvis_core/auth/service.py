@@ -114,6 +114,8 @@ class Principal:
     authenticated_at: datetime
     # The client key this session is bound to (#17).
     jkt: str | None = None
+    # "Keep me signed in on this device" (ADR 0041).
+    kept: bool = False
 
     @property
     def actor(self) -> str:
@@ -129,6 +131,7 @@ class IssuedSession:
     expires_at: datetime
     user_id: uuid.UUID
     device_id: uuid.UUID
+    kept: bool = False
 
 
 def _now() -> datetime:
@@ -206,6 +209,10 @@ def _consume_challenge(
     return row
 
 
+# A kept session ends this long after sign-in, never later (ADR 0041).
+KEPT_SESSION_HOURS = 168
+
+
 def _issue_session(
     db: Session,
     settings: Settings,
@@ -213,6 +220,7 @@ def _issue_session(
     *,
     jkt: str,
     fresh: bool = True,
+    kept: bool = False,
 ) -> IssuedSession:
     """A new session for ``device``, bound to client key ``jkt`` (#17).
 
@@ -223,7 +231,11 @@ def _issue_session(
         raise ValueError("a session must be bound to a client key")
     token = new_session_token()
     now = _now()
-    expires = now + timedelta(hours=settings.session_ttl_hours)
+    hours = settings.session_ttl_hours
+    if kept:
+        # Kept sessions are 7 days absolute (ADR 0041), whatever the TTL.
+        hours = min(hours, KEPT_SESSION_HOURS)
+    expires = now + timedelta(hours=hours)
     db.add(
         AuthSession(
             owner_id=device.owner_id,
@@ -237,11 +249,16 @@ def _issue_session(
             expires_at=expires,
             jkt=jkt,
             last_seen_at=now,
+            kept=kept,
         )
     )
     db.flush()
     return IssuedSession(
-        token=token, expires_at=expires, user_id=device.owner_id, device_id=device.id
+        token=token,
+        expires_at=expires,
+        user_id=device.owner_id,
+        device_id=device.id,
+        kept=kept,
     )
 
 
@@ -314,6 +331,7 @@ def bootstrap_verify(
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
     jkt: str,
+    kept: bool = False,
 ) -> IssuedSession:
     """Finish registering the first owner and sign them in."""
     row = _consume_challenge(db, challenge_id, PURPOSE_BOOTSTRAP)
@@ -332,14 +350,14 @@ def bootstrap_verify(
     db.flush()
     db.add(UserSettings(owner_id=user_id))
     device = _add_device(db, user_id, row.data["device_name"], verified)
-    session = _issue_session(db, settings, device, jkt=jkt)
+    session = _issue_session(db, settings, device, jkt=jkt, kept=kept)
     audit.append(
         db,
         owner_id=user_id,
         actor=f"user:{user_id}",
         action="auth.owner.bootstrap",
         target=Ref.of("device", device.id),
-        details={},
+        details={"kept": kept},
     )
     return session
 
@@ -464,19 +482,22 @@ def login_verify(
     challenge_id: uuid.UUID,
     credential: dict[str, Any],
     jkt: str,
+    kept: bool = False,
 ) -> IssuedSession:
-    """Verify a passkey assertion and start a device-bound session."""
+    """Verify a passkey assertion and start a device-bound session; ``kept``
+    when the owner chose "Keep me signed in on this device" (ADR 0041)."""
     row = _consume_challenge(db, challenge_id, PURPOSE_LOGIN)
     device = _verify_assertion(
         db, settings, row, credential, owner_id=None, failed_action="auth.login.failed"
     )
-    session = _issue_session(db, settings, device, jkt=jkt)
+    session = _issue_session(db, settings, device, jkt=jkt, kept=kept)
     audit.append(
         db,
         owner_id=device.owner_id,
         actor=f"user:{device.owner_id}",
         action="auth.login",
         target=Ref.of("device", device.id),
+        details={"kept": kept},
     )
     return session
 
@@ -612,14 +633,20 @@ def step_up_verify(
 
 
 def authenticate(
-    db: Session, token: str, *, idle_hours: int, now: datetime | None = None
+    db: Session,
+    token: str,
+    *,
+    idle_hours: int,
+    kept_idle_hours: int,
+    now: datetime | None = None,
 ) -> Principal:
     """Resolve a session token to a principal, or raise :class:`AuthError`.
 
     Refused: unknown, revoked or expired sessions, sessions idle for longer
-    than ``idle_hours``, and sessions bound to no client key (from before
-    #17). The caller must still check the request's proof against
-    ``Principal.jkt``.
+    than ``idle_hours`` (``kept_idle_hours`` for a kept session, ADR 0041;
+    the expiry stays absolute either way), and sessions bound to no client
+    key (from before #17). The caller must still check the request's proof
+    against ``Principal.jkt``.
     """
     now = now or _now()
     row = db.execute(
@@ -632,7 +659,8 @@ def authenticate(
     session, device = row
     if session.revoked_at is not None or session.expires_at <= now:
         raise AuthError("session revoked or expired")
-    if session.last_seen_at + timedelta(hours=idle_hours) <= now:
+    idle = kept_idle_hours if session.kept else idle_hours
+    if session.last_seen_at + timedelta(hours=idle) <= now:
         raise AuthError("session idle too long")
     if not session.jkt:
         raise AuthError("session is not bound to a client key")
@@ -644,6 +672,7 @@ def authenticate(
         session_id=session.id,
         authenticated_at=session.authenticated_at,
         jkt=session.jkt,
+        kept=session.kept,
     )
 
 
@@ -746,3 +775,36 @@ def revoke_device(
         details={"from_device": ref(principal.device_id)},
     )
     return True
+
+
+def end_kept_sessions(db: Session, principal: Principal, *, reason: str) -> int:
+    """The kill switch or stop-all went on (ADR 0041): every other kept
+    session of the owner ends now, and the caller's own stops being kept (normal idle
+    limit; the app drops its stored copy). Returns how many ended."""
+    now = _now()
+    ended = db.scalars(
+        update(AuthSession)
+        .where(
+            AuthSession.owner_id == principal.user_id,
+            AuthSession.kept.is_(True),
+            AuthSession.revoked_at.is_(None),
+            AuthSession.id != principal.session_id,
+        )
+        .values(revoked_at=now)
+        .returning(AuthSession.id)
+    ).all()
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.id == principal.session_id)
+        .values(kept=False)
+    )
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="auth.sessions.revoked",
+        target=Ref.of("user", principal.user_id),
+        details={"reason": reason, "count": len(ended)},
+        now=now,
+    )
+    return len(ended)

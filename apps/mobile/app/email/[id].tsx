@@ -7,6 +7,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { useBackFallback } from '@/components/BackFallback';
 import { usePageTitle } from '@/pageTitle';
 import type { EmailView } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
@@ -33,6 +34,7 @@ export { itemLine };
 export default function EmailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  const back = useBackFallback('/'); // after a reload, Back opens the thread (#380)
   usePageTitle('Email'); // generic: no personal data in the browser tab (#382)
   const { call } = useAuth();
   const router = useRouter();
@@ -87,6 +89,7 @@ export default function EmailScreen() {
         options={{
           headerShown: true,
           title: 'Email',
+          ...back,
           // Follow the theme, like the task and person pages (#377).
           headerStyle: { backgroundColor: t.surface },
           headerTintColor: t.text,

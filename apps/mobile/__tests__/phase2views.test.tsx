@@ -31,7 +31,7 @@ import PersonScreen from '../app/person/[id]';
 const mockPush = jest.fn();
 const mockBack = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, back: mockBack }),
+  useRouter: () => ({ push: mockPush, back: mockBack, canGoBack: () => true }),
   useLocalSearchParams: () => ({ id: 'p1' }),
   Stack: { Screen: () => null },
 }));
