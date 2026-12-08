@@ -695,6 +695,15 @@ def tick(
         if settings is not None:
             web_research.purge_expired(db, settings.web_page_retention_days, at)
         engineering_filing.sweep(db)
+    return run_jobs(factory, gateway, settings)
+
+
+def run_jobs(
+    factory: sessionmaker[Session],
+    gateway: Gateway[Any] | None,
+    settings: Settings | None,
+) -> int:
+    """Run due jobs only: what the worker does when woken (#385)."""
     return jobs.run_due(
         factory,
         {
