@@ -2,7 +2,7 @@ import { router, Stack, usePathname } from 'expo-router';
 import type { Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import type { ComponentRef, RefObject } from 'react';
+import type { ComponentRef } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
@@ -18,6 +18,7 @@ import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
 import { usePushRenewal } from '@/push/usePushRenewal';
+import { useInertWhile } from '@/useInertWhile';
 import { watchForNewVersion } from '@/refresh/appVersion';
 
 /** A link code (#45) in the address bar, if a signed-in browser opened a
@@ -134,17 +135,6 @@ export function Gate() {
       {checking && <Spinner />}
     </View>
   );
-}
-
-/** Web: the `inert` attribute on a view while `on` (react-native-web passes
- * no such prop through), so hidden content takes no focus or input. Runs
- * after every render: the view mounts some renders after `on` turns true. */
-function useInertWhile(ref: RefObject<ComponentRef<typeof View> | null>, on: boolean) {
-  useEffect(() => {
-    const node = ref.current as unknown as Partial<HTMLElement> | null;
-    if (Platform.OS !== 'web' || typeof node?.toggleAttribute !== 'function') return;
-    node.toggleAttribute('inert', on);
-  });
 }
 
 function Spinner() {

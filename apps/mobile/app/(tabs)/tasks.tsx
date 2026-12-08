@@ -7,6 +7,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { CaptureBox } from '@/capture/CaptureBox';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
+import { SegmentTabs } from '@/components/SegmentTabs';
 import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
 import { useTheme } from '@/theme';
@@ -84,22 +85,7 @@ export default function TasksScreen() {
           {error}
         </Text>
       )}
-      <View style={styles.row} accessibilityRole="tablist">
-        {FILTERS.map((f) => (
-          <Pressable
-            key={f.value}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: filter === f.value }}
-            onPress={() => setFilter(f.value)}
-            style={[
-              styles.chip,
-              { borderColor: filter === f.value ? t.primary : t.border },
-            ]}
-          >
-            <Text style={{ color: filter === f.value ? t.primary : t.muted }}>{f.label}</Text>
-          </Pressable>
-        ))}
-      </View>
+      <SegmentTabs label="Show tasks" options={FILTERS} value={filter} onChange={setFilter} />
     </View>
   );
 
@@ -134,5 +120,4 @@ const styles = StyleSheet.create({
   input: { flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   add: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
   disabled: { opacity: 0.5 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 },
 });

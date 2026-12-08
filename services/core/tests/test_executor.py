@@ -412,6 +412,81 @@ def test_a_stop_all_refusal_can_be_proposed_again_with_a_new_approval(
     assert late.status_code == 409 and late.json()["detail"] == "not_reproposable"
 
 
+def _propose_again(o: Owner, approval_id: uuid.UUID) -> Any:
+    return o.client.post(f"/approvals/{approval_id}/propose-again", headers=o.auth)
+
+
+def test_a_rejected_or_expired_proposal_can_be_proposed_again(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """A child the owner rejected, or that expired, doesn't block another
+    one: the owner asks, and the new one still needs a fresh passkey."""
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    _set_stop_all(owner, False)
+    first = uuid.UUID(_propose_again(owner, old).json()["id"])
+    r = owner.client.post(f"/approvals/{first}/reject", headers=owner.auth)
+    assert r.status_code == 200
+    second = uuid.UUID(_propose_again(owner, old).json()["id"])
+    assert second not in (first, old)
+    with owner.factory() as db, db.begin():
+        row = db.get(Approval, second)
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    third = uuid.UUID(_propose_again(owner, old).json()["id"])
+    assert third not in (first, second, old)
+    with owner.factory() as db:
+        pending = db.scalars(
+            select(Approval.id).where(
+                Approval.status == "pending",
+                Approval.expires_at > datetime.now(UTC),
+            )
+        ).all()
+        assert pending == [third]
+        row = db.get(Approval, third)
+        assert row is not None and row.assertion is None
+
+
+def test_two_propose_again_calls_at_once_make_one_proposal(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """The lock on the refused row serialises them: one pending child."""
+    from jarvis_core.auth.service import Principal
+
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    principal = Principal(
+        user_id=owner.owner,
+        device_id=uuid.uuid4(),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+    barrier = threading.Barrier(2)
+    results: list[uuid.UUID] = []
+    errors: list[BaseException] = []
+
+    def attempt() -> None:
+        try:
+            with owner.factory() as db, db.begin():
+                barrier.wait()
+                results.append(approvals.propose_again(db, principal, old).id)
+        except BaseException as exc:  # surfaced below, not lost in the thread
+            errors.append(exc)
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(results) == 2 and results[0] == results[1]
+    with owner.factory() as db:
+        children = db.scalars(select(Approval.id).where(Approval.id != old)).all()
+        assert children == [results[0]]
+
+
 def test_propose_again_returns_its_own_proposal_not_a_lookalike(
     owner: Owner, fake: FakeGoogle
 ) -> None:
@@ -445,7 +520,18 @@ def test_propose_again_returns_its_own_proposal_not_a_lookalike(
 
 
 @pytest.mark.parametrize(
-    "state", ["pending", "executed", "payload_changed", "standing", "other_owner"]
+    "state",
+    [
+        "pending",
+        "executed",
+        "payload_changed",
+        "bad_signature",
+        "failed",
+        "rejected",
+        "expired",
+        "standing",
+        "other_owner",
+    ],
 )
 def test_propose_again_is_only_for_a_stop_switch_refusal(
     owner: Owner, fake: FakeGoogle, state: str
@@ -482,14 +568,19 @@ def test_propose_again_is_only_for_a_stop_switch_refusal(
             theirs.status = "approved"
             theirs.exec_status, theirs.exec_error = "refused", "outbound_stopped"
             approval_id = theirs.id
-    elif state in ("payload_changed", "standing"):
+    elif state != "pending":
+        # Each a stop-switch refusal but for the one thing the state names.
         with owner.factory() as db, db.begin():
             row = db.get(Approval, approval_id)
             assert row is not None
             row.exec_status = "refused"
             row.exec_error = "outbound_stopped"
-            if state == "payload_changed":
-                row.exec_error = "payload_changed"
+            if state in ("payload_changed", "bad_signature"):
+                row.exec_error = state
+            elif state == "failed":
+                row.exec_status, row.exec_error = "failed", "interrupted"
+            elif state in ("rejected", "expired"):
+                row.status = state
             else:
                 row.mode = "standing"
     with owner.factory() as db:

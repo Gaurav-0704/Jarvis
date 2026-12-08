@@ -6,6 +6,8 @@ standard documentation example. None are real accounts.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import pytest
 
 from jarvis_guardian.dlp import (
@@ -247,6 +249,9 @@ def test_or_text_falls_back_to_filtered_text() -> None:
 # --- one-time tokens in URLs (#165) -------------------------------------------------
 
 
+_HEX16 = "".join(("7f3c9a1b", "2d4e6f80"))  # a fake token
+
+
 @pytest.mark.parametrize(
     ("text", "secret"),
     [
@@ -283,6 +288,16 @@ def test_or_text_falls_back_to_filtered_text() -> None:
             "Reset: https://app.example.com/#/reset-password/aaaa1111bbbb2222cc",
             "aaaa1111bbbb2222cc",
         ),
+        # #178: the token glued to its keyword in one path segment.
+        ("https://example.com/magic-Zq81mXr2Pt5vLw0c", "Zq81mXr2Pt5vLw0c"),
+        # Built here so the secret scanner doesn't read a fake key shape.
+        ("https://example.com/a/reset_password_" + _HEX16, _HEX16),
+        # #178: a percent-encoded link inside a query value.
+        (
+            "https://example.com/go?continue=https%3A%2F%2Fid.example.org%2Freset"
+            "%3Ftoken%3Dtok9tok9tok9tok9&utm=mail",
+            "tok9tok9tok9tok9",
+        ),
     ],
 )
 def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
@@ -303,6 +318,10 @@ def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
         "Track: https://carrier.example/track?tracking_number=1Z999AA10123456784",
         "https://example.com/login",  # a sign-in page, no token
         "https://example.com/verify?lang=en",
+        # #178 controls: a keyword glued to words, and an encoded link with
+        # no token in it.
+        "https://example.com/blog/reset-your-router-in-three-steps",
+        "https://example.com/go?continue=https%3A%2F%2Fexample.org%2Fhelp%3Fpage%3D2",
     ],
 )
 def test_ordinary_urls_are_left_alone(text: str) -> None:
@@ -816,25 +835,11 @@ def test_debit_is_a_banking_word() -> None:
             "9f8e7d6c5b4a3f2e1d0c",
             "/reset-password",
         ),
-        (
-            "https://example.com/sso?continue=https%3A%2F%2Fexample.com%2Freset"
-            "%3Ftoken%3D9f8e7d6c5b4a3f2e1d0c%26x%3D1 ok",
-            "9f8e7d6c5b4a3f2e1d0c",
-            "%26x%3D1 ok",
-        ),
-        (
-            "https://example.com/sso?continue=https%3A%2F%2Fexample.com%2Fmagic%2F"
-            "a8Fk29dLq0ZpX7vB3nM2",
-            "a8Fk29dLq0ZpX7vB3nM2",
-            "continue=https%3A%2F%2Fexample.com%2Fmagic%2F",
-        ),
     ],
 )
-def test_url_tokens_glued_or_inside_an_encoded_url(
-    text: str, secret: str, kept: str
-) -> None:
-    """#178: a token in the keyword's own segment, and a reset link passed
-    percent-encoded as a parameter. Only the token goes."""
+def test_url_tokens_glued_to_their_keyword(text: str, secret: str, kept: str) -> None:
+    """#178: a token in the keyword's own segment. Only the token goes (an
+    encoded link inside a parameter goes whole: see the tests below)."""
     result = redact(text)
     assert secret not in result.text
     assert kept in result.text
@@ -860,10 +865,88 @@ def test_ordinary_glued_or_encoded_urls_are_left_alone(text: str) -> None:
     assert "URL_TOKEN" not in {f.kind for f in redact(text).findings}
 
 
-def test_a_twice_encoded_url_is_a_known_gap() -> None:
-    """Decoded once only (docs/security/dlp.md)."""
-    text = (
-        "https://example.com/r?continue=https%253A%252F%252Fx.com%252Freset"
-        "%253Ftoken%253D" + "9f8e" * 5  # built here: no secret-shaped literal
+# --- #178 review: deeper nesting, more glue, fewer false positives -------------------
+
+_TOK = "".join(("Zq81", "mXr2", "Pt5v", "Lw0c", "9kQe"))  # a fake token
+_RESET = "https://id.example.org/reset?token=" + _TOK
+
+
+def _enc(value: str) -> str:
+    return quote(value, safe="")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/go?u=" + _enc(_enc(_RESET)),  # double-encoded
+        # A tracker, then a redirect, then the reset link.
+        "https://t.example/c?next="
+        + _enc("https://mid.example/r?next=" + _enc(_RESET)),
+        "https://example.com/go?continue="
+        + _enc("//id.example.org/reset?token=" + _TOK),
+        "https://example.com/go?continue=" + _enc("/reset?token=" + _TOK),
+        "https://t.example/ls/click/" + _enc(_RESET) + "/x",  # in a path segment
+        "https://example.com/app-v2-login-" + _TOK,
+        "https://example.com/magic~" + _TOK,
+        "https://example.com/magic" + _TOK,
+        "https://example.com/reset-1:" + _TOK,
+    ],
+)
+def test_more_url_token_shapes_are_redacted(url: str) -> None:
+    result = redact(f"Open {url} now")
+    assert _TOK not in result.text
+    assert marker("URL_TOKEN") in result.text
+    assert redact(result.text).text == result.text  # a second pass finds nothing
+
+
+def test_a_glued_token_loses_its_random_prefix_parts_too() -> None:
+    text = redact("https://example.com/magic-link-AbCdEfGhIjK-" + _TOK).text
+    assert _TOK not in text and "AbCdEfGhIjK" not in text
+    assert "/magic-link[REDACTED:" in text  # the readable words stay
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/blog/login-tips-2024-edition-for-beginners",
+        "https://example.com/docs/verification-process-step2-overview",
+        "https://example.com/how-to-reset-your-router-in-3-easy-steps",
+        "https://example.com/help/magic-mouse-2-setup",
+        "https://example.com/news/reset-guide-v2-2024-08-15",
+        "https://example.com/docs/auth-v2-migration-guide-2024",
+        "https://example.com/go?continue=" + _enc("https://example.org/docs?page=2"),
+    ],
+)
+def test_ordinary_links_with_keywords_stay_whole(url: str) -> None:
+    assert redact(url).text == url
+
+
+_B64 = "".join(("Xk9mLq2Zt7Vb", "-Rn4Wc8Ys1Hd", "_Jf"))  # ends in a short part
+_B64B = "".join(("q8Zt-3vLx", "_Wm9kP2r-Ab"))
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://app.example.com/login-" + _B64, _B64),
+        ("https://app.example.com/magic_link_" + _B64B, "Wm9kP2r"),
+    ],
+)
+def test_a_glued_token_ending_in_a_short_part_is_redacted(
+    url: str, secret: str
+) -> None:
+    text = redact(url).text
+    assert secret not in text and "Rn4Wc8Ys1Hd" not in text
+
+
+def test_a_tracker_link_redacts_the_same_on_a_second_pass() -> None:
+    inner = _enc("https://app.example.com/verify/" + "".join(("abc123", "def4567")))
+    url = (
+        "https://abcd.r.us-east-1.awstrack.me/L0/https:"
+        + inner[len("https%3A") :]
+        + "/1/0100018c2b3a4d5e-7f8a9b0c-1d2e-3f4a-5b6c-7d8e9f0a1b2c-000000/"
+        + "".join(("Xy9ZabCDe1", "fGhIjk=345"))
     )
-    assert redact_text(text) == text
+    once = redact(url).text
+    assert "abc123def4567" not in once
+    assert redact(once).text == once
