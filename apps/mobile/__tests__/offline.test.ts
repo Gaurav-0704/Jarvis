@@ -244,6 +244,8 @@ function core(opts: WorkerOptions = {}) {
   let gateway = false;
   const broken = new Set<string>();
   const hung = new Set<string>();
+  /** Files whose headers come at once and whose body takes this many ms. */
+  const slowBodies = new Map<string, number>();
   const held = new Map<string, Promise<void>>();
   const deploy = (n: number, chunk = chunkOf(n), extra = '') => {
     shellText =
@@ -271,7 +273,19 @@ function core(opts: WorkerOptions = {}) {
       );
     }
     if (broken.has(r.url)) throw new TypeError('connection lost');
-    return files.get(r.url) ?? respond('', 'text/plain', 404);
+    const file = files.get(r.url) ?? respond('', 'text/plain', 404);
+    const ms = slowBodies.get(r.url);
+    if (ms === undefined) return file;
+    const body = file.text().then(
+      (text) =>
+        new Promise<string>((resolve, reject) => {
+          setTimeout(() => resolve(text), ms);
+          r.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        }),
+    );
+    body.catch(() => undefined);
+    const slow: FakeResponse = { ...file, text: () => body, clone: () => slow };
+    return slow;
   });
   const worker = loadWorker(net, opts);
   const load = (clientId?: string) => fire(worker.handlers, SCOPE, 'GET', 'navigate', { resultingClientId: clientId });
@@ -319,6 +333,8 @@ function core(opts: WorkerOptions = {}) {
     dropFile: (url: string) => files.delete(url),
     hang: (url: string) => hung.add(url),
     unhang: (url: string) => hung.delete(url),
+    /** Headers at once, the body after `ms` (a slow link). */
+    slowBody: (url: string, ms: number) => slowBodies.set(url, ms),
   };
 }
 
@@ -660,6 +676,42 @@ describe('service worker offline shell', () => {
       jest.advanceTimersByTime(15_000);
       await event.waitUntil.mock.calls[0][0];
       expect(port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'unreachable' });
+    });
+
+    it('a slow body is waited for past the header limit, and the build is stored (#407 review)', async () => {
+      const c = core();
+      c.deploy(1);
+      await c.open();
+      jest.useFakeTimers();
+      const b2 = c.deploy(2);
+      c.slowBody(entryOf(2), 40_000); // ~300 KB at ~60 kbps
+      const { event, port } = ask(c);
+      await until(() => c.net.mock.calls.some(([r]) => r.url === entryOf(2)));
+      for (let t = 0; t < 40; t++) {
+        jest.advanceTimersByTime(1_000);
+        await settle();
+      }
+      await event.waitUntil.mock.calls[0][0];
+      expect(port.postMessage).toHaveBeenCalledWith({ ready: true });
+      await expect(c.cachedShell()).resolves.toBe(b2);
+    });
+
+    it('a body that stalls past its own limit is given up, and the old build stays', async () => {
+      const c = core();
+      const b1 = c.deploy(1);
+      await c.open();
+      jest.useFakeTimers();
+      c.deploy(2);
+      c.slowBody(entryOf(2), 10 * 60_000); // never in time
+      const { event, port } = ask(c);
+      await until(() => c.net.mock.calls.some(([r]) => r.url === entryOf(2)));
+      jest.advanceTimersByTime(59_000);
+      await settle();
+      expect(port.postMessage).not.toHaveBeenCalled(); // still waiting on the body
+      jest.advanceTimersByTime(1_000);
+      await event.waitUntil.mock.calls[0][0];
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ ready: false }));
+      await expect(c.cachedShell()).resolves.toBe(b1);
     });
 
     it('ignores other messages', () => {

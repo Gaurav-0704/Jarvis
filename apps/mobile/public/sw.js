@@ -66,8 +66,12 @@ const HASHED_BUNDLE = /-[0-9a-f]{32}\.[A-Za-z0-9]+$/;
 // How long a page load waits for the network before using the cached shell.
 const SHELL_WAIT_MS = 3000;
 // How long one download of a build file (or the prepare-update shell) may
-// take, body included. The entry bundle is ~1.1 MB, ~300 KB compressed.
-const FETCH_TIMEOUT_MS = 15000;
+// wait for the response headers, and then for the body. The entry bundle is
+// ~1.1 MB, ~300 KB compressed: about 12 s at 200 kbps, so one 15 s limit for
+// both never stored it on a slow link (#407 review). 60 s for the body
+// covers ~40 kbps; a body that stalls longer is given up.
+const FIRST_BYTE_TIMEOUT_MS = 15000;
+const BODY_TIMEOUT_MS = 60000;
 // A build naming more files than this is not stored (a runaway scan).
 const MAX_BUILD_FILES = 300;
 // A shell carrying this tag makes the worker delete its caches and
@@ -170,23 +174,28 @@ function fetchFile(url) {
 }
 
 /**
- * A fetch that gives up after FETCH_TIMEOUT_MS, body included (the timer
- * is not cleared on the headers: a stalled body aborts too), so a hung
+ * A fetch that gives up if the headers take over FIRST_BYTE_TIMEOUT_MS, or
+ * the body over BODY_TIMEOUT_MS more (a stalled body aborts too), so a hung
  * request can't hold the build queue (`serially`). A network failure or
  * timeout before the headers is marked `unreachable`, unlike a file the
  * core refused.
  */
 async function timedFetch(url, init = {}) {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
+  const headers = setTimeout(() => abort.abort(), FIRST_BYTE_TIMEOUT_MS);
+  let response;
   try {
-    return await fetch(url, { ...init, signal: abort.signal });
+    response = await fetch(url, { ...init, signal: abort.signal });
   } catch (e) {
-    clearTimeout(timer);
+    clearTimeout(headers);
     const err = new Error('unreachable');
     err.unreachable = true;
     throw err;
   }
+  clearTimeout(headers);
+  // Not cleared when the body is read: aborting a finished download is a no-op.
+  setTimeout(() => abort.abort(), BODY_TIMEOUT_MS);
+  return response;
 }
 
 function usable(response) {
