@@ -1772,3 +1772,95 @@ def test_the_sweep_starts_only_from_code_markers() -> None:
     assert out.endswith(
         f"Paid with {marker('CARD')} on 12/08, total 450 USD, 3 items, ref 99812"
     ), out
+
+
+# --- #504 review of #521: tabs, cards one group per line, control characters -------
+
+_CARD_16 = "4111" + "1111" * 3
+_AMEX = "3782" + "822463" + "10005"
+_CARD_15 = next(
+    "4" + "1" * 13 + d for d in "0123456789" if luhn_valid("4" + "1" * 13 + d)
+)
+
+
+def _split(digits: str, shape: tuple[int, ...]) -> list[str]:
+    out = []
+    for n in shape:
+        out.append(digits[:n])
+        digits = digits[n:]
+    return out
+
+
+_SHAPES_16 = [(4, 2, 6, 4), (4, 4, 2, 4, 2), (4, 4, 4, 2, 2), (4, 4, 4, 4)]
+
+
+@pytest.mark.parametrize("shape", _SHAPES_16)
+@pytest.mark.parametrize("before", ["code ", "pin ", "otp ", "Your code:\n", "card "])
+@pytest.mark.parametrize("sep", ["\t", " \t", "\t\t"])
+def test_a_card_with_tabs_after_a_code_word(
+    shape: tuple[int, ...], before: str, sep: str
+) -> None:
+    """A tab after a group isn't the end of a code: the guard read only a
+    space, and the view didn't fold a single tab."""
+    out = _stable(before + sep.join(_split(_CARD_16, shape)))
+    assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "digits,shape",
+    [(_CARD_16, s) for s in _SHAPES_16]
+    + [(_AMEX, (4, 6, 5)), (_CARD_15, (4, 4, 4, 3))],
+)
+@pytest.mark.parametrize(
+    "before", ["", "qty 2 ", "qty 2\n", "Room 12\n", "Total: 3\n- "]
+)
+def test_a_card_one_group_per_line_after_a_number(
+    digits: str, shape: tuple[int, ...], before: str
+) -> None:
+    """A line break joined a chain only after a group of four or eight."""
+    text = before + "\n".join(_split(digits, shape))
+    out = _stable(text)
+    assert sum(c.isdigit() for c in out) <= sum(c.isdigit() for c in before), out
+
+
+_CONTROLS = {
+    "NUL": chr(0),
+    "SOH": chr(1),
+    "BS": chr(8),
+    "DEL": chr(0x7F),
+    "C1": chr(0x81),
+    "C1 last": chr(0x9F),
+    "object": chr(0xFFFC),
+    "spacing mark": chr(0x0903),
+    "tab": "\t",
+}
+
+
+@pytest.mark.parametrize("sep", _CONTROLS.values(), ids=_CONTROLS.keys())
+def test_control_characters_between_digits(sep: str) -> None:
+    """NUL, DEL, C1 controls, U+FFFC and spacing marks between every digit
+    or group hid the value: the view now drops them (a tab reads as a
+    space)."""
+    for text in (
+        "card " + sep.join(_CARD_16),
+        "card " + sep.join(_split(_CARD_16, (4, 4, 4, 4))),
+        "Your code is " + sep.join("482913"),
+        "SSN " + sep.join(["123", "45", "6789"]),
+    ):
+        out = _stable(text)
+        assert not any(c.isdigit() for c in out), out
+    if sep != "	":  # "123 -45-6789" isn't an SSN shape
+        out = _stable("SSN 123" + sep + "-45-6789")
+        assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Devanagari " + chr(0x0915) + chr(0x0903) + " word 12",
+        "Total\n12\n4\n1999",
+        "line" + chr(0) + "one\nline two 2024",
+    ],
+)
+def test_ordinary_text_with_controls_and_short_columns(text: str) -> None:
+    assert redact(text).findings == ()

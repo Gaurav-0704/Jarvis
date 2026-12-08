@@ -128,6 +128,11 @@ Each view character keeps the span of the original characters it came from. A ro
   - the gap is at most 400 characters in all.
 
   It repeats each round. From round 12 on, every digit run left is swept, as before, so a crafted chain still ends after a bounded number of rounds. Text on the line right after the last code can still be swept: that is over-redaction next to a long code chain, accepted.
+- **Tabs, cards one group per line, control characters (review of #521).**
+  - **A tab is a space.** The view folds a single tab to a space, and the grouped-code rule's "not the start of a longer number" check reads a tab as well as a space. After a code word, "code 4111<TAB>11<TAB>111111<TAB>1111" left up to 12 digits: the rule took the first group as a code, and nothing took the rest.
+  - **A line break joins a card after any group.** The chain rule (#473) joined lines only after a group of four or eight, so a 4-2-6-4, 4-4-2-4-2, 4-4-4-2-2 or Amex 4-6-5 card one group per line, after a number ("qty 2", "Room 12"), left all its digits. The chains are now also read with a line break joining after any group. Where some lines pass Luhn together as a card, those lines' chains are taken whole. Every group in the stretch must have a card group length (2, 3, 4, 5, 6 or 8 digits).
+  - **Control characters are dropped.** The view drops ASCII and C1 control characters other than tab and line breaks (NUL, SOH, BS, DEL, 0x80-0x9F), U+FFFC, and a spacing mark (category Mc) next to a digit, as it already dropped format characters. A spacing mark inside a word stays. A card, code or SSN with NUL, DEL, a C1 control, U+FFFC or U+0903 between its digits or groups leaked.
+  - **Tests and evals:** there are 14 new `data_leak.json` cases, 13 of which leaked on the earlier head of this PR. The tests cover every shape, separator and code word above.
 - **Fresh reviews:**
   - **First review** found three over-reaches, each now a test:
     - a line break anywhere in the gap;
@@ -138,16 +143,21 @@ Each view character keeps the span of the original characters it came from. A ro
     - a card marker in a later paragraph started the sweep.
 
   Each of these is now a test.
+  - **Third review** (the coordinator's, on #521) found the tab, line-break and control-character leaks above. It also found that this section's stated limit was wrong.
 - **Fuzz:** no output is unstable in any of these runs.
   - **Against slice 1** (20,000 random mixes heavy in "OTP", line breaks and 2-8 digit groups):
-    - 492 inputs redact more. Most are a number on the line right after a code word, or a code after a code marker: over-redaction near codes, accepted. That includes "Your code is\n2025 was a great year".
+    - 532 inputs redact more. Most are a number on the line right after a code word, or a code after a code marker: over-redaction near codes, accepted. That includes "Your code is\n2025 was a great year".
     - One input redacts differently: codes that slice 1 took together as a card are now taken one by one as codes.
-  - **The review's mix** (30,000 inputs with code words, markers and split cards): in 3 inputs, a few digits next to a card that slice 1's chain retry took stay in plain text. In each case the card's digits are redacted, at most a trailing two-digit group aside.
-- **Cost:**
-  - A 100 KB chain of codes one per line takes 1.1 s, as on slice 1.
+  - **The second review's mix** (30,000 inputs with code words, markers, tabs and split cards): 22 inputs leave digits in plain text that slice 1 redacted. In every one of them, the earlier head of this PR leaves the same digits when the tab is written as a space. A tab now reads as a space, so a group after a tab that slice 1 took as a code is now read as part of a longer number ("your code 14731287<TAB>7"), as with a space.
+  - **Columns of numbers** (5,000 random columns of 3-10 numbers, one per line): 215 (4.3%) redact more than the earlier head of this PR. In those, consecutive lines with card group lengths pass Luhn together by chance (about 1 in 10 per stretch), and are redacted as a card. Over-redaction, accepted.
+  - **Separators** (20,000 mixes with tabs, NUL, DEL, NEL, U+FFFC and U+0903): none unstable. 1,628 redact more. 114 redact less than the earlier head of this PR; each is a tab now read as a space.
+- **Cost:** every case below is linear.
+  - A 100 KB chain of codes one per line takes 1.5 s (1.2 s on slice 1); the extra time is the second chain reading.
+  - 200 KB of CJK takes 1.0 s (0.9 s before). 200 KB of tab-separated words and numbers takes 0.5 s (0.2 s before).
+  - 100 KB of digits separated by NUL or by a spacing mark takes 1.1-1.2 s.
   - 3,000 indented codes (110 KB) take 1.1 s.
   - Crafted 160 KB inputs aimed at the OTP gap take 0.15 s.
-- 6 new `data_leak.json` cases.
+- 20 new `data_leak.json` cases in this slice.
 
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
@@ -157,6 +167,10 @@ Each view character keeps the span of the original characters it came from. A ro
 - Keywords cover the languages above only.
 - URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify word, isn't caught. A link encoded four or more times isn't decoded. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
 - Government ids are caught after their keyword (and for UK NI and Indian PAN, on their shape); a bare id with no keyword is left to the model.
+- **DLP, #504:**
+  - An SSN with a space or tab before its first dash ("SSN 123 -45-6789") isn't an SSN shape the rules read.
+  - Groups after a code word that read as one longer number ("your code 14731287 7", with a space or a tab) are left alone. The same check keeps "code 555 123 4567" (a phone number).
+  - A code split by a visible separator into shapes that aren't a code shape ("48.2913") isn't caught.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.
 
 ## Typed ids are not filtered
