@@ -1,9 +1,9 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Screen } from '@/components/Screen';
 import { MORE_TABS, tabHref } from '@/navigation';
+import { TabIcon } from '@/TabIcon';
 import { useTheme } from '@/theme';
 
 /** More (#74): the tabs that don't fit in the phone tab bar. */
@@ -21,7 +21,7 @@ export default function MoreScreen() {
             onPress={() => router.push(tabHref(tab.name) as never)}
             style={[styles.row, { borderColor: t.border }]}
           >
-            <Ionicons name={tab.icon} size={22} color={t.text} />
+            <TabIcon name={tab.icon} size={22} color={t.text} />
             <Text style={[styles.label, { color: t.text }]}>{tab.title}</Text>
           </Pressable>
         ))}

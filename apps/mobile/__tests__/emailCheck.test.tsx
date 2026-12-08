@@ -23,9 +23,9 @@ function fakeCall(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
   ) => Promise<T>;
 }
 
-/** A screen that reloads with useRefreshOnFocus (outside a navigator it counts as open). */
+/** A screen that reloads after a check (outside a navigator it counts as open). */
 function Screen({ load }: { load: () => void }) {
-  useRefreshOnFocus(load);
+  useRefreshOnFocus(load, { afterEmailCheck: true });
   return null;
 }
 
