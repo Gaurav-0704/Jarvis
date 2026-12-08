@@ -17,6 +17,7 @@ import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { formatDateTime } from '@/format';
 import { onEmailChecked } from '@/google/emailCheck';
+import { accessSentence } from '@/google/grants';
 import { useTheme } from '@/theme';
 
 const CONSENT_PREFIX = 'https://accounts.google.com/o/oauth2/v2/auth?';
@@ -172,7 +173,7 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
           <CardMeta>
             {status.status === 'needs_reconnect'
               ? 'Google no longer accepts this connection. Disconnect, then connect again.'
-              : `Read-only. ${status.emails} emails synced, ${status.open_items} open items.` +
+              : `${accessSentence(status)}. ${status.emails} emails synced, ${status.open_items} open items.` +
                 (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '') +
                 syncNote(status.last_sync_outcome)}
           </CardMeta>

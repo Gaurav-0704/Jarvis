@@ -1,7 +1,8 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { SectionList, StyleSheet, Text } from 'react-native';
 
 import type { CalendarEvent } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
 import { Screen } from '@/components/Screen';
@@ -11,6 +12,15 @@ import { useTheme } from '@/theme';
 import { usePullToRefresh } from '@/refresh/usePullToRefresh';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { usePaged } from '@/usePaged';
+
+/** The empty agenda's text, from whether calendar access is granted (#375);
+ * null while that isn't known. */
+export function emptyCalendarBody(calendarEnabled: boolean | null): string | undefined {
+  if (calendarEnabled === null) return undefined;
+  return calendarEnabled
+    ? 'Events you approve appear here. Your assistant proposes them from meeting emails; each needs your approval.'
+    : 'Events appear here once you let your assistant add to its own calendar, in Settings > Google.';
+}
 
 /** Calendar tab: the next two weeks as an agenda (#30). */
 export default function CalendarScreen() {
@@ -22,6 +32,17 @@ export default function CalendarScreen() {
     return { items: await api.calendarEvents(start, end), next: null };
   });
   const sections = useMemo(() => groupByDay(list.items), [list.items]);
+  const { call } = useAuth();
+  const [calendarEnabled, setCalendarEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    call((api) => api.googleStatus())
+      .then((s) => live && setCalendarEnabled(Boolean(s.connected && s.calendar_enabled)))
+      .catch(() => undefined); // unknown: no claim either way
+    return () => {
+      live = false;
+    };
+  }, [call]);
   const pull = usePullToRefresh(list.refresh, list.refreshing);
   useRefreshOnFocus(list.refresh);
 
@@ -30,7 +51,7 @@ export default function CalendarScreen() {
       <Screen>
         <EmptyState
           title="Nothing in the next two weeks"
-          body="Events your assistant proposes appear here once calendar access is connected."
+          body={emptyCalendarBody(calendarEnabled)}
         />
       </Screen>
     );
