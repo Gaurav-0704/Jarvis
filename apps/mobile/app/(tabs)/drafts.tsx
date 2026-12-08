@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Draft } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { copyText } from '@/clipboard';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
@@ -22,9 +23,16 @@ export const DRAFTS_NOTE =
   'Drafts stay here. Nothing is posted or sent: copy one out and use it yourself.';
 
 /**
- * Marketing & Content drafts (#138). Each can be edited, copied or
- * discarded. There is deliberately no send, post, publish or schedule
- * control (owner decision 2026-12-05).
+ * Asked before a draft is discarded (#368). The row stays on the server as
+ * discarded, but the app has no way to bring it back.
+ */
+export const DISCARD_CONFIRM = 'Discard this draft? You can’t undo this here.';
+
+/**
+ * Marketing & Content drafts (#138). Each can be edited (or the edit
+ * cancelled), copied or discarded, after a confirmation (#368). There is
+ * deliberately no send, post, publish or schedule control (owner decision
+ * 2026-12-05).
  */
 export default function DraftsScreen() {
   const t = useTheme();
@@ -55,6 +63,8 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
   const { call } = useAuth();
   const [current, setCurrent] = useState(draft);
   const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const [body, setBody] = useState(draft.body);
   const [note, setNote] = useState<string | null>(null);
   const where = [current.audience, current.channel].filter(Boolean).join(' · ');
@@ -69,28 +79,27 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
     }
   }
 
+  function cancel() {
+    setBody(current.body); // back to what's saved
+    setEditing(false);
+  }
+
   async function discard() {
+    if (discarding) return; // a double tap sends one request (#368 review)
+    setDiscarding(true);
     try {
       await call((api) => api.discardDraft(current.id));
       onGone();
     } catch (err) {
+      setConfirming(false);
       setNote(errorText(err).replace("Couldn't load", "Couldn't discard"));
+    } finally {
+      setDiscarding(false);
     }
   }
 
   async function copy() {
-    // Web only: on a phone the text is selectable instead.
-    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (!clip) {
-      setNote('Select the text to copy it.');
-      return;
-    }
-    try {
-      await clip.writeText(current.body);
-      setNote('Copied.');
-    } catch {
-      setNote('Select the text to copy it.');
-    }
+    setNote((await copyText(current.body)) ? 'Copied.' : 'Select the text to copy it.');
   }
 
   return (
@@ -115,15 +124,30 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
           {current.body}
         </Text>
       )}
-      <View style={styles.row}>
-        {editing ? (
-          <Action label="Save" onPress={() => void save()} disabled={!body.trim()} />
-        ) : (
-          <Action label="Edit" onPress={() => setEditing(true)} />
-        )}
-        {Platform.OS === 'web' && <Action label="Copy" onPress={() => void copy()} />}
-        <Action label="Discard" onPress={() => void discard()} danger />
-      </View>
+      {confirming ? (
+        <View style={styles.confirm}>
+          <Text accessibilityRole="alert" style={{ color: t.text }}>
+            {DISCARD_CONFIRM}
+          </Text>
+          <View style={styles.row}>
+            <Action label="Yes, discard" onPress={() => void discard()} disabled={discarding} danger />
+            <Action label="Keep it" onPress={() => setConfirming(false)} disabled={discarding} />
+          </View>
+        </View>
+      ) : (
+        <View style={styles.row}>
+          {editing ? (
+            <>
+              <Action label="Save" onPress={() => void save()} disabled={!body.trim()} />
+              <Action label="Cancel" onPress={cancel} />
+            </>
+          ) : (
+            <Action label="Edit" onPress={() => setEditing(true)} />
+          )}
+          <Action label="Copy" onPress={() => void copy()} />
+          <Action label="Discard" onPress={() => setConfirming(true)} danger />
+        </View>
+      )}
       {note && (
         <Text accessibilityRole="alert" style={{ color: t.muted }}>
           {note}
@@ -161,6 +185,7 @@ function Action({
 const styles = StyleSheet.create({
   note: { marginBottom: 4 },
   row: { flexDirection: 'row', gap: 16, marginTop: 6 },
+  confirm: { gap: 4, marginTop: 6 },
   input: { borderWidth: 1, borderRadius: 10, padding: 8, minHeight: 120 },
   disabled: { opacity: 0.5 },
 });

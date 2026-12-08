@@ -400,3 +400,146 @@ def test_a_probe_url_without_a_host_is_skipped_not_a_crash() -> None:
     """#348 review: ``http://:8000`` passes the netloc check but has no host."""
     results = probe.run("http://:8000", [], frozenset())
     assert results and all(r.status.value == "skip" for r in results)
+
+
+# --- checks from OpenClaw's audit catalogue (#449) ---------------------------------
+
+
+def test_secret_checks_name_variables_never_values() -> None:
+    from jarvis_core.selfaudit import config
+
+    token = "change-me-" + "q" * 30
+    settings = Settings(
+        environment=Environment.STAGING,
+        bootstrap_token=SecretStr(token),
+        app_role_password=SecretStr(token),
+    )
+    for result in (
+        config.check_secrets(settings, {}),
+        config.check_key_reuse(settings, {}),
+    ):
+        assert result.status is Status.FAIL
+        assert token not in result.reason and token not in (result.fix or "")
+        assert "JARVIS_BOOTSTRAP_TOKEN" in result.reason
+
+
+def test_a_placeholder_only_warns_on_a_local_install() -> None:
+    from jarvis_core.selfaudit import config
+
+    local = Settings(environment=Environment.LOCAL, bootstrap_token=SecretStr("null"))
+    assert config.check_secrets(local, {}).status is Status.WARN
+    assert (
+        config.check_secrets(local, {"RAILWAY_PROJECT_ID": "p"}).status is Status.FAIL
+    )
+
+
+def test_key_reuse_skips_a_malformed_keyring() -> None:
+    """A malformed keyring is its own check's failure, not a crash here."""
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(encryption_keys=SecretStr("k1:not-base64"))
+    assert config.check_key_reuse(settings, {}).status is Status.PASS
+    assert config.check_encryption_keys(settings, {}).status is Status.FAIL  # control
+
+
+@pytest.mark.parametrize("value", ["127.0.0.1", "10.0.0.5,127.0.0.1", ""])
+def test_forwarded_ips_without_a_wildcard_pass(value: str) -> None:
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(client_ip_source="proxy", trusted_proxies=["10.0.0.5"])
+    env = {"FORWARDED_ALLOW_IPS": value}
+    assert config.check_client_ip(settings, env).status is Status.PASS
+    env = {"FORWARDED_ALLOW_IPS": value + ",*"}  # control
+    assert config.check_client_ip(settings, env).status is Status.FAIL
+
+
+def test_the_app_role_password_is_meant_to_match_the_database_url() -> None:
+    """The app connects as the app role: equal by design, not reuse."""
+    from jarvis_core.selfaudit import config
+
+    password = "p" * 32
+    app = f"postgresql://jarvis_app:{password}@db:5432/jarvis"
+    settings = Settings(
+        database_url=SecretStr(app),
+        migration_database_url=SecretStr(f"postgresql://postgres:{'o' * 32}@db/jarvis"),
+        app_role_password=SecretStr(password),
+    )
+    assert config.check_key_reuse(settings, {}).status is Status.PASS
+    owner = SecretStr(f"postgresql://postgres:{password}@db/jarvis")  # control
+    settings = settings.model_copy(update={"migration_database_url": owner})
+    result = config.check_key_reuse(settings, {})
+    assert result.status is Status.FAIL and password not in result.reason
+
+
+@pytest.mark.parametrize("everyone", ["*", "0.0.0.0/0", "::/0", "10.0.0.5, 0.0.0.0/0"])
+def test_trusting_every_address_fails_however_it_is_written(everyone: str) -> None:
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(client_ip_source="peer")
+    result = config.check_client_ip(settings, {"FORWARDED_ALLOW_IPS": everyone})
+    assert result.status is Status.FAIL
+    control = {"FORWARDED_ALLOW_IPS": "10.0.0.5, 10.0.0.6/32"}
+    assert config.check_client_ip(settings, control).status is Status.PASS
+
+
+def test_a_generated_secret_in_angle_brackets_is_not_a_placeholder() -> None:
+    from jarvis_core.selfaudit import config
+
+    generated = "<k9$Qz!" + "r" * 24 + "#>"
+    settings = Settings(
+        environment=Environment.STAGING, redactor_token=SecretStr(generated)
+    )
+    assert config.check_secrets(settings, {}).status is Status.PASS
+    blank = SecretStr("<your redactor token>")  # control: a template's blank
+    settings = settings.model_copy(update={"redactor_token": blank})
+    assert config.check_secrets(settings, {}).status is Status.FAIL
+
+
+def test_an_unparseable_database_url_does_not_hide_other_findings() -> None:
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(
+        database_url=SecretStr("postgresql://app:pa[ss@db/jarvis"),
+        bootstrap_token=SecretStr("change-me"),
+    )
+    assert config.check_secrets(settings, {}).status is Status.WARN
+    assert config.check_key_reuse(settings, {}).status is Status.PASS
+
+
+@pytest.mark.parametrize(
+    "network", ["10.0.0.0/8", "0.0.0.0/1", "100.64.0.0/10", "fd00::/8"]
+)
+def test_trusting_a_network_warns(network: str) -> None:
+    """#469 review: any network lets clients in it set their own address."""
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(client_ip_source="peer")
+    env = {"FORWARDED_ALLOW_IPS": f"127.0.0.1,{network}"}
+    assert config.check_client_ip(settings, env).status is Status.WARN
+    exact = {"FORWARDED_ALLOW_IPS": "127.0.0.1,10.0.0.5/32,::1/128"}  # control
+    assert config.check_client_ip(settings, exact).status is Status.PASS
+
+
+@pytest.mark.parametrize("password", ["postgres", "Jarvis", "password", "admin"])
+def test_a_default_database_password_is_flagged(password: str) -> None:
+    from jarvis_core.selfaudit import config
+
+    url = SecretStr(f"postgresql://jarvis_app:{password}@db:5432/jarvis")
+    deployed = Settings(environment=Environment.STAGING, database_url=url)
+    result = config.check_secrets(deployed, {})
+    assert result.status is Status.FAIL
+    assert f":{password}@" not in result.reason and f" {password}," not in result.reason
+    assert "JARVIS_DATABASE_URL" in result.reason  # the variable, never the value
+    local = Settings(environment=Environment.LOCAL, database_url=url)
+    assert config.check_secrets(local, {}).status is Status.WARN
+
+
+def test_a_short_database_password_warns() -> None:
+    from jarvis_core.selfaudit import config
+
+    short = SecretStr("postgresql://jarvis_app:k8Zq2mW9xR@db/jarvis")  # 10 characters
+    settings = Settings(environment=Environment.STAGING, database_url=short)
+    assert config.check_secrets(settings, {}).status is Status.WARN
+    good = SecretStr("postgresql://jarvis_app:" + "k8Zq2mW9xRt4Lp7N" + "@db/jarvis")
+    settings = settings.model_copy(update={"database_url": good})  # control: 16
+    assert config.check_secrets(settings, {}).status is Status.PASS

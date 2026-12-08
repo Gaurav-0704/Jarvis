@@ -10,10 +10,12 @@ import { UnauthorizedError } from '@/api/client';
 import type { ApiClient, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
+import { refreshBadges } from '@/badges';
 import { inBar, MORE, MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../app/(tabs)/activity';
 import DraftsScreen from '../app/(tabs)/drafts';
+import InboxScreen from '../app/(tabs)/inbox';
 import EngineeringScreen from '../app/(tabs)/engineering';
 import AssistantsScreen from '../app/(tabs)/assistants';
 import ApprovalsScreen from '../app/(tabs)/approvals';
@@ -33,6 +35,8 @@ const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', 
 const EMPTY = { items: [], next_cursor: null };
 const PERIOD = { start: '2026-11-25', spent_usd: '0', limit_usd: '5', remaining_usd: '5' };
 
+let mockBadges: jest.Mock = jest.fn(async () => ({ approvals_waiting: 0 }));
+
 function signedInProvider() {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
   // Enough of every screen's data for each tab to render its own content.
@@ -49,6 +53,7 @@ function signedInProvider() {
     decisions: jest.fn(async () => EMPTY),
     activity: jest.fn(async () => EMPTY),
     drafts: jest.fn(async () => EMPTY),
+    emails: jest.fn(async () => EMPTY),
     engineeringItems: jest.fn(async () => EMPTY),
     pairings: jest.fn(async () => []),
     peers: jest.fn(async () => []),
@@ -59,6 +64,7 @@ function signedInProvider() {
     pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
     spend: jest.fn(async () => ({ day: PERIOD, month: PERIOD })),
     latestVerifierEval: jest.fn(async () => null),
+    badges: (...args: unknown[]) => mockBadges(...args),
   } as unknown as ApiClient;
   return function Wrapper({ children }: { children: React.ReactNode }) {
     return (
@@ -80,6 +86,7 @@ async function renderShell(initialUrl = '/') {
       '(tabs)/approvals': ApprovalsScreen,
       '(tabs)/decisions': DecisionsScreen,
       '(tabs)/drafts': DraftsScreen,
+      '(tabs)/inbox': InboxScreen,
       '(tabs)/engineering': EngineeringScreen,
       '(tabs)/assistants': AssistantsScreen,
       '(tabs)/activity': ActivityScreen,
@@ -92,14 +99,53 @@ async function renderShell(initialUrl = '/') {
   await act(async () => {});
 }
 
+describe('Approvals badge (#390)', () => {
+  it('shows how many approvals wait, and says so to screen readers', async () => {
+    mockBadges = jest.fn(async () => ({ approvals_waiting: 3 }));
+    await renderShell();
+    expect(screen.getAllByLabelText('Approvals, 3 waiting').length).toBeGreaterThan(0);
+    expect(screen.getByText('3')).toBeTruthy();
+  });
+
+  it('refreshes when another tab is opened, and shows nothing at zero', async () => {
+    mockBadges = jest.fn().mockResolvedValueOnce({ approvals_waiting: 1 }).mockResolvedValue({ approvals_waiting: 0 });
+    await renderShell();
+    expect(screen.getAllByLabelText('Approvals, 1 waiting').length).toBeGreaterThan(0);
+    await act(async () => {
+      fireEvent.press(screen.getAllByLabelText('Tasks')[0]!);
+    });
+    await act(async () => {});
+    expect(screen.queryAllByLabelText(/waiting/)).toHaveLength(0);
+    expect(screen.getAllByLabelText('Approvals').length).toBeGreaterThan(0);
+    expect(mockBadges.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('reloads when asked (the wake-up, a decision)', async () => {
+    mockBadges = jest.fn().mockResolvedValueOnce({ approvals_waiting: 0 }).mockResolvedValue({ approvals_waiting: 2 });
+    await renderShell();
+    expect(screen.queryAllByLabelText(/waiting/)).toHaveLength(0);
+    await act(async () => refreshBadges());
+    expect(screen.getAllByLabelText('Approvals, 2 waiting').length).toBeGreaterThan(0);
+  });
+
+  it('a failed count never breaks the bar', async () => {
+    mockBadges = jest.fn(async () => {
+      throw new Error('offline');
+    });
+    await renderShell();
+    expect(screen.getAllByLabelText('Approvals').length).toBeGreaterThan(0);
+  });
+});
+
 describe('tab shell', () => {
-  it('defines the tabs from the brief, plus Commitments, People and Drafts, in order', () => {
+  it('defines the tabs from the brief, plus Commitments, People, Inbox and Drafts, in order', () => {
     expect(TABS.map((t) => t.title)).toEqual([
       'Chat',
       'Tasks',
+      'Approvals',
       'Commitments',
       'People',
-      'Approvals',
+      'Inbox',
       'Decision Log',
       'Drafts',
       'Engineering',
@@ -126,8 +172,8 @@ describe('tab shell', () => {
     expect([...TABS, MORE].filter((tab) => inBar(tab, false)).map((t) => t.title)).toEqual([
       'Chat',
       'Tasks',
+      'Approvals',
       'Commitments',
-      'People',
       'More',
     ]);
   });
@@ -137,9 +183,10 @@ describe('tab shell', () => {
 // routes too, so every item under More opened Chat (or "Unmatched route").
 // Each screen's own content must show, not just the path.
 const SHOWN: Record<string, string> = {
-  approvals: 'Nothing waiting for approval',
+  people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  inbox: 'No emails yet',
   engineering: 'No engineering items yet',
   assistants: 'No other assistants yet',
   activity: 'No activity yet',

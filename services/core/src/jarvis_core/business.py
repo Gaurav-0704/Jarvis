@@ -66,8 +66,11 @@ from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.marketing_content import ContentResult
 from jarvis_agents.personal_ceo import Verdict
 from jarvis_agents.roles import Role
+from jarvis_agents.strategy_research import Cost as OptionCost
 from jarvis_agents.strategy_research import (
+    CostLevel,
     Finding,
+    FreeWay,
     Option,
     Point,
     ResearchKind,
@@ -85,7 +88,7 @@ from jarvis_core.db.models import (
     Message,
     Task,
 )
-from jarvis_core.orchestrator import assistant_name
+from jarvis_core.orchestrator import BUDGET_REACHED, PAUSED_MID_RUN, assistant_name
 from jarvis_core.personal import (
     MAX_REVISIONS,
     NO_USABLE_RESULT,
@@ -132,6 +135,13 @@ OPTIONS_HEADER = "Options:"
 DRAFTS_HEADER = "Drafts (kept under Drafts; nothing is posted or sent):"
 BOARD_HEADER = "The Board's view (three fixed members; you decide):"
 STANCE_LABEL = {Stance.PRO: "For", Stance.CON: "Against"}
+# ADR 0043 decided question 3: the four labels the owner sees.
+COST_LABEL = {
+    CostLevel.FREE: "Free",
+    CostLevel.METERED: "Free up to a limit",
+    CostLevel.PAID: "Costs money",
+    CostLevel.UNKNOWN: "Unknown",
+}
 BOARD_STANCE = {board.Stance.FOR: "For", board.Stance.AGAINST: "Against"}
 DRAFT_LABEL = {
     "post": "Post",
@@ -141,6 +151,7 @@ DRAFT_LABEL = {
     "outline": "Outline",
 }
 HELD_BACK = "{n} {what} outside what you asked for {were} held back and not shown."
+COSTS_HELD = "{n} cost {what} with no source {were} held back and not shown."
 QUESTIONS_ONLY = "Before going further, the department needs answers from you."
 BOARD_BRIEF = "The owner asked the Board for a judgment call on these options."
 BUSINESS_NO_USABLE_RESULT = (
@@ -179,6 +190,15 @@ BOARD_NOT_ACCEPTED = (
     "The Business CEO didn't accept the Board's view, so nothing is shown. "
     "You can ask the board again."
 )
+# Stops that hold for the whole turn: once one step hits the kill switch or
+# the day's budget, the later steps don't start and the note is left once
+# (#340).
+TURN_STOPS = frozenset({PAUSED_MID_RUN, BUDGET_REACHED})
+# BOARD_NO_BUDGET is not a turn stop on purpose: the Board needs room for
+# six calls, and what is left may still cover a question. If the question
+# then finds the budget empty too, the owner already has a budget note, so
+# its own budget stop is recorded without a second note (#340 review).
+BUDGET_NOTES = frozenset({BUDGET_REACHED, BOARD_NO_BUDGET})
 _NOTES = {
     NO_USABLE_RESULT: BUSINESS_NO_USABLE_RESULT,
     NOT_ACCEPTED: BUSINESS_NOT_ACCEPTED,
@@ -200,6 +220,7 @@ def claim_kinds(kinds: frozenset[str]) -> frozenset[str]:
         allowed.add("finding")
     if ResearchKind.OPTION.value in kinds:
         allowed |= {f"option_{s.value}" for s in Stance}
+        allowed |= {"option_cost", "option_free"}
     if ResearchKind.DRAFT.value in kinds:
         allowed.add("draft_fact")
     return frozenset(allowed)
@@ -234,17 +255,60 @@ def claims_of(result: ResearchResult) -> list[Claim]:
         Claim(ref="", kind="finding", text=f.text, sources=f.sources)
         for f in result.findings
     ]
-    claims += [
+    for o in result.options:
+        claims += _option_claims(o)
+    return _numbered(claims)
+
+
+def shown_label(cost: OptionCost | None) -> str | None:
+    """The cost label the owner sees, or None for a result from before
+    costs. The level is the model's word, so it is shown only when it
+    travels with cited cost text in one checked claim
+    (:func:`cost_claim_text`); otherwise it shows as Unknown (rule 6).
+    Uncited text never gets here: the parser holds it back."""
+    if cost is None:
+        return None
+    return COST_LABEL[cost.level if cost.text else CostLevel.UNKNOWN]
+
+
+def cost_claim_text(name: str, cost: OptionCost) -> str:
+    """The claim the desk checks for a cost: the label and the text
+    together, so "Free" next to "costs $50 a day" fails L2."""
+    return f"{name}: {COST_LABEL[cost.level]}. {cost.text}"
+
+
+def _option_claims(o: Option) -> list[Claim]:
+    """An option's points, then its cost text and free way when present:
+    each is a claim, grounded in what it cites (ADR 0043 D3). Same order
+    as :func:`render_result`."""
+    claims = [
         Claim(
             ref="",
             kind=f"option_{p.stance.value}",
             text=f"{o.name}: {p.text}",
             sources=p.sources,
         )
-        for o in result.options
         for p in o.points
     ]
-    return _numbered(claims)
+    if o.cost is not None and o.cost.text:
+        claims.append(
+            Claim(
+                ref="",
+                kind="option_cost",
+                text=cost_claim_text(o.name, o.cost),
+                sources=o.cost.sources,
+            )
+        )
+    if o.free_alternative is not None:
+        claims.append(
+            Claim(
+                ref="",
+                kind="option_free",
+                text=f"A free way instead of {o.name}: {o.free_alternative.text}",
+                sources=o.free_alternative.sources,
+            )
+        )
+    return claims
 
 
 def check_scope(
@@ -279,7 +343,7 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
     lines: list[str] = []
     n = 0
     cited = {s for f in result.findings for s in f.sources} | {
-        s for o in result.options for p in o.points for s in p.sources
+        s for o in result.options for c in _option_claims(o) for s in c.sources
     }
     if result.findings:
         web = any(s.startswith("web:") for s in cited)
@@ -292,14 +356,32 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
             lines.append("")
         lines.append(OPTIONS_HEADER)
         for o in result.options:
-            lines.append(f"- {o.name}")
+            shown = shown_label(o.cost)
+            label = "" if shown is None else f" ({shown})"
+            lines.append(f"- {o.name}{label}")
             for p in o.points:
                 n += 1
                 lines.append(f"  - {STANCE_LABEL[p.stance]}: {p.text} [I{n}]")
-    if held_back:
+            if o.cost is not None and o.cost.text:
+                n += 1
+                lines.append(f"  - Cost: {o.cost.text} [I{n}]")
+            if o.free_alternative is not None:
+                n += 1
+                lines.append(f"  - Free way: {o.free_alternative.text} [I{n}]")
+    notes = [_held_line(held_back)] if held_back else []
+    if result.costs_held:
+        k = result.costs_held
+        notes.append(
+            COSTS_HELD.format(
+                n=k,
+                what="note" if k == 1 else "notes",
+                were="was" if k == 1 else "were",
+            )
+        )
+    if notes:
         if lines:
             lines.append("")
-        lines.append(_held_line(held_back))
+        lines += notes
     return "\n".join(lines) if lines else None
 
 
@@ -321,12 +403,29 @@ def research_json(result: ResearchResult) -> str:
                         }
                         for p in o.points
                     ],
+                    **_stored_cost(o),
                 }
                 for o in result.options
             ],
         },
         ensure_ascii=False,
     )
+
+
+def _stored_cost(o: Option) -> dict[str, Any]:
+    if o.cost is None:
+        return {}
+    free = o.free_alternative
+    return {
+        "cost": {
+            "level": o.cost.level.value,
+            "text": o.cost.text,
+            "sources": list(o.cost.sources),
+        },
+        "free_alternative": None
+        if free is None
+        else {"text": free.text, "sources": list(free.sources)},
+    }
 
 
 def research_from_json(text: str) -> ResearchResult:
@@ -348,6 +447,19 @@ def research_from_json(text: str) -> ResearchResult:
                         sources=tuple(p["sources"]),
                     )
                     for p in o["points"]
+                ),
+                cost=None
+                if o.get("cost") is None
+                else OptionCost(
+                    level=CostLevel(o["cost"]["level"]),
+                    text=o["cost"]["text"],
+                    sources=tuple(o["cost"]["sources"]),
+                ),
+                free_alternative=None
+                if o.get("free_alternative") is None
+                else FreeWay(
+                    text=o["free_alternative"]["text"],
+                    sources=tuple(o["free_alternative"]["sources"]),
                 ),
             )
             for o in data["options"]
@@ -376,6 +488,7 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
         "options": len(result.options),
         "points": sum(len(o.points) for o in result.options),
         "questions_dropped": result.dropped_questions,
+        "costs_held": result.costs_held,
     }
 
 
@@ -573,8 +686,10 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        stopped = False
+        stopped = halted = budget_noted = False
         for _, step in sorted(steps):
+            if halted:
+                break
             # Each step stops on its own and the other request is still
             # answered in this pass, so a pending Board never fires later on
             # an unrelated message (review of #329). Its note is posted at
@@ -586,9 +701,12 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
                     _board(run, task, today, time_zone, thread, pending_board)
             except _Stop as stop:
                 run.db.rollback()
-                run.add("system", _NOTES.get(stop.note, stop.note))
+                if not (budget_noted and stop.note in BUDGET_NOTES):
+                    run.add("system", _NOTES.get(stop.note, stop.note))
+                budget_noted = budget_noted or stop.note in BUDGET_NOTES
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
                 stopped = True
+                halted = stop.note in TURN_STOPS
         if stopped:
             # The turn still ends as stopped: the run takes no further pass,
             # as for any stop. The notes are already in the thread.
@@ -644,6 +762,7 @@ def _work(
         "agent.plan",
         {
             "department": plan.department.value if plan.department else "none",
+            "cost": plan.cost.value,
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
             # The owner message this turn answers, and how many read pages
@@ -814,28 +933,31 @@ def board_input(
     scope: str, thread: Sequence[ThreadMessage], research: ResearchResult
 ) -> board.BoardInput:
     """What every member sees: the scope, the owner's thread and the
-    research, its findings and points tagged with their ``I`` refs."""
+    research, its findings, points, costs and free ways tagged with their
+    ``I`` refs, in :func:`claims_of` order."""
     claims = claims_of(research)
     by_ref = iter(claims)
-    data = {
-        "findings": [
-            {"ref": next(by_ref).ref, "text": f.text} for f in research.findings
-        ],
-        "options": [
-            {
-                "name": o.name,
-                "points": [
-                    {
-                        "ref": next(by_ref).ref,
-                        "stance": p.stance.value,
-                        "text": p.text,
-                    }
-                    for p in o.points
-                ],
+    findings = [{"ref": next(by_ref).ref, "text": f.text} for f in research.findings]
+    options: list[dict[str, object]] = []
+    for o in research.options:
+        entry: dict[str, object] = {
+            "name": o.name,
+            "points": [
+                {"ref": next(by_ref).ref, "stance": p.stance.value, "text": p.text}
+                for p in o.points
+            ],
+        }
+        if o.cost is not None:
+            entry["cost"] = shown_label(o.cost)
+            if o.cost.text:
+                entry["cost_text"] = {"ref": next(by_ref).ref, "text": o.cost.text}
+        if o.free_alternative is not None:
+            entry["free_way"] = {
+                "ref": next(by_ref).ref,
+                "text": o.free_alternative.text,
             }
-            for o in research.options
-        ],
-    }
+        options.append(entry)
+    data = {"findings": findings, "options": options}
     return board.BoardInput(
         scope=scope,
         thread=thread,
@@ -969,6 +1091,9 @@ def _board(
 ) -> None:
     if _answered(run, request):
         return
+    # The kill switch is checked before anything else: a paused turn leaves
+    # no Board trace at all, not even a refusal or a budget hold (#340).
+    run.gate_open(BOARD_ACTOR)
     asked = {"request": Ref(request.source_id)}
     name = assistant_name(run.db, run.owner_id)
     stored = latest_research(run)

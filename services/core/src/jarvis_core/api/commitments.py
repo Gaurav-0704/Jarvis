@@ -1,4 +1,4 @@
-"""Commitments API (#52): list, edit, accept, complete, dismiss.
+"""Commitments API (#52): list, edit, accept, complete, reopen, dismiss.
 
 Reminders are commitments with direction ``self`` (#74); ``who`` is the
 person a reminder is about, or empty. A promise (``by_me``, ``to_me``)
@@ -13,6 +13,7 @@ Status moves:
 
 * ``suggested`` -> ``open`` (accept) or ``dismissed``
 * ``open`` -> ``done`` (complete) or ``dismissed``
+* ``done`` -> ``open`` (reopen, #366): completed by mistake, or not over yet
 
 Anything else is a 409. Only ``suggested`` and ``open`` rows can be edited.
 """
@@ -54,6 +55,7 @@ EDITABLE = ("suggested", "open")
 MOVES: dict[str, tuple[tuple[str, ...], str]] = {
     "accept": (("suggested",), "open"),
     "complete": (("open",), "done"),
+    "reopen": (("done",), "open"),
     "dismiss": (("suggested", "open"), "dismissed"),
 }
 
@@ -219,6 +221,8 @@ def _move(
     row.status = to
     if to == "done":
         row.completed_at = datetime.now(UTC)
+    if action == "reopen":
+        row.completed_at = None
     if to == "open":
         people.mark_known(db, row.person_id)  # the owner confirmed this person
     return _record(db, principal, row, action, {"from": previous, "to": to})
@@ -238,6 +242,14 @@ def complete_commitment(
 ) -> CommitmentOut:
     """Mark an open commitment done."""
     return _move("complete", commitment_id, principal, db)
+
+
+@router.post("/{commitment_id}/reopen")
+def reopen_commitment(
+    commitment_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> CommitmentOut:
+    """Reopen a done commitment (#366): it is open again."""
+    return _move("reopen", commitment_id, principal, db)
 
 
 @router.post("/{commitment_id}/dismiss")

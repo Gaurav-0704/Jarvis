@@ -382,9 +382,9 @@ class _Run:
         )
         self.db.commit()
 
-    def call[T](self, actor: str, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        """Gate check for ``actor``, then one model call with no open
-        transaction. Failures become a :class:`_Stop` with a plain note."""
+    def gate_open(self, actor: str) -> None:
+        """The gate check every model call makes, on its own: a step that
+        holds budget or records a start checks it first (#340)."""
         self.alive()
         verdict = gate.check(
             self.db,
@@ -396,6 +396,11 @@ class _Run:
         if verdict.decision is not Decision.ALLOW:
             raise _Stop(PAUSED_MID_RUN)
         self.db.commit()
+
+    def call[T](self, actor: str, fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """Gate check for ``actor``, then one model call with no open
+        transaction. Failures become a :class:`_Stop` with a plain note."""
+        self.gate_open(actor)
         try:
             result = anyio.from_thread.run(fn)
         except BudgetExceededError:
@@ -472,6 +477,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         "agent.plan",
         {
             "department": plan.department.value if plan.department else "none",
+            "cost": plan.cost.value,
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
         },

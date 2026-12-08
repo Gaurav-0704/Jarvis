@@ -1,6 +1,6 @@
 # Privacy policy
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 This policy covers the **Jarvis software** (this repository and the apps built from it) and the instance its maintainer runs for their own use. Jarvis is **self-hosted**:
 - Each instance runs on its operator's own computer, with the operator's own keys and accounts.
@@ -39,6 +39,14 @@ Sensitive fields are **encrypted in the database** with keys only the operator h
 **Nothing is sent without your approval:** no email, message, booking or call goes to anyone without your passkey approval. The one exception is the emergency call to your own number, which you approve once, in advance, as a standing approval. Gmail access can't send email.
 
 **Not done:** no advertising, no selling or sharing of data, no use of your data to train models by the project, no tracking.
+
+## The phone apps
+The iOS and Android apps (when published) are clients of your own instance, like the web app:
+- **They talk only to your instance.** They contain no analytics, crash-reporting, advertising or tracking code, and they send nothing to the project.
+- **On the phone, they keep one thing:** your session token, in the iOS Keychain or Android Keystore.
+- **Permissions:** they ask for network access only. They don't use the camera, microphone, location, contacts or photos.
+- **The app stores:** Apple and Google handle downloads and updates under their own privacy policies.
+- **Native notifications** aren't built yet. When they are, Apple's and Google's push services will receive a device push token and the same fixed generic text as Web Push, and this policy will say so before they ship.
 
 ## Google user data
 The use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements:

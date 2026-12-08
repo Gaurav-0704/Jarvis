@@ -6,6 +6,7 @@ import threading
 from typing import Any
 
 import pytest
+from sealed_check import is_envelope
 from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import Engine, text
@@ -504,7 +505,7 @@ def test_names_and_ceremony_state_are_sealed(
     assert r.status_code == 200, r.text
     with migrated_engine.connect() as conn:
         (pending,) = conn.execute(text("SELECT payload FROM auth_challenges")).scalars()
-    assert pending.startswith("v1:") and "Plum" not in pending
+    assert is_envelope(pending)  # sealed, not plain (#511)
     auth = SoftAuthenticator()
     r = client.post(
         "/auth/register/verify",

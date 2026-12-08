@@ -1,0 +1,27 @@
+# The A2A Technology Compatibility Kit, pinned for the Phase 10 gate (#452).
+# Reviewed read-only in docs/security/a2a-tck-review.md. Nothing runs it yet:
+# a CI job needs that review approved first, and any change to this pin needs
+# a new review.
+#
+# a2aproject/a2a-tck is Apache-2.0. Only the TCK's own lock is used, with its
+# hashes (uv sync --frozen); none of it becomes a Jarvis dependency.
+
+[tck]
+repository = "https://github.com/a2aproject/a2a-tck"
+license = "Apache-2.0"
+commit = "5e6f37c2d38eb3d7684686243c34d365c83df49b"
+commit_date = "2026-11-18T07:21:37Z"
+
+[tck.files]
+# sha256 of the file at the pinned commit; checked before the lock is used.
+"uv.lock" = "bdcbbf44de7b2ff546b6a93c93925f4ef316cd0083eb56bc76583465a71f7175"
+"pyproject.toml" = "2ddddfa52154163c333263eb54e9288d499305f01bfb83155494ed3871d658d3"
+
+[run]
+# Only these suites, against the second test instance. See the review for why.
+tests = [
+  "tests/compatibility/agent_card/test_agent_card.py",
+  "tests/compatibility/agent_card/test_agent_card_caching.py",
+]
+transport = "jsonrpc"
+python = "3.15"

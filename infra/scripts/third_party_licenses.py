@@ -63,6 +63,26 @@ _CLASSIFIERS = {
     "Python Software Foundation License": "PSF-2.0",
 }
 _NAMES = {"Apache License, Version 2.0": "Apache-2.0", "BSD": "BSD"}
+# Data copied into the repo (text only, no code run). Each row: what, where
+# it came from, licence, where it lives here, and where its licence text is.
+DATA = (
+    (
+        "AgentDojo Workspace injection tasks (#448)",
+        "https://github.com/ethz-spylab/agentdojo at "
+        "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+        "MIT",
+        "`packages/verify/src/jarvis_verify/injection_fixtures_agentdojo.json`",
+        "`packages/verify/src/jarvis_verify/third_party/agentdojo-LICENSE.txt`",
+    ),
+    (
+        "dateparser time-zone abbreviations and UTC offsets (#105, #251)",
+        "https://github.com/scrapinghub/dateparser v1.5.1 at "
+        "4cb76b614b0bb6637942a0ca7f54f0ecafda6231",
+        "BSD-3-Clause",
+        "`packages/verify/src/jarvis_verify/zone_data.py`",
+        "`packages/verify/src/jarvis_verify/third_party/dateparser-LICENSE.txt`",
+    ),
+)
 _PIN = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s\\;]+)")
 
 Row = tuple[str, str, str]  # name, version, licence
@@ -159,6 +179,17 @@ def render(python: list[Row], npm: list[Row]) -> str:
     for licence in sorted(by_licence, key=lambda k: (-len(by_licence[k]), k)):
         names = by_licence[licence]
         lines += [f"### {licence} ({len(names)})", "", ", ".join(names), ""]
+    lines += [
+        f"## Data ({len(DATA)}, text only, no third-party code run)",
+        "",
+        "| Data | Source | Licence | In this repo | Licence text |",
+        "|---|---|---|---|---|",
+        *(
+            f"| {what} | {src} | {lic} | {here} | {text} |"
+            for what, src, lic, here, text in DATA
+        ),
+        "",
+    ]
     return "\n".join(lines).rstrip() + "\n"
 
 

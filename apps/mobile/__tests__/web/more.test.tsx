@@ -19,6 +19,7 @@ import { MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../../app/(tabs)/activity';
 import DraftsScreen from '../../app/(tabs)/drafts';
+import InboxScreen from '../../app/(tabs)/inbox';
 import EngineeringScreen from '../../app/(tabs)/engineering';
 import AssistantsScreen from '../../app/(tabs)/assistants';
 import ApprovalsScreen from '../../app/(tabs)/approvals';
@@ -51,6 +52,7 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     decisions: async () => EMPTY,
     activity: async () => EMPTY,
     drafts: async () => EMPTY,
+    emails: async () => EMPTY,
     engineeringItems: async () => EMPTY,
     pairings: async () => [],
     peers: async () => [],
@@ -114,6 +116,7 @@ const ROUTES = {
   '(tabs)/approvals': ApprovalsScreen,
   '(tabs)/decisions': DecisionsScreen,
   '(tabs)/drafts': DraftsScreen,
+  '(tabs)/inbox': InboxScreen,
   '(tabs)/engineering': EngineeringScreen,
   '(tabs)/assistants': AssistantsScreen,
   '(tabs)/activity': ActivityScreen,
@@ -149,9 +152,10 @@ async function click(label: string) {
 }
 
 const SHOWN: Record<string, string> = {
-  approvals: 'Nothing waiting for approval',
+  people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  inbox: 'No emails yet',
   engineering: 'No engineering items yet',
   assistants: 'No other assistants yet',
   activity: 'No activity yet',
@@ -187,5 +191,22 @@ describe('web build, phone width', () => {
     expect(pathname()).toBe(`/${name}`);
     expect(text()).toContain(SHOWN[name]!);
     expect(text()).not.toMatch(/Unmatched Route/i);
+  });
+});
+
+describe('browser tab title (#382)', () => {
+  it('names the open screen with the owner’s assistant name', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/tasks`);
+    expect(document.title).toBe('Tasks · Friday');
+    await click('More');
+    await click('Open People');
+    expect(document.title).toBe('People · Friday');
+  });
+
+  it('Chat is the assistant itself', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/`);
+    expect(document.title).toBe('Friday');
   });
 });

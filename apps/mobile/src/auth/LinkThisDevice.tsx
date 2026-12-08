@@ -8,6 +8,9 @@ import { useTheme } from '@/theme';
 
 import { useAuth } from './AuthContext';
 
+/** Used when the device name is left empty (#379). */
+export const DEFAULT_LINK_DEVICE = 'Phone';
+
 export const CLAIM_POLL_MS = 3000;
 
 /** A link code from the QR code's URL (`#link=...`), if any. Only the
@@ -76,7 +79,10 @@ export function LinkThisDevice({
   const t = useTheme();
   const [step, setStep] = useState<Step>({ kind: 'enter' });
   const [code, setCode] = useState(initialCode);
-  const [deviceName, setDeviceName] = useState('Phone');
+  // Empty, with the suggestion as a placeholder: a pre-filled value made
+  // typing append to it ("PhoneQA Phone", #379).
+  const [deviceName, setDeviceName] = useState('');
+  const name = deviceName.trim() || DEFAULT_LINK_DEVICE;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -137,7 +143,7 @@ export function LinkThisDevice({
   }
 
   const linkCode = linkCodeFromInput(code);
-  const ready = linkCode && deviceName.trim();
+  const ready = linkCode && name;
   return (
     <View style={styles.form}>
       <Text>
@@ -163,7 +169,7 @@ export function LinkThisDevice({
       />
       <TextInput
         accessibilityLabel="Name for this device"
-        placeholder="Name for this device"
+        placeholder={`Name for this device (${DEFAULT_LINK_DEVICE})`}
         value={deviceName}
         onChangeText={setDeviceName}
         maxLength={64}
@@ -178,7 +184,7 @@ export function LinkThisDevice({
           setBusy(true);
           setError(null);
           try {
-            const { linkId, match } = await startLink({ code: linkCode, deviceName: deviceName.trim() });
+            const { linkId, match } = await startLink({ code: linkCode, deviceName: name });
             setCode(''); // spent: never kept once used
             setStep({ kind: 'waiting', linkId, match });
           } catch (err) {

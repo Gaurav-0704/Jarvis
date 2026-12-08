@@ -7,12 +7,15 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { usePageTitle } from '@/pageTitle';
 import type { EmailView } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
+import { itemLine } from '@/emailItems';
 import { formatDateTime } from '@/format';
+import { onEmailChecked } from '@/google/emailCheck';
 import { appHref } from '@/navigation';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
@@ -25,24 +28,12 @@ const FLAG_TEXT: Record<string, string> = {
   suspicious_links: 'Some links look deceptive. Links are never opened from here.',
 };
 
-export function itemLine(item: EmailView['items'][number]): string {
-  const money = item.amount ? ` ${item.currency} ${item.amount}` : '';
-  const when = item.on_date ?? '';
-  switch (item.kind) {
-    case 'bill':
-      return `Bill${money}, due ${when}`;
-    case 'meeting':
-      return `Meeting on ${when}${item.at_time ? ` at ${item.at_time}` : ''}`;
-    case 'order':
-      return `Order${money}${when ? `, arriving ${when}` : ''}`;
-    default:
-      return `Deadline ${when}`;
-  }
-}
+export { itemLine };
 
 export default function EmailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
+  usePageTitle('Email'); // generic: no personal data in the browser tab (#382)
   const { call } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState<EmailView | null>(null);
@@ -64,8 +55,15 @@ export default function EmailScreen() {
           setFeatures({ drafts: Boolean(s.drafts_enabled), calendar: Boolean(s.calendar_enabled) }),
       )
       .catch(() => undefined);
+    // A finished email check may have read this email (#371).
+    const off = onEmailChecked(() => {
+      call((api) => api.email(id))
+        .then((e) => active && setEmail(e))
+        .catch(() => undefined); // keep what's shown
+    });
     return () => {
       active = false;
+      off();
     };
   }, [call, id]);
 
@@ -85,7 +83,15 @@ export default function EmailScreen() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ headerShown: true, title: 'Email' }} />
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          title: 'Email',
+          // Follow the theme, like the task and person pages (#377).
+          headerStyle: { backgroundColor: t.surface },
+          headerTintColor: t.text,
+        }}
+      />
       <ScrollView contentContainerStyle={styles.content}>
         {error && (
           <Text accessibilityRole="alert" style={{ color: t.danger }}>
