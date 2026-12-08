@@ -395,6 +395,14 @@ def check_client_ip(settings: Settings, env: Mapping[str, str]) -> Result:
             "any client can set its own address and get around the limits.",
             "Unset FORWARDED_ALLOW_IPS, or set it to the proxy's exact address.",
         )
+    networks = sorted(part for part in trusted if _network(part))
+    if header is None and networks:
+        return warn(
+            name,
+            "FORWARDED_ALLOW_IPS trusts whole networks while rate limits use "
+            "the socket address: any client in them can set its own address.",
+            "List the proxy's exact addresses, as JARVIS_TRUSTED_PROXIES requires.",
+        )
     if header is not None and not _on_railway(env):
         return warn(
             name,
@@ -404,6 +412,18 @@ def check_client_ip(settings: Settings, env: Mapping[str, str]) -> Result:
             "JARVIS_TRUSTED_PROXIES (ADR 0031, infra/laptop/compose.yaml).",
         )
     return passed(name, "Rate limits key on an address the client can't set.")
+
+
+def _network(entry: str) -> bool:
+    """A network wider than one address ("10.0.0.0/8", "100.64.0.0/10"), as
+    ``Settings._check_trusted_proxies`` refuses for JARVIS_TRUSTED_PROXIES."""
+    if "/" not in entry:
+        return False
+    try:
+        net = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return False
+    return net.num_addresses > 1
 
 
 def _everyone(entry: str) -> bool:
@@ -423,6 +443,9 @@ _PLACEHOLDERS = frozenset(
 )
 _PLACEHOLDER_START = ("change-me", "changeme", "replace", "your-", "your_", "example")
 _SHORT = 24  # characters; a shared secret shorter than this is guessable
+_SHORT_DB = 16  # characters, for a database password (coordinator, #469)
+# Passwords from tutorials and default images, not secrets.
+_DB_DEFAULTS = frozenset({"postgres", "jarvis", "password", "admin", "root"})
 _SECRETS = {
     "bootstrap_token": "JARVIS_BOOTSTRAP_TOKEN",
     "redactor_token": "JARVIS_REDACTOR_TOKEN",
@@ -493,18 +516,25 @@ def _one_per_job(settings: Settings) -> dict[str, str]:
 
 
 def check_secrets(settings: Settings, env: Mapping[str, str]) -> Result:
-    """No secret is a placeholder ("change-me", "<token>", "null") or, where
-    we choose it, shorter than 24 characters. Names only, never values."""
+    """No secret is a placeholder ("change-me", "<token>", "null") or a
+    default database password ("postgres", "jarvis"); where we choose it, no
+    token is shorter than 24 characters and no database password shorter
+    than 16. Names only, never values."""
     name = "config.secrets"
     values = _secret_values(settings)
-    placeholders = sorted(v for v, s in values.items() if _placeholder(s))
+    db = {v for v in values if v.startswith("the password in ")}
+    placeholders = sorted(
+        v
+        for v, s in values.items()
+        if _placeholder(s) or (v in db and s.lower() in _DB_DEFAULTS)
+    )
     short = sorted(
         _SECRETS[f]
         for f in _CHOSEN
         if _SECRETS[f] in values
         and not _placeholder(values[_SECRETS[f]])
         and len(values[_SECRETS[f]]) < _SHORT
-    )
+    ) + sorted(v for v in db if v not in placeholders and len(values[v]) < _SHORT_DB)
     if placeholders:
         reason = "Placeholder values, not secrets: " + ", ".join(placeholders) + "."
         fix = "Generate real values (docs/OWNER_ACTIONS.md)."
@@ -513,7 +543,8 @@ def check_secrets(settings: Settings, env: Mapping[str, str]) -> Result:
     if short:
         return warn(
             name,
-            f"Shorter than {_SHORT} characters: " + ", ".join(short) + ".",
+            f"Too short ({_SHORT} characters for a token, {_SHORT_DB} for a "
+            "database password): " + ", ".join(short) + ".",
             'Generate longer values (python -c "import secrets; '
             'print(secrets.token_urlsafe(32))").',
         )

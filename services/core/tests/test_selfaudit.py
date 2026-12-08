@@ -478,7 +478,7 @@ def test_trusting_every_address_fails_however_it_is_written(everyone: str) -> No
     settings = Settings(client_ip_source="peer")
     result = config.check_client_ip(settings, {"FORWARDED_ALLOW_IPS": everyone})
     assert result.status is Status.FAIL
-    control = {"FORWARDED_ALLOW_IPS": "10.0.0.0/8"}
+    control = {"FORWARDED_ALLOW_IPS": "10.0.0.5, 10.0.0.6/32"}
     assert config.check_client_ip(settings, control).status is Status.PASS
 
 
@@ -504,3 +504,42 @@ def test_an_unparseable_database_url_does_not_hide_other_findings() -> None:
     )
     assert config.check_secrets(settings, {}).status is Status.WARN
     assert config.check_key_reuse(settings, {}).status is Status.PASS
+
+
+@pytest.mark.parametrize(
+    "network", ["10.0.0.0/8", "0.0.0.0/1", "100.64.0.0/10", "fd00::/8"]
+)
+def test_trusting_a_network_warns(network: str) -> None:
+    """#469 review: any network lets clients in it set their own address."""
+    from jarvis_core.selfaudit import config
+
+    settings = Settings(client_ip_source="peer")
+    env = {"FORWARDED_ALLOW_IPS": f"127.0.0.1,{network}"}
+    assert config.check_client_ip(settings, env).status is Status.WARN
+    exact = {"FORWARDED_ALLOW_IPS": "127.0.0.1,10.0.0.5/32,::1/128"}  # control
+    assert config.check_client_ip(settings, exact).status is Status.PASS
+
+
+@pytest.mark.parametrize("password", ["postgres", "Jarvis", "password", "admin"])
+def test_a_default_database_password_is_flagged(password: str) -> None:
+    from jarvis_core.selfaudit import config
+
+    url = SecretStr(f"postgresql://jarvis_app:{password}@db:5432/jarvis")
+    deployed = Settings(environment=Environment.STAGING, database_url=url)
+    result = config.check_secrets(deployed, {})
+    assert result.status is Status.FAIL
+    assert f":{password}@" not in result.reason and f" {password}," not in result.reason
+    assert "JARVIS_DATABASE_URL" in result.reason  # the variable, never the value
+    local = Settings(environment=Environment.LOCAL, database_url=url)
+    assert config.check_secrets(local, {}).status is Status.WARN
+
+
+def test_a_short_database_password_warns() -> None:
+    from jarvis_core.selfaudit import config
+
+    short = SecretStr("postgresql://jarvis_app:k8Zq2mW9xR@db/jarvis")  # 10 characters
+    settings = Settings(environment=Environment.STAGING, database_url=short)
+    assert config.check_secrets(settings, {}).status is Status.WARN
+    good = SecretStr("postgresql://jarvis_app:" + "k8Zq2mW9xRt4Lp7N" + "@db/jarvis")
+    settings = settings.model_copy(update={"database_url": good})  # control: 16
+    assert config.check_secrets(settings, {}).status is Status.PASS
