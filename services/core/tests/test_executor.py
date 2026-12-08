@@ -30,6 +30,7 @@ from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
     AuthSession,
+    CalendarEvent,
     Decision,
     Device,
     EmailItem,
@@ -260,11 +261,24 @@ def test_a_calendar_event_has_no_attendees_and_survives_a_retry(
     assert "attendees" not in event
     assert fake.event_params[-1]["sendUpdates"] == "none"
     assert len(fake.calendars) == 1
+    # It shows on the Calendar tab (#365), from the approved payload.
+    start = datetime.now(UTC) - timedelta(days=30)
+    window = {
+        "start": start.isoformat(),
+        "end": (start + timedelta(days=90)).isoformat(),
+    }
+    listed = owner.client.get("/calendar/events", params=window, headers=owner.auth)
+    assert listed.status_code == 200, listed.text
+    (shown,) = listed.json()
+    assert shown["title"] == "Meeting (power.example)"
+    assert shown["status"] == "confirmed"
     # A run that stopped mid-call is never run again by itself (ADR D4).
     with owner.factory() as db, db.begin():
         db.execute(update(Approval).values(exec_status="executing"))
     assert _run(owner, fake, approval_id) == "failed:interrupted"
     assert len(fake.events) == 1 and len(fake.calendars) == 1
+    listed = owner.client.get("/calendar/events", params=window, headers=owner.auth)
+    assert len(listed.json()) == 1
 
 
 # --- refusals (S4-1, S4-6, S4-7, S4-8) ------------------------------------------------
@@ -1033,6 +1047,72 @@ def test_a_late_success_never_overwrites_a_failure(
     assert "execute.done_late" in _actions(owner)
 
 
+def _calendar_approval(o: Owner, fake: FakeGoogle) -> uuid.UUID:
+    _connect(o, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(o, fake)
+    r = o.client.post(f"/email/items/{item_id}/propose-event", json={}, headers=o.auth)
+    approval_id = uuid.UUID(r.json()["approval_id"])
+    assert _approve(o, approval_id).status_code == 200
+    return approval_id
+
+
+def _events(o: Owner) -> list[CalendarEvent]:
+    with o.factory() as db:
+        return list(
+            db.scalars(select(CalendarEvent).where(CalendarEvent.owner_id == o.owner))
+        )
+
+
+def test_a_late_calendar_success_records_one_event(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#402 review: the sweep marks the approval failed while Google creates
+    the event. Google has it, so it shows on the Calendar tab (once), and
+    the approval still reads failed."""
+    approval_id = _calendar_approval(owner, fake)
+
+    def swept_meanwhile(request: Any) -> None:
+        if request.method == "POST" and request.url.path.endswith("/events"):
+            fake.on_request = None
+            with owner.factory() as db, db.begin():
+                row = db.get(Approval, approval_id)
+                assert row is not None
+                row.exec_status, row.exec_error = "failed", "interrupted"
+
+    fake.on_request = swept_meanwhile
+    assert _run(owner, fake, approval_id) == "late:failed"
+    events = _events(owner)
+    assert [(e.status, e.source_ref) for e in events] == [
+        ("confirmed", f"approval:{approval_id}")
+    ]
+    with owner.factory() as db:
+        row = db.get(Approval, approval_id)
+        assert row is not None
+        assert (row.exec_status, row.exec_error) == ("failed", "interrupted")
+    assert "execute.done_late" in _actions(owner)
+
+
+def test_an_approval_never_gets_two_calendar_rows(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#402 review: the row is written only if the approval has none yet."""
+    approval_id = _calendar_approval(owner, fake)
+    start = datetime.now(UTC)
+    with owner.factory() as db, db.begin():
+        db.add(
+            CalendarEvent(
+                owner_id=owner.owner,
+                title="Meeting (power.example)",
+                starts_at=start,
+                ends_at=start + timedelta(minutes=30),
+                status="confirmed",
+                source_ref=f"approval:{approval_id}",
+            )
+        )
+    assert _run(owner, fake, approval_id) == "executed"
+    assert len(_events(owner)) == 1
+
+
 def test_a_cancelled_event_is_not_adopted(owner: Owner, fake: FakeGoogle) -> None:
     _connect(owner, fake, drafts=False, calendar=True)
     _, item_id = _email_with_meeting(owner, fake)
@@ -1103,3 +1183,137 @@ def test_an_unknown_stored_zone_is_refused_not_utc(
             db.scalars(select(Approval).where(Approval.owner_id == owner.owner)).all()
             == []
         )
+
+
+def _ask(o: Owner, item_id: uuid.UUID, minutes: int | None = None) -> uuid.UUID:
+    body = {} if minutes is None else {"duration_minutes": minutes}
+    r = o.client.post(
+        f"/email/items/{item_id}/propose-event", json=body, headers=o.auth
+    )
+    assert r.status_code == 200, r.text
+    return uuid.UUID(r.json()["approval_id"])
+
+
+def _calendar_approvals(o: Owner) -> dict[uuid.UUID, str]:
+    with o.factory() as db:
+        rows = db.scalars(
+            select(Approval).where(Approval.action == "calendar.event.create")
+        ).all()
+        return {a.id: a.status for a in rows}
+
+
+def test_one_calendar_proposal_per_item_while_it_waits(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#373: asking again with the same event returns the waiting proposal;
+    once that one is decided or expired, a new one is made."""
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    first = _ask(owner, item_id)
+    assert _ask(owner, item_id) == first
+    assert _calendar_approvals(owner) == {first: "pending"}
+
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval)
+            .where(Approval.id == first)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+    second = _ask(owner, item_id)
+    assert second != first
+
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval).where(Approval.id == second).values(status="rejected")
+        )
+    third = _ask(owner, item_id)
+    assert third not in (first, second)
+    assert len(_calendar_approvals(owner)) == 3
+
+
+def test_a_changed_event_replaces_the_waiting_proposal(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#406 review: another duration or time zone is a new proposal; the
+    stale one is superseded (expired, audited), so one stays pending."""
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    hour = _ask(owner, item_id)
+    half = _ask(owner, item_id, minutes=30)
+    assert half != hour
+    assert _calendar_approvals(owner) == {hour: "expired", half: "pending"}
+    assert _ask(owner, item_id, minutes=30) == half
+
+    with owner.factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner.owner)
+            .values(time_zone="Europe/London")
+        )
+    zoned = _ask(owner, item_id, minutes=30)
+    assert zoned != half
+    assert _calendar_approvals(owner) == {
+        hour: "expired",
+        half: "expired",
+        zoned: "pending",
+    }
+    assert _actions(owner).count("approval.superseded") == 2
+    r = owner.client.post(f"/approvals/{half}/approve/options", headers=owner.auth)
+    assert r.status_code == 409  # superseded: can never be approved
+
+
+def test_a_stale_proposal_is_not_returned_once_calendar_is_off(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#406 review: the checks run before any reuse."""
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    _ask(owner, item_id)
+    with owner.factory() as db, db.begin():
+        conn = db.scalars(select(GoogleConnection)).one()
+        conn.scope = " ".join(p for p in conn.scope.split() if p != CALENDAR_APP)
+    r = owner.client.post(
+        f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+    )
+    assert r.status_code == 409 and r.json()["detail"] == "calendar_not_enabled"
+
+
+def test_another_owners_item_is_404_to_propose(owner: Owner, fake: FakeGoogle) -> None:
+    from jarvis_core.db.models import User
+
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    other = uuid.uuid4()
+    with owner.factory() as db, db.begin():
+        db.add(User(id=other, owner_id=other, display_name="Other"))
+        db.flush()
+        db.execute(update(EmailItem).values(owner_id=other))
+    r = owner.client.post(
+        f"/email/items/{item_id}/propose-event", json={}, headers=owner.auth
+    )
+    assert r.status_code == 404
+    assert _calendar_approvals(owner) == {}
+
+
+def test_two_concurrent_asks_leave_one_pending(owner: Owner, fake: FakeGoogle) -> None:
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    barrier = threading.Barrier(2)
+    ids: list[uuid.UUID] = []
+    errors: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            barrier.wait()
+            ids.append(_ask(owner, item_id))
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(set(ids)) == 1
+    assert list(_calendar_approvals(owner).values()) == ["pending"]

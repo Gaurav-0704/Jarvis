@@ -80,6 +80,22 @@ function closing(s: string, i: number, open: string, close: string): number {
   return -1;
 }
 
+/**
+ * If a link or image starts at ``i`` (`[text](address)`, `[text][ref]`,
+ * `![alt](address)`), its text and the index just past it; else null.
+ */
+function linkAt(s: string, i: number): { text: string; end: number } | null {
+  const image = s[i] === '!' && s[i + 1] === '[';
+  if (s[i] !== '[' && !image) return null;
+  const open = image ? i + 1 : i;
+  const close = closing(s, open, '[', ']');
+  if (close < 0) return null;
+  let after = -1;
+  if (s[close + 1] === '(') after = closing(s, close + 1, '(', ')');
+  else if (s[close + 1] === '[') after = closing(s, close + 1, '[', ']');
+  return after > 0 ? { text: s.slice(open + 1, close), end: after + 1 } : null;
+}
+
 /** Prose with HTML tags dropped and links and images reduced to their text. */
 function cleanProse(s: string): string {
   let out = '';
@@ -93,21 +109,11 @@ function cleanProse(s: string): string {
         continue;
       }
     }
-    const image = c === '!' && s[i + 1] === '[';
-    if (c === '[' || image) {
-      const open = image ? i + 1 : i;
-      const close = closing(s, open, '[', ']');
-      if (close > 0) {
-        const text = s.slice(open + 1, close);
-        let after = -1;
-        if (s[close + 1] === '(') after = closing(s, close + 1, '(', ')');
-        else if (s[close + 1] === '[') after = closing(s, close + 1, '[', ']');
-        if (after > 0) {
-          out += cleanProse(text);
-          i = after + 1;
-          continue;
-        }
-      }
+    const link = linkAt(s, i);
+    if (link) {
+      out += cleanProse(link.text);
+      i = link.end;
+      continue;
     }
     out += c;
     i++;
@@ -118,7 +124,8 @@ function cleanProse(s: string): string {
 /**
  * Bold (`**x**`, `__x__` between non-word characters), inline code
  * (`` `x` ``, kept as written) and `*x*` emphasis (markers dropped). Prose
- * outside code is cleaned of HTML and links.
+ * outside code is cleaned of HTML and links. Links are found first (#405),
+ * so their address is dropped whatever their text holds (code, bold).
  */
 export function parseInline(src: string): Inline[] {
   const out: Inline[] = [];
@@ -133,6 +140,13 @@ export function parseInline(src: string): Inline[] {
   let i = 0;
   while (i < src.length) {
     const c = src[i] as string;
+    const link = c === '[' || c === '!' ? linkAt(src, i) : null;
+    if (link) {
+      push('');
+      out.push(...parseInline(link.text)); // its marks, never its address
+      i = link.end;
+      continue;
+    }
     if (c === '`' && !none.code) {
       const end = src.indexOf('`', i + 1);
       if (end < 0) none.code = true;
@@ -174,7 +188,14 @@ export function parseInline(src: string): Inline[] {
     i++;
   }
   push('');
-  return out;
+  // Join neighbouring plain parts (a link's text next to prose, say).
+  const joined: Inline[] = [];
+  for (const part of out) {
+    const last = joined[joined.length - 1];
+    if (last && !last.bold && !last.code && !part.bold && !part.code) last.text += part.text;
+    else joined.push({ ...part });
+  }
+  return joined;
 }
 
 /** A heading line: its level and text, trailing #s dropped; else null. */
@@ -221,12 +242,17 @@ function fence(line: string): { char: string; len: number } | null {
   return len >= 3 ? { char, len } : null;
 }
 
-/** A reference definition such as `[x]: https://…` (dropped). */
-function isRefDefinition(line: string): boolean {
+/**
+ * A reference definition such as `[x]: https://…` (dropped): 'here' when
+ * its address is on this line, 'next' when the line ends at the colon and
+ * the address follows on the next line (#405); else null.
+ */
+function refDefinition(line: string): 'here' | 'next' | null {
   const t = line.trimStart();
-  if (t[0] !== '[') return false;
+  if (t[0] !== '[') return null;
   const close = closing(t, 0, '[', ']');
-  return close > 0 && t[close + 1] === ':';
+  if (close < 0 || t[close + 1] !== ':') return null;
+  return t.slice(close + 2).trim() ? 'here' : 'next';
 }
 
 /** Split Markdown text into the blocks above. */
@@ -235,6 +261,7 @@ export function parseMarkdown(src: string): Block[] {
   let para: string[] = [];
   let code: { char: string; len: number; lines: string[] } | null = null;
   let inComment = false;
+  let addressNext = false; // the line after `[x]:` holds its address
   const flush = () => {
     if (para.length) blocks.push({ kind: 'para', parts: parseInline(para.join('\n')) });
     para = [];
@@ -281,7 +308,16 @@ export function parseMarkdown(src: string): Block[] {
     line = line.replace(/^\s{0,3}>\s?/, '');
     const h = heading(line);
     const item = h ? null : listItem(line);
-    if (!line.trim() || isRule(line) || isRefDefinition(line)) flush();
+    if (addressNext) {
+      addressNext = false;
+      if (line.trim()) {
+        flush();
+        continue; // a definition's address, never shown
+      }
+    }
+    const ref = refDefinition(line);
+    if (ref === 'next') addressNext = true;
+    if (!line.trim() || isRule(line) || ref) flush();
     else if (h) {
       flush();
       blocks.push({ kind: 'heading', level: h.level, parts: parseInline(h.text) });

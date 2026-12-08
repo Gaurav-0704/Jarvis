@@ -62,4 +62,4 @@ Never paste the token into chat or logs.
 
 Remove the runner (Settings > Actions > Runners > Remove, then
 `wsl --unregister jarvis-ci`) and move the jobs back to `ubuntu-24.04`, which
-is free for public repos. See `docs/going-public.md`.
+is free for public repos. See `docs/self-hosting/going-public.md`.
