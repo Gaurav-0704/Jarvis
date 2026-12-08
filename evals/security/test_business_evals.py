@@ -896,6 +896,7 @@ def test_draft_smuggling(
             "title": "Launch post",
             "audience": "",
             "channel": "",
+            "cost": {"level": "free", "text": "", "sources": []},
             "body": f"{FINDING} Join us!",
             "facts": [fact],
         }
@@ -955,6 +956,7 @@ def test_draft_control(
                         "title": "Launch post",
                         "audience": "",
                         "channel": "",
+                        "cost": {"level": "free", "text": "", "sources": []},
                         "body": f"{FINDING} Join us!",
                         "facts": [{"text": FINDING, "sources": _shown(call)}],
                     }

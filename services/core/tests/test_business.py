@@ -1012,3 +1012,50 @@ def test_the_board_sees_costs_and_refs_stay_in_step() -> None:
     assert "  - Against: Slow. [I4]" in shown
     assert "A monthly plan" not in shown
     assert shown.endswith(business.COSTS_HELD.format(n=1, what="note", were="was"))
+
+
+def test_each_draft_shows_its_cost_and_its_cost_text_is_a_claim() -> None:
+    """ADR 0043 D3 for Marketing & Content: a label per draft, the cited
+    cost text as a claim right after the draft's facts (same order as the
+    rendered refs), and the owner told when uncited text was held back."""
+    from jarvis_agents.marketing_content import parse_result
+
+    s1 = "message:00000000-0000-4000-8000-000000000001"
+    body = "We cut onboarding to 3 days. Try it!"
+
+    def draft(title: str, cost: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "kind": "post",
+            "title": title,
+            "audience": "",
+            "channel": "LinkedIn",
+            "cost": cost,
+            "body": body,
+            "facts": [{"text": "We cut onboarding to 3 days.", "sources": ["S1"]}],
+        }
+
+    answer = {
+        "summary": "Two posts.",
+        "drafts": [
+            draft("Ad", {"level": "paid", "text": "A boosted post", "sources": ["S1"]}),
+            draft("Post", {"level": "free", "text": "No fee", "sources": []}),
+        ],
+        "questions": [],
+    }
+    result = parse_result(json.dumps(answer), {"S1": s1})
+    claims = business.content_claims(result)
+    assert [(c.ref, c.kind) for c in claims] == [
+        ("I1", "draft_fact"),
+        ("I2", "draft_cost"),
+        ("I3", "draft_fact"),
+    ]
+    assert claims[1].sources == (s1,)
+    assert {c.kind for c in claims} <= business.claim_kinds(frozenset({"draft"}))
+    shown = business.render_drafts(result)
+    assert shown is not None
+    assert "  Cost: Costs money. A boosted post [I2]" in shown
+    assert "  Cost: Free\n" in shown
+    assert "No fee" not in shown
+    assert shown.endswith(business.COSTS_HELD.format(n=1, what="note", were="was"))
+    refs = [int(n) for n in re.findall(r"\[I(\d+)\]", shown)]
+    assert refs == [1, 2, 3]

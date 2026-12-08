@@ -111,6 +111,7 @@ def drafts(call: ProviderCall, **draft: Any) -> str:
         "title": "Faster onboarding",
         "audience": "founders",
         "channel": "LinkedIn",
+        "cost": {"level": "free", "text": "", "sources": []},
         "body": BODY,
         "facts": [{"text": "We cut onboarding to 3 days.", "sources": _cite(call)}],
     }

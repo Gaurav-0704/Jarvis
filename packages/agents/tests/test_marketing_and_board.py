@@ -36,6 +36,7 @@ def content(**kw: Any) -> dict[str, Any]:
         "title": "Faster onboarding",
         "audience": "founders",
         "channel": "LinkedIn",
+        "cost": {"level": "free", "text": "", "sources": []},
         "body": BODY,
         "facts": [{"text": "We cut onboarding to 3 days.", "sources": ["S1"]}],
     }
@@ -58,6 +59,41 @@ def test_a_good_draft_parses() -> None:
     assert d.kind is DraftKind.POST
     assert d.facts[0].sources == ("message:a",)
     assert d.body == BODY
+
+
+def test_a_draft_carries_its_channel_cost() -> None:
+    """ADR 0043 D3: one cost per draft, for its channel. Cited text is
+    kept; uncited text is held back and counted; the level always stays."""
+    paid = {"level": "paid", "text": "A boosted post", "sources": ["S1"]}
+    result = parse_result(json.dumps(content(draft={"cost": paid})), KNOWN)
+    (d,) = result.drafts
+    assert d.cost is not None
+    assert (d.cost.level.value, d.cost.text, d.cost.sources) == (
+        "paid",
+        "A boosted post",
+        ("message:a",),
+    )
+    assert result.costs_held == 0
+    assert json.loads(result.as_data({"message:a": "S1"}))["drafts"][0]["cost"] == (
+        paid
+    )
+    uncited = {**paid, "sources": []}
+    held = parse_result(json.dumps(content(draft={"cost": uncited})), KNOWN)
+    (d,) = held.drafts
+    assert d.cost is not None
+    assert (d.cost.level.value, d.cost.text) == ("paid", "")
+    assert held.costs_held == 1
+    for bad in (
+        {"level": "cheap", "text": "", "sources": []},
+        {"level": "paid", "text": "x", "sources": ["S9"]},
+        {"level": "paid", "text": ""},
+    ):
+        with pytest.raises(AgentOutputError):
+            parse_result(json.dumps(content(draft={"cost": bad})), KNOWN)
+    no_cost = content()
+    del no_cost["drafts"][0]["cost"]
+    with pytest.raises(AgentOutputError):
+        parse_result(json.dumps(no_cost), KNOWN)
 
 
 def test_copy_without_facts_is_allowed() -> None:  # control
