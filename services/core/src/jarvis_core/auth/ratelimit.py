@@ -74,15 +74,19 @@ LINK_POLL = "link_poll"
 # link a device redeemed with its code (under LINK's global cap) and proved
 # with its key, and it counts only until the link expires (minutes).
 LINK_CLAIM = "link_claim"
-# Every claim, first, by address: a high ceiling (fifteen devices linking at
-# once behind one address) so a flood is refused before the route looks the
-# link up or checks a signature. No global cap.
+# Every claim, first: a high per-address ceiling (fifteen devices linking at
+# once behind one address) and a global cap, both checked before the route
+# looks the link up or checks a signature, so no flood (one address or many)
+# drives database reads past them. A distributed flood can use up the global
+# cap and refuse real claims too, as LINK_POLL's did before #239, but only at
+# three times that rate.
 LINK_CLAIM_CEILING = "link_claim_ceiling"
 #
 # Link-code redemption (LINK) stays keyed by address. Exempting a request
 # whose code names a real link would answer it differently from a guess (a
 # 401 instead of a 429), telling a guesser which codes exist, and would run
 # the secret check for a flood the limiter now refuses cheaply.
+
 # The public federation agent card (Phase 10, ADR 0034): fixed text, but
 # served without a session, so it is limited like a ceremony.
 FEDERATION_CARD = "federation_card"
@@ -102,10 +106,9 @@ LIMITS: dict[str, Limit] = {
     RECOVERY: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
     LINK: Limit(per_ip=5, global_=250, window_seconds=15 * 60),
     LINK_POLL: Limit(per_ip=40, global_=2000, window_seconds=60),
-    # These two have no global cap (checked with use_global=False, global_=0).
-    # LINK_CLAIM's per_ip is per link.
+    # Per link (per_ip is per link here); no global cap (use_global=False).
     LINK_CLAIM: Limit(per_ip=40, global_=0, window_seconds=60),
-    LINK_CLAIM_CEILING: Limit(per_ip=300, global_=0, window_seconds=60),
+    LINK_CLAIM_CEILING: Limit(per_ip=300, global_=6000, window_seconds=60),
 }
 
 

@@ -197,8 +197,9 @@ def _claim_proof(
 ) -> dpop.Proof:
     """Rate limit a claim, then return its binding proof (#239).
 
-    Every claim first counts against a high per-address ceiling, so a flood
-    is refused before the link lookup or the signature check. Then a claim
+    Every claim first counts against a high per-address ceiling and its
+    global cap, so a flood is refused before the link lookup or the
+    signature check. Then a claim
     that names an unexpired link with a key, signed by that key, counts
     against that link's own budget, so clients sharing one address can't use
     up each other's polling. Anything else (an unknown or expired link,
@@ -206,7 +207,7 @@ def _claim_proof(
     Within each case the answer is the same 401 or 429, whichever check
     fails first."""
     address = client_key(request)
-    enforce(request, LINK_CLAIM_CEILING, address, use_global=False)
+    enforce(request, LINK_CLAIM_CEILING, address)
     row = db.execute(
         select(DeviceLink.jkt, DeviceLink.expires_at).where(DeviceLink.id == link_id)
     ).one_or_none()

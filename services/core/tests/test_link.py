@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, KEYS, ClientKey, SoftAuthenticator, issue_session
-from sqlalchemy import Engine, select, text, update
+from sqlalchemy import Engine, event, select, text, update
 from sqlalchemy.orm import Session
 
 from jarvis_core import audit
@@ -944,14 +944,21 @@ def test_non_ascii_digits_are_a_wrong_number_not_a_500(
 
 
 def _small_limits(
-    client: TestClient, n: int = 3, *, poll_global: int = 1000, ceiling: int = 1000
+    client: TestClient,
+    n: int = 3,
+    *,
+    poll_global: int = 1000,
+    ceiling: int = 1000,
+    ceiling_global: int = 1000,
 ) -> None:
     """A fresh limiter whose claim budgets are ``n`` a minute, so the tests
     reach them quickly (the real ones are 40)."""
     limits = dict(LIMITS)
     limits[LINK_POLL] = Limit(per_ip=n, global_=poll_global, window_seconds=60)
     limits[LINK_CLAIM] = Limit(per_ip=n, global_=0, window_seconds=60)
-    limits[LINK_CLAIM_CEILING] = Limit(per_ip=ceiling, global_=0, window_seconds=60)
+    limits[LINK_CLAIM_CEILING] = Limit(
+        per_ip=ceiling, global_=ceiling_global, window_seconds=60
+    )
     client.app.state.rate_limiter = RateLimiter(limits)  # type: ignore[attr-defined]
 
 
@@ -1053,4 +1060,49 @@ def test_the_address_ceiling_refuses_before_any_lookup(
     assert phone.claim().status_code == 202
     assert _stranger_claim(client) == 401  # control: under the ceiling
     assert phone.claim().status_code == 429  # every claim from it counts
+    assert _stranger_claim(client) == 429
+
+
+def test_a_flood_of_unknown_ids_is_refused_before_any_database_read(
+    client: TestClient,
+) -> None:
+    """Many addresses (here: the ceiling's global cap) sending random link
+    ids: past the cap, a claim is refused without looking anything up."""
+    engine: Engine = client.app.state.engine  # type: ignore[attr-defined]
+    reads: list[str] = []
+
+    def note(_c: Any, _cur: Any, statement: str, *_a: Any) -> None:
+        if "device_links" in statement:
+            reads.append(statement)
+
+    _small_limits(client, n=100, ceiling_global=2)
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        assert [_stranger_claim(client) for _ in range(2)] == [401] * 2
+        assert reads  # control: under the cap, the link is looked up
+        reads.clear()
+        assert [_stranger_claim(client) for _ in range(5)] == [429] * 5
+        assert reads == []
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+
+
+def test_a_link_that_expires_mid_window_drops_to_the_address(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    phone = NewDevice(client)
+    phone.up_to_waiting(_start(client, owner["token"])["code"])
+    _small_limits(client)
+    assert [phone.claim().status_code for _ in range(2)] == [202] * 2  # per link
+    assert _stranger_claim(client) == 401  # one of the address's three
+    with migrated_engine.begin() as conn:
+        conn.execute(
+            update(DeviceLink)
+            .where(DeviceLink.id == uuid.UUID(str(phone.link_id)))
+            .values(expires_at=datetime(2000, 1, 1, tzinfo=UTC))
+        )
+    # Now its claims count against the address: two left there, not the
+    # one left in the link's own budget.
+    assert [phone.claim().status_code for _ in range(2)] == [410] * 2
+    assert phone.claim().status_code == 429
     assert _stranger_claim(client) == 429
