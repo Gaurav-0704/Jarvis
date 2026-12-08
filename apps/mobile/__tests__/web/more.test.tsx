@@ -149,7 +149,7 @@ async function click(label: string) {
 }
 
 const SHOWN: Record<string, string> = {
-  approvals: 'Nothing waiting for approval',
+  people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
   engineering: 'No engineering items yet',

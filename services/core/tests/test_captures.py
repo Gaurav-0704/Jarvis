@@ -349,19 +349,53 @@ def test_a_failed_turn_is_failed(
     cap = _capture(client, h)
     task_id = uuid.UUID(cap["task_id"])
     with Session(migrated_engine) as db, db.begin():
-        db.execute(
-            text("UPDATE task_runs SET status = 'failed' WHERE task_id = :t"),
-            {"t": task_id},
+        note = Message(
+            owner_id=owner, task_id=task_id, role="system", body=personal.FAILED
         )
-        db.add(
-            Message(
-                owner_id=owner, task_id=task_id, role="system", body=personal.FAILED
-            )
+        db.add(note)
+        db.flush()
+        db.execute(
+            text(
+                "UPDATE task_runs SET status = 'failed', outcome = 'failed',"
+                " note_id = :n WHERE task_id = :t"
+            ),
+            {"t": task_id, "n": note.id},
         )
     assert _turn(client, h, cap["task_id"]) == {
         "state": "failed",
         "note": personal.FAILED,
     }
+
+
+def test_a_later_system_note_does_not_change_a_finished_turn(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#392: a note written after the run (a released held item, say, which
+    carries item text) is not the run's outcome."""
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    owner, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    task_id = uuid.UUID(cap["task_id"])
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            Message(owner_id=owner, task_id=task_id, role="system", body="Released: x")
+        )
+    assert _turn(client, h, cap["task_id"]) == {"state": "done", "note": None}
+
+
+def test_a_run_closed_before_outcomes_reads_by_status(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Runs closed before migration 0043 have no outcome: done is done."""
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    _, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    with Session(migrated_engine) as db, db.begin():
+        db.execute(
+            text("UPDATE task_runs SET outcome = NULL WHERE task_id = :t"),
+            {"t": uuid.UUID(cap["task_id"])},
+        )
+    assert _turn(client, h, cap["task_id"]) == {"state": "done", "note": None}
 
 
 def test_the_turn_is_per_owner(

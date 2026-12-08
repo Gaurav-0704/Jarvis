@@ -1,6 +1,6 @@
-# Roadmap: Phases 3 to 11 in parallel tracks
+# Roadmap: Phases 3 to 12 in parallel tracks
 
-Owner decision, 2026-12-04 (ADR 0019). Target: every phase of `docs/master-brief.md` section 10 built, tested, reviewed and running on staging by **2026-12-11**, with buffer to **2026-12-13** (New York time). App Store and Play Store reviews may finish later; that is outside the build.
+Owner decision, 2026-12-04 (ADR 0019). Goal: every phase of `docs/master-brief.md` section 10 built, tested, reviewed and running on staging. **Re-baselined 2026-12-08:** the original day-by-day dates (2026-12-04 to 2026-12-13) have passed and are dropped; no new dates are promised. Order and tracks below still hold. No app store work is planned (the app is not published; ADR 0044).
 
 This approval is the owner's word to start each phase below in this order. Scope is still the master brief; any change is shown side by side and waits for the owner (`docs/OPERATING_MODEL.md`).
 
@@ -11,20 +11,8 @@ This approval is the owner's word to start each phase below in this order. Scope
 | **Track A: Google** | Phase 3 slice 3 → slice 4 → slice 5 → fix slice → Phase 3 gate (`v0.3.0`) → Phase 9 native apps | Google OAuth client (live tests only). Phase 9 needs no store account (owner decision 2026-12-05) |
 | **Track B: Agents** | Phase 5 Business CEO and the Board → Phase 7 Engineering department | Phase 7 needs slice 4's executor merged |
 | **Track C: Laptop** | Phase 4 laptop host, outbound relay, pairing (redesign at Step A, ADR 0017) → Phase 10 federation | Owner decisions on the relay (Phase 4 Step A) |
-| **Track D: Security and operations** | Phase 6 Guardian monitor, security report, self-audit, backups → Phase 8 emergency calls → Phase 11 public release readiness | Phase 6 backups need Phase 4's host design; Phase 8 needs the executor and Twilio |
-
-## Target days (New York)
-| Day | A | B | C | D |
-|---|---|---|---|---|
-| Dec 4 night | Slice 3 | Phase 5 | Phase 4 Step A and decision list | Phase 6 |
-| Dec 5 | Slice 3 → slice 4 | Phase 5 | Phase 4 build | Phase 6 |
-| Dec 6 | Slice 4 → slice 5 | Phase 5 gate | Phase 4 | Phase 6 gate |
-| Dec 7 | Fix slice, Phase 3 gate | Phase 7 | Phase 4 gate | Phase 8 |
-| Dec 8 | Phase 9 | Phase 7 | Phase 10 | Phase 8 |
-| Dec 9 | Phase 9 (store-ready builds, no submission) | Phase 7 gate | Phase 10 | Phase 8 gate → Phase 11 |
-| Dec 10 | Phase 9 gate | review fixes | Phase 10 gate | Phase 11 |
-| Dec 11 | Final gate on everything | | | Phase 11 gate |
-| Dec 12-13 | Buffer | | | |
+| **Track D: Security and operations** | Phase 6 Guardian monitor, security report, self-audit, backups → Phase 8 emergency alerts → Phase 11 public release readiness | Phase 6 backups need Phase 4's host design; Phase 8 needs the executor (push alerts; Twilio calls built but off, no Twilio number needed) |
+| **Phase 12: UI redesign** (last) | After every other phase: Step A offers the owner design options, then the redesign across the whole app | Every other phase done; the owner's choice at Step A |
 
 ## Owner decisions (2026-12-05)
 - **No App Store or Play Store enrollment or publishing now.** The owner uses the whole app for months first; enrollment and submission come after that, as owner steps.
@@ -48,7 +36,7 @@ This approval is the owner's word to start each phase below in this order. Scope
 
 ## The owner's rhythm
 - **Two check-ins a day, about 8 am and 8 pm.** The coordinator sends one "Your checks" list each time: merges in a safe order, phone checks, decisions. Nothing in between unless a track is blocked.
-- **Setup in one sitting (first check-in):** Google Cloud project and OAuth client, Twilio account and number, Claude app opening at Windows sign-in, laptop sleep off while plugged in.
+- **Setup in one sitting (first check-in):** Google Cloud project and OAuth client, Claude app opening at Windows sign-in, laptop sleep off while plugged in. (Twilio is not needed: Phase 8 is push-only, owner decision 2026-12-06.)
 
 ## Pause and resume
 - All state is on GitHub: branches, PRs, issues, and this file. Nothing lives only in a chat.
