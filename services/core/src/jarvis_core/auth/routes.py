@@ -14,6 +14,7 @@ bound to that key (#17, ADR 0016).
 
 from __future__ import annotations
 
+import hmac
 import json
 import uuid
 from datetime import UTC, datetime
@@ -42,7 +43,17 @@ from jarvis_core.auth.deps import (
     record_proof,
     require_principal,
 )
-from jarvis_core.auth.ratelimit import CEREMONY, LINK, LINK_POLL, RECOVERY, rate_limited
+from jarvis_core.auth.ratelimit import (
+    CEREMONY,
+    LINK,
+    LINK_CLAIM,
+    LINK_CLAIM_CEILING,
+    LINK_POLL,
+    RECOVERY,
+    client_key,
+    enforce,
+    rate_limited,
+)
 from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
     DeviceLink,
@@ -59,7 +70,6 @@ Name = Annotated[str, Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f
 CeremonyLimit = [Depends(rate_limited(CEREMONY))]
 RecoveryLimit = [Depends(rate_limited(RECOVERY))]
 LinkLimit = [Depends(rate_limited(LINK))]
-LinkPollLimit = [Depends(rate_limited(LINK_POLL))]
 # The new device's name is shown on a signed-in device: untrusted text, so
 # the assistant-name character rules (letters, digits, marks, space . ' -).
 LinkDeviceName = Annotated[
@@ -180,6 +190,41 @@ def _binding_proof(request: Request, settings: Settings) -> dpop.Proof:
     """The proof that binds a new session to the client's key (no token yet).
     Checked before the challenge is consumed."""
     return check_proof(request, settings, access_token=None, now=datetime.now(UTC))
+
+
+def _claim_proof(
+    request: Request, db: DbSession, settings: Settings, link_id: uuid.UUID
+) -> dpop.Proof:
+    """Rate limit a claim, then return its binding proof (#239).
+
+    Every claim first counts against a high per-address ceiling, so a flood
+    is refused before the link lookup or the signature check. Then a claim
+    that names an unexpired link with a key, signed by that key, counts
+    against that link's own budget, so clients sharing one address can't use
+    up each other's polling. Anything else (an unknown or expired link,
+    another key, a bad proof) counts against the client address, as before.
+    Within each case the answer is the same 401 or 429, whichever check
+    fails first."""
+    address = client_key(request)
+    enforce(request, LINK_CLAIM_CEILING, address, use_global=False)
+    row = db.execute(
+        select(DeviceLink.jkt, DeviceLink.expires_at).where(DeviceLink.id == link_id)
+    ).one_or_none()
+    bound = row.jkt if row is not None and row.expires_at > datetime.now(UTC) else None
+    if not bound:
+        enforce(request, LINK_POLL, address)
+        return _binding_proof(request, settings)
+    try:
+        proof = _binding_proof(request, settings)
+    except HTTPException:
+        # Counted, so a bad proof is a 429 over the address's limit.
+        enforce(request, LINK_POLL, address)
+        raise
+    if hmac.compare_digest(proof.jkt, bound):
+        enforce(request, LINK_CLAIM, str(link_id), use_global=False)
+    else:
+        enforce(request, LINK_POLL, address)
+    return proof
 
 
 def _spend(db: DbSession, issued: service.IssuedSession, proof: dpop.Proof) -> None:
@@ -550,7 +595,7 @@ def link_verify(
     return LinkVerifiedOut(link_id=link_id, match=match)
 
 
-@public_router.post("/link/claim", dependencies=LinkPollLimit, response_model=None)
+@public_router.post("/link/claim", response_model=None)
 def link_claim(
     body: LinkClaimIn,
     request: Request,
@@ -559,8 +604,9 @@ def link_claim(
     settings: SettingsDep,
 ) -> SessionOut | LinkWaitingOut:
     """New device, step 3: with a proof from the same key as step 2, a
-    session once the owner confirmed (202 while waiting, 410 when ended)."""
-    proof = _binding_proof(request, settings)
+    session once the owner confirmed (202 while waiting, 410 when ended).
+    Rate limited per link or per address (see :func:`_claim_proof`)."""
+    proof = _claim_proof(request, db, settings, body.link_id)
     try:
         result = link.claim(
             db, settings, link_id=body.link_id, jkt=proof.jkt, kept=body.keep

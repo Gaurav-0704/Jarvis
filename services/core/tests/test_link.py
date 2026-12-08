@@ -18,7 +18,14 @@ from sqlalchemy.orm import Session
 from jarvis_core import audit
 from jarvis_core.auth import link, service
 from jarvis_core.auth.link import MAX_ATTEMPTS, normalise
-from jarvis_core.auth.ratelimit import RateLimiter
+from jarvis_core.auth.ratelimit import (
+    LIMITS,
+    LINK_CLAIM,
+    LINK_CLAIM_CEILING,
+    LINK_POLL,
+    Limit,
+    RateLimiter,
+)
 from jarvis_core.auth.service import AuthError, Principal
 from jarvis_core.db.models import AuthSession, Device, DeviceLink, User, UserSettings
 from jarvis_core.settings import Settings
@@ -931,3 +938,119 @@ def test_non_ascii_digits_are_a_wrong_number_not_a_500(
     assert r.status_code == 400 and r.json()["detail"] == "match_wrong"
     # Control: the right number still confirms.
     assert _confirm(client, owner, started["link_id"], phone.match).status_code == 204
+
+
+# --- claim limits: per link, not per shared address (#239) -------------------------
+
+
+def _small_limits(
+    client: TestClient, n: int = 3, *, poll_global: int = 1000, ceiling: int = 1000
+) -> None:
+    """A fresh limiter whose claim budgets are ``n`` a minute, so the tests
+    reach them quickly (the real ones are 40)."""
+    limits = dict(LIMITS)
+    limits[LINK_POLL] = Limit(per_ip=n, global_=poll_global, window_seconds=60)
+    limits[LINK_CLAIM] = Limit(per_ip=n, global_=0, window_seconds=60)
+    limits[LINK_CLAIM_CEILING] = Limit(per_ip=ceiling, global_=0, window_seconds=60)
+    client.app.state.rate_limiter = RateLimiter(limits)  # type: ignore[attr-defined]
+
+
+def _stranger_claim(client: TestClient, link_id: str | None = None) -> int:
+    """A claim from the same address for a link this client doesn't hold."""
+    r = client.post(
+        "/auth/link/claim",
+        json={"link_id": link_id or str(uuid.uuid4())},
+        headers={
+            "DPoP": ClientKey().proof("POST", "http://testserver/auth/link/claim")
+        },
+    )
+    return r.status_code
+
+
+def test_a_flood_from_a_shared_address_does_not_block_a_waiting_claim(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    started = _start(client, owner["token"])
+    phone = NewDevice(client)
+    phone.up_to_waiting(started["code"])
+    _small_limits(client)
+    assert [_stranger_claim(client) for _ in range(3)] == [401] * 3
+    assert _stranger_claim(client) == 429  # control: the address is spent
+    assert phone.claim().status_code == 202  # the waiting device still polls
+
+
+def test_each_link_has_its_own_claim_budget(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    first = NewDevice(client)
+    first.up_to_waiting(_start(client, owner["token"])["code"])
+    second = NewDevice(client, "Tablet")
+    # Starting again cancels the first link; it still has its key and budget.
+    second.up_to_waiting(_start(client, owner["token"])["code"])
+    _small_limits(client)
+    assert [first.claim().status_code for _ in range(3)] == [410] * 3
+    assert first.claim().status_code == 429  # control: its own budget is spent
+    assert second.claim().status_code == 202  # another link's isn't
+    assert _stranger_claim(client) == 401  # nor is the address's
+
+
+@pytest.mark.parametrize("how", ["another_key", "bad_proof"])
+def test_a_live_link_without_its_key_counts_against_the_address(
+    client: TestClient, owner: dict[str, Any], how: str
+) -> None:
+    """Knowing a link id isn't enough to use (or spend) its own budget."""
+    phone = NewDevice(client)
+    phone.up_to_waiting(_start(client, owner["token"])["code"])
+    _small_limits(client)
+
+    def attempt() -> int:
+        if how == "another_key":
+            return int(phone.claim(ClientKey()).status_code)
+        r = client.post(
+            "/auth/link/claim", json={"link_id": phone.link_id}, headers={"DPoP": "x"}
+        )
+        return r.status_code
+
+    assert [attempt() for _ in range(3)] == [401] * 3
+    assert attempt() == 429  # control: they spent the address's budget
+    assert _stranger_claim(client) == 429
+    assert phone.claim().status_code == 202  # not the link's
+
+
+def test_the_poll_global_cap_does_not_block_a_waiting_claim(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    phone = NewDevice(client)
+    phone.up_to_waiting(_start(client, owner["token"])["code"])
+    _small_limits(client, poll_global=0)  # the address bucket's global is spent
+    assert _stranger_claim(client) == 429  # control: it refuses everyone else
+    assert phone.claim().status_code == 202
+
+
+def test_an_expired_link_counts_against_the_address(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    phone = NewDevice(client)
+    phone.up_to_waiting(_start(client, owner["token"])["code"])
+    with migrated_engine.begin() as conn:
+        conn.execute(
+            update(DeviceLink)
+            .where(DeviceLink.id == uuid.UUID(str(phone.link_id)))
+            .values(expires_at=datetime(2000, 1, 1, tzinfo=UTC))
+        )
+    _small_limits(client)
+    assert [phone.claim().status_code for _ in range(3)] == [410] * 3
+    assert phone.claim().status_code == 429
+    assert _stranger_claim(client) == 429  # control: it was the address's budget
+
+
+def test_the_address_ceiling_refuses_before_any_lookup(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    phone = NewDevice(client)
+    phone.up_to_waiting(_start(client, owner["token"])["code"])
+    _small_limits(client, ceiling=2)
+    assert phone.claim().status_code == 202
+    assert _stranger_claim(client) == 401  # control: under the ceiling
+    assert phone.claim().status_code == 429  # every claim from it counts
+    assert _stranger_claim(client) == 429
