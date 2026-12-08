@@ -98,6 +98,7 @@ def handoff(**kw: Any) -> str:
 
 def plan(**kw: str) -> str:
     base = {
+        "cost": "free",
         "department": "life_admin",
         "brief": "Make a reminder to buy Maya's gift, due before Friday.",
         "reply": "I've asked Life Admin for a reminder.",
@@ -206,7 +207,7 @@ def test_handoff_is_planned_worked_and_reviewed(
         ("agent:life_admin", "agent.work"),
         ("agent:personal_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "personal_ceo_plan@2"
+    assert entries[0].details["prompt"] == "personal_ceo_plan@3"
     assert entries[1].details["items"] == 1
     assert entries[2].details["verdict"] == "accept"
     assert entries[2].details["level"] == "L3"

@@ -223,7 +223,9 @@ def test_each_ceo_has_only_its_own_departments() -> None:
 
 
 def _plan(department: str) -> str:
-    return json.dumps({"department": department, "brief": "b", "reply": "r"})
+    return json.dumps(
+        {"cost": "free", "department": department, "brief": "b", "reply": "r"}
+    )
 
 
 def test_a_ceo_cannot_activate_another_ceos_department() -> None:
@@ -256,7 +258,7 @@ async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
         gateway, owner_id=OWNER, assistant_name="Friday", scope="s", thread=thread
     )
     assert plan.department is Department.STRATEGY_RESEARCH
-    assert plan.prompt_ref == "business_ceo_plan@2"
+    assert plan.prompt_ref == "business_ceo_plan@3"
     result = parse_result(
         json.dumps(research()), {"S1": "message:a", "S2": "message:a"}
     )
