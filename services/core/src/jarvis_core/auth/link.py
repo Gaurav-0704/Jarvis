@@ -192,7 +192,9 @@ def start(db: Session, settings: Settings, principal: Principal) -> StartedLink:
     lock_link_starts(db, principal.user_id)
     # A revoke that committed after this request was authenticated ended the
     # device's links already; don't start a new one from it (#240 review).
-    starter = db.get(Device, principal.device_id)
+    # Read from the database, not the session: authentication loaded this
+    # device into it before the revoke committed (#495 review).
+    starter = db.get(Device, principal.device_id, populate_existing=True)
     if starter is None or starter.revoked_at is not None:
         raise AuthError("the device that started the link is revoked")
     now = _now()
@@ -234,12 +236,13 @@ def cancel_started_by(
     db: Session, owner_id: uuid.UUID, device_id: uuid.UUID, actor: str
 ) -> int:
     """End the links ``device_id`` started that still wait (#240): called when
-        that device is revoked, in the same transaction. A confirmed link already
-        added its device and is left alone (its claim ends on its own if that
-        device is revoked). The caller holds :func:`lock_link_starts`, so no new
-    link from this device can appear meanwhile. Returns how many links ended."""
-    ended = 0
-    for waiting in db.scalars(
+    that device is revoked, in the same transaction. A confirmed link already
+    added its device and is left alone (its claim ends on its own if that
+    device is revoked). The caller holds :func:`lock_link_starts`, so no new
+    link from this device can appear meanwhile. Every row is locked before
+    the first audit entry takes the owner's audit lock: link routes lock in
+    that order too (#495 review). Returns how many links ended."""
+    rows = db.scalars(
         select(DeviceLink)
         .where(
             DeviceLink.owner_id == owner_id,
@@ -248,7 +251,8 @@ def cancel_started_by(
         )
         .order_by(DeviceLink.id)
         .with_for_update()
-    ):
+    ).all()
+    for waiting in rows:
         waiting.status = "cancelled"
         _audit(
             db,
@@ -258,8 +262,7 @@ def cancel_started_by(
             reason="device_revoked",
             device=Ref.of("device", device_id),
         )
-        ended += 1
-    return ended
+    return len(rows)
 
 
 def _owned(db: Session, principal: Principal, link_id: uuid.UUID) -> DeviceLink:

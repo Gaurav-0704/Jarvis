@@ -730,6 +730,13 @@ def revoke_device(
     )
     # A revoked device must stop receiving notifications (#32).
     db.execute(delete(PushSubscription).where(PushSubscription.device_id == device.id))
+    # ...and the links it started end with it (#240). Before any audit entry:
+    # link routes lock a link row and then the owner's audit lock, so taking
+    # the audit lock first here could deadlock with them (#495 review).
+    # Imported here: the link module builds on this one.
+    from jarvis_core.auth.link import cancel_started_by
+
+    cancel_started_by(db, principal.user_id, device.id, principal.actor)
     audit.append(
         db,
         owner_id=principal.user_id,
@@ -738,9 +745,4 @@ def revoke_device(
         target=Ref.of("device", device.id),
         details={"from_device": ref(principal.device_id)},
     )
-    # ...and the links it started end with it (#240). Imported here: the
-    # link module builds on this one.
-    from jarvis_core.auth.link import cancel_started_by
-
-    cancel_started_by(db, principal.user_id, device.id, principal.actor)
     return True
