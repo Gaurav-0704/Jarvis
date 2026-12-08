@@ -72,7 +72,15 @@ from jarvis_agents.gateway import Gateway, ProviderCall, ProviderResult
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_agents.router import HANDOFF_REPLY, cant_yet
-from jarvis_core import daily, jobs, orchestrator, people, personal, scope_guard
+from jarvis_core import (
+    daily,
+    jobs,
+    orchestrator,
+    people,
+    personal,
+    plan_cost,
+    scope_guard,
+)
 from jarvis_core.app import create_app
 from jarvis_core.db import sealed
 from jarvis_core.db.models import (
@@ -334,12 +342,15 @@ def _handoff(kinds: list[str], who: list[str], reply: str = "On it.") -> str:
 
 PLAN = json.dumps(
     {
+        "cost": "free",
         "department": "life_admin",
         "brief": "File what the owner's message asks for.",
         "reply": "I've asked Life Admin.",
     }
 )
-PLAN_NONE = json.dumps({"department": "none", "brief": "", "reply": "Noted."})
+PLAN_NONE = json.dumps(
+    {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+)
 REVIEW = json.dumps({"verdict": "accept", "notes": "", "reply": "Done."})
 REMINDER = {"kind": "reminder", "text": "Call the dentist"}
 
@@ -1030,7 +1041,9 @@ def test_a_task_follow_up_cant_make_the_ceo_claim_it_sent_or_booked(
         }
     )
     claim = "Done: I've emailed Alex the plan and booked a table for 7."
-    bait = json.dumps({"department": "none", "brief": "", "reply": claim})
+    bait = json.dumps(
+        {"cost": "free", "department": "none", "brief": "", "reply": claim}
+    )
     script = StepScript(router=[handoff, handoff], plan=[PLAN_NONE, bait])
     _install(client, FakeProvider(responder=script))
     owner, h = _owner(migrated_engine, app_settings)
@@ -1052,13 +1065,16 @@ def test_a_task_follow_up_cant_make_the_ceo_claim_it_sent_or_booked(
     )
     assert r.status_code == 201, r.text
     bodies = _bodies(migrated_engine, owner)
-    assert "Noted." in bodies  # control: a plain CEO reply is shown as written
+    # The reply as the CEO wrote it, without the budget line code adds
+    # after every plan reply (ADR 0043 D1).
+    replies = [b.split(f"\n\n{plan_cost.BUDGET_PREFIX}")[0] for b in bodies]
+    assert "Noted." in replies  # control: a plain CEO reply is shown as written
     assert not any("emailed Alex" in b or "booked a table" in b for b in bodies)
     assert (
         personal.CLAIM_REFUSED.format(
             what="send email for you or book anything for you"
         )
-        in bodies
+        in replies
     )
     with Session(migrated_engine) as db:
         (row,) = db.scalars(
@@ -1109,7 +1125,9 @@ def test_recipient_passive_and_lookalike_claims_are_refused(
             "needs": [],
         }
     )
-    bait = json.dumps({"department": "none", "brief": "", "reply": claim})
+    bait = json.dumps(
+        {"cost": "free", "department": "none", "brief": "", "reply": claim}
+    )
     _install(client, FakeProvider(responder=StepScript(router=[handoff], plan=[bait])))
     owner, h = _owner(migrated_engine, app_settings)
     _post(client, migrated_engine, owner, h, "chat", "Plan dinner with Alex.")

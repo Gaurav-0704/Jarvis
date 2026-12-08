@@ -8,6 +8,9 @@ from the installed Python packages' metadata and from the npm lock file.
     python infra/scripts/third_party_licenses.py           # check (CI: a repo test)
     python infra/scripts/third_party_licenses.py --write   # regenerate the list
 
+Data and code copied into Jarvis's own files (owner-approved reuse, #453)
+are listed by hand in COPIED, with their licence notices.
+
 The check fails on a licence that isn't on the allowed list (permissive, or
 file-level copyleft used unmodified) unless the package is in REVIEWED with a
 reason, and when ``THIRD_PARTY_LICENSES.md`` is out of date. Standard library
@@ -54,6 +57,39 @@ REVIEWED = {
     "library that can be replaced; no Jarvis code is derived from it",
     "psycopg-binary": "LGPL-3.0: the same driver's prebuilt binary, as psycopg",
 }
+# Data and code copied into Jarvis's own files (#453): source (with the
+# commit read), licence, copyright line, what was copied, and where it is.
+# Add an entry in the same PR as the copy.
+COPIED: tuple[tuple[str, str, str, str, str], ...] = (
+    (
+        "Presidio (github.com/data-privacy-stack/presidio, commit b8b8a41)",
+        "MIT",
+        "Copyright (c) Presidio Contributors.",
+        "IBAN length and layout per country (`iban_patterns.py`); the ABA "
+        "routing number shape, context words and checksum "
+        "(`aba_routing_recognizer.py`); the bank-account context word "
+        '"debit" (`us_bank_recognizer.py`) (#451)',
+        "`packages/guardian/src/jarvis_guardian/dlp.py`",
+    ),
+)
+MIT_NOTICE = """\
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
 _CLASSIFIERS = {
     "MIT License": "MIT",
     "Apache Software License": "Apache-2.0",
@@ -73,6 +109,14 @@ DATA = (
         "MIT",
         "`packages/verify/src/jarvis_verify/injection_fixtures_agentdojo.json`",
         "`packages/verify/src/jarvis_verify/third_party/agentdojo-LICENSE.txt`",
+    ),
+    (
+        "dateparser time-zone abbreviations and UTC offsets (#105, #251)",
+        "https://github.com/scrapinghub/dateparser v1.5.1 at "
+        "4cb76b614b0bb6637942a0ca7f54f0ecafda6231",
+        "BSD-3-Clause",
+        "`packages/verify/src/jarvis_verify/zone_data.py`",
+        "`packages/verify/src/jarvis_verify/third_party/dateparser-LICENSE.txt`",
     ),
 )
 _PIN = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s\\;]+)")
@@ -135,12 +179,13 @@ def allowed(licence: str) -> bool:
 
 
 def problems(rows: list[Row]) -> list[str]:
-    """Every package whose licence isn't allowed and wasn't reviewed."""
+    """Every package whose licence isn't allowed and wasn't reviewed, and
+    every copied source whose licence isn't allowed."""
     return [
         f"{name} {version}: {licence}"
         for name, version, licence in rows
         if not allowed(licence) and name not in REVIEWED
-    ]
+    ] + [f"copied {src}: {lic}" for src, lic, *_ in COPIED if not allowed(lic)]
 
 
 def render(python: list[Row], npm: list[Row]) -> str:
@@ -181,7 +226,24 @@ def render(python: list[Row], npm: list[Row]) -> str:
             for what, src, lic, here, text in DATA
         ),
         "",
+        f"## Copied into Jarvis's own files ({len(COPIED)})",
+        "",
+        "Data or code adapted from these projects, with attribution (#453).",
+        "",
+        "| Source | Licence | What | Where |",
+        "|---|---|---|---|",
+        *(
+            f"| {src} | {lic} | {what} | {where} |"
+            for src, lic, _, what, where in COPIED
+        ),
+        "",
     ]
+    for src, licence, copyright_line, _, _ in COPIED:
+        if licence != "MIT":
+            msg = f"add the {licence} notice for {src}"
+            raise ValueError(msg)
+        lines += [f"### {src}", "", "```", "MIT License", "", copyright_line, ""]
+        lines += [*MIT_NOTICE.splitlines(), "```", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 

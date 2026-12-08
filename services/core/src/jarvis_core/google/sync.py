@@ -4,8 +4,12 @@
   most ``gmail_initial_max``, newest first. The history id is read *before*
   listing, so nothing that arrives during the listing is missed.
 * **Then:** only messages added to INBOX since the stored history id (the
-  Gmail History API). An expired history id falls back to the bounded first
-  sync; messages already stored are skipped.
+  Gmail History API), new or moved in (#188). An expired history id falls
+  back to the bounded first sync; messages already stored are skipped.
+* A Google error while listing ends the pass (the job retries) and is
+  recorded on the connection as ``error``, so Settings doesn't say the last
+  sync was fine (#177). A message Google answers under another id than the
+  one asked for is dropped (#487).
 * Each message goes through :mod:`jarvis_core.google.mail` (visible text
   only; hidden text never stored) and is stored sealed, with
   ``read_status = pending`` for the quarantined reader; Promotions and
@@ -74,6 +78,45 @@ def _known_ids(
         )
 
 
+def _list(
+    client: GoogleClient,
+    token: str,
+    history: str | None,
+    mode: str,
+    *,
+    limit: int,
+    days: int,
+) -> tuple[list[str], str | None, str]:
+    """(message ids to look at, the history id after them, the mode)."""
+    if mode == "incremental" and history is not None:
+        try:
+            ids, new_history = client.history(token, start=history, limit=limit)
+        except HistoryExpiredError:
+            mode = "resync"
+        else:
+            return ids, new_history, mode
+    _, new_history = client.profile(token)
+    ids = client.list_inbox(token, newer_than_days=days, limit=limit)
+    return ids, new_history, mode
+
+
+def _record_error(
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    connection_id: uuid.UUID | None,
+) -> None:
+    """The pass failed before anything was fetched: say so on the connection,
+    and change nothing else (the history id stays, so nothing is skipped).
+    Best effort: the Google error, not this write, is what the job reports."""
+    try:
+        with factory() as db, db.begin():
+            row = lock_connection(db, owner_id, connection_id)
+            if row is not None and row.status == "active":
+                row.last_sync_outcome = "error"
+    except Exception:  # the caller re-raises the Google error
+        logger.exception("could not record the failed Gmail sync")
+
+
 def sync(
     factory: sessionmaker[Session],
     settings: Settings,
@@ -86,9 +129,15 @@ def sync(
     """One sync pass for one owner. Raises ``NotConnectedError`` or
     ``GoogleAuthError`` (the connection is then marked) to the caller."""
     with egress.acting_for(owner_id):
-        access = access_token(
-            factory, settings, owner_id, client, notify=notify, now=now
-        )
+        try:
+            access = access_token(
+                factory, settings, owner_id, client, notify=notify, now=now
+            )
+        except GoogleAuthError:
+            raise
+        except GoogleError:
+            _record_error(factory, owner_id, None)  # the token endpoint failed
+            raise
         with factory() as db, db.begin():
             row = db.get(GoogleConnection, access.connection_id)
             if row is None:
@@ -97,20 +146,20 @@ def sync(
             first = row.last_sync_at is None
         limit = settings.gmail_initial_max
         mode = "initial" if first or history is None else "incremental"
-        new_history = history
-        ids: list[str] = []
-        if mode == "incremental" and history is not None:
-            try:
-                ids, new_history = client.history(
-                    access.token, start=history, limit=limit
-                )
-            except HistoryExpiredError:
-                mode = "resync"
-        if mode in ("initial", "resync"):
-            _, new_history = client.profile(access.token)
-            ids = client.list_inbox(
-                access.token, newer_than_days=settings.gmail_initial_days, limit=limit
+        try:
+            ids, new_history, mode = _list(
+                client,
+                access.token,
+                history,
+                mode,
+                limit=limit,
+                days=settings.gmail_initial_days,
             )
+        except GoogleAuthError:
+            raise
+        except GoogleError:
+            _record_error(factory, owner_id, access.connection_id)
+            raise
         known = _known_ids(factory, owner_id, ids)
         parsed: list[mail.ParsedEmail] = []
         skipped = 0  # messages Google sent but that can't be parsed: dropped
@@ -132,9 +181,14 @@ def sync(
                 unfetched += 1  # one failed fetch must not stop the sync
                 continue
             try:
-                parsed.append(mail.parse(raw))
+                email = mail.parse(raw)
             except GoogleError:
                 skipped += 1
+                continue
+            if email.gmail_id != gmail_id:
+                skipped += 1  # an answer to another question: not stored (#487)
+                continue
+            parsed.append(email)
     at = now()
     with factory() as db, db.begin():
         row = lock_connection(db, owner_id, access.connection_id)

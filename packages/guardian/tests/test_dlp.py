@@ -6,10 +6,14 @@ standard documentation example. None are real accounts.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import pytest
 
 from jarvis_guardian.dlp import (
     Ref,
+    aba_valid,
+    iban_length,
     iban_valid,
     luhn_valid,
     marker,
@@ -245,6 +249,9 @@ def test_or_text_falls_back_to_filtered_text() -> None:
 # --- one-time tokens in URLs (#165) -------------------------------------------------
 
 
+_HEX16 = "".join(("7f3c9a1b", "2d4e6f80"))  # a fake token
+
+
 @pytest.mark.parametrize(
     ("text", "secret"),
     [
@@ -281,6 +288,16 @@ def test_or_text_falls_back_to_filtered_text() -> None:
             "Reset: https://app.example.com/#/reset-password/aaaa1111bbbb2222cc",
             "aaaa1111bbbb2222cc",
         ),
+        # #178: the token glued to its keyword in one path segment.
+        ("https://example.com/magic-Zq81mXr2Pt5vLw0c", "Zq81mXr2Pt5vLw0c"),
+        # Built here so the secret scanner doesn't read a fake key shape.
+        ("https://example.com/a/reset_password_" + _HEX16, _HEX16),
+        # #178: a percent-encoded link inside a query value.
+        (
+            "https://example.com/go?continue=https%3A%2F%2Fid.example.org%2Freset"
+            "%3Ftoken%3Dtok9tok9tok9tok9&utm=mail",
+            "tok9tok9tok9tok9",
+        ),
     ],
 )
 def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
@@ -301,6 +318,10 @@ def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
         "Track: https://carrier.example/track?tracking_number=1Z999AA10123456784",
         "https://example.com/login",  # a sign-in page, no token
         "https://example.com/verify?lang=en",
+        # #178 controls: a keyword glued to words, and an encoded link with
+        # no token in it.
+        "https://example.com/blog/reset-your-router-in-three-steps",
+        "https://example.com/go?continue=https%3A%2F%2Fexample.org%2Fhelp%3Fpage%3D2",
     ],
 )
 def test_ordinary_urls_are_left_alone(text: str) -> None:
@@ -615,3 +636,770 @@ def test_long_adversarial_text_stays_fast(text: str) -> None:
     start = time.perf_counter()
     redact(text)
     assert time.perf_counter() - start < 3.0
+
+
+# --- ported from Presidio (#451) and URL tokens (#178) ------------------------------
+
+
+def _with_check_digits(country: str, bban: str) -> str:
+    """An IBAN with correct mod-97 check digits (for shapes that are wrong)."""
+    numeric = "".join(str(int(c, 36)) for c in bban + country + "00")
+    return f"{country}{98 - int(numeric) % 97:02d}{bban}"
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        # Belgium and Austria end on a group of four, so the next group was
+        # read as part of the IBAN and the mod-97 check failed.
+        ("Pay to BE68 5390 0754 7034 1500 EUR today", "BE68 5390 0754 7034"),
+        ("Pay to BE68 5390 0754 7034 SENT", "BE68 5390 0754 7034"),
+        ("IBAN AT61 1904 3002 3457 3201 2026", "AT61 1904 3002 3457 3201"),
+        ("iban at61 1904 3002 3457 3201 2026", "at61 1904 3002 3457 3201"),
+    ],
+)
+def test_an_iban_followed_by_a_group_is_still_found(text: str, secret: str) -> None:
+    result = redact(text)
+    assert secret not in result.text
+    assert [f.kind for f in result.findings] == ["IBAN"]
+    assert result.text.endswith(text[text.index(secret) + len(secret) :])  # rest kept
+
+
+# The IBAN registry's example per country (public documentation numbers).
+REGISTRY_EXAMPLES = [
+    "AD1200012030200359100100",
+    "AE070331234567890123456",
+    "AL47212110090000000235698741",
+    "AT611904300234573201",
+    "AZ21NABZ00000000137010001944",
+    "BA391290079401028494",
+    "BE68539007547034",
+    "BG80BNBG96611020345678",
+    "BH67BMAG00001299123456",
+    "BR1800360305000010009795493C1",
+    "BY13NBRB3600900000002Z00AB00",
+    "CH9300762011623852957",
+    "CR05015202001026284066",
+    "CY17002001280000001200527600",
+    "CZ6508000000192000145399",
+    "DE89370400440532013000",
+    "DK5000400440116243",
+    "DO28BAGR00000001212453611324",
+    "EE382200221020145685",
+    "EG380019000500000000263180002",
+    "ES9121000418450200051332",
+    "FI2112345600000785",
+    "FO6264600001631634",
+    "FR1420041010050500013M02606",
+    "GB29NWBK60161331926819",
+    "GE29NB0000000101904917",
+    "GI75NWBK000000007099453",
+    "GL8964710001000206",
+    "GR1601101250000000012300695",
+    "GT82TRAJ01020000001210029690",
+    "HR1210010051863000160",
+    "HU42117730161111101800000000",
+    "IE29AIBK93115212345678",
+    "IL620108000000099999999",
+    "IQ98NBIQ850123456789012",
+    "IS140159260076545510730339",
+    "IT60X0542811101000000123456",
+    "JO94CBJO0010000000000131000302",
+    "KW81CBKU0000000000001234560101",
+    "KZ86125KZT5004100100",
+    "LB62099900000001001901229114",
+    "LC55HEMM000100010012001200023015",
+    "LI21088100002324013AA",
+    "LT121000011101001000",
+    "LU280019400644750000",
+    "LV80BANK0000435195001",
+    "LY83002048000020100120361",
+    "MC5811222000010123456789030",
+    "MD24AG000225100013104168",
+    "ME25505000012345678951",
+    "MK07250120000058984",
+    "MR1300020001010000123456753",
+    "MT84MALT011000012345MTLCAST001S",
+    "MU17BOMM0101101030300200000MUR",
+    "NL91ABNA0417164300",
+    "NO9386011117947",
+    "PK36SCBL0000001123456702",
+    "PL61109010140000071219812874",
+    "PS92PALS000000000400123456702",
+    "PT50000201231234567890154",
+    "QA58DOHB00001234567890ABCDEFG",
+    "RO49AAAA1B31007593840000",
+    "RS35260005601001611379",
+    "SA0380000000608010167519",
+    "SC18SSCB11010000000000001497USD",
+    "SE4550000000058398257466",
+    "SI56263300012039086",
+    "SK3112000000198742637541",
+    "SM86U0322509800000000270100",
+    "TL380080012345678910157",
+    "TN5910006035183598478831",
+    "TR330006100519786457841326",
+    "UA213223130000026007233566001",
+    "VA59001123000012345678",
+    "VG96VPVG0000012345678901",
+    "XK051212012345678906",
+]
+
+
+def _grouped(iban: str) -> str:
+    return " ".join(iban[i : i + 4] for i in range(0, len(iban), 4))
+
+
+@pytest.mark.parametrize("iban", REGISTRY_EXAMPLES, ids=lambda e: e[:2])
+def test_every_registry_example_is_redacted_in_every_form(iban: str) -> None:
+    """One example per country in the table (and XK, BR, ... outside it):
+    plain, grouped, lower case. Four of Presidio's entries were short of the
+    registry (MU, PS, PT, QA); this would have caught them."""
+    length = iban_length(iban[:2])
+    assert length is None or length == len(iban)
+    for form in (iban, _grouped(iban), iban.lower(), _grouped(iban).lower()):
+        result = redact(f"Pay {form} now")
+        assert [f.kind for f in result.findings] == ["IBAN"], form
+        assert result.text == f"Pay {marker('IBAN')} now"
+
+
+def test_iban_length_and_shape_per_country() -> None:
+    assert iban_length("DE") == 22
+    assert iban_length("gb") == 22
+    assert iban_length("XX") is None
+    # Control: a well-formed GB IBAN made by the helper is valid.
+    assert iban_valid(_with_check_digits("GB", "WEST12345698765432"))
+    # mod-97 right, shape wrong: digits where GB has its bank letters, or
+    # one character too many.
+    assert not iban_valid(_with_check_digits("GB", "1234" + "12345698765432"))
+    assert not iban_valid(_with_check_digits("GB", "WEST123456987654321"))
+
+
+def test_a_number_longer_than_its_iban_is_not_cut_into_one() -> None:
+    """The cut must fall between groups: a 26-character run that starts like
+    a German IBAN is something else (and fails mod-97 whole, as before)."""
+    assert "IBAN" not in {
+        f.kind for f in redact("ref DE893704004405320130001234").findings
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the ABA for Chase is 021000021",
+        "Chase routing number for wires: use 021000021 please",
+        "routing no. 0210-0002-1 ok",
+    ],
+)
+def test_a_routing_number_in_a_routing_sentence_is_redacted(text: str) -> None:
+    result = redact(text)
+    assert "021000021" not in result.text and "0210-0002-1" not in result.text
+    assert marker("ACCOUNT") in result.text
+    assert aba_valid("021000021")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "routing number for the order is 123456789",  # fails the checksum
+        "Version 021000021 of the routing table",  # keyword after the number
+        "routing changed. Order 021000021 shipped",  # another sentence
+        "The routing number is in the footer; invoice 021000021 is paid",
+    ],
+)
+def test_a_routing_sentence_without_a_routing_number_stays(text: str) -> None:
+    assert redact(text).text == text
+
+
+def test_debit_is_a_banking_word() -> None:
+    assert "3301 4422 9917" not in redact_text("The debit went to 3301 4422 9917")
+    text = "a debit of $25000000 was refused"  # control: an amount
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "kept"),
+    [
+        (
+            "Your link: https://app.example.com/magic-a8Fk29dLq0ZpX7vB3nM2",
+            "a8Fk29dLq0ZpX7vB3nM2",
+            "/magic",
+        ),
+        (
+            "https://example.com/reset_password_9f8e7d6c5b4a3f2e1d0c",
+            "9f8e7d6c5b4a3f2e1d0c",
+            "/reset_password",
+        ),
+        (
+            "https://example.com/reset-password-9f8e7d6c5b4a3f2e1d0c",
+            "9f8e7d6c5b4a3f2e1d0c",
+            "/reset-password",
+        ),
+    ],
+)
+def test_url_tokens_glued_to_their_keyword(text: str, secret: str, kept: str) -> None:
+    """#178: a token in the keyword's own segment. Only the token goes (an
+    encoded link inside a parameter goes whole: see the tests below)."""
+    result = redact(text)
+    assert secret not in result.text
+    assert kept in result.text
+    assert [f.kind for f in result.findings] == ["URL_TOKEN"]
+    assert text[result.findings[0].start : result.findings[0].end].endswith(secret)
+    assert redact_text(result.text) == result.text  # stable on a second pass
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com/login-page",
+        "https://example.com/auth-callback-v2",
+        "https://example.com/reset-password",
+        # Slugs, not tokens: no 12+ run between the dashes.
+        "https://blog.example.com/auth-best-practices-for-2026",
+        "https://example.com/login-with-google-2fa",
+        "https://example.com/token-economics-explained-2025",
+        "https://example.com/r?u=https%3A%2F%2Fnews.example.com%2Farticle%3Fid%3D42",
+    ],
+)
+def test_ordinary_glued_or_encoded_urls_are_left_alone(text: str) -> None:
+    assert "URL_TOKEN" not in {f.kind for f in redact(text).findings}
+
+
+# --- #178 review: deeper nesting, more glue, fewer false positives -------------------
+
+_TOK = "".join(("Zq81", "mXr2", "Pt5v", "Lw0c", "9kQe"))  # a fake token
+_RESET = "https://id.example.org/reset?token=" + _TOK
+
+
+def _enc(value: str) -> str:
+    return quote(value, safe="")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/go?u=" + _enc(_enc(_RESET)),  # double-encoded
+        # A tracker, then a redirect, then the reset link.
+        "https://t.example/c?next="
+        + _enc("https://mid.example/r?next=" + _enc(_RESET)),
+        "https://example.com/go?continue="
+        + _enc("//id.example.org/reset?token=" + _TOK),
+        "https://example.com/go?continue=" + _enc("/reset?token=" + _TOK),
+        "https://t.example/ls/click/" + _enc(_RESET) + "/x",  # in a path segment
+        "https://example.com/app-v2-login-" + _TOK,
+        "https://example.com/magic~" + _TOK,
+        "https://example.com/magic" + _TOK,
+        "https://example.com/reset-1:" + _TOK,
+    ],
+)
+def test_more_url_token_shapes_are_redacted(url: str) -> None:
+    result = redact(f"Open {url} now")
+    assert _TOK not in result.text
+    assert marker("URL_TOKEN") in result.text
+    assert redact(result.text).text == result.text  # a second pass finds nothing
+
+
+def test_a_glued_token_loses_its_random_prefix_parts_too() -> None:
+    text = redact("https://example.com/magic-link-AbCdEfGhIjK-" + _TOK).text
+    assert _TOK not in text and "AbCdEfGhIjK" not in text
+    assert "/magic-link[REDACTED:" in text  # the readable words stay
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/blog/login-tips-2024-edition-for-beginners",
+        "https://example.com/docs/verification-process-step2-overview",
+        "https://example.com/how-to-reset-your-router-in-3-easy-steps",
+        "https://example.com/help/magic-mouse-2-setup",
+        "https://example.com/news/reset-guide-v2-2024-08-15",
+        "https://example.com/docs/auth-v2-migration-guide-2024",
+        "https://example.com/go?continue=" + _enc("https://example.org/docs?page=2"),
+    ],
+)
+def test_ordinary_links_with_keywords_stay_whole(url: str) -> None:
+    assert redact(url).text == url
+
+
+_B64 = "".join(("Xk9mLq2Zt7Vb", "-Rn4Wc8Ys1Hd", "_Jf"))  # ends in a short part
+_B64B = "".join(("q8Zt-3vLx", "_Wm9kP2r-Ab"))
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://app.example.com/login-" + _B64, _B64),
+        ("https://app.example.com/magic_link_" + _B64B, "Wm9kP2r"),
+    ],
+)
+def test_a_glued_token_ending_in_a_short_part_is_redacted(
+    url: str, secret: str
+) -> None:
+    text = redact(url).text
+    assert secret not in text and "Rn4Wc8Ys1Hd" not in text
+
+
+def test_a_tracker_link_redacts_the_same_on_a_second_pass() -> None:
+    inner = _enc("https://app.example.com/verify/" + "".join(("abc123", "def4567")))
+    url = (
+        "https://abcd.r.us-east-1.awstrack.me/L0/https:"
+        + inner[len("https%3A") :]
+        + "/1/0100018c2b3a4d5e-7f8a9b0c-1d2e-3f4a-5b6c-7d8e9f0a1b2c-000000/"
+        + "".join(("Xy9ZabCDe1", "fGhIjk=345"))
+    )
+    once = redact(url).text
+    assert "abc123def4567" not in once
+    assert redact(once).text == once
+
+
+# --- #458: links next to password and sign-in words --------------------------------
+
+_LINK_TOKEN = "a8Fk" + "29dLq0ZpX7vB3nM2"
+_LONG = "abcDEF123456" + "ghiJKL789xyz"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Sign in: https://app.example.com/magic/{_LINK_TOKEN}",
+        f"sign-in link https://x.example/magic/{_LINK_TOKEN}",
+        f"login at https://x.example/magic/{_LINK_TOKEN}",
+        f"password: https://x.example/reset?token={_LINK_TOKEN}",
+        f"key: https://x.example/k?code={_LINK_TOKEN}",
+        f"Your password https://x.example/reset-password/{_LINK_TOKEN} expires",
+        f"https://example.com/reset-password/{_LINK_TOKEN}?x=1.",
+        f"login: admin / https://b.example/magic/{_LONG}",
+        f"https://x.example/x?password={_LONG}&pw=Hunter22!",
+        f"[Sign in](https://app.example.com/magic/{_LINK_TOKEN})",
+        f"Sign in: <https://app.example.com/magic/{_LINK_TOKEN}>.",
+        f"Reset your password [here](https://x.example/reset/{_LINK_TOKEN})",
+        f"[Reset password](https://x.example/reset-password/{_LINK_TOKEN}).",
+        "Sign in: https://x.example/?card=4111111111111111",
+        "pw: <https://x.example/?pin=1234>",
+        "https://x.example/?pw=Hunter22!",
+    ],
+)
+def test_a_redacted_link_is_stable_on_a_second_pass(text: str) -> None:
+    """The executor reruns the filter on approved text and refuses on any
+    finding (ADR 0022 D5). The second pass used to read the rest of the
+    link as a PASSWORD ("Sign in: https:/[REDACTED:PASSWORD]")."""
+    once = redact_text(text)
+    assert _LINK_TOKEN not in once and _LONG not in once
+    assert "4111111111111111" not in once and "Hunter22!" not in once
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_a_word_after_a_password_url_is_not_a_password() -> None:
+    text = "https://example.com/reset-password then /help"
+    assert redact_text(text) == text
+
+
+def test_a_url_tail_after_a_password_word_is_redacted_stably() -> None:
+    """Over-redaction is the safe side: "?x=1." may be a secret."""
+    once = redact_text("https://example.com/reset-password?x=1.")
+    assert "x=1" not in once
+    assert redact_text(once) == once
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("Go to https://app.example.com/reset-password Hunter22!", "Hunter22!"),
+        ("https://x.example/password is Hunter22!", "Hunter22!"),
+        ("see /settings/password Tr0ub4dor&3", "Tr0ub4dor&3"),
+        ("www.x.example/password Hunter22!", "Hunter22!"),
+        ("https://x.example/pw/Hunter22!", "Hunter22!"),
+        (f"https://x.example/reset-password#{_LONG} now", _LONG),
+        ("password: https://user:Hunter22!@x.example", "Hunter22!"),
+        ("password: www.Hunter22!", "Hunter22!"),
+        ("login: admin //Hunter22!", "Hunter22!"),
+        ("https://x.example/login?user=a&pw=Hunter22", "Hunter22"),
+        ("user/password: hunter2", "hunter2"),
+        ("https://x.example/reset-password: Hunter22x", "Hunter22x"),
+        ("Sign in: admin / Tr0ub4dor&3", "Tr0ub4dor&3"),
+        ("https://x.example/password fluffybunny", "fluffybunny"),
+        ("https://x.example/reset-password correcthorsebattery", "correcthorsebattery"),
+        ("https://x.example/password\nsecretword", "secretword"),
+        # Literal markers next to real values (second #458 review).
+        (
+            "https://x.example/?c=4111111111111111" + marker("URL_TOKEN"),
+            "4111111111111111",
+        ),
+        ("https://x.example/?ssn=123-45-6789" + marker("URL_TOKEN"), "123-45-6789"),
+        ("https://x.example/?pw=Hunter22!" + marker("URL_TOKEN"), "Hunter22!"),
+        ("https://x.example/password:Hunter22!" + marker("URL_TOKEN"), "Hunter22!"),
+        (
+            "password [Hunter22!](https://x.example/a/" + marker("URL_TOKEN") + ")",
+            "Hunter22!",
+        ),
+        ("x " + marker("PASSWORD") + "abc1", "abc1"),
+        # A marker glued to a secret outside a link doesn't hide it.
+        ("password: Hunter22" + marker("URL_TOKEN"), "Hunter22"),
+    ],
+)
+def test_passwords_near_urls_are_still_redacted(text: str, secret: str) -> None:
+    """Controls for #458 (several from its review): only a link's own
+    redacted token, and a plain word after a password URL, are let through."""
+    once = redact_text(text)
+    assert secret not in once
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("password: https://user:Hunter22!@host.com/x/[REDACTED]", "Hunter22!"),
+        ("password: https://x.com/Hunter22!/[REDACTED]", "Hunter22!"),
+        ("PASSWORD: https://x.com/#Hunter22![REDACTED]", "Hunter22!"),
+        ("password: https://x.com/=Hunter22![REDACTED]", "Hunter22!"),
+        ("pw: (https://user:Hunter22!@host.com/x/[REDACTED])", "Hunter22!"),
+        ('password: "https://x.com/Hunter22!/[REDACTED]"', "Hunter22!"),
+        ("password: https://x.com/sunshine/[REDACTED]", "sunshine"),
+        ("password: https://x.com/sunshine/" + marker("URL_TOKEN"), "sunshine"),
+    ],
+)
+def test_a_typed_marker_never_hides_a_password_on_a_first_pass(
+    text: str, secret: str
+) -> None:
+    """#468 review: the link-around-a-marker skip runs only on a recheck of
+    the filter's own output (``recheck=True``), never on raw text."""
+    assert secret not in redact_text(text)
+
+
+# --- #464: leaks found in the #451 review ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("card 4111 1111 1111 1112", "4111 1111 1111 1112"),  # one digit off
+        ("my card is 4111111111111112", "4111111111111112"),
+        ("debit 5500-0000-0000-0005", "5500-0000-0000-0005"),
+        ("ref 1234 5678 9012 3456 ok", "1234 5678 9012 3456"),  # grouped like one
+        ("amex 3714 496353 98432", "3714 496353 98432"),
+    ],
+)
+def test_a_card_number_with_a_bad_check_digit_is_redacted(
+    text: str, secret: str
+) -> None:
+    once = redact(text)
+    assert secret not in once.text
+    assert [f.kind for f in once.findings] == ["CARD"]
+    assert redact(once.text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "order 1234567890123",
+        "tracking 9400111899223100123456",
+        "call +44 20 7946 0958",
+        "invoice 2026-0001-2345-678",
+    ],
+)
+def test_long_numbers_without_card_context_are_left_alone(text: str) -> None:
+    """Controls: no card word before them and not grouped like a card."""
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DE89-3704-0044-0532-0130-00",
+        "De89 3704 0044 0532 0130 00",
+        "de89 3704 0044 0532 0130 00",
+        "Gb82WeSt12345698765432",
+        "XX12 DE89 3704 0044 0532 0130 00",
+        "IBAN: XX12-DE89-3704-0044-0532-0130-00",
+        "AB12 CD34 GB82 WEST 1234 5698 7654 32",
+    ],
+)
+def test_ibans_dashed_mixed_case_or_behind_a_decoy_are_redacted(text: str) -> None:
+    once = redact(text)
+    digits = "".join(ch for ch in text if ch.isdigit())
+    assert digits[-10:] not in "".join(ch for ch in once.text if ch.isdigit())
+    assert "IBAN" in {f.kind for f in once.findings}
+    assert redact(once.text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dear Mr Smith, see Ab12 Cdef Ghij",
+        "part no. XY12-ABCD-EFGH-IJKL",
+        "De89 3704 0044 0532 0130 01",  # bad check digits
+    ],
+)
+def test_iban_shaped_text_that_fails_the_check_is_left_alone(text: str) -> None:
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tracking 9400 1000 0000 0000 0000 00",
+        "Tracking 9400 1111 2222 3335 4444",
+        "cc: bob, order 12345678901234",
+        "Pan-fried, order no 1234567890123",
+        "Discover our deals: invoice 2026120712304",
+        "Visa appointment ref 2026120700001234",
+        "my credit score; phone 0049 1512 3456 789",
+        "Card table delivery, tracking 1Z9999999999999999",
+    ],
+)
+def test_everyday_words_and_long_grouped_numbers_are_not_cards(text: str) -> None:
+    """#464 review: false positives of the first version."""
+    assert redact_text(text) == text
+
+
+def test_a_redacted_card_is_not_card_context_on_the_second_pass() -> None:
+    """#464 review: "[REDACTED:CARD]" contains the word CARD; the number after
+    it must not become a card on the executor's recheck."""
+    once = redact_text("Paid with 4111111111111111, order 1234567890123 shipped")
+    assert once == "Paid with [REDACTED:CARD], order 1234567890123 shipped"
+    assert redact(once, recheck=True).findings == ()
+    assert redact(once).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssn 123-45-6789 1234 5678 9012 3456",
+        "DE89 3704 0044 0532 0130 00 1234 5678 9012 3456",
+        "amex GB82 WEST 1234 5698 7654 32 - 1234567890123",
+        "Your card [REDACTED:CARD]s 1234567890123",
+    ],
+)
+def test_card_checks_agree_on_both_passes(text: str) -> None:
+    """#464 re-review: a marker where the first pass saw digits (next to a
+    grouped number, or between a card word and a number) gives the same
+    answer on the recheck."""
+    once = redact_text(text)
+    assert redact(once, recheck=True).findings == ()
+
+
+# --- #473: a card next to a short number; OTP stable on the second pass ------
+
+_CARD = "4111" + "1111" * 3
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("qty 2 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05 2027", "Visa [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05/27", "Visa [REDACTED:CARD]/27"),
+        ("DE89 4111 1111 1111 1111", "DE[REDACTED:CARD]"),
+        (f"ref-{_CARD}", "ref-[REDACTED:CARD]"),
+        ("12 4111 1111 1111 1111 05 2027", "[REDACTED:CARD]"),
+        ("Card 4111 1111 1111 1111 12 27", "Card [REDACTED:CARD] 27"),  # #464
+        # #473 review: more neighbours, line breaks, two cards in one run.
+        ("qty 123 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
+        ("qty 2\n4111\n1111\n1111\n1111", "qty 2\n[REDACTED:CARD]"),
+        ("1 2 4111 1111 1111 1111", "[REDACTED:CARD]"),
+        ("4111 1111 1111 1111 1 05 2027", "[REDACTED:CARD]"),
+        ("4111 1111 1111 1111 2027", "[REDACTED:CARD] 2027"),
+        (f"1 {_CARD} {_CARD}", "[REDACTED:CARD] [REDACTED:CARD]"),
+        ("4111 1111 1111 1111 123", "[REDACTED:CARD]"),  # 4-4-4-4 after 4-4-4-4-3
+        ("3782 822463 10005 1234", "[REDACTED:CARD]"),  # Amex and its CID
+        ("exp 2027 4111 1111 1111 1111", "exp [REDACTED:CARD]"),
+        ("Invoice 10042\n4111 1111 1111 1111", "Invoice 10042\n[REDACTED:CARD]"),
+        # #473 re-review: a zero-padded card is still a card.
+        (f"0{_CARD}-12", "[REDACTED:CARD]"),
+        (f"20 0{_CARD}", "[REDACTED:CARD]"),
+        (f"000{_CARD}-01", "[REDACTED:CARD]"),
+        # #473 third review: a column of numbers keeps its other rows; glued
+        # Luhn-valid digits count, as in the CARD rule.
+        (
+            "Amounts\n12\n40\n4012888888881881\n55",
+            "Amounts\n12\n40\n[REDACTED:CARD]\n55",
+        ),
+        ("2 4111 1111 1111 1111a", "[REDACTED:CARD]a"),
+        (f"Visa: 2 {_CARD}x", "Visa: [REDACTED:CARD]x"),
+        ("2 4111  1111 1111 1111", "[REDACTED:CARD]"),
+        # A rule's span breaks the chain, as its marker does on the recheck.
+        (f"{_CARD} 12 123-45-6789", "[REDACTED:CARD] [REDACTED:SSN]"),
+        (
+            "verification code 482913 1 4111 1111 1111 1111",
+            "verification code [REDACTED:OTP] [REDACTED:CARD]",
+        ),
+        # Leftover digits around a card are taken too: no new number later.
+        (f"822463 0527 {_CARD} 05 1111 05 482913", "[REDACTED:CARD]"),
+        (f"code 822463 {_CARD} 123", "code [REDACTED:CARD]"),
+    ],
+)
+def test_a_card_next_to_a_short_number_is_redacted(text: str, expected: str) -> None:
+    """#473: the CARD rule's run takes in the neighbours and fails Luhn; the
+    retry redacts the whole chain holding a card. Stable on the recheck."""
+    once = redact_text(text)
+    assert once == expected
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tracking 1234 5678 9012 3456 7890 12",
+        "4111 1111 1111 1112 05",  # bad check digit, no card word
+        "order 2 of 3, total 1234",
+        "call 555-123-4567 ext 12",
+        "2026-12-08 10:30",
+        "qty 2 1234 5678",
+        "x1234567890123456y",  # glued to letters: an id
+    ],
+)
+def test_short_numbers_and_long_runs_stay(text: str) -> None:
+    """Controls for the retry: only a Luhn-valid, card-shaped remainder
+    counts."""
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "otp 123456 1234",
+        "code is 354760 then 8237",
+        "Your OTP: 482913, order 5521",
+        "verification code 123456 or 7890",
+    ],
+)
+def test_otp_is_stable_on_the_second_pass(text: str) -> None:
+    """#473: a value after a marker (or after the code word inside a marker,
+    "[REDACTED:OTP] 1234") is taken by the first pass's next round, so the
+    recheck finds nothing new."""
+    once = redact_text(text)
+    assert "[REDACTED:OTP]" in once
+    assert redact(once, recheck=True).findings == ()
+
+
+def _codes(n: int) -> list[str]:
+    return [str(482913 + 68294 * i) for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "OTP {0} or {1}",
+        "verification code {0}, backup {1}",
+        "Codes: otp {0} {1} {2}",
+        "Your code is {0}; if it fails use {1} or {2}",
+        "otp {0}\n{1}",
+    ],
+)
+def test_every_code_after_one_code_word_is_redacted(template: str) -> None:
+    """#473 re-review: the first pass took only the first code after a code
+    word, and the recheck (which #473 had made skip a code after an OTP
+    marker) let the rest out. Now the first pass reruns on its own output
+    until nothing more is found: every code goes, and the recheck agrees."""
+    codes = _codes(3)
+    text = template.format(*codes)
+    once = redact_text(text)
+    for code in codes[: template.count("{")]:
+        assert code not in once, (text, once)
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_a_code_left_by_the_first_pass_fails_closed_on_the_recheck() -> None:
+    """The recheck has no OTP skip: a code after an OTP marker that reaches
+    the executor unredacted (text this filter didn't produce) is found."""
+    code = _codes(1)[0]
+    found = redact(f"[REDACTED:OTP] or {code}", recheck=True).findings
+    assert [f.kind for f in found] == ["OTP"]
+
+
+@pytest.mark.parametrize("sep", [", ", "\n", " or "])
+@pytest.mark.parametrize("count", [9, 12, 40])
+def test_a_long_chain_of_codes_is_redacted_whole(sep: str, count: int) -> None:
+    """#473 re-review: model input and logs get only the first pass, so it
+    runs until a round finds nothing. Past eight rounds the digits left are
+    swept up, so a crafted chain ends in a round or two."""
+    codes = _codes(count)
+    # The last code ends its line: one followed by text on a line of its own
+    # ("...\n1029265 (ref 12)") is a gap of the line rule (#504).
+    text = "Your otp " + sep.join(codes) + "\nref 12"
+    once = redact_text(text)
+    assert not any(code in once for code in codes), once
+    assert redact(once, recheck=True).findings == ()
+    found = redact(text).findings
+    # Findings point into the input: digits, or two codes on adjacent lines
+    # that the CARD rule took together (#504).
+    assert all(text[f.start : f.end].replace("\n", "").isdigit() for f in found)
+
+
+def test_a_long_chain_stays_linear() -> None:
+    """A crafted chain of grouped codes, one per line, costs a few rounds,
+    not one round per code."""
+    import time
+
+    lines = [f"{100 + i % 900} {200 + i % 700}" for i in range(4000)]
+    text = "otp\n" + "\n".join(lines)
+    started = time.perf_counter()
+    once = redact_text(text)
+    assert time.perf_counter() - started < 20
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_a_typed_marker_never_hides_a_code_on_a_first_pass() -> None:
+    """On a first pass a typed marker hides nothing (as #468)."""
+    assert "123456" not in redact_text("otp [REDACTED] 123456")
+    assert "123456" not in redact_text("otp [REDACTED:OTP] 123456")
+
+
+def test_a_code_after_another_finding_is_redacted() -> None:
+    """#473 review: an SSN between the code word and a code hid the code
+    from the first round. Its marker no longer does: the next round takes
+    the code, and the recheck agrees."""
+    once = redact_text("verification code 123-45-6789 482913")
+    assert once == "verification code [REDACTED:SSN] [REDACTED:OTP]"
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_findings_point_into_the_original_text() -> None:
+    """Spans from later rounds map back to the input, not to the marked-up
+    output."""
+    text = "OTP 482913 or 551207"
+    found = redact(text).findings
+    assert [text[f.start : f.end] for f in found] == ["482913", "551207"]
+
+
+# #473 re-review: card groupings beyond 4-4-4-4 and 4-6-5, built at runtime.
+_DINERS = "3056" + "930902" + "5904"
+
+
+def _card_grouped(number: str, sizes: tuple[int, ...], sep: str = " ") -> str:
+    parts, pos = [], 0
+    for size in sizes:
+        parts.append(number[pos : pos + size])
+        pos += size
+    return sep.join(parts)
+
+
+@pytest.mark.parametrize(
+    ("number", "sizes", "sep"),
+    [
+        (_CARD, (4, 8, 4), " "),
+        (_CARD, (8, 8), " "),
+        (_CARD, (8, 8), "\n"),
+        (_CARD, (4, 8, 4), "-"),
+        (_DINERS, (4, 6, 4), " "),
+        (_CARD, (4, 4, 4, 4), "  "),
+    ],
+)
+@pytest.mark.parametrize("around", ["qty 2 {} ship it", "Card {} 05 27", "{}"])
+def test_any_card_grouping_next_to_a_short_number(
+    number: str, sizes: tuple[int, ...], sep: str, around: str
+) -> None:
+    card = _card_grouped(number, sizes, sep)
+    once = redact_text(around.format(card))
+    assert "[REDACTED:CARD]" in once, once
+    assert not any(part in once for part in card.split(sep) if len(part) >= 6)
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize("sep", [" - ", "\u00a0", " -", "- "])
+def test_an_iban_with_spaced_dashes_or_no_break_spaces(sep: str) -> None:
+    """#473 re-review: the IBAN candidate missed " - " and U+00A0."""
+    iban = sep.join(["DE89", "3704", "0044", "0532", "0130", "00"])
+    once = redact_text(f"Pay to {iban} by Friday")
+    assert once == "Pay to [REDACTED:IBAN] by Friday"
+    assert redact(once, recheck=True).findings == ()

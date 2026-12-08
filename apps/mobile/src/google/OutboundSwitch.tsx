@@ -10,7 +10,7 @@ import { useTheme } from '@/theme';
 
 export function OutboundSwitch() {
   const t = useTheme();
-  const { call } = useAuth();
+  const { call, refresh } = useAuth();
   const [stopped, setStopped] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,6 +28,9 @@ export function OutboundSwitch() {
     setError(null);
     try {
       setStopped((await call((api) => api.setOutbound(on))).stopped);
+      // Stopping ended kept sessions on the server (ADR 0041): drop this
+      // device's stored copy too.
+      if (on) await refresh().catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error && err.name === 'NotAllowedError' ? 'The passkey prompt was cancelled.' : "Couldn't change it.");
     }

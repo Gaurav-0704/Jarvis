@@ -67,6 +67,12 @@ export type EmailCheck = {
  * of it and the server's ceiling. */
 export type EmailReading = { daily_limit: number; server_cap: number; effective: number };
 
+/** The ask-first amount (ADR 0043 D4, #419): USD strings, to the cent. */
+export type Spending = { confirm_above_usd: string; default_usd: string; is_default: boolean };
+
+/** A turn paused before it runs, waiting for "Go ahead" (ADR 0043 D4). */
+export type PlanConfirmation = { id: string; estimate_usd: string; limit_usd: string; expires_at: string };
+
 export type GoogleStatus = {
   configured: boolean;
   connected: boolean;
@@ -99,6 +105,26 @@ export type EmailView = {
     currency: string | null;
     status: string;
   }[];
+};
+
+/** The caller gave up waiting (its AbortSignal fired); the server may still have acted. */
+export class RequestTimeoutError extends Error {
+  constructor() {
+    super('The request took too long.');
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+/** One row of the Inbox (#391): no sender address and no body. */
+export type InboxEmail = {
+  id: string;
+  received_at: string;
+  sender_domain: string;
+  subject: string;
+  read_status: string;
+  /** Why a skipped email wasn't read; null unless skipped. */
+  skip_reason: 'category' | 'lookup_failed' | null;
+  items: EmailView['items'];
 };
 
 export class ApiError extends Error {
@@ -189,6 +215,8 @@ export interface IssuedSession {
   expires_at: string;
   user_id: string;
   device_id: string;
+  /** "Keep me signed in on this device" (ADR 0041). */
+  kept?: boolean;
 }
 
 export interface RecoveryStatus {
@@ -201,6 +229,8 @@ export interface Me {
   display_name: string;
   assistant_name: string;
   device_id: string;
+  /** Whether this session is kept (ADR 0041). */
+  kept?: boolean;
 }
 
 export interface Device {
@@ -277,17 +307,24 @@ export class ApiClient {
    *
    * A plain GET already in flight for the same path and session is shared
    * rather than sent twice (#384: Settings asked for `/push/config` twice
-   * on open). Writes and GETs with extra headers are always sent. */
+   * on open). Writes, GETs with extra headers and requests with an abort
+   * signal (one caller giving up must not cancel another) are always sent. */
   request<T>(
     method: string,
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<T> {
-    if (method !== 'GET' || body !== undefined || Object.keys(headers).length > 0) {
+    if (
+      method !== 'GET' ||
+      body !== undefined ||
+      Object.keys(headers).length > 0 ||
+      signal !== undefined
+    ) {
       // A push write may change what the push config says about this device.
       if (method !== 'GET' && path.startsWith('/push')) this.recentPushConfig = null;
-      return this.sendOnce<T>(method, path, body, headers);
+      return this.sendOnce<T>(method, path, body, headers, signal);
     }
     const key = `${this.token ?? ''} ${path}`;
     const pending = this.inflight.get(key);
@@ -305,9 +342,10 @@ export class ApiClient {
     path: string,
     body: unknown,
     headers: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<T> {
     try {
-      return await this.send<T>(method, path, body, headers);
+      return await this.send<T>(method, path, body, headers, signal);
     } catch (err) {
       // The core refuses a proof before it does anything else, so a request
       // refused for the clock alone is safe to send again (#113).
@@ -316,7 +354,7 @@ export class ApiClient {
       if (!Number.isFinite(serverSeconds)) throw new ClockSkewError();
       this.prover.syncClock(serverSeconds);
       try {
-        return await this.send<T>(method, path, body, headers);
+        return await this.send<T>(method, path, body, headers, signal);
       } catch (again) {
         if (again instanceof ClockSkewError) throw new ClockSkewError();
         throw again;
@@ -329,6 +367,7 @@ export class ApiClient {
     path: string,
     body: unknown,
     headers: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const h: Record<string, string> = { Accept: 'application/json', ...headers };
     const url = this.baseUrl + path;
@@ -345,8 +384,10 @@ export class ApiClient {
         method,
         headers: h,
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       });
     } catch (err) {
+      if (signal?.aborted) throw new RequestTimeoutError(); // gave up, not unreachable
       markUnreachable(); // the laptop may be asleep (#145)
       throw err;
     }
@@ -363,7 +404,12 @@ export class ApiClient {
       throw new ApiError(res.status, detail);
     }
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    try {
+      return (await res.json()) as T;
+    } catch (err) {
+      if (signal?.aborted) throw new RequestTimeoutError(); // gave up mid-body
+      throw err;
+    }
   }
 
   // Passkey ceremonies (public routes). The bootstrap token is sent only here.
@@ -376,11 +422,11 @@ export class ApiClient {
     );
   }
 
-  registerVerify(bootstrapToken: string, challengeId: string, credential: Json) {
+  registerVerify(bootstrapToken: string, challengeId: string, credential: Json, keep = false) {
     return this.request<IssuedSession>(
       'POST',
       '/auth/register/verify',
-      { challenge_id: challengeId, credential },
+      { challenge_id: challengeId, credential, keep },
       { 'X-Bootstrap-Token': bootstrapToken },
     );
   }
@@ -389,10 +435,11 @@ export class ApiClient {
     return this.request<Ceremony>('POST', '/auth/login/options');
   }
 
-  loginVerify(challengeId: string, credential: Json) {
+  loginVerify(challengeId: string, credential: Json, keep = false) {
     return this.request<IssuedSession>('POST', '/auth/login/verify', {
       challenge_id: challengeId,
       credential,
+      keep,
     });
   }
 
@@ -530,11 +577,13 @@ export class ApiClient {
   }
 
   /** Finish connecting with what Google put on the callback URL. */
-  googleCallback(code: string, state: string) {
+  googleCallback(code: string, state: string, signal?: AbortSignal) {
     return this.request<{ connected: boolean; account: string; reconnected: boolean }>(
       'POST',
       '/google/callback',
       { code, state },
+      {},
+      signal,
     );
   }
 
@@ -562,6 +611,21 @@ export class ApiClient {
   /** Raising the limit needs a passkey check (handled by `call`). */
   setEmailReading(dailyLimit: number) {
     return this.request<EmailReading>('PUT', '/settings/email', { daily_limit: dailyLimit });
+  }
+
+  /** The ask-first amount (#419). */
+  spending() {
+    return this.request<Spending>('GET', '/settings/spending');
+  }
+
+  /** Raising it needs a passkey check (handled by `call`); null = default. */
+  setSpending(confirmAboveUsd: string | null) {
+    return this.request<Spending>('PUT', '/settings/spending', { confirm_above_usd: confirmAboveUsd });
+  }
+
+  /** Recent synced emails, newest first (#391). */
+  emails(cursor?: string | null) {
+    return this.request<Page<InboxEmail>>('GET', `/email${qs({ cursor })}`);
   }
 
   email(id: string) {
@@ -654,9 +718,10 @@ export class ApiClient {
 
   /** The new device asks whether the owner confirmed it: a session (200),
    * still waiting (202) or ended (410, thrown as an ApiError). */
-  linkClaim(linkId: string) {
+  linkClaim(linkId: string, keep = false) {
     return this.request<IssuedSession | { status: 'waiting' }>('POST', '/auth/link/claim', {
       link_id: linkId,
+      keep,
     });
   }
 
@@ -789,7 +854,7 @@ export class ApiClient {
     return this.request<Commitment>('PATCH', `/commitments/${encodeURIComponent(id)}`, patch);
   }
 
-  moveCommitment(id: string, action: 'accept' | 'complete' | 'dismiss') {
+  moveCommitment(id: string, action: CommitmentMove) {
     return this.request<Commitment>('POST', `/commitments/${encodeURIComponent(id)}/${action}`);
   }
 
@@ -956,6 +1021,19 @@ export class ApiClient {
     return this.request<TaskTurn>('GET', `/tasks/${encodeURIComponent(taskId)}/turn`);
   }
 
+  /** The paused plan waiting for "Go ahead", or null (#419). */
+  taskConfirmation(taskId: string) {
+    return this.request<PlanConfirmation | null>('GET', `/tasks/${encodeURIComponent(taskId)}/confirmation`);
+  }
+
+  /** Go ahead: single-use, for this turn only; the server re-checks it. */
+  confirmPlan(taskId: string, confirmationId: string) {
+    return this.request<{ status: string }>(
+      'POST',
+      `/tasks/${encodeURIComponent(taskId)}/confirm/${encodeURIComponent(confirmationId)}`,
+    );
+  }
+
   // Held-back scope items (#58)
   heldItems(taskId: string) {
     return this.request<HeldItem[]>('GET', `/tasks/${encodeURIComponent(taskId)}/held`);
@@ -1007,6 +1085,12 @@ export class ApiClient {
 
   startVerifierEval() {
     return this.request<EvalRun>('POST', '/verifications/eval');
+  }
+
+  /** Whether to show the verifier eval at all: staging with developer
+   * tools on only (#378). */
+  verifierEvalAvailable() {
+    return this.request<{ available: boolean }>('GET', '/verifications/eval/available');
   }
 
   latestVerifierEval() {
@@ -1183,6 +1267,9 @@ export interface Commitment {
   created_at: string;
   completed_at: string | null;
 }
+
+/** The status moves on a commitment; reopen takes a done one back to open (#366). */
+export type CommitmentMove = 'accept' | 'complete' | 'reopen' | 'dismiss';
 
 export interface CommitmentPatch {
   who?: string;

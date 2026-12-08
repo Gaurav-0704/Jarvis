@@ -51,15 +51,17 @@ describe('Approvals', () => {
     expect(screen.getByText('Action: email.draft')).toBeTruthy();
     expect(screen.getByText('Target: to:alex@example.com')).toBeTruthy();
     expect(screen.getByText('medium risk')).toBeTruthy();
-    for (const name of ['Approve', 'Reject']) {
+    // Each button names the request it acts on (#376), not just "Approve".
+    for (const name of ['Approve: Reply to Alex about Friday', 'Reject: Reply to Alex about Friday']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.getByText(NOT_YET)).toBeTruthy();
   });
 
   it('shows no controls for a decided approval', async () => {
     await render(<ApprovalCard approval={approval({ status: 'rejected' })} />);
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Approve: / })).toBeNull();
   });
 
   it('lists approvals from the API, with an empty state', async () => {
@@ -132,6 +134,49 @@ describe('Decision Log and Activity', () => {
     await waitFor(() => expect(screen.getByText('Task create')).toBeTruthy());
     expect(activity).toHaveBeenCalledWith(null);
     expect(actionLabel('chat.message')).toBe('Chat message');
+  });
+
+  it('names who did it, with the actor id on tap (#374)', async () => {
+    const entry = (seq: number, actor: string): ActivityEntry => ({
+      seq,
+      ts: '2026-11-22T10:00:00Z',
+      actor,
+      action: `step.${seq}`,
+      target: 'x',
+      details: {},
+    });
+    const items = [
+      entry(1, 'user:u'),
+      entry(2, 'agent:router'),
+      entry(3, 'agent:life_admin'),
+      entry(4, 'agent:personal_ceo'),
+      entry(5, 'system:gmail_sync'),
+      entry(6, 'user:someone-else'),
+      entry(7, 'system'),
+      entry(8, 'executor'),
+      entry(9, 'robot:x'),
+    ];
+    await mount(<ActivityScreen />, { activity: jest.fn(async () => ({ items, next_cursor: null })) });
+    await waitFor(() => expect(screen.getByLabelText('Step 1 by You')).toBeTruthy());
+    expect(screen.getByLabelText('Step 2 by Friday')).toBeTruthy(); // the assistant's name, a setting
+    expect(screen.getByLabelText('Step 3 by Life admin')).toBeTruthy();
+    expect(screen.getByLabelText('Step 4 by Personal CEO')).toBeTruthy();
+    expect(screen.getByLabelText('Step 5 by System: Gmail sync')).toBeTruthy();
+    expect(screen.getByLabelText('Step 6 by Another user')).toBeTruthy();
+    expect(screen.getByLabelText('Step 7 by System')).toBeTruthy();
+    expect(screen.getByLabelText('Step 8 by Executor')).toBeTruthy();
+    expect(screen.getByLabelText('Step 9 by robot:x')).toBeTruthy(); // unknown: shown as stored
+    expect(screen.queryByText(/user:u/)).toBeNull(); // no raw id until asked
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Step 1 by You'));
+    });
+    expect(screen.getByText('Actor id: user:u')).toBeTruthy();
+    const card = screen.getByLabelText('Step 1 by You, id user:u');
+    expect(card.props.accessibilityState).toEqual({ expanded: true });
+    await act(async () => {
+      fireEvent.press(card);
+    });
+    expect(screen.queryByText('Actor id: user:u')).toBeNull(); // a second tap hides it
   });
 });
 

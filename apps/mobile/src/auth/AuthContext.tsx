@@ -14,13 +14,26 @@ import type { ReactNode } from 'react';
 import { Platform } from 'react-native';
 
 import { ApiClient, ApiError, ClockSkewError, UnauthorizedError, withStepUp } from '@/api/client';
-import type { Approval, Me } from '@/api/client';
+import type { Approval, IssuedSession, Me } from '@/api/client';
 import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
 import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
 
-import { tokenStore as defaultStore } from './tokenStore';
+import { isHandoffPath } from './handoffPath';
+import { defaultKeep, tokenStore as defaultStore } from './tokenStore';
 import type { TokenStore } from './tokenStore';
+
+const signedOutListeners = new Set<() => void>();
+
+/** Run `fn` each time the session ends (sign-out, or a 401). State kept
+ * outside React for one owner, like the Gmail callback's redemption, must
+ * not reach the next sign-in (#387 review). Returns the unsubscribe. */
+export function onSignedOut(fn: () => void): () => void {
+  signedOutListeners.add(fn);
+  return () => {
+    signedOutListeners.delete(fn);
+  };
+}
 
 export type AuthState =
   /** `resuming`: a saved session is being checked (`/auth/me` in flight).
@@ -42,6 +55,10 @@ export interface Passkeys {
 export interface AuthContextValue {
   state: AuthState;
   api: ApiClient;
+  /** "Keep me signed in on this device" for the next sign-in (ADR 0041).
+   * Defaults to on in the Home Screen app, off in a browser tab. */
+  keepSignedIn: boolean;
+  setKeepSignedIn(keep: boolean): void;
   signIn(): Promise<void>;
   register(input: { bootstrapToken: string; displayName: string; deviceName: string }): Promise<void>;
   /** Spend a recovery code, create a passkey on this device, sign in. */
@@ -97,10 +114,11 @@ export interface AuthProviderProps {
  * Web: check a saved session as soon as this module loads, before React's
  * first render, instead of from the provider's effect a few hundred ms
  * later (#384). The provider adopts this client and answer when it uses
- * the default store and client; tests (with seams) never see it.
+ * the default store and client; tests (with seams) never see it. Not on
+ * the passkey hand-off page: it runs without a session and shows none.
  */
 const early: { api: ApiClient; check: Promise<{ token: string; me: Promise<Me> } | null> } | null =
-  Platform.OS === 'web' ? startEarly() : null;
+  Platform.OS === 'web' && !isHandoffPath() ? startEarly() : null;
 
 function startEarly() {
   const api = new ApiClient({ prover: defaultProver() });
@@ -127,6 +145,7 @@ async function takeEarly(api: ApiClient, token: string): Promise<{ me: Promise<M
 
 export function AuthProvider({ children, store = defaultStore, passkeys, makeClient }: AuthProviderProps) {
   const [state, setState] = useState<AuthState>({ status: 'loading' });
+  const [keepSignedIn, setKeepSignedIn] = useState(defaultKeep);
   const keys = useMemo<Passkeys>(
     () => passkeys ?? { create: createPasskey, get: getPasskey },
     [passkeys],
@@ -141,28 +160,33 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     api.setToken(null);
     await api.forgetKey().catch(() => undefined);
     await store.clear();
+    for (const fn of [...signedOutListeners]) fn();
     setState({ status: 'signedOut' });
   }, [api, store]);
 
   const loadMeFrom = useCallback(
-    async (me: Promise<Me>) => {
+    async (pending: Promise<Me>) => {
       try {
-        setState({ status: 'signedIn', me: await me });
+        const me = await pending;
+        // The server is the authority (ADR 0041): a session it doesn't keep
+        // (e.g. after the kill switch) has no stored copy here.
+        if (!me.kept) await store.unkeep?.().catch(() => undefined);
+        setState({ status: 'signedIn', me });
       } catch (err) {
         if (err instanceof UnauthorizedError) return signedOut();
         if (err instanceof ClockSkewError) return setState({ status: 'clockWrong' });
         throw err;
       }
     },
-    [signedOut],
+    [store, signedOut],
   );
 
   const loadMe = useCallback(() => loadMeFrom(api.me()), [api, loadMeFrom]);
 
   const adopt = useCallback(
-    async (newToken: string) => {
-      api.setToken(newToken);
-      await store.save(newToken);
+    async (session: IssuedSession) => {
+      api.setToken(session.token);
+      await store.save(session.token, session.kept ? { expiresAt: session.expires_at } : null);
       await loadMe();
     },
     [api, store, loadMe],
@@ -189,19 +213,24 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     const ceremony = await api.loginOptions();
     const credential = await keys.get(ceremony.options);
     await api.newKey();
-    const session = await api.loginVerify(ceremony.challenge_id, credential);
-    await adopt(session.token);
-  }, [api, keys, adopt]);
+    const session = await api.loginVerify(ceremony.challenge_id, credential, keepSignedIn);
+    await adopt(session);
+  }, [api, keys, adopt, keepSignedIn]);
 
   const register = useCallback<AuthContextValue['register']>(
     async ({ bootstrapToken, displayName, deviceName }) => {
       const ceremony = await api.registerOptions(bootstrapToken, displayName, deviceName);
       const credential = await keys.create(ceremony.options);
       await api.newKey();
-      const session = await api.registerVerify(bootstrapToken, ceremony.challenge_id, credential);
-      await adopt(session.token);
+      const session = await api.registerVerify(
+        bootstrapToken,
+        ceremony.challenge_id,
+        credential,
+        keepSignedIn,
+      );
+      await adopt(session);
     },
-    [api, keys, adopt],
+    [api, keys, adopt, keepSignedIn],
   );
 
   const recover = useCallback<AuthContextValue['recover']>(
@@ -210,7 +239,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       const credential = await keys.create(ceremony.options);
       await api.newKey();
       const session = await api.recoverVerify(ceremony.challenge_id, credential);
-      await adopt(session.token);
+      await adopt({ ...session, kept: false }); // recovery is never kept (ADR 0041)
     },
     [api, keys, adopt],
   );
@@ -230,9 +259,9 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
   const claimLink = useCallback<AuthContextValue['claimLink']>(
     async (linkId) => {
       try {
-        const result = await api.linkClaim(linkId);
+        const result = await api.linkClaim(linkId, keepSignedIn);
         if ('token' in result) {
-          await adopt(result.token);
+          await adopt(result);
           return 'signed_in';
         }
         return 'waiting';
@@ -244,7 +273,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
         throw err;
       }
     },
-    [api, adopt],
+    [api, adopt, keepSignedIn],
   );
 
   const signOut = useCallback(async () => {
@@ -303,6 +332,8 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     () => ({
       state,
       api,
+      keepSignedIn,
+      setKeepSignedIn,
       signIn,
       register,
       recover,
@@ -318,6 +349,7 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     [
       state,
       api,
+      keepSignedIn,
       signIn,
       register,
       recover,

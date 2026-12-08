@@ -48,6 +48,7 @@ from jarvis_executor import execute
 from jarvis_executor import limits as limits_mod
 from jarvis_executor.google_write import WriteError
 from jarvis_guardian import egress
+from jarvis_guardian.dlp import Ref
 
 BILL_HTML = "<p>Your bill is due.</p>"
 
@@ -412,6 +413,81 @@ def test_a_stop_all_refusal_can_be_proposed_again_with_a_new_approval(
     assert late.status_code == 409 and late.json()["detail"] == "not_reproposable"
 
 
+def _propose_again(o: Owner, approval_id: uuid.UUID) -> Any:
+    return o.client.post(f"/approvals/{approval_id}/propose-again", headers=o.auth)
+
+
+def test_a_rejected_or_expired_proposal_can_be_proposed_again(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """A child the owner rejected, or that expired, doesn't block another
+    one: the owner asks, and the new one still needs a fresh passkey."""
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    _set_stop_all(owner, False)
+    first = uuid.UUID(_propose_again(owner, old).json()["id"])
+    r = owner.client.post(f"/approvals/{first}/reject", headers=owner.auth)
+    assert r.status_code == 200
+    second = uuid.UUID(_propose_again(owner, old).json()["id"])
+    assert second not in (first, old)
+    with owner.factory() as db, db.begin():
+        row = db.get(Approval, second)
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    third = uuid.UUID(_propose_again(owner, old).json()["id"])
+    assert third not in (first, second, old)
+    with owner.factory() as db:
+        pending = db.scalars(
+            select(Approval.id).where(
+                Approval.status == "pending",
+                Approval.expires_at > datetime.now(UTC),
+            )
+        ).all()
+        assert pending == [third]
+        row = db.get(Approval, third)
+        assert row is not None and row.assertion is None
+
+
+def test_two_propose_again_calls_at_once_make_one_proposal(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """The lock on the refused row serialises them: one pending child."""
+    from jarvis_core.auth.service import Principal
+
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    principal = Principal(
+        user_id=owner.owner,
+        device_id=uuid.uuid4(),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+    barrier = threading.Barrier(2)
+    results: list[uuid.UUID] = []
+    errors: list[BaseException] = []
+
+    def attempt() -> None:
+        try:
+            with owner.factory() as db, db.begin():
+                barrier.wait()
+                results.append(approvals.propose_again(db, principal, old).id)
+        except BaseException as exc:  # surfaced below, not lost in the thread
+            errors.append(exc)
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(results) == 2 and results[0] == results[1]
+    with owner.factory() as db:
+        children = db.scalars(select(Approval.id).where(Approval.id != old)).all()
+        assert children == [results[0]]
+
+
 def test_propose_again_returns_its_own_proposal_not_a_lookalike(
     owner: Owner, fake: FakeGoogle
 ) -> None:
@@ -445,7 +521,18 @@ def test_propose_again_returns_its_own_proposal_not_a_lookalike(
 
 
 @pytest.mark.parametrize(
-    "state", ["pending", "executed", "payload_changed", "standing", "other_owner"]
+    "state",
+    [
+        "pending",
+        "executed",
+        "payload_changed",
+        "bad_signature",
+        "failed",
+        "rejected",
+        "expired",
+        "standing",
+        "other_owner",
+    ],
 )
 def test_propose_again_is_only_for_a_stop_switch_refusal(
     owner: Owner, fake: FakeGoogle, state: str
@@ -482,14 +569,19 @@ def test_propose_again_is_only_for_a_stop_switch_refusal(
             theirs.status = "approved"
             theirs.exec_status, theirs.exec_error = "refused", "outbound_stopped"
             approval_id = theirs.id
-    elif state in ("payload_changed", "standing"):
+    elif state != "pending":
+        # Each a stop-switch refusal but for the one thing the state names.
         with owner.factory() as db, db.begin():
             row = db.get(Approval, approval_id)
             assert row is not None
             row.exec_status = "refused"
             row.exec_error = "outbound_stopped"
-            if state == "payload_changed":
-                row.exec_error = "payload_changed"
+            if state in ("payload_changed", "bad_signature"):
+                row.exec_error = state
+            elif state == "failed":
+                row.exec_status, row.exec_error = "failed", "interrupted"
+            elif state in ("rejected", "expired"):
+                row.status = state
             else:
                 row.mode = "standing"
     with owner.factory() as db:
@@ -506,10 +598,138 @@ def test_a_dlp_finding_is_refused_by_the_executor(
     """The proposal step redacts; if a finding gets past it anyway, the
     executor refuses rather than sending (switch-it-off on the first layer)."""
     _connect(owner, fake, drafts=True, calendar=False)
-    monkeypatch.setattr(approvals, "_redact_strings", lambda data: (data, []))
+    monkeypatch.setattr(approvals, "_redact_strings", lambda data, **_: (data, []))
     approval_id = _draft_proposal(owner, fake, body="Card 4111 1111 1111 1111 please")
     assert _approve(owner, approval_id).status_code == 200
     assert _run(owner, fake, approval_id) == "refused:dlp_finding"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2",
+        "Reset your password [here](https://x.example/reset/a8Fk" + "29dLq0ZpX7vB3nM2)",
+    ],
+)
+def test_an_approved_draft_with_a_redacted_link_is_sent(
+    owner: Owner, fake: FakeGoogle, body: str
+) -> None:
+    """#458: the executor's recheck of the redacted draft finds nothing new
+    (it used to read the rest of the link as a password and refuse)."""
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake, body=body)
+    assert _approve(owner, approval_id).status_code == 200
+    assert _run(owner, fake, approval_id) == "executed"
+
+
+def test_strings_at_any_depth_are_redacted_then_rechecked() -> None:
+    """#471: the proposal pass redacts every string, in lists and nested
+    dicts too, so the executor rechecks every string as that pass's output.
+    Exempt id keys skip the filter only at the top level, with a string."""
+    from jarvis_executor.run import _dlp_findings
+
+    card = "card 4111 1111 1111 1111"
+    typed = "password: https://x.example/sunshine/[REDACTED]"
+    link = "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2"
+    payload = {
+        "lines": [card, typed, link],
+        "nested": {"deeper": [{"text": card}], "to": card},
+        "peer_id": [card],  # an exempt key holding a list is still filtered
+        "to": "a7697e6a-eca2-4320-8422-10621b5405fc",
+    }
+    out, kinds = approvals._redact_strings(payload)
+    assert kinds.count("CARD") == 4, kinds
+    assert out["lines"][0] == "card [REDACTED:CARD]"
+    assert out["lines"][1] == "password: [REDACTED:PASSWORD]"  # hides nothing
+    assert out["lines"][2] == (
+        "Sign in: https://app.example.com/magic/[REDACTED:URL_TOKEN]"
+    )
+    assert out["nested"]["deeper"][0]["text"] == "card [REDACTED:CARD]"
+    assert out["nested"]["to"] == "card [REDACTED:CARD]"  # exempt at the top only
+    assert out["peer_id"] == ["card [REDACTED:CARD]"]
+    assert out["to"] == payload["to"]
+    assert _dlp_findings(out) == []  # the recheck passes the pass's output
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"lines": ["card 4111 1111 1111 1111"]},
+        {"nested": {"deeper": [{"text": "card 4111 1111 1111 1111"}]}},
+        {"peer_id": ["card 4111 1111 1111 1111"]},
+        {"nested": {"to": "card 4111 1111 1111 1111"}},
+        {"body": "card 4111 1111 1111 1111"},
+    ],
+)
+def test_the_executor_refuses_what_skipped_the_proposal_pass(
+    payload: dict[str, object],
+) -> None:
+    """Switch-off for the test above: with the proposal pass bypassed, the
+    executor's check finds the card at any depth (the run then refuses)."""
+    from jarvis_executor.run import _dlp_findings
+
+    assert _dlp_findings(payload) == ["CARD"]
+
+
+def test_propose_redacts_a_real_list_payload_and_keeps_it_valid(
+    owner: Owner,
+) -> None:
+    """#483 review: propose() on an action with a list field (GitHub issue
+    labels). The body is redacted, the fixed labels survive the recursive
+    pass and the re-validation, and the executor's recheck finds nothing."""
+    from jarvis_executor.run import _dlp_findings
+
+    payload = {
+        "repo": "owner/name",
+        "item_id": str(uuid.uuid4()),
+        "title": "Fix the export",
+        "body": "Repro used card 4111 1111 1111 1111 by mistake.",
+        "labels": ["fix", "from-assistant"],
+    }
+    with owner.factory() as db, db.begin():
+        row = approvals.propose(
+            db,
+            owner_id=owner.owner,
+            actor="engineering",
+            action="github.issue.create",
+            payload=payload,
+            summary="File an issue",
+            target="github:owner/name",
+            source_ref=None,
+        )
+        assert row.payload is not None
+        stored = json.loads(row.payload)
+    assert stored["body"] == "Repro used card [REDACTED:CARD] by mistake."
+    assert stored["labels"] == ["fix", "from-assistant"]
+    assert stored["repo"] == "owner/name"
+    assert _dlp_findings(stored) == []
+
+
+def test_propose_again_keeps_the_redacted_payload_unchanged(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#483 review: proposing again rechecks the stored payload, which is
+    already redacted, instead of a first pass that would mangle it
+    ("https:/[REDACTED:PASSWORD]")."""
+    from jarvis_guardian.dlp import redact
+
+    _connect(owner, fake, drafts=True, calendar=False)
+    link = "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2"
+    old = _draft_proposal(owner, fake, body=link)
+    assert _approve(owner, old).status_code == 200
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    _set_stop_all(owner, False)
+    before = owner.client.get(f"/approvals/{old}", headers=owner.auth).json()
+    body = before["payload"]["body"]
+    assert "magic/[REDACTED:URL_TOKEN]" in body
+    assert redact(body).text != body  # control: a first pass would mangle it
+    r = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["payload"] == before["payload"]
+    new = uuid.UUID(r.json()["id"])
+    assert _approve(owner, new).status_code == 200
+    assert _run(owner, fake, new) == "executed"
 
 
 def test_the_proposal_step_redacts_before_the_owner_signs(
@@ -1152,6 +1372,191 @@ def test_an_unknown_stored_zone_is_refused_not_utc(
             db.scalars(select(Approval).where(Approval.owner_id == owner.owner)).all()
             == []
         )
+
+
+# --- the parent link (#401) ------------------------------------------------------
+
+
+def _other_owners_approval(o: Owner) -> uuid.UUID:
+    from jarvis_core.db.models import User
+
+    other = uuid.uuid4()
+    with o.factory() as db, db.begin():
+        db.add(User(id=other, owner_id=other, display_name="Other"))
+        db.flush()
+        return approvals.propose(
+            db,
+            owner_id=other,
+            actor="user:other",
+            action="calendar.event.create",
+            payload={
+                "title": "Theirs",
+                "start": "2026-12-08T15:00:00+00:00",
+                "end": "2026-12-08T16:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary="Theirs",
+            target="Assistant calendar",
+            source_ref=None,
+        ).id
+
+
+def test_a_proposal_made_again_names_its_parent(owner: Owner, fake: FakeGoogle) -> None:
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    new = uuid.UUID(_propose_again(owner, old).json()["id"])
+    with owner.factory() as db:
+        child, parent = db.get(Approval, new), db.get(Approval, old)
+        assert child is not None and parent is not None
+        assert child.proposed_from == old
+        assert parent.proposed_from is None  # control: the original has none
+
+
+def test_a_parent_must_be_the_same_owners(owner: Owner, fake: FakeGoogle) -> None:
+    """The key is (owner_id, proposed_from): another owner's approval can't
+    be named as a parent, whatever the code does."""
+    from sqlalchemy.exc import IntegrityError
+
+    mine = _approved_draft(owner, fake)
+    theirs = _other_owners_approval(owner)
+    with owner.factory() as db, db.begin():
+        child = approvals.propose(
+            db,
+            owner_id=owner.owner,
+            actor="user:x",
+            action="calendar.event.create",
+            payload={
+                "title": "Mine",
+                "start": "2026-12-08T15:00:00+00:00",
+                "end": "2026-12-08T16:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary="Mine",
+            target="Assistant calendar",
+            source_ref=None,
+        ).id
+    with pytest.raises(IntegrityError), owner.factory() as db, db.begin():
+        db.execute(
+            update(Approval).where(Approval.id == child).values(proposed_from=theirs)
+        )
+    with owner.factory() as db, db.begin():  # control: the owner's own works
+        db.execute(
+            update(Approval).where(Approval.id == child).values(proposed_from=mine)
+        )
+
+
+def _backfill(o: Owner) -> None:
+    """Run migration 0045's backfill SQL (the module name isn't importable)."""
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    import jarvis_core
+
+    path = (
+        Path(jarvis_core.__file__).parent
+        / "migrations/versions/0045_approval_proposed_from.py"
+    )
+    spec = importlib.util.spec_from_file_location("m0045", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with o.factory() as db, db.begin():
+        db.execute(text(migration.BACKFILL))
+
+
+def test_the_migration_fills_in_parents_from_the_audit_log(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """Children made before 0045 get their parent from the audit entry."""
+    old = _approved_draft(owner, fake)
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    new = uuid.UUID(_propose_again(owner, old).json()["id"])
+    with owner.factory() as db, db.begin():  # as it was before the column
+        db.execute(update(Approval).values(proposed_from=None))
+    _backfill(owner)
+    with owner.factory() as db:
+        child, parent = db.get(Approval, new), db.get(Approval, old)
+        assert child is not None and parent is not None
+        assert child.proposed_from == old
+        assert parent.proposed_from is None  # control
+
+
+def _own_approval(o: Owner, title: str) -> uuid.UUID:
+    with o.factory() as db, db.begin():
+        return approvals.propose(
+            db,
+            owner_id=o.owner,
+            actor="user:x",
+            action="calendar.event.create",
+            payload={
+                "title": title,
+                "start": "2026-12-08T15:00:00+00:00",
+                "end": "2026-12-08T16:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary=title,
+            target="Assistant calendar",
+            source_ref=None,
+        ).id
+
+
+def _claim_parent(o: Owner, child: uuid.UUID, details: dict[str, Any]) -> None:
+    """An audit entry, in the owner's own chain, saying ``child`` was proposed
+    again from whatever ``details`` names."""
+    from jarvis_core import audit
+
+    with o.factory() as db, db.begin():
+        audit.append(
+            db,
+            owner_id=o.owner,
+            actor="user:x",
+            action="approval.proposed_again",
+            target=Ref.of("approval", child),
+            details=details,
+        )
+
+
+def test_the_backfill_never_links_another_owners_approval(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """An audit entry in my chain naming someone else's approval leaves my
+    approval unlinked (the join is on the same owner, and the key would refuse
+    it anyway)."""
+    theirs = _other_owners_approval(owner)
+    child = _own_approval(owner, "Mine")
+    mine = _own_approval(owner, "Mine too")
+    _claim_parent(owner, child, {"from": Ref.of("approval", theirs)})
+    _backfill(owner)
+    with owner.factory() as db:
+        row = db.get(Approval, child)
+        assert row is not None and row.proposed_from is None
+    _claim_parent(owner, child, {"from": Ref.of("approval", mine)})  # control
+    _backfill(owner)
+    with owner.factory() as db:
+        row = db.get(Approval, child)
+        assert row is not None and row.proposed_from == mine
+
+
+@pytest.mark.parametrize(
+    "details",
+    [{}, {"from": "approval:not-a-uuid"}, {"from": "garbage"}, {"other": "x"}],
+    ids=["missing", "bad-uuid", "no-kind", "other-key"],
+)
+def test_a_malformed_audit_entry_is_skipped_by_the_backfill(
+    owner: Owner, fake: FakeGoogle, details: dict[str, Any]
+) -> None:
+    """No error and no link when ``details.from`` is missing or isn't an
+    approval id: the comparison is text to text, so nothing is cast."""
+    child = _own_approval(owner, "Mine")
+    _claim_parent(owner, child, details)
+    _backfill(owner)
+    with owner.factory() as db:
+        row = db.get(Approval, child)
+        assert row is not None and row.proposed_from is None
 
 
 def _ask(o: Owner, item_id: uuid.UUID, minutes: int | None = None) -> uuid.UUID:

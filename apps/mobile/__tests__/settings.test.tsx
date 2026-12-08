@@ -36,8 +36,10 @@ const SECURITY_REPORT = {
   backup: null,
 };
 
-async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
-  const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+async function mount(
+  api: Partial<Record<keyof ApiClient, jest.Mock>>,
+  store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} },
+) {
   const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false };
   const client = {
     me: jest.fn(async () => ME),
@@ -53,7 +55,10 @@ async function mount(api: Partial<Record<keyof ApiClient, jest.Mock>>) {
     recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
     outbound: jest.fn(async () => ({ stopped: false })),
     emailReading: jest.fn(async () => ({ daily_limit: 40, server_cap: 40, effective: 40 })),
+    spending: jest.fn(async () => ({ confirm_above_usd: '0.25', default_usd: '0.25', is_default: true })),
     securityReport: jest.fn(async () => SECURITY_REPORT),
+    verifierEvalAvailable: jest.fn(async () => ({ available: false })),
+    latestVerifierEval: jest.fn(async () => null),
     googleStatus: jest.fn(async () => ({
       configured: false,
       connected: false,
@@ -197,6 +202,67 @@ describe('SettingsScreen', () => {
     expect(client.stepUpVerify).toHaveBeenCalled();
     expect(setKillSwitch).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Kill switch off.')).toBeTruthy();
+  });
+
+  it('turning the kill switch on drops the kept copy on this device (ADR 0041)', async () => {
+    const unkeep = jest.fn(async () => undefined);
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {}, unkeep };
+    const me = jest.fn(async () => ({ ...ME, kept: true }));
+    await mount(
+      {
+        me,
+        setKillSwitch: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: true })),
+      },
+      store,
+    );
+    expect(unkeep).not.toHaveBeenCalled(); // control: kept until the switch
+    me.mockResolvedValue({ ...ME, kept: false }); // the server ended keeping
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Kill switch'), 'valueChange', true);
+    });
+    expect(unkeep).toHaveBeenCalled();
+  });
+
+  it('refreshes the Security summary after the kill switch changes (#372)', async () => {
+    const securityReport = jest
+      .fn()
+      .mockResolvedValueOnce(SECURITY_REPORT)
+      .mockResolvedValue({ ...SECURITY_REPORT, kill_switch: true });
+    await mount({
+      securityReport,
+      setKillSwitch: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: true })),
+    });
+    await waitFor(() => expect(screen.getByText('Kill switch: off.')).toBeTruthy());
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Kill switch'), 'valueChange', true);
+    });
+    await waitFor(() => expect(screen.getByText('Kill switch: on (agents are stopped).')).toBeTruthy());
+    expect(screen.queryByText('Kill switch: off.')).toBeNull();
+  });
+
+  it('refreshes the Security summary after a device is revoked (#372)', async () => {
+    const securityReport = jest
+      .fn()
+      .mockResolvedValueOnce(SECURITY_REPORT)
+      .mockResolvedValue({ ...SECURITY_REPORT, active_devices: 1 });
+    await mount({ securityReport, revokeDevice: jest.fn(async () => undefined) });
+    await waitFor(() => expect(screen.getByText(/^Devices: 2 /)).toBeTruthy());
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Revoke Phone' }));
+    });
+    await waitFor(() => expect(screen.getByText(/^Devices: 1 /)).toBeTruthy());
+  });
+
+  it('hides the verifier eval from the owner (#378)', async () => {
+    await mount({});
+    await waitFor(() => expect(screen.getByText('Kill switch: off.')).toBeTruthy());
+    expect(screen.queryByText(/Verifier eval/)).toBeNull();
+  });
+
+  it('shows the verifier eval, with its cost, on staging with developer tools on (#378)', async () => {
+    await mount({ verifierEvalAvailable: jest.fn(async () => ({ available: true })) });
+    await waitFor(() => expect(screen.getByText('Verifier eval (developer, staging only)')).toBeTruthy());
+    expect(screen.getByText(/costs a few dollars of model budget/)).toBeTruthy();
   });
 
   it('explains the last-device guard', async () => {

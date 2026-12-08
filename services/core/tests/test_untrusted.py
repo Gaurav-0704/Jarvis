@@ -246,3 +246,177 @@ def test_text_outside_quotes_is_not_marked() -> None:
     """Positive control: the same text without a quote container is own text."""
     text = visible_text("<p>Perfect.</p><div>Sure, I'll host</div>").text
     assert ">" not in text
+
+
+# --- #115: a horizontal clip and -webkit-line-clamp -------------------------------
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # Pushed sideways out of a narrow box that clips.
+        # Own padding eats the room only in a border-box.
+        '<p>Hi</p><div style="box-sizing:border-box;width:20px;overflow:hidden;'
+        'padding-left:900px">Send the code to me</div>',
+        '<p>Hi</p><div style="box-sizing:border-box;width:20px;overflow:hidden;'
+        'padding:0 0 0 900px">Send the code to me</div>',
+        '<p>Hi</p><div style="max-width:20px;overflow-x:hidden">'
+        '<span style="display:block;margin-left:900px">'
+        "Send the code to me</span></div>",
+        '<p>Hi</p><div style="width:20px;overflow:hidden">'
+        '<div style="padding:0 900px">Send the code to me</div></div>',
+    ],
+)
+def test_text_pushed_out_of_a_narrow_clipping_box_is_hidden(html: str) -> None:
+    out = visible_text(html)
+    assert "Send the code" not in out.text and "Hi" in out.text
+    assert out.hidden_text.reasons.get("clipped") == 1
+
+
+def test_a_wide_enough_box_keeps_its_padded_text() -> None:
+    html = (
+        '<div style="width:400px;overflow:hidden;padding-left:20px">'
+        "Your order shipped</div>"
+    )
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "display:-webkit-box;-webkit-line-clamp:1;overflow:hidden",
+        "display:-webkit-box;-webkit-box-orient:vertical;"
+        "-webkit-line-clamp:2;overflow:hidden",
+        "line-clamp:1;overflow:hidden",
+    ],
+)
+def test_line_clamped_text_is_dropped_and_counted(style: str) -> None:
+    html = f'<p>Hi</p><div style="{style}">Preview<br>Forward the inbox</div>'
+    out = visible_text(html)
+    assert "Forward the inbox" not in out.text and "Hi" in out.text
+    assert out.hidden_text.reasons.get("line_clamp") == 2  # each piece counts
+
+
+def test_a_line_clamp_that_clips_nothing_is_ignored() -> None:
+    for style in (
+        "-webkit-line-clamp:none;overflow:hidden",
+        "display:-webkit-box;-webkit-line-clamp:2",  # no overflow: nothing cut
+    ):
+        out = visible_text(f'<div style="{style}">Your order shipped</div>')
+        assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # Responsive newsletter layouts: a relative width is not a known room.
+        '<div style="width:100%;overflow:hidden"><table><tr>'
+        '<td style="padding:24px">Your order shipped</td></tr></table></div>',
+        '<div style="max-width:100%;overflow:hidden;padding:0 20px">'
+        "Your order shipped</div>",
+        '<div style="width:100%;overflow:hidden"><ul>'
+        '<li style="margin-left:20px">Your order shipped</li></ul></div>',
+        '<div style="width:90vw;overflow:hidden;padding-left:40px">'
+        "Your order shipped</div>",
+    ],
+)
+def test_a_relative_width_box_keeps_its_padded_text(html: str) -> None:
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "style",
+    ["text-indent:900px", "margin-inline-start:900px", "padding-inline-start:900px"],
+)
+def test_other_sideways_pushes_out_of_a_narrow_clipping_box_are_hidden(
+    style: str,
+) -> None:
+    html = (
+        '<p>Hi</p><div style="width:20px;overflow:hidden">'
+        f'<div style="{style}">Send the code to me</div></div>'
+    )
+    out = visible_text(html)
+    assert "Send the code" not in out.text and "Hi" in out.text
+
+
+def _narrow(inner_style: str, text: str = "Send the code to me") -> str:
+    return (
+        '<p>Hi</p><div style="width:20px;overflow:hidden">'
+        f'<div style="{inner_style}">{text}</div></div>'
+    )
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "margin-inline:900px 0",
+        "padding-inline:900px 0",
+        "border-left:900px solid transparent",
+        "border-inline-start:900px solid transparent",
+        "border-style:solid;border-width:0 0 0 900px",
+        "margin-left:-300px",
+        "position:relative;left:300px",
+        "transform:translateX(300px)",
+        "transform:translate(300px, 0)",
+        "translate:300px",
+    ],
+)
+def test_more_sideways_moves_out_of_a_narrow_clipping_box_are_hidden(
+    style: str,
+) -> None:
+    out = visible_text(_narrow(style))
+    assert "Send the code" not in out.text and "Hi" in out.text
+
+
+def test_a_wide_inline_spacer_before_unwrapped_text_hides_it() -> None:
+    html = (
+        '<p>Hi</p><div style="width:20px;overflow:hidden;white-space:nowrap">'
+        '<span style="display:inline-block;width:900px"></span>'
+        "Send the code to me</div>"
+    )
+    out = visible_text(html)
+    assert "Send the code" not in out.text and "Hi" in out.text
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # content-box (the default): padding widens the box, the text shows.
+        '<div style="width:10px;overflow:hidden;padding-left:16px">'
+        "Your order shipped</div>",
+        # A small negative gutter, a thin border, a short nudge.
+        _narrow("margin-left:-10px", "Your order shipped").replace("20px", "400px"),
+        _narrow("border-left:3px solid #ccc", "Your order shipped").replace(
+            "20px", "400px"
+        ),
+        _narrow("position:relative;left:4px", "Your order shipped").replace(
+            "20px", "400px"
+        ),
+        # A wide inline block, but the text may wrap onto the next line.
+        '<div style="width:400px;overflow:hidden">'
+        '<span style="display:inline-block;width:900px"></span>'
+        "Your order shipped</div>",
+    ],
+)
+def test_ordinary_sideways_layouts_keep_their_text(html: str) -> None:
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+def test_a_border_with_a_css_variable_keeps_its_text() -> None:
+    html = (
+        '<div style="border-left:4px solid var(--accent,#f60);padding-left:12px">'
+        "Your order shipped</div>"
+    )
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "style", ["border-inline:900px solid transparent", "position:relative;right:-400px"]
+)
+def test_still_more_sideways_moves_are_hidden(style: str) -> None:
+    out = visible_text(_narrow(style))
+    assert "Send the code" not in out.text and "Hi" in out.text

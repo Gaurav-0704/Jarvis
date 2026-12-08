@@ -41,6 +41,7 @@ only; never message, result or draft text.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -61,13 +62,16 @@ from jarvis_agents import (
     prompts,
     strategy_research,
 )
-from jarvis_agents.departments import BUSINESS_CEO_ACTOR, Department
+from jarvis_agents.departments import BUSINESS_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.marketing_content import ContentResult
-from jarvis_agents.personal_ceo import Verdict
+from jarvis_agents.personal_ceo import CeoPlan, Verdict
 from jarvis_agents.roles import Role
+from jarvis_agents.strategy_research import Cost as OptionCost
 from jarvis_agents.strategy_research import (
+    CostLevel,
     Finding,
+    FreeWay,
     Option,
     Point,
     ResearchKind,
@@ -76,7 +80,7 @@ from jarvis_agents.strategy_research import (
 )
 from jarvis_agents.thread import ThreadMessage
 from jarvis_agents.thread import render as threads_render
-from jarvis_core import audit, verification, web_research
+from jarvis_core import audit, plan_cost, verification, web_research
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -95,10 +99,16 @@ from jarvis_core.personal import (
     STAKES,
     SYSTEM_ACTOR,
     VERIFIER_ACTOR,
+    _Paused,
     _Run,
     _Stop,
     _store_round,
     _thread,
+    ask_first,
+    budget_line,
+    new_turn,
+    take_resumed,
+    within_confirmed,
 )
 from jarvis_guardian.dlp import Ref
 
@@ -132,6 +142,13 @@ OPTIONS_HEADER = "Options:"
 DRAFTS_HEADER = "Drafts (kept under Drafts; nothing is posted or sent):"
 BOARD_HEADER = "The Board's view (three fixed members; you decide):"
 STANCE_LABEL = {Stance.PRO: "For", Stance.CON: "Against"}
+# ADR 0043 decided question 3: the four labels the owner sees.
+COST_LABEL = {
+    CostLevel.FREE: "Free",
+    CostLevel.METERED: "Free up to a limit",
+    CostLevel.PAID: "Costs money",
+    CostLevel.UNKNOWN: "Unknown",
+}
 BOARD_STANCE = {board.Stance.FOR: "For", board.Stance.AGAINST: "Against"}
 DRAFT_LABEL = {
     "post": "Post",
@@ -141,6 +158,7 @@ DRAFT_LABEL = {
     "outline": "Outline",
 }
 HELD_BACK = "{n} {what} outside what you asked for {were} held back and not shown."
+COSTS_HELD = "{n} cost {what} with no source {were} held back and not shown."
 QUESTIONS_ONLY = "Before going further, the department needs answers from you."
 BOARD_BRIEF = "The owner asked the Board for a judgment call on these options."
 BUSINESS_NO_USABLE_RESULT = (
@@ -209,8 +227,9 @@ def claim_kinds(kinds: frozenset[str]) -> frozenset[str]:
         allowed.add("finding")
     if ResearchKind.OPTION.value in kinds:
         allowed |= {f"option_{s.value}" for s in Stance}
+        allowed |= {"option_cost", "option_free"}
     if ResearchKind.DRAFT.value in kinds:
-        allowed.add("draft_fact")
+        allowed |= {"draft_fact", "draft_cost"}
     return frozenset(allowed)
 
 
@@ -243,17 +262,60 @@ def claims_of(result: ResearchResult) -> list[Claim]:
         Claim(ref="", kind="finding", text=f.text, sources=f.sources)
         for f in result.findings
     ]
-    claims += [
+    for o in result.options:
+        claims += _option_claims(o)
+    return _numbered(claims)
+
+
+def shown_label(cost: OptionCost | None) -> str | None:
+    """The cost label the owner sees, or None for a result from before
+    costs. The level is the model's word, so it is shown only when it
+    travels with cited cost text in one checked claim
+    (:func:`cost_claim_text`); otherwise it shows as Unknown (rule 6).
+    Uncited text never gets here: the parser holds it back."""
+    if cost is None:
+        return None
+    return COST_LABEL[cost.level if cost.text else CostLevel.UNKNOWN]
+
+
+def cost_claim_text(name: str, cost: OptionCost) -> str:
+    """The claim the desk checks for a cost: the label and the text
+    together, so "Free" next to "costs $50 a day" fails L2."""
+    return f"{name}: {COST_LABEL[cost.level]}. {cost.text}"
+
+
+def _option_claims(o: Option) -> list[Claim]:
+    """An option's points, then its cost text and free way when present:
+    each is a claim, grounded in what it cites (ADR 0043 D3). Same order
+    as :func:`render_result`."""
+    claims = [
         Claim(
             ref="",
             kind=f"option_{p.stance.value}",
             text=f"{o.name}: {p.text}",
             sources=p.sources,
         )
-        for o in result.options
         for p in o.points
     ]
-    return _numbered(claims)
+    if o.cost is not None and o.cost.text:
+        claims.append(
+            Claim(
+                ref="",
+                kind="option_cost",
+                text=cost_claim_text(o.name, o.cost),
+                sources=o.cost.sources,
+            )
+        )
+    if o.free_alternative is not None:
+        claims.append(
+            Claim(
+                ref="",
+                kind="option_free",
+                text=f"A free way instead of {o.name}: {o.free_alternative.text}",
+                sources=o.free_alternative.sources,
+            )
+        )
+    return claims
 
 
 def check_scope(
@@ -288,7 +350,7 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
     lines: list[str] = []
     n = 0
     cited = {s for f in result.findings for s in f.sources} | {
-        s for o in result.options for p in o.points for s in p.sources
+        s for o in result.options for c in _option_claims(o) for s in c.sources
     }
     if result.findings:
         web = any(s.startswith("web:") for s in cited)
@@ -301,15 +363,32 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
             lines.append("")
         lines.append(OPTIONS_HEADER)
         for o in result.options:
-            lines.append(f"- {o.name}")
+            shown = shown_label(o.cost)
+            label = "" if shown is None else f" ({shown})"
+            lines.append(f"- {o.name}{label}")
             for p in o.points:
                 n += 1
                 lines.append(f"  - {STANCE_LABEL[p.stance]}: {p.text} [I{n}]")
-    if held_back:
+            if o.cost is not None and o.cost.text:
+                n += 1
+                lines.append(f"  - Cost: {o.cost.text} [I{n}]")
+            if o.free_alternative is not None:
+                n += 1
+                lines.append(f"  - Free way: {o.free_alternative.text} [I{n}]")
+    notes = [_held_line(held_back)] if held_back else []
+    if result.costs_held:
+        notes.append(_costs_held_line(result.costs_held))
+    if notes:
         if lines:
             lines.append("")
-        lines.append(_held_line(held_back))
+        lines += notes
     return "\n".join(lines) if lines else None
+
+
+def _costs_held_line(n: int) -> str:
+    return COSTS_HELD.format(
+        n=n, what="note" if n == 1 else "notes", were="was" if n == 1 else "were"
+    )
 
 
 def research_json(result: ResearchResult) -> str:
@@ -330,12 +409,29 @@ def research_json(result: ResearchResult) -> str:
                         }
                         for p in o.points
                     ],
+                    **_stored_cost(o),
                 }
                 for o in result.options
             ],
         },
         ensure_ascii=False,
     )
+
+
+def _stored_cost(o: Option) -> dict[str, Any]:
+    if o.cost is None:
+        return {}
+    free = o.free_alternative
+    return {
+        "cost": {
+            "level": o.cost.level.value,
+            "text": o.cost.text,
+            "sources": list(o.cost.sources),
+        },
+        "free_alternative": None
+        if free is None
+        else {"text": free.text, "sources": list(free.sources)},
+    }
 
 
 def research_from_json(text: str) -> ResearchResult:
@@ -357,6 +453,19 @@ def research_from_json(text: str) -> ResearchResult:
                         sources=tuple(p["sources"]),
                     )
                     for p in o["points"]
+                ),
+                cost=None
+                if o.get("cost") is None
+                else OptionCost(
+                    level=CostLevel(o["cost"]["level"]),
+                    text=o["cost"]["text"],
+                    sources=tuple(o["cost"]["sources"]),
+                ),
+                free_alternative=None
+                if o.get("free_alternative") is None
+                else FreeWay(
+                    text=o["free_alternative"]["text"],
+                    sources=tuple(o["free_alternative"]["sources"]),
                 ),
             )
             for o in data["options"]
@@ -385,6 +494,7 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
         "options": len(result.options),
         "points": sum(len(o.points) for o in result.options),
         "questions_dropped": result.dropped_questions,
+        "costs_held": result.costs_held,
     }
 
 
@@ -392,14 +502,24 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
 
 
 def content_claims(result: ContentResult) -> list[Claim]:
-    """Every fact of every draft as a claim, in order."""
-    return _numbered(
-        [
+    """Every fact of every draft, then its cost text when present (ADR
+    0043 D3), as claims in order. Same order as :func:`render_drafts`."""
+    claims: list[Claim] = []
+    for d in result.drafts:
+        claims += [
             Claim(ref="", kind="draft_fact", text=f.text, sources=f.sources)
-            for d in result.drafts
             for f in d.facts
         ]
-    )
+        if d.cost is not None and d.cost.text:
+            claims.append(
+                Claim(
+                    ref="",
+                    kind="draft_cost",
+                    text=cost_claim_text(d.title, d.cost),
+                    sources=d.cost.sources,
+                )
+            )
+    return _numbered(claims)
 
 
 def check_content_scope(
@@ -434,10 +554,19 @@ def render_drafts(result: ContentResult, held_back: int = 0) -> str | None:
             for f in d.facts:
                 n += 1
                 lines.append(f"  - {f.text} [I{n}]")
-    if held_back:
+        if d.cost is not None:
+            cost = f"  Cost: {shown_label(d.cost)}"
+            if d.cost.text:
+                n += 1
+                cost += f". {d.cost.text} [I{n}]"
+            lines.append(cost)
+    notes = [_held_line(held_back)] if held_back else []
+    if result.costs_held:
+        notes.append(_costs_held_line(result.costs_held))
+    if notes:
         if lines:
             lines.append("")
-        lines.append(_held_line(held_back))
+        lines += notes
     return "\n".join(lines) if lines else None
 
 
@@ -474,6 +603,7 @@ def _content_details(result: ContentResult) -> dict[str, Any]:
         "drafts": len(result.drafts),
         "facts": sum(len(d.facts) for d in result.drafts),
         "questions_dropped": result.dropped_questions,
+        "costs_held": result.costs_held,
     }
 
 
@@ -564,25 +694,41 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     runs the Board the reply promised. A request is answered at most once.
     """
     try:
+        # Read before the thread: a message landing in between is in the
+        # thread but not "seen", so a pause is refused (safe), never the reverse.
+        seen = plan_cost.last_owner_message(run.db, task)
         thread = _thread(run.db, task)
         owner = [m for m in thread if m.role == "user"]
         if not owner:
             return
         asks = [m for m in owner if board.is_board_request(m.text)]
         others = [m for m in owner if not board.is_board_request(m.text)]
+        # A confirmed plan (ADR 0043 D4) runs now, though its plan was
+        # already recorded. It is taken only by a pass with a work step.
+        confirmed = plan_cost.has_confirmed(run.db, run.owner_id, run.task_id)
         pending_board = asks[-1] if asks and not _answered(run, asks[-1]) else None
         # Pages read since the last answer are new material: research
         # resumes with them (ADR 0029).
         read = len(web_research.web_sources(run.db, run.owner_id, task.id))
         pending_work = (
-            others[-1] if others and not _work_answered(run, others[-1], read) else None
+            others[-1]
+            if others and (confirmed or not _work_answered(run, others[-1], read))
+            else None
         )
+        resumed = take_resumed(run) if pending_work is not None else None
         steps: list[tuple[int, str]] = []
         if pending_work is not None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        stopped = halted = budget_noted = False
+        # A Board asked after the work's question is part of the work's
+        # estimate, and waits with it if the turn pauses (ADR 0043 D4).
+        board_after = (
+            pending_work is not None
+            and pending_board is not None
+            and owner.index(pending_board) > owner.index(pending_work)
+        )
+        stopped = paused = halted = budget_noted = False
         for _, step in sorted(steps):
             if halted:
                 break
@@ -590,14 +736,30 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             # answered in this pass, so a pending Board never fires later on
             # an unrelated message (review of #329). Its note is posted at
             # once, in order, so no later exit can lose it (review of #355).
+            if step == "board" and paused:
+                run.record(SYSTEM_ACTOR, "business.step_waiting", {"step": step})
+                continue
             try:
                 if step == "work":
-                    _work(run, task, today, time_zone, thread)
+                    _work(
+                        run, task, today, time_zone, thread, seen, resumed, board_after
+                    )
                 elif pending_board is not None:
-                    _board(run, task, today, time_zone, thread, pending_board)
+                    _board(
+                        run,
+                        task,
+                        today,
+                        time_zone,
+                        thread,
+                        pending_board,
+                        None if resumed is None else resumed.board_usd,
+                    )
             except _Stop as stop:
+                paused = paused or isinstance(stop, _Paused)
                 run.db.rollback()
-                if not (budget_noted and stop.note in BUDGET_NOTES):
+                # A paused plan already left its note; a budget note is posted
+                # once per turn (main).
+                if not stop.posted and not (budget_noted and stop.note in BUDGET_NOTES):
                     run.add("system", _NOTES.get(stop.note, stop.note))
                 budget_noted = budget_noted or stop.note in BUDGET_NOTES
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
@@ -629,11 +791,27 @@ def _work_answered(run: _Run, message: ThreadMessage, web_pages: int) -> bool:
 
 
 def _work(
-    run: _Run, task: Task, today: date, time_zone: str, thread: list[ThreadMessage]
+    run: _Run,
+    task: Task,
+    today: date,
+    time_zone: str,
+    thread: list[ThreadMessage],
+    seen: uuid.UUID | None,
+    resumed: plan_cost.Resumed | None = None,
+    board_after: bool = False,
 ) -> None:
+    """``seen``: the newest owner message, read before ``thread`` was."""
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
-    kinds = scope_kinds(task)  # fixed when the task started (#58, #132)
+    if resumed is not None:
+        plan = CeoPlan(department=resumed.department, brief=resumed.brief, reply="")
+        within_confirmed(
+            run,
+            resumed,
+            partial(_rounds, run, task, today, time_zone, thread, plan, name, scope),
+        )
+        return
+    new_turn(run)
     plan = run.call(
         BUSINESS_CEO_ACTOR,
         partial(
@@ -649,7 +827,33 @@ def _work(
     reply = run.checked(
         BUSINESS_CEO_ACTOR, plan.reply, BUSINESS_CHECKED, **BUSINESS_CHECK
     )
-    run.add("assistant", f"{reply}\n\n{REPLY_NOT_VERIFIED}")
+    estimate = (
+        plan_cost.turn_estimate_usd(
+            run.gateway,
+            ceo=Ceo.BUSINESS,
+            department=plan.department,
+            scope=scope,
+            brief=plan.brief,
+            thread=thread,
+            rounds=MAX_REVISIONS + 1,
+            extra=_web_text(run, task, plan.department),
+        )
+        if plan.department in DEPTS
+        else None
+    )
+    # The Board asked after this question runs on this turn's research: its
+    # most is part of the amount (ADR 0043 D4).
+    board_usd = (
+        board_bound_usd(run.gateway, name, scope, thread)
+        if estimate is not None and board_after
+        else Decimal(0)
+    )
+    if estimate is not None:
+        estimate += board_usd
+    run.add(
+        "assistant",
+        f"{reply}\n\n{REPLY_NOT_VERIFIED}\n{budget_line(run, estimate)}",
+    )
     owner_asks = [
         m for m in thread if m.role == "user" and not board.is_board_request(m.text)
     ]
@@ -658,6 +862,7 @@ def _work(
         "agent.plan",
         {
             "department": plan.department.value if plan.department else "none",
+            "cost": plan.cost.value,
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
             # The owner message this turn answers, and how many read pages
@@ -666,6 +871,33 @@ def _work(
             "web_pages": len(web_research.web_sources(run.db, run.owner_id, task.id)),
         },
     )
+    if plan.department is None:
+        return
+    if estimate is not None:
+        ask_first(run, plan.department, plan.brief, estimate, seen, board_usd)
+    _rounds(run, task, today, time_zone, thread, plan, name, scope)
+
+
+def _web_text(run: _Run, task: Task, department: Department | None) -> str:
+    """The read pages Strategy & Research gets, for sizing the estimate."""
+    if department is not Department.STRATEGY_RESEARCH:
+        return ""
+    web = web_research.web_sources(run.db, run.owner_id, task.id)
+    return "".join(web_research.source_text(web).values())
+
+
+def _rounds(
+    run: _Run,
+    task: Task,
+    today: date,
+    time_zone: str,
+    thread: list[ThreadMessage],
+    plan: CeoPlan,
+    name: str,
+    scope: str,
+) -> None:
+    """The department's rounds for a planned turn (see :func:`_work`)."""
+    kinds = scope_kinds(task)  # fixed when the task started (#58, #132)
     if plan.department is None:
         return
     dept = DEPTS.get(plan.department)
@@ -722,7 +954,7 @@ def _work(
                 SYSTEM_ACTOR, "scope.blocked", {"round": round_no, "blocked": blocked}
             )
             if not (dept.has_entries(result) or result.questions):
-                notes = revision_note(kinds)
+                notes = plan_cost.cap_notes(revision_note(kinds))
                 continue
         claims = dept.claims(result)
         if not dept.has_entries(result):
@@ -762,7 +994,9 @@ def _work(
         )
         if not desk.passed:
             _store_round(run, desk, round_no, claims, SUBJECT)
-            notes = "\n".join(n for c in checks for n in c.notes) or "Check the result."
+            notes = plan_cost.cap_notes(
+                "\n".join(n for c in checks for n in c.notes) or "Check the result."
+            )
             continue
         review = run.call(
             spec.ceo_actor,
@@ -817,7 +1051,7 @@ def _work(
         _store_round(run, report(STAKES, *checks, l3), round_no, claims, SUBJECT)
         if review.verdict is Verdict.REJECT:
             break
-        notes = review.notes
+        notes = plan_cost.cap_notes(review.notes)
     raise _Stop(NOT_ACCEPTED)
 
 
@@ -828,28 +1062,31 @@ def board_input(
     scope: str, thread: Sequence[ThreadMessage], research: ResearchResult
 ) -> board.BoardInput:
     """What every member sees: the scope, the owner's thread and the
-    research, its findings and points tagged with their ``I`` refs."""
+    research, its findings, points, costs and free ways tagged with their
+    ``I`` refs, in :func:`claims_of` order."""
     claims = claims_of(research)
     by_ref = iter(claims)
-    data = {
-        "findings": [
-            {"ref": next(by_ref).ref, "text": f.text} for f in research.findings
-        ],
-        "options": [
-            {
-                "name": o.name,
-                "points": [
-                    {
-                        "ref": next(by_ref).ref,
-                        "stance": p.stance.value,
-                        "text": p.text,
-                    }
-                    for p in o.points
-                ],
+    findings = [{"ref": next(by_ref).ref, "text": f.text} for f in research.findings]
+    options: list[dict[str, object]] = []
+    for o in research.options:
+        entry: dict[str, object] = {
+            "name": o.name,
+            "points": [
+                {"ref": next(by_ref).ref, "stance": p.stance.value, "text": p.text}
+                for p in o.points
+            ],
+        }
+        if o.cost is not None:
+            entry["cost"] = shown_label(o.cost)
+            if o.cost.text:
+                entry["cost_text"] = {"ref": next(by_ref).ref, "text": o.cost.text}
+        if o.free_alternative is not None:
+            entry["free_way"] = {
+                "ref": next(by_ref).ref,
+                "text": o.free_alternative.text,
             }
-            for o in research.options
-        ],
-    }
+        options.append(entry)
+    data = {"findings": findings, "options": options}
     return board.BoardInput(
         scope=scope,
         thread=thread,
@@ -973,6 +1210,39 @@ def board_envelope_usd(
     )
 
 
+def board_bound_usd(
+    gateway: Gateway[Any],
+    name: str,
+    scope: str,
+    thread: Sequence[ThreadMessage],
+) -> Decimal:
+    """The most a Board after this turn can cost, before its research
+    exists (ADR 0043 D4): its envelope for the largest research the
+    department can return (every option name at full length, the data at
+    the department's output cap), on a thread that also has this turn's
+    plan reply and result at their caps."""
+    per_token = plan_cost.BYTES_PER_OUTPUT_TOKEN
+    worst = board.WORST_CHAR  # 4 bytes: the estimate counts bytes
+    research = gateway.output_cap(Role.DEPARTMENT) * per_token
+    added = gateway.output_cap(Role.CEO) * per_token + research
+    longest = worst * strategy_research.MAX_OPTION_NAME_CHARS
+    seat = board.BoardInput(
+        scope=scope,
+        thread=[
+            *thread,
+            ThreadMessage(
+                role="assistant",
+                text=worst * (added // len(worst.encode()) + 1),
+                source_id="message:bound",
+            ),
+        ],
+        options=tuple(f"{longest}{i}" for i in range(strategy_research.MAX_OPTIONS)),
+        claims={},
+        data=worst * (research // len(worst.encode()) + 1),
+    )
+    return board_envelope_usd(gateway, name, seat, seat.thread)
+
+
 def _board(
     run: _Run,
     task: Task,
@@ -980,7 +1250,11 @@ def _board(
     time_zone: str,
     thread: list[ThreadMessage],
     request: ThreadMessage,
+    confirmed_usd: Decimal | None = None,
 ) -> None:
+    """``confirmed_usd``: on a confirmed turn, the Board's share of the
+    confirmed amount (ADR 0043 D4); a Board needing more is refused, the
+    amount is never raised."""
     if _answered(run, request):
         return
     # The kill switch is checked before anything else: a paused turn leaves
@@ -1005,6 +1279,9 @@ def _board(
         raise _Stop(BOARD_NO_TIME)
     seat = board_input(task.scope or task.title, thread, research)
     need = board_envelope_usd(run.gateway, name, seat, thread)
+    if confirmed_usd is not None and need > confirmed_usd:
+        run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "budget"})
+        raise _Stop(BOARD_NO_BUDGET)
     run.db.commit()  # no transaction open while the envelope is held
     try:
         envelope = anyio.from_thread.run(

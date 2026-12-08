@@ -45,6 +45,7 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | Name | Secret | Example / format | Notes |
 |---|---|---|---|
 | `JARVIS_ENVIRONMENT` | no | `staging` | Staging (and later production) refuses to start without the two required secrets below, or with a `localhost` RP id or non-https origins |
+| `JARVIS_DEVELOPER_TOOLS` | no | `false` | `true` on staging only when you want Settings → Verifier eval (#378). It spends model budget, so it is hidden and refused unless the environment is `staging` and this is on |
 | `JARVIS_DATABASE_URL` | **yes** | `postgresql://jarvis:${{pgvector.POSTGRES_PASSWORD}}@${{pgvector.RAILWAY_PRIVATE_DOMAIN}}:5432/jarvis` | Use Railway reference variables so the value is never copied by hand. Required |
 | `JARVIS_ENCRYPTION_KEYS` | **yes** | `k1:<key>` | Generate with `python -m jarvis_guardian.crypto generate`. Use **different keys** for staging and production. Required. See [security/encryption.md](security/encryption.md) |
 | `JARVIS_NAME_HASH_KEYS` | **yes** | `n1:<key>` | Keys for the keyed name hash on people cards (ADR 0009). Same format and generator as `JARVIS_ENCRYPTION_KEYS`, but **different keys**. Required from Phase 2 (#65): staging refuses to start without it, and migration 0013 needs it. |
@@ -62,6 +63,7 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `JARVIS_SESSION_IDLE_HOURS` | no | `48` | #17: a session unused this long ends (ADR 0016). Optional |
+| `JARVIS_SESSION_KEPT_IDLE_HOURS` | no | `168` | #397: a session the owner chose to keep ("Keep me signed in on this device") may be unused this long; it still ends at its absolute 7-day expiry (ADR 0041). Optional |
 | `JARVIS_AUDIT_KEYS` | no (yes once set) | `a1:<key>` | #18: audit-log HMAC keys (ADR 0015). Same format and generator as `JARVIS_ENCRYPTION_KEYS`, a **different** key. Unset: plain SHA-256 entries. Once a keyed entry exists, a process without it can't write audit entries. OWNER_ACTIONS #11 |
 | `JARVIS_MIGRATION_DATABASE_URL` | no | the owner-role URL | #18: migrations run as this role; `JARVIS_DATABASE_URL` then names `jarvis_app`, and the app refuses to start if its role could rewrite the audit log. Unset: migrations use `JARVIS_DATABASE_URL`, no check |
 | `JARVIS_AUDIT_CHECKPOINT_PATH` | no | `/data/audit/checkpoints.jsonl` | #18: append-only file for signed checkpoints, on a volume. Needs `JARVIS_AUDIT_KEYS` and, on Railway, `RAILWAY_RUN_UID=0` (the entrypoint drops back to the app user) |

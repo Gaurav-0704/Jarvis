@@ -3,8 +3,13 @@
 Redacts sensitive values before any LLM call, log line, audit entry or
 outbound message:
 
-* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed), Luhn-checked
-* ``IBAN``: IBANs, mod-97 checked
+* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed) that pass the
+  Luhn check, or, failing it, follow a card word or are grouped like a card
+  (4-4-4-4, 4-6-5) (#464)
+* ``IBAN``: IBANs in any case, with spaces or dashes, mod-97 checked; for
+  the 76 countries in the IBAN table also length and shape checked, and cut
+  at their length, so a group written right after one doesn't hide it; a
+  failed candidate is retried from its next group, so a decoy doesn't either
 * ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
   SSN keyword), excluding invalid ranges
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
@@ -35,6 +40,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _NAME = r"[a-z][a-z_]{0,63}"
@@ -127,14 +133,132 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+# The BBAN (the part after country and check digits) per country, as runs of
+# n (digits), a (capital letters) and c (letters or digits), the IBAN
+# registry's notation. Data from Presidio's ``iban_patterns.py`` (MIT,
+# Copyright (c) Presidio Contributors; see THIRD_PARTY_LICENSES.md),
+# converted from its regular expressions to this notation (#451). Four of its
+# entries are short of the registry and are corrected here: MU (4a,19n,3a),
+# PS (4a,21c), PT (21n) and QA (4a,21c).
+_IBAN_BBAN: dict[str, str] = {
+    "AD": "8n,12c",
+    "AE": "19n",
+    "AL": "8n,16c",
+    "AT": "16n",
+    "AZ": "4c,20n",
+    "BA": "16n",
+    "BE": "12n",
+    "BG": "4a,6n,8c",
+    "BH": "4a,14c",
+    "BR": "23n,1a,1c",
+    "BY": "4c,4n,16c",
+    "CH": "5n,12c",
+    "CR": "18n",
+    "CY": "8n,16c",
+    "CZ": "20n",
+    "DE": "18n",
+    "DK": "14n",
+    "DO": "4a,20n",
+    "EE": "16n",
+    "EG": "25n",
+    "ES": "20n",
+    "FI": "14n",
+    "FO": "14n",
+    "FR": "10n,11c,2n",
+    "GB": "4a,14n",
+    "GE": "2c,16n",
+    "GI": "4a,15c",
+    "GL": "14n",
+    "GR": "7n,16c",
+    "GT": "24c",
+    "HR": "17n",
+    "HU": "24n",
+    "IE": "4c,14n",
+    "IL": "19n",
+    "IQ": "4a,15n",
+    "IS": "22n",
+    "IT": "1a,10n,12c",
+    "JO": "4a,22n",
+    "KW": "4a,22c",
+    "KZ": "3n,13c",
+    "LB": "4n,20c",
+    "LC": "4a,24c",
+    "LI": "5n,12c",
+    "LT": "16n",
+    "LU": "3n,13c",
+    "LV": "4a,13c",
+    "LY": "21n",
+    "MC": "10n,11c,2n",
+    "MD": "20c",
+    "ME": "18n",
+    "MK": "3n,10c,2n",
+    "MR": "23n",
+    "MT": "4a,5n,18c",
+    "MU": "4a,19n,3a",
+    "NL": "4a,10n",
+    "NO": "11n",
+    "PK": "4c,16n",
+    "PL": "24n",
+    "PS": "4a,21c",
+    "PT": "21n",
+    "QA": "4a,21c",
+    "RO": "4a,16c",
+    "RS": "18n",
+    "SA": "2n,18c",
+    "SC": "4a,20n,3a",
+    "SE": "20n",
+    "SI": "15n",
+    "SK": "20n",
+    "SM": "1a,10n,12c",
+    "TL": "19n",
+    "TN": "20n",
+    "TR": "5n,17c",
+    "UA": "6n,19c",
+    "VA": "18n",
+    "VG": "4c,16n",
+    "XK": "16n",
+}
+_BBAN_CLASS = {"n": "[0-9]", "a": "[A-Z]", "c": "[A-Z0-9]"}
+
+
+def _bban_pattern(shape: str) -> re.Pattern[str]:
+    return re.compile(
+        "".join(f"{_BBAN_CLASS[run[-1]]}{{{run[:-1]}}}" for run in shape.split(","))
+    )
+
+
+_IBAN_SHAPE = {cc: _bban_pattern(shape) for cc, shape in _IBAN_BBAN.items()}
+
+
+def iban_length(country: str) -> int | None:
+    """An IBAN's length for ``country`` (two letters), or None if the
+    country isn't in the table."""
+    shape = _IBAN_BBAN.get(country.upper())
+    if shape is None:
+        return None
+    return 4 + sum(int(run[:-1]) for run in shape.split(","))
+
+
 def iban_valid(raw: str) -> bool:
-    """ISO 13616 mod-97 check."""
-    iban = raw.replace(" ", "").upper()
+    """ISO 13616 mod-97 check; for a country in the table, also its length
+    and the shape of its BBAN."""
+    iban = re.sub(r"[ \u00a0-]", "", raw).upper()
     if not 15 <= len(iban) <= 34:
+        return False
+    shape = _IBAN_SHAPE.get(iban[:2])
+    if shape is not None and not shape.fullmatch(iban[4:]):
         return False
     rearranged = iban[4:] + iban[:4]
     numeric = "".join(str(int(c, 36)) for c in rearranged)
     return int(numeric) % 97 == 1
+
+
+def aba_valid(digits: str) -> bool:
+    """US routing (ABA) number checksum: weights 3, 7, 1 over nine digits."""
+    if len(digits) != 9 or not digits.isdigit():
+        return False
+    total = sum(int(d) * w for d, w in zip(digits, (3, 7, 1) * 3, strict=True))
+    return total % 10 == 0
 
 
 def _ssn_valid(area: str, group: str, serial: str) -> bool:
@@ -212,10 +336,53 @@ _NOT_A_SECRET = frozenset(
 
 # Ours, "[REDACTED:KIND]", or the log redactor's bare "[REDACTED]".
 _MARKER = re.compile(r"\[REDACTED(?::[A-Z_]+)?\]")
+# #458: "]" then only markers: what follows a keyword that is a marker's kind.
+_ONLY_MARKERS = re.compile(r"\](?:\[REDACTED(?::[A-Z_]+)?\])*[.,;:!?)>'\"]*")
 # Code words after which a year-shaped value may still be a code.
 _CODE_WORD = re.compile(r"(?i)(?:code|otp|pin|passcode)\b")
 _CODE_NOUN = re.compile(r"(?i)\b(?:code|pin|combination)\b")
 _CODE_NOUN_ANY = re.compile(r"(?i)\b(?:code|otp|pin|passcode|password)\b")
+
+
+# The keyword's own token is a URL: a scheme anywhere before it, or a host.
+_URL_HEAD = re.compile(r"(?i)(?:\S*://|www\.)")
+_TOKEN_TAIL = re.compile(r"(\S{0,300})\Z")
+
+
+# Words that carry on a sentence after a link, never a password (#458).
+_SENTENCE_WORDS = frozenset(
+    {
+        "then", "and", "or", "to", "for", "here", "below", "above", "now",
+        "if", "when", "which", "where", "with", "from", "on", "in", "at",
+        "please", "instead", "again", "first", "next", "later", "soon",
+        "page", "link", "and/or",
+    }
+)  # fmt: skip
+
+
+def _word_after_a_url(m: re.Match[str]) -> bool:
+    """#458: "https://example.com/reset-password then /help": a password
+    word joined into a link's path ("reset-password", "forgot_password")
+    followed by a word that carries on the sentence.
+
+    Narrow on purpose (#458 review): only the words in ``_SENTENCE_WORDS``,
+    after a space, with no ":" or "=". "https://x.com/password fluffybunny"
+    and "/reset-password Hunter22!" are still redacted.
+    """
+    text, start = m.string, m.start()
+    if start == 0 or text[start - 1] not in "-_":
+        return False
+    head = _TOKEN_TAIL.search(text, max(0, start - 300), start)
+    if head is None or not _URL_HEAD.match(head.group(1)):
+        return False
+    gap = text[start : m.start(1)]  # the keyword and what follows it
+    word = m.group(1).lower().rstrip(".,;:!?)")
+    return (
+        ":" not in gap
+        and "=" not in gap
+        and any(ch.isspace() for ch in gap)
+        and word in _SENTENCE_WORDS
+    )
 
 
 def _is_marker(value: str) -> bool:
@@ -338,6 +505,9 @@ def _secret_like(value: str) -> bool:
     core = value.strip(".,;:!?)(]['\"")
     if (
         len(core) < 4
+        # #458: before the brackets are stripped, "[REDACTED:PASSWORD]"
+        # (a credential pair already redacted) is a marker, not a value.
+        or _is_marker(value.strip(".,;:!?)('\""))
         or _is_marker(core)
         or core.lower() in _NOT_A_SECRET
         or _NOT_SECRET_SHAPE.fullmatch(core)
@@ -346,13 +516,137 @@ def _secret_like(value: str) -> bool:
     return any(ch.isdigit() for ch in core) or any(not ch.isalnum() for ch in core)
 
 
+# #464: a card number with a typo (or a made-up check digit) is still a card
+# number to whoever reads it. Without a valid Luhn check it counts when it is
+# grouped like a card (4-4-4-4, 4-6-5) with no more digit groups around it,
+# or when a card word comes just before it. Not the everyday words "credit",
+# "visa", "cc" or "pan" (#464 review: "cc: bob, order 1234...").
+_CARD_WORD = re.compile(
+    r"(?i)\b(?:cards?|master ?card|amex|american express|cvv|cvc)\b"
+)
+_CARD_WORD_REACH = 25  # characters before the number
+_CARD_GROUPS = re.compile(r"\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{5}")
+# A digit group or a marker right next to it: a marker stands for what was
+# there on the first pass (digits, an IBAN, a code), so both passes agree.
+_MORE_GROUPS_AFTER = re.compile(r"[ -](?:\d|\[REDACTED)")
+_MORE_GROUPS_BEFORE = re.compile(r"(?:\d|\])[ -]\Z")
+
+
+def _card_like(m: re.Match[str]) -> bool:
+    if luhn_valid(_digits(m)):
+        return True
+    text, start, end = m.string, m.start(), m.end()
+    if (start > 0 and text[start - 1].isalnum()) or (
+        end < len(text) and text[end].isalnum()
+    ):
+        return False  # part of a code ("1Z9999..."), not a number on its own
+    if (
+        _CARD_GROUPS.fullmatch(m.group(0))
+        and not _MORE_GROUPS_AFTER.match(text, end)
+        and not _MORE_GROUPS_BEFORE.search(text, max(0, start - 2), start)
+    ):
+        return True
+    # A card word just before it, with no digits or markers in between. A
+    # marker's own kind ("[REDACTED:CARD]") is not a card word: markers are
+    # blanked first. Nothing redacted in between, so a long value replaced by
+    # a short marker can't bring the word closer on the second pass (#464
+    # review).
+    lo = max(0, start - _CARD_WORD_REACH)
+    window = text[max(0, lo - 40) : start]
+    window = _MARKER.sub(lambda t: " " * len(t.group(0)), window)
+    window = re.sub(r"^[A-Z_:]*\]", "", window)  # a marker cut by the window
+    words = list(_CARD_WORD.finditer(window[-(start - lo) :] if start > lo else ""))
+    if not words:
+        return False
+    between = text[start - (start - lo) + words[-1].end() : start]
+    return not any(ch.isdigit() for ch in between) and "[REDACTED" not in between
+
+
+# #473: a Luhn-valid card next to other numbers ("qty 2 4111 1111 1111 1111",
+# "Visa 4111111111111111 05 2027", "DE89 4111 ...") is one long digit run to
+# the CARD rule, which fails Luhn on the whole run. After every rule, the
+# digit groups the rules left are chained (up to three spaces or tabs, a dash,
+# or a line break after a group of four or eight; anything redacted breaks it,
+# as its marker does on the recheck). A chain is redacted whole when some
+# stretch of it is card-shaped (one group of 13-19 digits, or two to five
+# adjacent groups of 13-19 digits in all: 4-4-4-4, 4-6-5, Diners 4-6-4, 4-8-4,
+# 8-8, #473 re-review) and Luhn-valid. Whole, so its neighbours can't form a
+# new number on the recheck: over-redaction rather than a leak (#473
+# review). Luhn-valid digits glued to letters count, as in the CARD rule.
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+_CHAIN_GAP = re.compile(r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*")
+_CARD_GROUPS_MAX = 5  # 4-4-4-4-3, the most groups a card is written in
+
+
+def _digit_chains(
+    text: str, covered: list[tuple[int, int]]
+) -> list[list[tuple[int, int]]]:
+    chains: list[list[tuple[int, int]]] = []
+    chain: list[tuple[int, int]] = []
+    for g in _DIGIT_GROUP.finditer(text):
+        start, end = g.span()
+        i = bisect.bisect_left(covered, (start, end))
+        if (i > 0 and covered[i - 1][1] > start) or (
+            i < len(covered) and covered[i][0] < end
+        ):
+            if chain:
+                chains.append(chain)
+            chain = []  # taken by a rule: a break, like its marker
+            continue
+        gap = _CHAIN_GAP.fullmatch(text, chain[-1][1], start) if chain else None
+        if chain and (
+            gap is None
+            # A line break joins only after a group of four or eight, as in
+            # a card split across lines (#120): a column of numbers isn't one
+            # chain (#473 review: one card took a whole list with it).
+            or ("\n" in gap.group(0) and chain[-1][1] - chain[-1][0] not in (4, 8))
+        ):
+            chains.append(chain)
+            chain = []
+        chain.append((start, end))
+    if chain:
+        chains.append(chain)
+    return chains
+
+
+def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
+    """Some stretch of ``chain`` is card-shaped and Luhn-valid (#473)."""
+    for lo in range(len(chain)):
+        first = text[chain[lo][0] : chain[lo][1]]
+        if 13 <= len(first) <= 19 and luhn_valid(first):
+            # One group, as before: a zero-padded card ("0004111...") is
+            # still a card (leading zeros don't change Luhn).
+            return True
+        if len(first) < 4 or first[0] == "0":
+            # Every card grouping starts with a group of four or more, and no
+            # card number starts with 0 (all zeros passes Luhn).
+            continue
+        digits = ""
+        for hi in range(lo, min(lo + _CARD_GROUPS_MAX, len(chain))):
+            group = text[chain[hi][0] : chain[hi][1]]
+            if len(group) < 3:
+                break  # no card grouping has a group shorter than three
+            digits += group
+            if len(digits) > 19:
+                break
+            if len(digits) >= 13 and luhn_valid(digits):
+                return True  # every stretch, not only the first that fits
+    return False
+
+
+def _card_retry_spans(
+    text: str, covered: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Whole digit chains that hold a card (#473): the neighbours go too, so
+    no leftover digits form a new number on the recheck."""
+    return [
+        (chain[0][0], chain[-1][1])
+        for chain in _digit_chains(text, covered)
+        if _has_card(text, chain)
+    ]
+
+
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
-    (
-        "IBAN",
-        re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"),
-        0,
-        lambda m: iban_valid(m.group(0)),
-    ),
     (
         "CARD",
         # Spaces or dashes between digits, or a line break (#120: a card
@@ -367,7 +661,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
         ),
         0,
-        lambda m: 13 <= len(_digits(m)) <= 19 and luhn_valid(_digits(m)),
+        lambda m: 13 <= len(_digits(m)) <= 19 and _card_like(m),
     ),
     (
         "SSN",
@@ -485,6 +779,10 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         lambda m: (
             not _is_marker(m.group(1))
             and m.group(1).lower().rstrip(".!?:") not in _NOT_A_SECRET
+            and not _word_after_a_url(m)
+            # #458: the keyword is a marker's own kind, "[REDACTED:PASSWORD]",
+            # and only markers follow it. "]abc1" after it is still a value.
+            and _ONLY_MARKERS.fullmatch(m.group(1)) is None
         ),
     ),
     (
@@ -619,18 +917,26 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         "ACCOUNT",
         re.compile(
             r"(?i)\b(?:bank|wire|deposit|transfer|neft|imps|rtgs|ifsc|swift|ach"
-            r"|payee|beneficiary)\b[^\n.]{0,60}?"
+            # #451: "debit" from Presidio's bank-account context words.
+            r"|payee|beneficiary|debit)\b[^\n.]{0,60}?"
             r"(?<![\w+-])(\d(?:[ -]?\d){7,16})(?![\w-])"
         ),
         1,
         lambda m: _bank_run_is_account(m),
     ),
     (
-        # #155: IBANs written in lower case (mod-97 still checked).
-        "IBAN",
-        re.compile(r"\b[a-z]{2}\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,4})?\b"),
-        0,
-        lambda m: iban_valid(m.group(0)),
+        # #451: a US routing (ABA) number further on in a sentence about
+        # routing ("the routing number for our bank is 021000021"), when it
+        # passes the ABA checksum; right after the keyword it is already an
+        # ACCOUNT. Shape, context words and checksum from Presidio's
+        # aba_routing_recognizer.py (MIT; see THIRD_PARTY_LICENSES.md).
+        "ACCOUNT",
+        re.compile(
+            r"(?i)\b(?:aba|routing|abarouting|bankrouting)\b[^\n.;]{0,60}?"
+            r"(?<![\w-])([0123678]\d{3}-?\d{4}-?\d)(?![\w-])"
+        ),
+        1,
+        lambda m: aba_valid(_digits(m, 1)),
     ),
     (
         # #155: government ids after their keyword: passport, driver's
@@ -748,7 +1054,160 @@ _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
-def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
+def _token_len(segment: str) -> bool:
+    return bool(_TOKEN_SEGMENT.match(segment)) and (
+        any(c.isdigit() for c in segment) or len(segment) >= 20
+    )
+
+
+# Groups of four, a space, a no-break space, a dash or a spaced dash between
+# them (#473 re-review: "DE89 - 3704", "DE89<U+00A0>3704"); any case (#155,
+# #464: mixed case "De89..." is still an IBAN; validation upper-cases it).
+_IBAN_SEP = r"(?:[ \u00a0]?-[ \u00a0]?|[ \u00a0])?"
+_IBAN_CANDIDATE = re.compile(
+    r"(?i)\b[A-Z]{2}\d{2}(?:" + _IBAN_SEP + r"[A-Z0-9]{4}){2,7}"
+    r"(?:" + _IBAN_SEP + r"[A-Z0-9]{1,4})?\b"
+)
+_IBAN_SEP_CHARS = " -\u00a0"
+
+
+def _iban_spans(text: str) -> list[tuple[int, int, str]]:
+    """Spans of valid IBANs. For a country in the table the IBAN is cut at
+    its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR")
+    isn't counted in and doesn't hide it (#451; Presidio retries shorter
+    matches for the same reason). A cut inside a group isn't an IBAN.
+
+    #464: a candidate that isn't an IBAN is retried from its next group, so
+    a decoy in front ("XX12 DE89 3704 ...") doesn't hide the real one."""
+    spans: list[tuple[int, int, str]] = []
+    pos = 0
+    while (m := _IBAN_CANDIDATE.search(text, pos)) is not None:
+        found = _iban_end(text, m)
+        if found is None:
+            pos = m.start() + 1  # \b keeps the retry on a group boundary
+            continue
+        spans.append((m.start(), found, "IBAN"))
+        pos = found
+    return spans
+
+
+def _iban_end(text: str, m: re.Match[str]) -> int | None:
+    """Where the IBAN starting at the candidate ``m`` ends, or None."""
+    end = m.end()
+    length = iban_length(m.group(0)[:2])
+    if length is not None:
+        seen = 0
+        for i, ch in enumerate(m.group(0)):
+            if ch not in _IBAN_SEP_CHARS:
+                seen += 1
+                if seen == length:
+                    end = m.start() + i + 1
+                    break
+        if seen < length or (end < len(text) and text[end].isalnum()):
+            return None
+    return end if iban_valid(text[m.start() : end]) else None
+
+
+_GLUE = re.compile(r"[-_.~:+]")
+_HEXISH = re.compile(r"[0-9a-f]{4,}")
+_MAX_NEST = 3  # links inside links inside links, decoded this many times
+
+
+def _strong_part(part: str) -> bool:
+    """A part that is a token on its own: letters and digits mixed, or long
+    and not a plain lower-case word."""
+    if len(part) >= 10 and any(c.isdigit() for c in part):
+        return any(c.isalpha() for c in part)
+    return len(part) >= 20 and not (part.isalpha() and part.islower())
+
+
+def _random_part(part: str) -> bool:
+    """A part that reads as more of a token, not a word (``v2``, ``AbCd``)."""
+    return (
+        any(c.isdigit() or c.isupper() for c in part)
+        or bool(_HEXISH.fullmatch(part))
+        or _strong_part(part)
+    )
+
+
+def _token_run(run: str) -> bool:
+    """Short random parts that together make a token: 12+ characters with
+    at least three letters and three digits."""
+    letters = sum(c.isalpha() for c in run)
+    digits = sum(c.isdigit() for c in run)
+    return len(run) >= 12 and letters >= 3 and digits >= 3
+
+
+def _glued_token(segment: str) -> int | None:
+    """Where a token glued to its keyword starts in one path segment
+    (``magic-<token>``, ``reset_password_<token>``, ``magic<token>``, #178).
+
+    The token is the run of random-looking parts at the end, back to a
+    keyword or a plain word, if one part is a token on its own or the run
+    as a whole is (``q8Zt-3vLx_Wm9kP2r-Ab``). A slug ending in a word
+    (``login-tips-2024-edition``) or a date (``v2-2024-08-15``) stays whole."""
+    bounds = []
+    pos = 0
+    for m in _GLUE.finditer(segment):
+        bounds.append((pos, m.start()))
+        pos = m.end()
+    bounds.append((pos, len(segment)))
+    bounds = [(a, b) for a, b in bounds if b > a]
+    if not bounds:
+        return None
+    parts = [segment[a:b] for a, b in bounds]
+    # The run of random-looking parts at the end (a base64url token may end
+    # in a short part: ``-Rn4Wc8Ys1Hd_Jf``), back to a keyword or a word.
+    i = len(parts)
+    while i > 0 and not _TOKEN_PATH.search(parts[i - 1]) and _random_part(parts[i - 1]):
+        i -= 1
+    if (
+        i < len(parts)
+        and (
+            any(_strong_part(p) for p in parts[i:])
+            or _token_run(segment[bounds[i][0] :])
+        )
+        and _TOKEN_PATH.search(segment[: bounds[i][0]])
+    ):
+        # From the separator on, so "reset-password-" never ends right before
+        # the marker: a second pass would read "-[REDACTED:...]" as the
+        # password's value.
+        return bounds[i][0] - 1
+    # The keyword written straight onto the token: ``magic<token>``. The
+    # keyword goes too: left against the marker, a word like "login" would
+    # read as a credential label on a second pass.
+    if i > 0:
+        a, b = bounds[i - 1]
+        keyword = _TOKEN_PATH.match(segment, a)
+        if keyword is not None and _strong_part(segment[keyword.end() : b]):
+            return a
+    return None
+
+
+def _nested_url_has_token(value: str, depth: int) -> bool:
+    """Whether a percent-encoded link inside a query value or path segment
+    carries a token (``continue=https%3A%2F%2F...%3Ftoken%3D...``, #178).
+    Decoded up to three times (double encoding); a link that starts with
+    ``//`` or ``/`` is read on a placeholder host."""
+    current = value
+    for _ in range(_MAX_NEST):
+        if "%" not in current:
+            return False
+        decoded = unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+        probe = current.lstrip()
+        if probe.startswith("//"):
+            probe = "https:" + probe
+        elif probe.startswith("/"):
+            probe = "https://link.invalid" + probe
+        if _url_token_spans(probe, depth=depth + 1):
+            return True
+    return False
+
+
+def _url_token_spans(text: str, *, depth: int = 0) -> list[tuple[int, int, str]]:
     """Spans of one-time tokens inside URLs in ``text``."""
     spans: list[tuple[int, int, str]] = []
     for m in _URL.finditer(text):
@@ -776,13 +1235,19 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
             seen_keyword = False
             pos = start
             for segment in url[start:stop].split("/"):
-                if (
-                    seen_keyword
-                    and _TOKEN_SEGMENT.match(segment)
-                    and (any(c.isdigit() for c in segment) or len(segment) >= 20)
-                ):
+                if seen_keyword and _token_len(segment):
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
-                elif _TOKEN_PATH.search(segment):
+                elif depth < _MAX_NEST and _nested_url_has_token(segment, depth):
+                    # A whole link encoded into one segment (a tracker's path).
+                    spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
+                elif _TOKEN_PATH.search(_MARKER.sub("", segment)):
+                    # A marker's own name ("URL_TOKEN") is not a keyword, so a
+                    # second pass reads the segment as the first one did.
+                    glued = None if _MARKER.search(segment) else _glued_token(segment)
+                    if glued is not None:
+                        spans.append(
+                            (base + pos + glued, base + pos + len(segment), "URL_TOKEN")
+                        )
                     seen_keyword = True
                 pos += len(segment) + 1
         for p in _PARAM.finditer(url, cut):
@@ -791,25 +1256,231 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
                 continue  # exactly a marker: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
+            elif depth < _MAX_NEST and _nested_url_has_token(value, depth):
+                # The whole encoded link goes: mapping the token's place back
+                # through the encoding isn't worth the risk of missing it.
+                spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
     return spans
 
 
-def redact(text: str) -> RedactionResult:
-    """Return ``text`` with sensitive values replaced by markers."""
-    findings: list[Finding] = []
+_LINK_OPENER = re.compile(r"[<(\[\"']*|\]\(|\[([^\]\n]{0,80})\]\(")
+_URL_PUNCT = frozenset("/?&=#")
+_AFTER_MARKER = frozenset("/?&=#.,;:!)>]'\"[")
+
+
+def _never(start: int, end: int) -> bool:
+    return False
+
+
+def _redacted_link_values(text: str) -> Callable[[int, int], bool]:
+    """#458: whether a password rule's value is a link around a marker from
+    an earlier pass.
+
+    The executor reruns the filter on approved text, which is already
+    redacted, and refuses on any finding (ADR 0022 D5). On the first pass a
+    password rule's value that overlaps a stronger span is skipped:
+    "Sign in: https://x.com/magic/<token>" reads "/x.com/magic/<token>" as a
+    credential pair's password, but the URL token came first. On the second
+    pass the token is a marker, and nothing blocked the rule. This skips
+    those values on every pass: the value starts inside a link and is URL
+    structure around one marker ("/x.com/magic/", "?code=", then the
+    marker, then nothing, punctuation or more URL).
+
+    A secret next to a marker is still redacted: "?pw=Hunter22![marker]"
+    (no URL structure before the marker), and anything outside a link.
+    Only password rules: a card or SSN rule never skips (#458 review).
+    """
+    if _MARKER.search(text) is None:
+        return lambda start, end: False
+    links = [(u.start(), u.end()) for u in _URL.finditer(text)]
+    starts = [s for s, _ in links]
+
+    def in_link(start: int, end: int) -> bool:
+        i = bisect.bisect_right(starts, start) - 1
+        inside = i >= 0 and links[i][0] <= start < links[i][1]
+        # Or the link starts right after an opening bracket or quote
+        # ("pw: <https://...>"), or a markdown link's text ("password
+        # [here](https://...)", "[Reset password](https://...)") that has
+        # nothing secret-like in it.
+        j = i + 1
+        opener = (
+            _LINK_OPENER.fullmatch(text, start, links[j][0])
+            if j < len(links) and links[j][0] < end
+            else None
+        )
+        opened = opener is not None and not any(
+            _secret_like(word) for word in (opener.group(1) or "").split()
+        )
+        if not (inside or opened):
+            return False
+        tag = _MARKER.search(text, start, end) or _MARKER.match(text, end)
+        if tag is None:
+            return False
+        before = text[start : tag.start()]
+        after = text[tag.end() : max(end, tag.end())]
+        return (
+            (before == "" or not _URL_PUNCT.isdisjoint(before))
+            and (after == "" or after[0] in _AFTER_MARKER)
+            and _plain_link_text(before)
+            and _plain_link_text(after)
+        )
+
+    return in_link
+
+
+# Between a link's punctuation: a scheme, host, path word or parameter name
+# ("https", "app.example.com", "reset-password", "token"), a short number
+# ("1", "2026"), or a marker's own text.
+_LINK_SPLIT = re.compile(r"[/?&=#:;\[\]()<>\"'\s]+")
+_PLAIN_LINK_PART = re.compile(r"[A-Za-z][A-Za-z.\-_~]*|\d{1,4}|")
+
+
+def _plain_link_text(part: str) -> bool:
+    """#468 review: the recheck skips only plain link structure. A part
+    with a digit inside a word, a symbol or userinfo ("user:pw@") may be a
+    secret the first pass missed, so the recheck still flags it (and the
+    executor refuses)."""
+    return all(
+        _PLAIN_LINK_PART.fullmatch(seg.rstrip(".,!?"))
+        for seg in _LINK_SPLIT.split(part)
+    )
+
+
+# #473 re-review: the first pass reruns on its own output until a round finds
+# nothing. A round runs only when the one before redacted something; each
+# takes at least one more code from a chain ("otp 1111, 2222, 3333, ..." or
+# one code per line under a code word). Model input and logs get only the
+# first pass, so it never stops early. A crafted chain would cost one full
+# round per code (quadratic), so after this many rounds every digit run left
+# in the text is swept up as a code (grouped codes too), and the chain ends.
+# Over-redaction only in text that chains this many codes.
+_ROUNDS_BEFORE_SWEEP = 8
+_SWEEP = re.compile(r"[0-9]+")
+
+
+def redact(text: str, *, recheck: bool = False) -> RedactionResult:
+    """Return ``text`` with sensitive values replaced by markers.
+
+    ``recheck=True`` is only for text that is already the output of this
+    filter: the executor's check of an approved payload and the stability
+    evals. It skips a password rule's value that is a link around a marker
+    from that earlier pass (#458), so the recheck finds nothing new. Every
+    first pass (proposals, model input, logs, outbound text) uses the
+    default, so a marker typed into raw text never hides anything (#468
+    review).
+
+    #473 re-review: the first pass reruns the rules on its own output until
+    nothing more is found, so the recheck agrees by construction. A marker
+    can bring a value into a rule's reach: "OTP 482913 or 551207" leaves
+    551207 after one round, and the marker's "OTP" takes it in the next.
+    The recheck needs no skip of its own for that, so it never lets a code
+    out. The rounds after the first skip what the recheck skips (#458): the
+    first round already saw the raw text.
+    """
+    spans = _one_pass(text, recheck=recheck)
+    rounds = 0
+    while spans and not recheck:
+        out, back = _rebuilt(text, spans)
+        more = _one_pass(out, recheck=True)
+        if not more:
+            break  # a fixed point: the recheck finds nothing either
+        rounds += 1
+        if rounds == _ROUNDS_BEFORE_SWEEP:
+            more += [(m.start(), m.end(), "OTP") for m in _SWEEP.finditer(out)]
+        grown = _merged(spans, [(back(s, True), back(e, False), k) for s, e, k in more])
+        if grown == spans:
+            break  # nothing new to take (no loop on a value inside a marker)
+        spans = grown
+    if not spans:
+        return RedactionResult(text=text, findings=())
+    out, _ = _rebuilt(text, spans)
+    return RedactionResult(
+        text=out,
+        findings=tuple(Finding(kind=k, start=s, end=e) for s, e, k in sorted(spans)),
+    )
+
+
+def _rebuilt(
+    text: str, spans: list[tuple[int, int, str]]
+) -> tuple[str, Callable[[int, bool], int]]:
+    """``text`` with each span replaced by its marker, and a map from a
+    position in that output back to ``text``: inside a marker, to the start
+    of what it replaced (``at_start``) or its end."""
+    out: list[str] = []
+    marks: list[tuple[int, int, int, int]] = []  # out start, out end, start, end
+    pos = size = 0
+    for start, end, kind in sorted(spans):
+        out.append(text[pos:start])
+        size += start - pos
+        tag = marker(kind)
+        out.append(tag)
+        marks.append((size, size + len(tag), start, end))
+        size += len(tag)
+        pos = end
+    out.append(text[pos:])
+    starts = [m[0] for m in marks]
+
+    def back(p: int, at_start: bool) -> int:
+        i = bisect.bisect_right(starts, p if at_start else p - 1) - 1
+        if i < 0:
+            return p
+        _, o_end, start, end = marks[i]
+        if p < o_end or (not at_start and p == o_end):
+            return start if at_start else end
+        return end + (p - o_end)
+
+    return "".join(out), back
+
+
+def _merged(
+    old: list[tuple[int, int, str]], new: list[tuple[int, int, str]]
+) -> list[tuple[int, int, str]]:
+    """``old`` and ``new`` spans. A new span that takes in an old one (a
+    value around a marker) becomes one span of the old kind: the earlier
+    round's rule was the stronger one ("...&code=" around a URL token is
+    still a URL token)."""
+    tagged = sorted(
+        [(s, e, k, 0) for s, e, k in old] + [(s, e, k, 1) for s, e, k in new]
+    )
+    out: list[tuple[int, int, str, int]] = []
+    for s, e, k, rank in tagged:
+        if out and s < out[-1][1]:
+            ps, pe, pk, prank = out[-1]
+            kind, best = (pk, prank) if prank <= rank else (k, rank)
+            out[-1] = (ps, max(pe, e), kind, best)
+        else:
+            out.append((s, e, k, rank))
+    return [(s, e, k) for s, e, k, _ in out]
+
+
+def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
+    """One round of every rule over ``text``: the spans to redact."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
     # so positions in findings refer to the input. URL tokens first: a token
     # that also looks like a card or code is one secret with one marker.
     spans: list[tuple[int, int, str]] = _url_token_spans(text)
+    # IBANs next, then the rules (#451: IBANs were the first rule).
+    taken = sorted((s, e) for s, e, _ in spans)
+    for start, end, kind in _iban_spans(text):
+        i = bisect.bisect_left(taken, (start, end))
+        if not (
+            (i > 0 and taken[i - 1][1] > start)
+            or (i < len(taken) and taken[i][0] < end)
+        ):
+            taken.insert(i, (start, end))
+            spans.append((start, end, kind))
     # Kept spans never overlap, so sorted by start they are also sorted by
     # end: an overlap check needs only the neighbours (#155: a text with
     # thousands of findings stays linear-ish, not quadratic).
     covered = sorted((s, e) for s, e, _ in spans)
+    in_link = _redacted_link_values(text) if recheck else _never
     for kind, pattern, group, validate in _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):
                 continue
             start, end = m.span(group)
+            if kind == "PASSWORD" and in_link(start, end):
+                continue  # #458: the first pass skipped it as well
             i = bisect.bisect_left(covered, (start, end))
             if (i > 0 and covered[i - 1][1] > start) or (
                 i < len(covered) and covered[i][0] < end
@@ -817,18 +1488,15 @@ def redact(text: str) -> RedactionResult:
                 continue  # already covered by an earlier (stronger) rule
             covered.insert(i, (start, end))
             spans.append((start, end, kind))
-    if not spans:
-        return RedactionResult(text=text, findings=())
-    spans.sort()
-    out: list[str] = []
-    pos = 0
-    for start, end, kind in spans:
-        out.append(text[pos:start])
-        out.append(marker(kind))
-        findings.append(Finding(kind=kind, start=start, end=end))
-        pos = end
-    out.append(text[pos:])
-    return RedactionResult(text="".join(out), findings=tuple(findings))
+    for start, end in _card_retry_spans(text, covered):  # #473, after every rule
+        i = bisect.bisect_left(covered, (start, end))
+        if (i > 0 and covered[i - 1][1] > start) or (
+            i < len(covered) and covered[i][0] < end
+        ):
+            continue
+        covered.insert(i, (start, end))
+        spans.append((start, end, "CARD"))
+    return spans
 
 
 def redact_text(text: str) -> str:

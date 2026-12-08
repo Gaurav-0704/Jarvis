@@ -20,6 +20,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -50,6 +51,8 @@ DEFAULT_TIME_ZONE = "America/New_York"
 # The owner's email reading limit per day (#351), and its bounds.
 DEFAULT_EMAIL_DAILY_LIMIT = 40
 MAX_EMAIL_DAILY_LIMIT = 200
+# ADR 0043 D4: a turn whose model-budget estimate is above this asks first.
+MAX_CONFIRM_ABOVE_USD = 100
 
 
 class Base(DeclarativeBase):
@@ -137,6 +140,11 @@ class AuthSession(Base):
     # Last request on this session; a session idle past the setting ends.
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # "Keep me signed in on this device" (#397, ADR 0041): the idle limit is
+    # the kept one (default the whole 7 days); the expiry stays absolute.
+    kept: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
 
@@ -303,6 +311,11 @@ class UserSettings(Base):
             f"email_daily_limit BETWEEN 0 AND {MAX_EMAIL_DAILY_LIMIT}",
             name="email_daily_limit_valid",
         ),
+        CheckConstraint(
+            "confirm_above_usd IS NULL OR confirm_above_usd BETWEEN 0 AND "
+            f"{MAX_CONFIRM_ABOVE_USD}",
+            name="confirm_above_usd_valid",
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -349,6 +362,9 @@ class UserSettings(Base):
     # When the app last asked for an email check on open (#349): the
     # server-side debounce.
     email_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # ADR 0043 D4: ask before a turn estimated above this many USD of model
+    # budget. NULL means the default (plan_cost.DEFAULT_CONFIRM_ABOVE_USD).
+    confirm_above_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -743,6 +759,7 @@ JOB_KINDS = (
     "execute",
     "emergency_call",
     "web_read",
+    "peer_read",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -916,6 +933,15 @@ class Approval(Base):
         CheckConstraint(_in("exec_status", EXEC_STATUSES), name="exec_status_valid"),
         CheckConstraint(_in("mode", APPROVAL_MODES), name="mode_valid"),
         Index("ix_approvals_owner_created", "owner_id", "created_at"),
+        # A proposal made again from a refused one (#370) names its parent,
+        # always of the same owner (#401): the key below can only point there.
+        UniqueConstraint("owner_id", "id", name="uq_approvals_owner_id_id"),
+        ForeignKeyConstraint(
+            ["owner_id", "proposed_from"],
+            ["approvals.owner_id", "approvals.id"],
+            name="fk_approvals_proposed_from_same_owner",
+        ),
+        Index("ix_approvals_owner_id_proposed_from", "owner_id", "proposed_from"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -961,6 +987,8 @@ class Approval(Base):
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     exec_ref: Mapped[str | None] = mapped_column(String(128))
     exec_error: Mapped[str | None] = mapped_column(String(64))
+    # The refused approval this one was proposed again from (#370, #401).
+    proposed_from: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class OutboundEvent(Base):
@@ -1431,6 +1459,72 @@ class BusinessResult(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+PLAN_CONFIRMATION_STATUSES = ("pending", "confirmed", "consumed", "superseded")
+
+
+class PlanConfirmation(Base):
+    """A turn paused before its department ran, because its model-budget
+    estimate was above the owner's ask-first amount (ADR 0043 D4).
+
+    The id is what the app's "Go ahead" sends; it is single use and bound
+    to this owner, task and turn. ``plan`` keeps the CEO's checked plan
+    (department and brief, as JSON), so the confirmed turn runs exactly the
+    plan the estimate was made for. A confirmed turn runs inside a budget
+    envelope of exactly ``estimate_usd``; ``board_usd`` of it is the
+    Board's share when the pass also had an "Ask the board" (the Board then
+    waits for the same tap). ``seen_message_id`` is the newest owner
+    message the plan saw: any later owner message makes the id
+    ``other_turn``. Expiry is checked against database time. Written by
+    service code only.
+
+    Statuses: ``pending`` (waiting for the owner), ``confirmed`` (tapped,
+    the run hasn't picked it up yet), ``consumed`` (the turn ran) and
+    ``superseded`` (a newer turn replaced it). At most one pending or
+    confirmed row per task.
+    """
+
+    __tablename__ = "plan_confirmations"
+    __table_args__ = (
+        CheckConstraint(_in("status", PLAN_CONFIRMATION_STATUSES), name="status_valid"),
+        CheckConstraint("estimate_usd >= 0", name="estimate_valid"),
+        CheckConstraint(
+            "board_usd >= 0 AND board_usd <= estimate_usd", name="board_valid"
+        ),
+        Index(
+            "uq_plan_confirmations_one_open",
+            "task_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'confirmed')"),
+        ),
+        Index("ix_plan_confirmations_task_created", "task_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("task_runs.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    plan: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    estimate_usd: Mapped[Decimal] = mapped_column(USD, nullable=False)
+    board_usd: Mapped[Decimal] = mapped_column(
+        USD, nullable=False, default=Decimal(0), server_default="0"
+    )
+    seen_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 ENGINEERING_KINDS = ("fix", "feature")
 ENGINEERING_STATUSES = ("draft", "filed", "discarded")
 
@@ -1821,16 +1915,36 @@ class FederationRevokedKey(Base):
     revoked_at: Mapped[datetime] = _created_at()
 
 
+# Where a message stands with the quarantined reader (slice 4b): only
+# ``message`` kinds are read; other kinds are ``skipped`` when stored.
+PEER_READ_STATUSES = ("pending", "read", "refused", "skipped")
+
+
 class PeerMessage(Base):
     """A message received from a paired assistant: untrusted (rule 7). The
     payload is sealed; only code-derived fields are plain. Its source ref is
     ``peer_message:<id>``, which the verification desk treats as untrusted
-    (not in ``TRUSTED_KINDS``)."""
+    (not in ``TRUSTED_KINDS``).
+
+    The quarantined reader (slice 4b, ADR 0014) reads ``message`` kinds
+    once; ``reading`` holds its checked closed fields as JSON (sealed)."""
 
     __tablename__ = "peer_messages"
     __table_args__ = (
         UniqueConstraint("owner_id", "peer_id", "msg_id", name="uq_peer_message"),
         Index("ix_peer_messages_owner_received", "owner_id", "received_at"),
+        CheckConstraint(
+            _in("read_status", PEER_READ_STATUSES), name="read_status_valid"
+        ),
+        CheckConstraint(
+            "(read_status = 'read') = (reading IS NOT NULL)", name="reading_iff_read"
+        ),
+        # The reader's query: only unread messages.
+        Index(
+            "ix_peer_messages_unread",
+            "owner_id",
+            postgresql_where=text("read_status = 'pending'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -1847,6 +1961,19 @@ class PeerMessage(Base):
     received_at: Mapped[datetime] = _created_at()
     body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
     word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    read_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    # Closed fields only (kind, topic, needs_reply, times), written by
+    # service code after the reader's answer passed every check.
+    reading: Mapped[str | None] = mapped_column(Text)  # sealed
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Model calls spent on this message, and when the last one was made: the
+    # daily cap counts tries, and a message is refused after a few.
+    read_tries: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 sealed.register(Task, "title", "scope", "scope_people")
@@ -1858,7 +1985,7 @@ sealed.register(
     "next_encryption_private",
 )
 sealed.register(FederationPeer, "origin", "display_name")
-sealed.register(PeerMessage, "body")
+sealed.register(PeerMessage, "body", "reading")
 sealed.register(FederationInvite, "key")
 sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
@@ -1874,6 +2001,7 @@ sealed.register(Capture, "body")
 sealed.register(EngineeringItem, "title", "issue_body", "prompt")
 sealed.register(ContentDraft, "title", "audience", "channel", "body")
 sealed.register(BusinessResult, "body")
+sealed.register(PlanConfirmation, "plan")
 sealed.register(WebPage, "url", "text", "reading")
 sealed.register(Commitment, "who", "what")
 sealed.register(Person, "name")

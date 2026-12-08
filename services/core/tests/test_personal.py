@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import anyio
 import pytest
+from sealed_check import is_envelope
 from signing_client import SigningTestClient as TestClient
 from softauthn import issue_session
 from sqlalchemy import Engine, select, text, update
@@ -98,6 +99,7 @@ def handoff(**kw: Any) -> str:
 
 def plan(**kw: str) -> str:
     base = {
+        "cost": "free",
         "department": "life_admin",
         "brief": "Make a reminder to buy Maya's gift, due before Friday.",
         "reply": "I've asked Life Admin for a reminder.",
@@ -149,6 +151,11 @@ def _start(
     with Session(engine) as db:
         (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
     return owner, h, provider, task
+
+
+def _no_budget(body: str) -> str:
+    """The message without the code-written budget line (ADR 0043)."""
+    return body.split("\n\nModel budget:")[0]
 
 
 def _thread(engine: Engine, task: Task) -> list[Message]:
@@ -206,7 +213,7 @@ def test_handoff_is_planned_worked_and_reviewed(
         ("agent:life_admin", "agent.work"),
         ("agent:personal_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "personal_ceo_plan@2"
+    assert entries[0].details["prompt"] == "personal_ceo_plan@3"
     assert entries[1].details["items"] == 1
     assert entries[2].details["verdict"] == "accept"
     assert entries[2].details["level"] == "L3"
@@ -234,7 +241,7 @@ def test_department_runs_only_when_the_plan_names_it(
     )
     owner, _, _, task = _start(client, migrated_engine, app_settings, script)
     assert script.seen == ["router", "plan"]
-    assert [m.body for m in _thread(migrated_engine, task)][-1] == (
+    assert _no_budget([m.body for m in _thread(migrated_engine, task)][-1]) == (
         "Which Maya do you mean?"
     )
     assert [e.action for e in _audit(migrated_engine, owner)] == ["agent.plan"]
@@ -547,7 +554,7 @@ def test_two_quick_messages_produce_one_run(
     assert (run.status, run.passes, run.rerun) == ("done", 2, False)
     assert len(seen) == 2 and "the gift is a book" in seen[1]
     bodies = [m.body for m in _thread(migrated_engine, task)]
-    assert bodies[-1] == "Got it, both noted."
+    assert _no_budget(bodies[-1]) == "Got it, both noted."
 
 
 def _task_with_run(
@@ -1232,7 +1239,7 @@ def test_the_task_keeps_its_structured_scope_sealed(
             text("SELECT title, scope, scope_people FROM tasks WHERE id = :i"),
             {"i": task.id},
         ).one()
-    assert all(v.startswith("v1:") and "Maya" not in v for v in raw)
+    assert all(is_envelope(v) for v in raw)  # sealed, not plain (#511)
 
 
 def test_an_injected_extra_item_is_held_back_and_audited(
@@ -2001,7 +2008,8 @@ def test_a_ceo_reply_claiming_to_send_email_is_replaced_by_code(
     client.post("/chat/messages", headers=h, json={"body": "Email Sam the plan"})
     with Session(migrated_engine) as db:
         bodies = [
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         ]
     assert claim not in bodies
     assert personal.CLAIM_REFUSED.format(what="send email for you") in bodies
@@ -2063,7 +2071,8 @@ def test_personal_finance_may_speak_of_email_only_when_it_got_email_facts(
     client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
     with Session(migrated_engine) as db:
         bodies = " ".join(
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         )
     assert (words in bodies) is with_facts
     if with_facts:  # without facts there is nothing to review or show
@@ -2111,7 +2120,8 @@ def test_the_plan_reply_check_allows_the_owners_material_and_internal_work(
     client.post("/chat/messages", headers=h, json={"body": body})
     with Session(migrated_engine) as db:
         bodies = [
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         ]
     assert (words in bodies) == (not refused)
     expected = [{"by": "agent:personal_ceo", "claim_refused": refused}]
@@ -2138,7 +2148,8 @@ def test_personal_department_questions_get_the_claim_check(
     )
     with Session(migrated_engine) as db:
         bodies = " ".join(
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         )
     assert "Table booked" not in bodies and "- Which shop?" in bodies
     assert "- " + personal.CLAIM_REFUSED.format(what="book anything for you") in bodies

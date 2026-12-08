@@ -61,6 +61,7 @@ from jarvis_agents.output import AgentOutputError
 from jarvis_core import (
     engineering_filing,
     execute_job,
+    federation_reader,
     gate,
     jobs,
     verification,
@@ -73,6 +74,7 @@ from jarvis_core.db.models import (
     Commitment,
     EmailItem,
     EmailMessage,
+    GoogleConnection,
     Message,
     Person,
     PersonFact,
@@ -187,7 +189,17 @@ def daily_task(db: Session, owner_id: uuid.UUID) -> Task:
 
 def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
     """The day's checklist, in code from accepted records. Rebuilt in
-    place, so a retried job gives the same result. Returns its length."""
+    place, so a retried job gives the same result. Returns its length.
+
+    Holds the owner's Google connection row (share lock) until the caller
+    commits: a disconnect locks it to delete, so it waits for this build and
+    then deletes the email rows the build added, instead of leaving them
+    pointing at deleted email (#180)."""
+    db.execute(
+        select(GoogleConnection.id)
+        .where(GoogleConnection.owner_id == owner_id)
+        .with_for_update(read=True)
+    )
     db.execute(
         delete(ChecklistItem).where(
             ChecklistItem.owner_id == owner_id, ChecklistItem.day == day
@@ -643,6 +655,11 @@ def handlers(
     def nudge(factory: sessionmaker[Session], job: Claimed) -> str | None:
         # Code only: no model call, ever.
         day = _job_day(job)
+        # One transaction: the build holds the Google connection (#180)
+        # until the nudge is posted, so a racing disconnect waits and then
+        # redacts it. Split in two, email lines could be posted after the
+        # disconnect's redaction pass (#509). A disconnect may wait behind
+        # the push sends; that is the price.
         with factory() as db, db.begin():
             ensure_checklist(db, job.owner_id, day)
             lines = checklist_lines(db, job.owner_id, day)
@@ -711,5 +728,6 @@ def run_jobs(
             **google_jobs.handlers(gateway, settings),
             **execute_job.handlers(settings),
             **web_research.handlers(gateway),
+            **federation_reader.handlers(gateway),
         },
     )

@@ -55,6 +55,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "peer_messages.msg_id": "the sender's message id (hex): random, or the "
     "sender's approval id; no personal text",
     "peer_messages.kind": CODE + " (the envelope kinds, ADR 0034)",
+    "peer_messages.read_status": CODE + " (pending, read, refused, skipped)",
     "federation_peers.verification_number": "six digits the redeemer's owner "
     "reads to the inviter's (ADR 0034); worthless once the pairing ends",
     "federation_invites.status": CODE,
@@ -102,6 +103,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "task_runs.status": CODE,
     "task_runs.outcome": CODE,
     "tasks.status": CODE,
+    "plan_confirmations.status": CODE,
     "tasks.scope_kinds": "item kind codes",
     "tasks.ceo": CODE,
     "engineering_items.kind": CODE,

@@ -88,6 +88,7 @@ def handoff(**kw: Any) -> str:
 
 def plan(**kw: str) -> str:
     base = {
+        "cost": "free",
         "department": "strategy_research",
         "brief": "Pull the facts and lay out the pricing options.",
         "reply": "I've asked Strategy & Research to lay this out.",
@@ -109,6 +110,7 @@ def research(
     findings: bool = True,
     options: bool = True,
     extra: dict[str, Any] | None = None,
+    cost: dict[str, Any] | None = None,
 ) -> str:
     """A Strategy & Research answer citing the owner messages it was shown."""
     cited = (
@@ -124,6 +126,8 @@ def research(
         "options": [
             {
                 "name": "Raise prices",
+                "cost": cost or {"level": "free", "text": "", "sources": []},
+                "free_alternative": None,
                 "points": [
                     {"stance": "pro", "text": "Margins are thin.", "sources": cited},
                     {
@@ -215,7 +219,7 @@ def test_business_request_is_planned_researched_verified_and_reviewed(
         "- Churn was 4% last quarter. [I1]\n"
         "\n"
         f"{business.OPTIONS_HEADER}\n"
-        "- Raise prices\n"
+        "- Raise prices (Unknown)\n"
         "  - For: Margins are thin. [I2]\n"
         "  - Against: A price rise might push churn up. [I3]"
     )
@@ -231,7 +235,7 @@ def test_business_request_is_planned_researched_verified_and_reviewed(
         ("agent:strategy_research", "agent.work"),
         ("agent:business_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "business_ceo_plan@2"
+    assert entries[0].details["prompt"] == "business_ceo_plan@3"
     assert entries[1].details["findings"] == 1
     assert entries[1].details["points"] == 2
     assert entries[2].details["level"] == "L3"
@@ -282,7 +286,16 @@ def test_a_personal_request_still_goes_to_the_personal_ceo(
                 }
             )
         ],
-        plan=[json.dumps({"department": "none", "brief": "", "reply": "Which Maya?"})],
+        plan=[
+            json.dumps(
+                {
+                    "cost": "free",
+                    "department": "none",
+                    "brief": "",
+                    "reply": "Which Maya?",
+                }
+            )
+        ],
     )
     _, _, _, task = _start(
         client, migrated_engine, app_settings, script, "remind me about Maya's gift"
@@ -435,7 +448,8 @@ def test_when_everything_is_out_of_scope_the_department_is_told_why(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
     def only_options(call: ProviderCall) -> str:
-        return research(call, findings=False, extra={"questions": []})
+        free = {"level": "free", "text": "No cost", "sources": ["S1"]}
+        return research(call, findings=False, extra={"questions": []}, cost=free)
 
     script = StepScript(
         router=[handoff(kinds=["finding"])],
@@ -537,9 +551,11 @@ def test_the_plan_reply_is_marked_unverified(
         business_plan=[plan(department="none", brief="", reply="Acme charges $49.")],
     )
     _, _, _, task = _start(client, migrated_engine, app_settings, script)
-    assert _thread(migrated_engine, task)[-1].body == (
-        f"Acme charges $49.\n\n{personal.REPLY_NOT_VERIFIED}"
-    )
+    body = _thread(migrated_engine, task)[-1].body
+    first, line = body.rsplit("\n", 1)
+    assert first == f"Acme charges $49.\n\n{personal.REPLY_NOT_VERIFIED}"
+    # The code-written budget line: no department, so nothing more (ADR 0043).
+    assert line.startswith("Model budget: nothing more for this reply")
 
 
 def test_scope_kinds_fail_closed() -> None:
@@ -879,3 +895,213 @@ def test_the_post_response_links_the_task_it_started(
     items = client.get("/chat/messages", headers=h).json()["items"]
     again = next(m for m in items if m["id"] == mine["id"])
     assert again["started_task"] == mine["started_task"]
+
+
+def test_a_plan_that_isnt_free_briefs_the_department_to_find_a_free_way(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """ADR 0043 D2: the plan's cost is recorded, and when it isn't free code
+    adds the free-first instruction to the brief the department gets. A
+    free plan's brief is passed as written."""
+    from jarvis_agents.personal_ceo import FREE_FIRST
+
+    for cost, briefed in (("paid", True), ("free", False)):
+        script = StepScript(
+            router=[handoff()],
+            business_plan=[plan(cost=cost)],
+            research=[research],
+            business_review=[review()],
+        )
+        owner, _h, provider, _task = _start(
+            client, migrated_engine, app_settings, script
+        )
+        work_call = next(
+            c for c in provider.calls if StepScript.step_of(c) == "research"
+        )
+        assert (FREE_FIRST in work_call.messages[0].content) is briefed
+        (planned,) = [
+            e for e in _audit(migrated_engine, owner) if e.action == "agent.plan"
+        ]
+        assert planned.details["cost"] == cost
+
+
+def test_option_costs_are_stored_and_old_results_render_as_before() -> None:
+    """ADR 0043 D3: an option's cost and free way survive storage; a
+    result stored before costs existed has none and renders as it did."""
+    from jarvis_agents.output import AgentOutputError
+    from jarvis_agents.strategy_research import parse_result
+
+    known = {"S1": "message:00000000-0000-4000-8000-000000000001"}
+    option = {
+        "name": "Paid host",
+        "points": [{"stance": "pro", "text": "Fast.", "sources": ["S1"]}],
+        "cost": {"level": "paid", "text": "A monthly plan", "sources": ["S1"]},
+        "free_alternative": {"text": "A static free tier", "sources": ["S1"]},
+    }
+    answer = {
+        "summary": "Hosting.",
+        "findings": [],
+        "options": [option],
+        "questions": [],
+    }
+    result = parse_result(json.dumps(answer), known)
+    again = business.research_from_json(business.research_json(result))
+    assert again.options == result.options
+    shown = business.render_result(again)
+    assert shown is not None
+    assert "- Paid host (Costs money)" in shown
+    assert "  - Cost: A monthly plan [I2]" in shown
+    assert "  - Free way: A static free tier [I3]" in shown
+    old = json.loads(business.research_json(result))
+    for o in old["options"]:
+        del o["cost"], o["free_alternative"]
+    legacy = business.research_from_json(json.dumps(old))
+    assert business.render_result(legacy) == (
+        f"{business.OPTIONS_HEADER}\n- Paid host\n  - For: Fast. [I1]"
+    )
+    # A cost citing something the department wasn't shown, or an unknown
+    # level, refuses the result like any unsourced claim (rule 6).
+    for bad in (
+        {"level": "paid", "text": "x", "sources": ["S9"]},
+        {"level": "cheap", "text": "", "sources": []},
+        {"level": "paid", "text": ""},
+    ):
+        broken = {**answer, "options": [{**option, "cost": bad}]}
+        with pytest.raises(AgentOutputError):
+            parse_result(json.dumps(broken), known)
+
+
+def test_the_board_sees_costs_and_refs_stay_in_step() -> None:
+    """Review of #419 slice b2: cost and free-way claims sit between
+    options' points, so the Board's refs must count them, and the Board
+    sees each option's cost. Cost text with no source is held back and
+    the owner is told."""
+    from jarvis_agents.strategy_research import parse_result
+
+    s1, s2 = (f"message:00000000-0000-4000-8000-00000000000{i}" for i in (1, 2))
+    known = {"S1": s1, "S2": s2}
+    answer = {
+        "summary": "Hosting.",
+        "findings": [],
+        "options": [
+            {  # sorted second: paid after metered
+                "name": "Big host",
+                "points": [{"stance": "con", "text": "Slow.", "sources": ["S2"]}],
+                "cost": {"level": "paid", "text": "A monthly plan", "sources": []},
+                "free_alternative": {"text": "The laptop", "sources": ["S2"]},
+            },
+            {
+                "name": "Host tier",
+                "points": [{"stance": "pro", "text": "Fast.", "sources": ["S1"]}],
+                "cost": {"level": "metered", "text": "No setup fee", "sources": ["S1"]},
+                "free_alternative": {"text": "A static free tier", "sources": ["S1"]},
+            },
+        ],
+        "questions": [],
+    }
+    result = parse_result(json.dumps(answer), known)
+    data = business.board_input("s", [], result)
+    options = json.loads(data.data)["options"]
+    assert [o["name"] for o in options] == ["Host tier", "Big host"]
+    assert options[0]["cost"] == "Free up to a limit"
+    assert options[0]["cost_text"]["ref"] == "I2"
+    assert options[0]["free_way"]["ref"] == "I3"
+    # Its text was held back, so its level is unchecked: Unknown.
+    assert options[1]["cost"] == "Unknown"
+    assert "cost_text" not in options[1]  # held back: it cited nothing
+    assert options[1]["points"][0]["ref"] == "I4"
+    assert data.claims["I4"] == (s2,)
+    assert options[1]["free_way"]["ref"] == "I5"
+    shown = business.render_result(result)
+    assert shown is not None
+    assert "  - Against: Slow. [I4]" in shown
+    assert "A monthly plan" not in shown
+    assert shown.endswith(business.COSTS_HELD.format(n=1, what="note", were="was"))
+
+
+def test_each_draft_shows_its_cost_and_its_cost_text_is_a_claim() -> None:
+    """ADR 0043 D3 for Marketing & Content: a label per draft, the cited
+    cost text as a claim right after the draft's facts (same order as the
+    rendered refs), and the owner told when uncited text was held back."""
+    from jarvis_agents.marketing_content import parse_result
+
+    s1 = "message:00000000-0000-4000-8000-000000000001"
+    body = "We cut onboarding to 3 days. Try it!"
+
+    def draft(title: str, cost: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "kind": "post",
+            "title": title,
+            "audience": "",
+            "channel": "LinkedIn",
+            "cost": cost,
+            "body": body,
+            "facts": [{"text": "We cut onboarding to 3 days.", "sources": ["S1"]}],
+        }
+
+    answer = {
+        "summary": "Two posts.",
+        "drafts": [
+            draft("Ad", {"level": "paid", "text": "A boosted post", "sources": ["S1"]}),
+            draft("Post", {"level": "free", "text": "No fee", "sources": []}),
+        ],
+        "questions": [],
+    }
+    result = parse_result(json.dumps(answer), {"S1": s1})
+    claims = business.content_claims(result)
+    assert [(c.ref, c.kind) for c in claims] == [
+        ("I1", "draft_fact"),
+        ("I2", "draft_cost"),
+        ("I3", "draft_fact"),
+    ]
+    assert claims[1].sources == (s1,)
+    # The label goes to the desk inside the claim it is shown with.
+    assert claims[1].text == "Ad: Costs money. A boosted post"
+    assert {c.kind for c in claims} <= business.claim_kinds(frozenset({"draft"}))
+    shown = business.render_drafts(result)
+    assert shown is not None
+    assert "  Cost: Costs money. A boosted post [I2]" in shown
+    # Its text cited nothing, so it was held back and "free" is unchecked.
+    assert "  Cost: Unknown\n" in shown
+    assert "No fee" not in shown
+    assert shown.endswith(business.COSTS_HELD.format(n=1, what="note", were="was"))
+    refs = [int(n) for n in re.findall(r"\[I(\d+)\]", shown)]
+    assert refs == [1, 2, 3]
+
+
+def test_a_cost_label_is_shown_only_inside_a_checked_claim() -> None:
+    """Rule 6 for the label: "Free" next to cited text saying it costs
+    $50 a day goes to the desk as one claim, so L2 can refuse it. With no
+    cited text the model's level is unchecked and shows as Unknown."""
+    from jarvis_agents.strategy_research import parse_result
+
+    known = {"S1": "message:00000000-0000-4000-8000-000000000001"}
+
+    def option(cost: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "name": "Boosted post",
+            "points": [{"stance": "pro", "text": "Reach.", "sources": ["S1"]}],
+            "cost": cost,
+            "free_alternative": None,
+        }
+
+    for cost, label, claim in (
+        (
+            {"level": "free", "text": "Boosting costs $50 a day", "sources": ["S1"]},
+            "Free",
+            "Boosted post: Free. Boosting costs $50 a day",
+        ),
+        ({"level": "free", "text": "", "sources": []}, "Unknown", None),
+    ):
+        answer = {
+            "summary": "Reach.",
+            "findings": [],
+            "options": [option(cost)],
+            "questions": ["Is there a budget?"],
+        }
+        result = parse_result(json.dumps(answer), known)
+        shown = business.render_result(result)
+        assert shown is not None
+        assert f"- Boosted post ({label})" in shown
+        costs = [c for c in business.claims_of(result) if c.kind == "option_cost"]
+        assert [c.text for c in costs] == ([claim] if claim else [])

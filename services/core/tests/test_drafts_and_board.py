@@ -48,7 +48,16 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         uid = uuid.uuid4()
         db.add(User(id=uid, owner_id=uid, display_name="Owner"))
         db.flush()
-        db.add(UserSettings(owner_id=uid, assistant_name="Friday", kill_switch=False))
+        # A high ask-first amount: a question with "Ask the board" carries the
+        # Board's envelope (ADR 0043 D4); pausing is tested in test_plan_cost.
+        db.add(
+            UserSettings(
+                owner_id=uid,
+                assistant_name="Friday",
+                kill_switch=False,
+                confirm_above_usd=Decimal(100),
+            )
+        )
         device = Device(
             owner_id=uid, name="d", credential_id=os.urandom(16), public_key=b"k"
         )
@@ -89,7 +98,12 @@ def handoff(kinds: list[str] | None = None) -> str:
 
 def plan(department: str) -> str:
     return json.dumps(
-        {"department": department, "brief": "From the notes.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": department,
+            "brief": "From the notes.",
+            "reply": "On it.",
+        }
     )
 
 
@@ -106,6 +120,7 @@ def drafts(call: ProviderCall, **draft: Any) -> str:
         "title": "Faster onboarding",
         "audience": "founders",
         "channel": "LinkedIn",
+        "cost": {"level": "free", "text": "", "sources": []},
         "body": BODY,
         "facts": [{"text": "We cut onboarding to 3 days.", "sources": _cite(call)}],
     }
@@ -123,6 +138,12 @@ def research(call: ProviderCall, options: int = 2) -> str:
             "options": [
                 {
                     "name": n,
+                    "cost": {
+                        "level": "free",
+                        "text": "No cost to try",
+                        "sources": cited,
+                    },
+                    "free_alternative": None,
                     "points": [
                         {"stance": "pro", "text": "Margins are thin.", "sources": cited}
                     ],
@@ -520,7 +541,9 @@ def test_the_board_needs_research_first(
     script = StepScript(
         router=[handoff()],
         business_plan=[
-            json.dumps({"department": "none", "brief": "", "reply": "Which?"})
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Which?"}
+            )
         ],
     )
     _install(client, script)
@@ -561,7 +584,7 @@ def test_an_unverified_board_is_not_shown(
         client,
         migrated_engine,
         app_settings,
-        {"board": views, "verify": [_all_ok(), objection]},
+        {"board": views, "verify": [_all_ok(5), objection]},  # costs are claims too
     )
     _ask(client, h, task)
     bodies = _bodies(migrated_engine, task.id)
@@ -574,11 +597,12 @@ def test_an_unverified_board_is_not_shown(
     assert sorted(subjects) == [business.BOARD_SUBJECT, business.SUBJECT]
 
 
-def _all_ok() -> str:
+def _all_ok(n: int = 3) -> str:
     return json.dumps(
         {
             "claims": [
-                {"ref": f"I{i}", "verdict": "supported", "note": ""} for i in (1, 2, 3)
+                {"ref": f"I{i}", "verdict": "supported", "note": ""}
+                for i in range(1, n + 1)
             ],
             "confidence": "high",
         }
@@ -591,7 +615,11 @@ def test_ask_the_board_in_a_personal_task_goes_to_its_ceo(
     """Only a business task has a Board; in a personal task the words are a
     follow-up for the Personal CEO (#324), never the Board."""
     script = StepScript(
-        plan=[json.dumps({"department": "none", "brief": "", "reply": "Noted."})]
+        plan=[
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            )
+        ]
     )
     _install(client, script)
     _, h = _owner(migrated_engine, app_settings)
@@ -816,6 +844,8 @@ def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
                     "options": [
                         {
                             "name": n,
+                            "cost": {"level": "free", "text": "", "sources": []},
+                            "free_alternative": None,
                             "points": [
                                 {"stance": "pro", "text": "t", "sources": ["message:a"]}
                             ],
