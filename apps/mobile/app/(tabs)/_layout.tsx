@@ -1,8 +1,8 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs } from 'expo-router';
 import { useWindowDimensions } from 'react-native';
 
 import { inBar, MORE, TABS } from '@/navigation';
+import { TabIcon } from '@/TabIcon';
 import { useTheme, WIDE_BREAKPOINT } from '@/theme';
 import { useAssistantName } from '@/useAssistantName';
 
@@ -47,7 +47,7 @@ export default function TabsLayout() {
             tabBarLabel: wide ? tab.title : tab.short,
             tabBarAccessibilityLabel: tab.title,
             tabBarIcon: ({ color, size }) => (
-              <Ionicons name={tab.icon} color={typeof color === 'string' ? color : t.muted} size={size} />
+              <TabIcon name={tab.icon} color={typeof color === 'string' ? color : t.muted} size={size} />
             ),
           }}
         />

@@ -33,9 +33,11 @@ from jarvis_core import (
     execute_job,
     federation,
     federation_inbox,
+    federation_messages,
     federation_pairing,
     personal,
     settings_routes,
+    wakeup,
 )
 from jarvis_core.api import approvals as approvals_api
 from jarvis_core.api import captures as captures_api
@@ -304,11 +306,35 @@ def _jobs_once(app: FastAPI) -> None:
         app.state.worker.beat()  # only completed ticks count (#95)
 
 
+def _jobs_woken(app: FastAPI) -> None:
+    """Woken by a new job (#385): run due jobs only. The full tick (and the
+    heartbeat) stays on the poll."""
+    try:
+        daily.run_jobs(app.state.session_factory, app.state.gateway, app.state.settings)
+    except Exception as exc:
+        logger.error("woken job run failed", extra={"error": type(exc).__name__})
+
+
+async def _wait_for_wake(seconds: float) -> bool:
+    """Wait up to ``seconds`` for :data:`wakeup.signal`; True if it came.
+    The event is cleared before returning, so a job added while the
+    worker runs wakes it again."""
+    woke = await anyio.to_thread.run_sync(
+        wakeup.signal.wait, seconds, abandon_on_cancel=True
+    )
+    wakeup.signal.clear()
+    return woke
+
+
 async def _jobs_forever(app: FastAPI) -> None:
     logger.info("job worker started", extra={"poll_seconds": JOB_POLL_SECONDS})
     while True:
         await anyio.to_thread.run_sync(_jobs_once, app)
-        await anyio.sleep(JOB_POLL_SECONDS)
+        # Until the next poll, run due jobs whenever one is added (#385).
+        deadline = anyio.current_time() + JOB_POLL_SECONDS
+        while (left := deadline - anyio.current_time()) > 0:
+            if await _wait_for_wake(left):
+                await anyio.to_thread.run_sync(_jobs_woken, app)
 
 
 @asynccontextmanager
@@ -319,7 +345,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
       then every ``SWEEP_SECONDS``;
     * the job scheduler and worker (#55), every ``JOB_POLL_SECONDS``, when
       ``settings.jobs_on()``. Several instances can run it: jobs are claimed
-      with SKIP LOCKED and enqueued idempotently.
+      with SKIP LOCKED and enqueued idempotently. A new job wakes it at
+      once (#385): in this process, and through one LISTEN connection.
     """
     factory = getattr(app.state, "session_factory", None)
     if factory is None:
@@ -328,12 +355,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await anyio.to_thread.run_sync(_sweep_once, factory)
     jobs_on = app.state.settings.jobs_on()
     app.state.worker = WorkerHeartbeat(jobs_on, JOB_POLL_SECONDS)
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(_sweep_forever, factory)
-        if jobs_on:
-            tg.start_soon(_jobs_forever, app)
-        yield
-        tg.cancel_scope.cancel()
+    listener: wakeup.Listener | None = None
+    if jobs_on:
+        wakeup.enable()
+        listener = wakeup.Listener(wakeup.listen_url(app.state.engine.url)).start()
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_sweep_forever, factory)
+            if jobs_on:
+                tg.start_soon(_jobs_forever, app)
+            yield
+            tg.cancel_scope.cancel()
+    finally:
+        if listener is not None:
+            wakeup.disable()
+            wakeup.signal.set()  # release an abandoned wait's thread
+            await anyio.to_thread.run_sync(listener.stop)
 
 
 def include_api_routers(app: FastAPI) -> None:
@@ -345,6 +382,7 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(federation_inbox.router)
     app.include_router(federation_pairing.public_router)
     app.include_router(federation_pairing.router)
+    app.include_router(federation_messages.router)
     app.include_router(auth_routes.public_router)
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)

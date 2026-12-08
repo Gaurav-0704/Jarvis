@@ -53,7 +53,7 @@
         },
         "testPathIgnorePatterns": [
           "/node_modules/",
-          "<rootDir>/__tests__/web/"
+          "__tests__.web."
         ]
       },
       {
@@ -63,7 +63,7 @@
           "^@/(.*)$": "<rootDir>/src/$1"
         },
         "testMatch": [
-          "<rootDir>/__tests__/web/**/*.test.tsx"
+          "**/__tests__/web/**/*.test.tsx"
         ]
       }
     ]

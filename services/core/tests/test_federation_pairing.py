@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -978,3 +979,121 @@ def test_only_the_owner_with_a_recent_passkey_can_make_an_invite(two: Two) -> No
     with two.alice.factory() as db:
         assert db.scalar(select(func.count()).select_from(FederationInvite)) == before
     assert _invite(two).startswith("jarvis")  # control
+
+
+# --- the owner's messages (slice 4a) ------------------------------------------
+
+
+def _write(side: Side, peer_id: uuid.UUID, text: str) -> Any:
+    return side.client.post(
+        f"/federation/peers/{peer_id}/messages", json={"text": text}, headers=side.auth
+    )
+
+
+def test_the_owner_writes_and_reads_messages_through_the_routes(two: Two) -> None:
+    """Slice 4a: a message written in the app is a proposal; once approved it
+    arrives in the peer's list as untrusted text, newest first."""
+    _pair(two)
+    bob_peer = _peer(two.bob)  # Alice, as Bob knows her
+    for text in ("First", "Second"):
+        r = _write(two.bob, bob_peer.id, text)
+        assert r.status_code == 200, r.text
+        approval_id = uuid.UUID(r.json()["approval_id"])
+        with two.bob.factory() as db:
+            card = db.get(Approval, approval_id)
+            assert card is not None and card.exec_status == "none"  # not sent yet
+        _approve(two.bob, approval_id)
+        assert _run(two, two.bob, approval_id).exec_status == "executed"
+    r = two.alice.client.get("/federation/messages", headers=two.alice.auth)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert [m["text"] for m in got] == ["Second", "First"]
+    assert all(m["untrusted"] is True and m["peer_name"] == "Bob" for m in got), got
+    one = two.alice.client.get(
+        "/federation/messages",
+        params={"before": got[0]["received_at"]},
+        headers=two.alice.auth,
+    ).json()
+    assert [m["text"] for m in one] == ["First"]
+    # Bob's own list holds only what he received: nothing.
+    assert two.bob.client.get("/federation/messages", headers=two.bob.auth).json() == []
+
+
+def test_messages_go_only_to_the_owners_own_active_peers(two: Two) -> None:
+    redeemed = _redeem(two, _invite(two))
+    assert redeemed.exec_status == "executed"
+    pending = _peer(two.bob)
+    assert pending.status == "pending"
+    assert _write(two.bob, pending.id, "Too soon").status_code == 409
+    # Another owner's peer id is not found.
+    assert _write(two.alice, pending.id, "Not mine").status_code == 404
+    assert _write(two.bob, uuid.uuid4(), "Nobody").status_code == 404
+    # Blank text is refused before any proposal.
+    assert _write(two.bob, pending.id, " ").status_code in (409, 422)
+    # No session, no route.
+    r = two.bob.client.post(
+        f"/federation/peers/{pending.id}/messages", json={"text": "x"}
+    )
+    assert r.status_code == 401
+    assert two.bob.client.get("/federation/messages").status_code == 401
+
+
+def test_message_pages_keep_messages_with_the_same_time(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #434: paging is a (received_at, id) keyset, so messages
+    received at the same instant on a page boundary are neither skipped nor
+    repeated."""
+    import jarvis_core.federation_messages as fm
+
+    _pair(two)
+    peer = _peer(two.alice)  # Bob, as Alice knows him
+    same = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    with two.alice.factory() as db:
+        for n in range(5):
+            db.add(
+                PeerMessage(
+                    owner_id=two.alice.owner,
+                    peer_id=peer.id,
+                    msg_id=f"same-{n}",
+                    kind="message",
+                    sent_at=same,
+                    received_at=same,
+                    body=json.dumps({"text": f"m{n}"}),
+                    word_count=1,
+                )
+            )
+        db.commit()
+    monkeypatch.setattr(fm, "PAGE", 2)
+    seen: list[str] = []
+    params: dict[str, str] = {}
+    for _ in range(5):
+        page = two.alice.client.get(
+            "/federation/messages", params=params, headers=two.alice.auth
+        ).json()
+        if not page:
+            break
+        seen += [m["id"] for m in page]
+        params = {"before": page[-1]["received_at"], "before_id": page[-1]["id"]}
+    assert len(seen) == 5 and len(set(seen)) == 5, seen
+
+
+def test_writing_is_refused_up_front_when_federation_is_off(two: Two) -> None:
+    """Review of #434: like the pairing routes, no card is made for a message
+    that could never be sent."""
+    _pair(two)
+    peer = _peer(two.bob)
+
+    def cards() -> int:
+        with two.bob.factory() as db:
+            return db.scalar(select(func.count()).select_from(Approval)) or 0
+
+    before = cards()
+    on = two.bob.app.state.settings
+    two.bob.app.state.settings = on.model_copy(update={"federation_origin": None})
+    try:
+        r = _write(two.bob, peer.id, "Hello")
+    finally:
+        two.bob.app.state.settings = on
+    assert (r.status_code, r.json()["detail"]) == (409, "federation_off")
+    assert cards() == before

@@ -126,6 +126,7 @@ class SpaFiles(StaticFiles):
         if path.endswith(_COPY_SUFFIXES):
             # The copies are served in place of their file, never by name.
             raise StarletteHTTPException(status_code=404)
+        served = path
         try:
             response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:
@@ -135,9 +136,14 @@ class SpaFiles(StaticFiles):
                 or path.startswith(_BUILD_DIRS)
             ):
                 raise
-            response = await super().get_response("index.html", scope)
+            served = "index.html"
+            response = await super().get_response(served, scope)
         if isinstance(response, FileResponse):
             response = self._precompressed(response, scope)
+        elif self._has_copy(served):
+            # StaticFiles' own 304 (the plain file's ETag matched): a cache
+            # must still key it on the encoding, like the 200 it stands for.
+            response.headers["Vary"] = "Accept-Encoding"
         if immutable(path):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
@@ -151,9 +157,6 @@ class SpaFiles(StaticFiles):
         can't escape the directory. It keeps the original's content type.
         """
         request_headers = Headers(scope=scope)
-        if "range" in request_headers:
-            # A byte range of the plain file: no encoded ranges to reason about.
-            return response
         original = str(response.path)
         copies = [
             (token, original + suffix)
@@ -161,6 +164,11 @@ class SpaFiles(StaticFiles):
             if os.path.isfile(original + suffix)
         ]
         if not copies:
+            return response
+        if "range" in request_headers:
+            # A byte range of the plain file: no encoded ranges to reason
+            # about. Still varies: without Range the same URL is encoded.
+            response.headers["Vary"] = "Accept-Encoding"
             return response
         accepted = accepted_encodings(request_headers.get("accept-encoding", ""))
         for token, copy in copies:
@@ -177,6 +185,13 @@ class SpaFiles(StaticFiles):
             return served
         response.headers["Vary"] = "Accept-Encoding"
         return response
+
+    def _has_copy(self, path: str) -> bool:
+        """Whether the file ``path`` resolves to has a precompressed copy."""
+        full, stat = self.lookup_path(path)
+        if stat is not None and os.path.isdir(full):
+            full = os.path.join(full, "index.html")
+        return any(os.path.isfile(full + suffix) for _, suffix in PRECOMPRESSED)
 
 
 def accepted_encodings(header: str) -> frozenset[str]:
