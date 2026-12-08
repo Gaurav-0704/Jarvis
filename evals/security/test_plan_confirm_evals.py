@@ -171,6 +171,7 @@ def _script() -> StepScript:
     )
     plan = json.dumps(
         {
+            "cost": "free",
             "department": "life_admin",
             "brief": "Make a reminder to buy Maya's gift.",
             "reply": "I've asked Life Admin.",

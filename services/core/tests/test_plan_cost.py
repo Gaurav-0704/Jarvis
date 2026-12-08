@@ -99,6 +99,7 @@ def handoff() -> str:
 def plan() -> str:
     return json.dumps(
         {
+            "cost": "free",
             "department": "life_admin",
             "brief": "Make a reminder to buy Maya's gift, due before Friday.",
             "reply": "I've asked Life Admin for a reminder.",
@@ -341,6 +342,7 @@ def biz_script() -> StepScript:
         business_plan=[
             json.dumps(
                 {
+                    "cost": "free",
                     "department": "strategy_research",
                     "brief": "Pull the facts out of the notes.",
                     "reply": "I've asked Strategy & Research.",
@@ -552,6 +554,7 @@ def test_the_estimate_covers_the_largest_two_round_personal_turn(
     def big_plan(call: ProviderCall) -> str:
         return json.dumps(
             {
+                "cost": "free",
                 "department": "life_admin",
                 "brief": "Make a reminder for Maya's gift.",
                 "reply": WIDE * personal_ceo.MAX_REPLY_CHARS,
@@ -612,6 +615,7 @@ def test_the_estimate_covers_the_largest_two_round_business_turn(
     def big_plan(call: ProviderCall) -> str:
         return json.dumps(
             {
+                "cost": "free",
                 "department": "strategy_research",
                 "brief": "Pull the facts out of the notes.",
                 "reply": WIDE * personal_ceo.MAX_REPLY_CHARS,
@@ -731,6 +735,12 @@ def test_a_board_asked_after_the_question_is_in_the_estimate(
                 "options": [
                     {
                         "name": n,
+                        "cost": {
+                            "level": "free",
+                            "text": "No cost to try",
+                            "sources": cited,
+                        },
+                        "free_alternative": None,
                         "points": [
                             {"stance": "pro", "text": "Margins.", "sources": cited}
                         ],
@@ -757,6 +767,7 @@ def test_a_board_asked_after_the_question_is_in_the_estimate(
     accept = json.dumps({"verdict": "accept", "notes": "", "reply": "Here it is."})
     sr_plan = json.dumps(
         {
+            "cost": "free",
             "department": "strategy_research",
             "brief": "From the notes.",
             "reply": "On it.",
@@ -797,6 +808,7 @@ def test_a_board_needing_more_than_its_share_is_refused(
 
     sr_plan = json.dumps(
         {
+            "cost": "free",
             "department": "strategy_research",
             "brief": "From the notes.",
             "reply": "On it.",
@@ -807,11 +819,20 @@ def test_a_board_needing_more_than_its_share_is_refused(
     def research(call: ProviderCall) -> str:
         cited = _OWNER_REF.findall(call.messages[0].content)[:1]
         point = {"stance": "pro", "text": "Margins.", "sources": cited}
+        no_cost = {"level": "free", "text": "No cost to try", "sources": cited}
         return json.dumps(
             {
                 "summary": "Pricing.",
                 "findings": [],
-                "options": [{"name": n, "points": [point]} for n in ("Raise", "Keep")],
+                "options": [
+                    {
+                        "name": n,
+                        "points": [point],
+                        "cost": no_cost,
+                        "free_alternative": None,
+                    }
+                    for n in ("Raise", "Keep")
+                ],
                 "questions": [],
             }
         )
