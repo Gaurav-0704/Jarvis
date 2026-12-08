@@ -103,6 +103,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "task_runs.status": CODE,
     "task_runs.outcome": CODE,
     "tasks.status": CODE,
+    "plan_confirmations.status": CODE,
     "tasks.scope_kinds": "item kind codes",
     "tasks.ceo": CODE,
     "engineering_items.kind": CODE,

@@ -153,6 +153,11 @@ def _start(
     return owner, h, provider, task
 
 
+def _no_budget(body: str) -> str:
+    """The message without the code-written budget line (ADR 0043)."""
+    return body.split("\n\nModel budget:")[0]
+
+
 def _thread(engine: Engine, task: Task) -> list[Message]:
     with Session(engine) as db:
         return list(
@@ -236,7 +241,7 @@ def test_department_runs_only_when_the_plan_names_it(
     )
     owner, _, _, task = _start(client, migrated_engine, app_settings, script)
     assert script.seen == ["router", "plan"]
-    assert [m.body for m in _thread(migrated_engine, task)][-1] == (
+    assert _no_budget([m.body for m in _thread(migrated_engine, task)][-1]) == (
         "Which Maya do you mean?"
     )
     assert [e.action for e in _audit(migrated_engine, owner)] == ["agent.plan"]
@@ -549,7 +554,7 @@ def test_two_quick_messages_produce_one_run(
     assert (run.status, run.passes, run.rerun) == ("done", 2, False)
     assert len(seen) == 2 and "the gift is a book" in seen[1]
     bodies = [m.body for m in _thread(migrated_engine, task)]
-    assert bodies[-1] == "Got it, both noted."
+    assert _no_budget(bodies[-1]) == "Got it, both noted."
 
 
 def _task_with_run(
@@ -2003,7 +2008,8 @@ def test_a_ceo_reply_claiming_to_send_email_is_replaced_by_code(
     client.post("/chat/messages", headers=h, json={"body": "Email Sam the plan"})
     with Session(migrated_engine) as db:
         bodies = [
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         ]
     assert claim not in bodies
     assert personal.CLAIM_REFUSED.format(what="send email for you") in bodies
@@ -2065,7 +2071,8 @@ def test_personal_finance_may_speak_of_email_only_when_it_got_email_facts(
     client.post("/chat/messages", headers=h, json={"body": FINANCE_ASK})
     with Session(migrated_engine) as db:
         bodies = " ".join(
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         )
     assert (words in bodies) is with_facts
     if with_facts:  # without facts there is nothing to review or show
@@ -2113,7 +2120,8 @@ def test_the_plan_reply_check_allows_the_owners_material_and_internal_work(
     client.post("/chat/messages", headers=h, json={"body": body})
     with Session(migrated_engine) as db:
         bodies = [
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         ]
     assert (words in bodies) == (not refused)
     expected = [{"by": "agent:personal_ceo", "claim_refused": refused}]
@@ -2140,7 +2148,8 @@ def test_personal_department_questions_get_the_claim_check(
     )
     with Session(migrated_engine) as db:
         bodies = " ".join(
-            m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
+            _no_budget(m.body)
+            for m in db.scalars(select(Message).where(Message.owner_id == owner))
         )
     assert "Table booked" not in bodies and "- Which shop?" in bodies
     assert "- " + personal.CLAIM_REFUSED.format(what="book anything for you") in bodies

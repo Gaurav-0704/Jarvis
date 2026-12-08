@@ -483,3 +483,52 @@ async def test_a_second_layer_that_drops_a_regex_marker_refuses_the_call(
         _request(text=f"card {CARD} at 1 Baker Street")
     )
     assert len(provider.calls) == 1
+
+
+# --- a confirmed amount is a hard cap (ADR 0043 D4, #419) ----------------------------
+
+
+async def test_a_capped_view_draws_every_call_from_its_envelope() -> None:
+    guard = FakeSpendGuard(limit_usd=Decimal(1))
+    provider = FakeProvider(script=["one", "two"])
+    gw = _gateway(provider, guard)
+    one = _one_call()
+    envelope = await gw.hold_budget(OWNER, Role.DEPARTMENT, one * 2 + Decimal("0.01"))
+    capped = gw.capped(envelope)
+    await capped.complete(_request())
+    await capped.complete(_request())
+    assert len(provider.calls) == 2
+    # Both holds came out of the envelope, not the daily budget.
+    assert envelope.amount_usd == Decimal("0.01")
+    await gw.release_budget(envelope)
+
+
+async def test_a_capped_view_refuses_a_call_that_does_not_fit() -> None:
+    """The owner confirmed exactly this much: a call whose worst case is
+    more than what is left is refused before anything is held or sent, even
+    when the daily budget has plenty of room."""
+    guard = FakeSpendGuard(limit_usd=Decimal(1000))
+    provider = FakeProvider(script=["one", "two"])
+    gw = _gateway(provider, guard)
+    one = _one_call()
+    envelope = await gw.hold_budget(OWNER, Role.DEPARTMENT, one + one / 2)
+    capped = gw.capped(envelope)
+    await capped.complete(_request())
+    with pytest.raises(BudgetExceededError):
+        await capped.complete(_request())
+    assert len(provider.calls) == 1
+    assert guard.held == [envelope]  # no hold was written for the refused call
+    await gw.release_budget(envelope)
+    # The gateway itself is not capped: only the view is.
+    await gw.complete(_request())
+    assert len(provider.calls) == 2
+
+
+def _one_call() -> Decimal:
+    """The worst case of one ``_request()`` (500 output tokens)."""
+    from jarvis_agents.pricing import estimate_input_tokens, worst_case_cost
+
+    text = "You are a careful assistant." + "hello"
+    return worst_case_cost(
+        DEFAULT_MODELS[Role.ROUTER], estimate_input_tokens(text), 500
+    )

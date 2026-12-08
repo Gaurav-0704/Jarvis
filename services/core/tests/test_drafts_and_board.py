@@ -48,7 +48,16 @@ def _owner(engine: Engine, settings: Settings) -> tuple[uuid.UUID, dict[str, str
         uid = uuid.uuid4()
         db.add(User(id=uid, owner_id=uid, display_name="Owner"))
         db.flush()
-        db.add(UserSettings(owner_id=uid, assistant_name="Friday", kill_switch=False))
+        # A high ask-first amount: a question with "Ask the board" carries the
+        # Board's envelope (ADR 0043 D4); pausing is tested in test_plan_cost.
+        db.add(
+            UserSettings(
+                owner_id=uid,
+                assistant_name="Friday",
+                kill_switch=False,
+                confirm_above_usd=Decimal(100),
+            )
+        )
         device = Device(
             owner_id=uid, name="d", credential_id=os.urandom(16), public_key=b"k"
         )

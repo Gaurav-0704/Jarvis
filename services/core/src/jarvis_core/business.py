@@ -41,6 +41,7 @@ only; never message, result or draft text.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -61,10 +62,10 @@ from jarvis_agents import (
     prompts,
     strategy_research,
 )
-from jarvis_agents.departments import BUSINESS_CEO_ACTOR, Department
+from jarvis_agents.departments import BUSINESS_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.marketing_content import ContentResult
-from jarvis_agents.personal_ceo import Verdict
+from jarvis_agents.personal_ceo import CeoPlan, Verdict
 from jarvis_agents.roles import Role
 from jarvis_agents.strategy_research import Cost as OptionCost
 from jarvis_agents.strategy_research import (
@@ -79,7 +80,7 @@ from jarvis_agents.strategy_research import (
 )
 from jarvis_agents.thread import ThreadMessage
 from jarvis_agents.thread import render as threads_render
-from jarvis_core import audit, verification, web_research
+from jarvis_core import audit, plan_cost, verification, web_research
 from jarvis_core.audit import ref
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -98,10 +99,16 @@ from jarvis_core.personal import (
     STAKES,
     SYSTEM_ACTOR,
     VERIFIER_ACTOR,
+    _Paused,
     _Run,
     _Stop,
     _store_round,
     _thread,
+    ask_first,
+    budget_line,
+    new_turn,
+    take_resumed,
+    within_confirmed,
 )
 from jarvis_guardian.dlp import Ref
 
@@ -687,25 +694,41 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     runs the Board the reply promised. A request is answered at most once.
     """
     try:
+        # Read before the thread: a message landing in between is in the
+        # thread but not "seen", so a pause is refused (safe), never the reverse.
+        seen = plan_cost.last_owner_message(run.db, task)
         thread = _thread(run.db, task)
         owner = [m for m in thread if m.role == "user"]
         if not owner:
             return
         asks = [m for m in owner if board.is_board_request(m.text)]
         others = [m for m in owner if not board.is_board_request(m.text)]
+        # A confirmed plan (ADR 0043 D4) runs now, though its plan was
+        # already recorded. It is taken only by a pass with a work step.
+        confirmed = plan_cost.has_confirmed(run.db, run.owner_id, run.task_id)
         pending_board = asks[-1] if asks and not _answered(run, asks[-1]) else None
         # Pages read since the last answer are new material: research
         # resumes with them (ADR 0029).
         read = len(web_research.web_sources(run.db, run.owner_id, task.id))
         pending_work = (
-            others[-1] if others and not _work_answered(run, others[-1], read) else None
+            others[-1]
+            if others and (confirmed or not _work_answered(run, others[-1], read))
+            else None
         )
+        resumed = take_resumed(run) if pending_work is not None else None
         steps: list[tuple[int, str]] = []
         if pending_work is not None:
             steps.append((owner.index(pending_work), "work"))
         if pending_board is not None:
             steps.append((owner.index(pending_board), "board"))
-        stopped = halted = budget_noted = False
+        # A Board asked after the work's question is part of the work's
+        # estimate, and waits with it if the turn pauses (ADR 0043 D4).
+        board_after = (
+            pending_work is not None
+            and pending_board is not None
+            and owner.index(pending_board) > owner.index(pending_work)
+        )
+        stopped = paused = halted = budget_noted = False
         for _, step in sorted(steps):
             if halted:
                 break
@@ -713,14 +736,30 @@ def work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             # answered in this pass, so a pending Board never fires later on
             # an unrelated message (review of #329). Its note is posted at
             # once, in order, so no later exit can lose it (review of #355).
+            if step == "board" and paused:
+                run.record(SYSTEM_ACTOR, "business.step_waiting", {"step": step})
+                continue
             try:
                 if step == "work":
-                    _work(run, task, today, time_zone, thread)
+                    _work(
+                        run, task, today, time_zone, thread, seen, resumed, board_after
+                    )
                 elif pending_board is not None:
-                    _board(run, task, today, time_zone, thread, pending_board)
+                    _board(
+                        run,
+                        task,
+                        today,
+                        time_zone,
+                        thread,
+                        pending_board,
+                        None if resumed is None else resumed.board_usd,
+                    )
             except _Stop as stop:
+                paused = paused or isinstance(stop, _Paused)
                 run.db.rollback()
-                if not (budget_noted and stop.note in BUDGET_NOTES):
+                # A paused plan already left its note; a budget note is posted
+                # once per turn (main).
+                if not stop.posted and not (budget_noted and stop.note in BUDGET_NOTES):
                     run.add("system", _NOTES.get(stop.note, stop.note))
                 budget_noted = budget_noted or stop.note in BUDGET_NOTES
                 run.record(SYSTEM_ACTOR, "business.step_stopped", {"step": step})
@@ -752,11 +791,27 @@ def _work_answered(run: _Run, message: ThreadMessage, web_pages: int) -> bool:
 
 
 def _work(
-    run: _Run, task: Task, today: date, time_zone: str, thread: list[ThreadMessage]
+    run: _Run,
+    task: Task,
+    today: date,
+    time_zone: str,
+    thread: list[ThreadMessage],
+    seen: uuid.UUID | None,
+    resumed: plan_cost.Resumed | None = None,
+    board_after: bool = False,
 ) -> None:
+    """``seen``: the newest owner message, read before ``thread`` was."""
     name = assistant_name(run.db, run.owner_id)
     scope = task.scope or task.title
-    kinds = scope_kinds(task)  # fixed when the task started (#58, #132)
+    if resumed is not None:
+        plan = CeoPlan(department=resumed.department, brief=resumed.brief, reply="")
+        within_confirmed(
+            run,
+            resumed,
+            partial(_rounds, run, task, today, time_zone, thread, plan, name, scope),
+        )
+        return
+    new_turn(run)
     plan = run.call(
         BUSINESS_CEO_ACTOR,
         partial(
@@ -772,7 +827,33 @@ def _work(
     reply = run.checked(
         BUSINESS_CEO_ACTOR, plan.reply, BUSINESS_CHECKED, **BUSINESS_CHECK
     )
-    run.add("assistant", f"{reply}\n\n{REPLY_NOT_VERIFIED}")
+    estimate = (
+        plan_cost.turn_estimate_usd(
+            run.gateway,
+            ceo=Ceo.BUSINESS,
+            department=plan.department,
+            scope=scope,
+            brief=plan.brief,
+            thread=thread,
+            rounds=MAX_REVISIONS + 1,
+            extra=_web_text(run, task, plan.department),
+        )
+        if plan.department in DEPTS
+        else None
+    )
+    # The Board asked after this question runs on this turn's research: its
+    # most is part of the amount (ADR 0043 D4).
+    board_usd = (
+        board_bound_usd(run.gateway, name, scope, thread)
+        if estimate is not None and board_after
+        else Decimal(0)
+    )
+    if estimate is not None:
+        estimate += board_usd
+    run.add(
+        "assistant",
+        f"{reply}\n\n{REPLY_NOT_VERIFIED}\n{budget_line(run, estimate)}",
+    )
     owner_asks = [
         m for m in thread if m.role == "user" and not board.is_board_request(m.text)
     ]
@@ -790,6 +871,33 @@ def _work(
             "web_pages": len(web_research.web_sources(run.db, run.owner_id, task.id)),
         },
     )
+    if plan.department is None:
+        return
+    if estimate is not None:
+        ask_first(run, plan.department, plan.brief, estimate, seen, board_usd)
+    _rounds(run, task, today, time_zone, thread, plan, name, scope)
+
+
+def _web_text(run: _Run, task: Task, department: Department | None) -> str:
+    """The read pages Strategy & Research gets, for sizing the estimate."""
+    if department is not Department.STRATEGY_RESEARCH:
+        return ""
+    web = web_research.web_sources(run.db, run.owner_id, task.id)
+    return "".join(web_research.source_text(web).values())
+
+
+def _rounds(
+    run: _Run,
+    task: Task,
+    today: date,
+    time_zone: str,
+    thread: list[ThreadMessage],
+    plan: CeoPlan,
+    name: str,
+    scope: str,
+) -> None:
+    """The department's rounds for a planned turn (see :func:`_work`)."""
+    kinds = scope_kinds(task)  # fixed when the task started (#58, #132)
     if plan.department is None:
         return
     dept = DEPTS.get(plan.department)
@@ -846,7 +954,7 @@ def _work(
                 SYSTEM_ACTOR, "scope.blocked", {"round": round_no, "blocked": blocked}
             )
             if not (dept.has_entries(result) or result.questions):
-                notes = revision_note(kinds)
+                notes = plan_cost.cap_notes(revision_note(kinds))
                 continue
         claims = dept.claims(result)
         if not dept.has_entries(result):
@@ -886,7 +994,9 @@ def _work(
         )
         if not desk.passed:
             _store_round(run, desk, round_no, claims, SUBJECT)
-            notes = "\n".join(n for c in checks for n in c.notes) or "Check the result."
+            notes = plan_cost.cap_notes(
+                "\n".join(n for c in checks for n in c.notes) or "Check the result."
+            )
             continue
         review = run.call(
             spec.ceo_actor,
@@ -941,7 +1051,7 @@ def _work(
         _store_round(run, report(STAKES, *checks, l3), round_no, claims, SUBJECT)
         if review.verdict is Verdict.REJECT:
             break
-        notes = review.notes
+        notes = plan_cost.cap_notes(review.notes)
     raise _Stop(NOT_ACCEPTED)
 
 
@@ -1100,6 +1210,39 @@ def board_envelope_usd(
     )
 
 
+def board_bound_usd(
+    gateway: Gateway[Any],
+    name: str,
+    scope: str,
+    thread: Sequence[ThreadMessage],
+) -> Decimal:
+    """The most a Board after this turn can cost, before its research
+    exists (ADR 0043 D4): its envelope for the largest research the
+    department can return (every option name at full length, the data at
+    the department's output cap), on a thread that also has this turn's
+    plan reply and result at their caps."""
+    per_token = plan_cost.BYTES_PER_OUTPUT_TOKEN
+    worst = board.WORST_CHAR  # 4 bytes: the estimate counts bytes
+    research = gateway.output_cap(Role.DEPARTMENT) * per_token
+    added = gateway.output_cap(Role.CEO) * per_token + research
+    longest = worst * strategy_research.MAX_OPTION_NAME_CHARS
+    seat = board.BoardInput(
+        scope=scope,
+        thread=[
+            *thread,
+            ThreadMessage(
+                role="assistant",
+                text=worst * (added // len(worst.encode()) + 1),
+                source_id="message:bound",
+            ),
+        ],
+        options=tuple(f"{longest}{i}" for i in range(strategy_research.MAX_OPTIONS)),
+        claims={},
+        data=worst * (research // len(worst.encode()) + 1),
+    )
+    return board_envelope_usd(gateway, name, seat, seat.thread)
+
+
 def _board(
     run: _Run,
     task: Task,
@@ -1107,7 +1250,11 @@ def _board(
     time_zone: str,
     thread: list[ThreadMessage],
     request: ThreadMessage,
+    confirmed_usd: Decimal | None = None,
 ) -> None:
+    """``confirmed_usd``: on a confirmed turn, the Board's share of the
+    confirmed amount (ADR 0043 D4); a Board needing more is refused, the
+    amount is never raised."""
     if _answered(run, request):
         return
     # The kill switch is checked before anything else: a paused turn leaves
@@ -1132,6 +1279,9 @@ def _board(
         raise _Stop(BOARD_NO_TIME)
     seat = board_input(task.scope or task.title, thread, research)
     need = board_envelope_usd(run.gateway, name, seat, thread)
+    if confirmed_usd is not None and need > confirmed_usd:
+        run.record(SYSTEM_ACTOR, "board.refused", {**asked, "reason": "budget"})
+        raise _Stop(BOARD_NO_BUDGET)
     run.db.commit()  # no transaction open while the envelope is held
     try:
         envelope = anyio.from_thread.run(

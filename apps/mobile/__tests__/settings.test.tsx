@@ -55,6 +55,7 @@ async function mount(
     recoveryStatus: jest.fn(async () => ({ remaining: 0, created_at: null })),
     outbound: jest.fn(async () => ({ stopped: false })),
     emailReading: jest.fn(async () => ({ daily_limit: 40, server_cap: 40, effective: 40 })),
+    spending: jest.fn(async () => ({ confirm_above_usd: '0.25', default_usd: '0.25', is_default: true })),
     securityReport: jest.fn(async () => SECURITY_REPORT),
     verifierEvalAvailable: jest.fn(async () => ({ available: false })),
     latestVerifierEval: jest.fn(async () => null),

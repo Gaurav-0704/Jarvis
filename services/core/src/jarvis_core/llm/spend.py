@@ -204,6 +204,11 @@ class DbSpendGuard:
         self._notify = notify
         self._clock = clock or (lambda: datetime.now(UTC))
 
+    @property
+    def limits(self) -> Limits:
+        """The caps this guard enforces."""
+        return self._limits
+
     # --- SpendGuard protocol (async; DB work runs in a worker thread) ---------
 
     async def reserve(
