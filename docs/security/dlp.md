@@ -10,7 +10,7 @@ Implementation: `packages/guardian/src/jarvis_guardian/dlp.py` (issue #10). CLAU
 | Before every model call (system prompt and every message) | Since Phase 2, in the model gateway (`jarvis_agents.gateway`). There is no other path to a model (ADR 0007, `tests/repo/test_model_boundary.py`) |
 | Second layer before every model call, on the laptop (#155, ADR 0033) | The local redaction model sidecar (GLiNER edge, threshold 0.7) runs on the regex-redacted messages (not the code-written system prompt) and replaces what it finds with `[REDACTED:MODEL_<LABEL>]`. If it can't answer, the call is refused (fail closed). Railway staging runs without it |
 | Email before the inbox reader (Phase 3 slice 3) | Through the gateway, as above. Before that, code replaces every URL in the email with `link to <host> (not opened)` (`jarvis_core.untrusted.links.links_as_data`), so the reader never sees a path or query at all |
-| Before anything leaves (Gmail drafts, calendar events) | Phase 3 slice 4 (ADR 0022 D5), twice. When the proposal is made, its text fields are redacted, so the owner sees and signs the redacted version. The executor then runs the filter again and **refuses** (never silently redacts) if anything is found. Federation (Phase 10) will use the same step |
+| Before anything leaves (Gmail drafts, calendar events) | Phase 3 slice 4 (ADR 0022 D5), twice. When the proposal is made, every string in it is redacted (in lists and nested dicts too, #471) except exempt id keys, so the owner sees and signs the redacted version. The executor then runs the filter again and **refuses** (never silently redacts) if anything is found. Federation (Phase 10) will use the same step |
 
 Synced email is stored as the converter's visible text, sealed at rest (ADR 0009). It is not DLP-filtered at rest, because the owner opens it in the app as their own mail; every path from it to a model, a log or an audit entry goes through the filter.
 
@@ -45,6 +45,39 @@ Owner-approved reuse (reuse survey, #446): data and checks only, no dependency a
 - **ABA routing numbers**: shape, context words (aba, routing) and the 3-7-1 checksum, for a routing number written further on in the sentence.
 - **Context word "debit"** for the banking-sentence rule.
 - Not taken: Presidio's card rule (we already redact every Luhn-valid 13-19 digit number, with or without a card word), its weak SSN shapes (`123 45 6789` after an SSN word is already a `GOV_ID`; without one it is too often something else) and its US bank rule (8-17 bare digits near "check" or "save": our banking-sentence rule with its exclusions is narrower on purpose, #120).
+
+## Stable on a second pass (#458)
+The executor reruns the filter on approved text, which is already redacted, and refuses if anything is found (ADR 0022 D5). So redacting twice must equal redacting once. Before #458 it didn't for links next to password and sign-in words: "Sign in: https://.../magic/[REDACTED:URL_TOKEN]" became "Sign in: https:/[REDACTED:PASSWORD]" on the second pass, and the approved draft was refused.
+- On the first pass, a password rule's value that overlaps a stronger span (a URL token, a card in a link) is skipped. On the second pass that span is a marker, and nothing blocked the rule.
+- **The recheck (`redact(text, recheck=True)`)** skips a password rule's value when all of these hold:
+  - it starts inside a link (or just before one: `<`, `(`, a markdown `[text](` with nothing secret-like in the text);
+  - it is URL structure (`/ ? & = #`) up to one marker;
+  - only punctuation or more URL follows the marker;
+  - every part between the link's punctuation is plain (a word, a host, a number of at most 4 digits). A digit inside a word, a symbol or userinfo (`user:pw@`) is still flagged.
+- **Only the recheck skips.** Callers of `recheck=True`:
+  - the executor's check of an approved payload's strings, which are the proposal's DLP output (`approvals._redact_strings`);
+  - the stability evals.
+
+  Since #471 the proposal pass covers every string in a payload, in lists and nested dicts too, so the executor rechecks them all. The exempt id keys (`approvals.DLP_EXEMPT_KEYS`, shared by both passes) skip the filter only at the top level and only when their value is a string. Every first pass (proposals, model input, logs, outbound text) uses the default. A marker typed into raw text therefore never hides anything: "password: https://x.com/sunshine/[REDACTED]" is redacted at proposal time (#468 review).
+- **Trade-off:** where the first pass misses a plain word inside a link (`https://x.com/?card=sunshine&pw=...`), the recheck doesn't flag it either. A plain pass would have, through the credential-pair rule reading the whole link. Fuzz with typed markers: 89 of 30,000 inputs; no digit- or symbol-bearing secret is waved through.
+- Card, SSN and other rules never skip.
+- The keyword in a marker's own kind ("[REDACTED:PASSWORD]") followed only by markers is not a password rule match.
+- A password word joined into a link's path ("https://example.com/reset-password then") followed by a word that carries on the sentence (then, and, here, below, ...) is not a value. Any other word ("/reset-password correcthorsebattery", "/password fluffybunny") still is.
+- **Left:** glued shapes such as `key:=https://...?pin=1234` or `login=www.x.com/reset-password/x=1.` are still unstable on a second pass (fuzz of 30,000 link, keyword and typed-marker mixes: 2,387 with a finding on the recheck vs 15,061 before; 0 first-pass leaks the #467 filter didn't have). The executor then refuses, so they fail closed.
+- Over-redaction stays where it was: "reset-password?x=1." still redacts "?x=1.", and that is stable.
+- `evals/security/test_security_evals.py` checks that every DLP case in `data_leak.json` is stable on a second pass. Before the fix, two existing cases failed it.
+- A first, broader attempt (skipping any value inside or shaped like a URL) let real secrets through ("https://x.com/reset-password Hunter22!", "password: https://user:Hunter22!@host"). The review caught it, and those cases are now controls in `test_dlp.py`.
+
+## Leaks closed after the #451 review (#464)
+Over-redaction is preferred to a leak.
+- **Cards with a bad check digit:** a 13-19 digit number that fails Luhn is still a card in two cases.
+  - It is grouped like a card (4-4-4-4 or 4-6-5) with no more digit groups (or markers) around it. A 22-digit tracking number in groups of four is not a card.
+  - A card word (card, cards, mastercard, amex, cvv, cvc) comes up to 25 characters before it, with no digits or markers in between. A marker's own text (`[REDACTED:CARD]`) is not a card word, so the next number is not a card on the second pass.
+
+  Not the everyday words credit, debit, visa, cc or pan, and not digits glued to letters (`1Z999...`). Order, tracking and phone numbers stay as they are.
+- **Accepted:** about 1 in 100 product or licence codes shaped like `Ab12 xxxx xxxx xxxx` passes the mod-97 check by chance and is redacted as an IBAN (fresh review, 20,000 random codes). Over-redaction is the safe side.
+- **IBANs:** any case ("De89 ...", "Gb82WeSt..."), spaces or dashes between groups. A candidate that fails is retried from its next group, so "XX12 DE89 3704 ..." no longer hides the real IBAN behind a decoy.
+- `evals/dlp` is unchanged: regex 43/48 and 23/30, nothing ordinary lost (69/69, 40/40). Evals: four new `data_leak.json` cases.
 
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.

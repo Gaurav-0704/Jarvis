@@ -94,33 +94,58 @@ def payload_hash(payload_json: str) -> str:
     return hashlib.sha256(payload_json.encode()).hexdigest()
 
 
-def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    out: dict[str, Any] = {}
+# Values of these top-level keys are ids, codes or exact config values, not
+# text, and skip the DLP filter (string values only; nested keys of the same
+# name are filtered). The executor's recheck uses the same set, so the two
+# passes always agree.
+DLP_EXEMPT_KEYS: frozenset[str] = frozenset(
+    {
+        "to",
+        "thread_id",
+        "time_zone",
+        "in_reply_to",
+        "repo",  # matched exactly against config (ADR 0040)
+        "item_id",
+        # Ids and keyed hashes, not text (Phase 8): a hex digest can look
+        # like a card number to the filter and be silently redacted.
+        "number_id",
+        "number_hash",
+        # Phase 10: a peer id, and an invite the owner pasted (a code for
+        # the inviter's pairing route, never sent itself; only HMACs
+        # derived from it leave). Random characters can look like a card
+        # or a code to the filter and be silently redacted.
+        "peer_id",
+        "invite",
+    }
+)
+
+
+def _redact_value(value: Any, kinds: list[str], recheck: bool) -> Any:
+    if isinstance(value, str):
+        result = redact(value, recheck=recheck)
+        kinds += [f.kind for f in result.findings]
+        return result.text
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item, kinds, recheck) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_value(item, kinds, recheck) for key, item in value.items()}
+    return value
+
+
+def _redact_strings(
+    data: dict[str, Any], *, recheck: bool = False
+) -> tuple[dict[str, Any], list[str]]:
+    """Every string in ``data``, in lists and nested dicts too (#471),
+    through the DLP filter, except the string values of top-level exempt
+    id keys. ``recheck`` only for a payload that is already this pass's
+    output (propose again), as in the executor (#458)."""
     kinds: list[str] = []
-    for key, value in data.items():
-        if isinstance(value, str) and key not in (
-            "to",
-            "thread_id",
-            "time_zone",
-            "in_reply_to",
-            "repo",
-            "item_id",
-            # Ids and keyed hashes, not text (Phase 8): a hex digest can look
-            # like a card number to the filter and be silently redacted.
-            "number_id",
-            "number_hash",
-            # Phase 10: a peer id, and an invite the owner pasted (a code for
-            # the inviter's pairing route, never sent itself; only HMACs
-            # derived from it leave). Random characters can look like a card
-            # or a code to the filter and be silently redacted.
-            "peer_id",
-            "invite",
-        ):
-            result = redact(value)
-            kinds += [f.kind for f in result.findings]
-            out[key] = result.text
-        else:
-            out[key] = value
+    out = {
+        key: value
+        if key in DLP_EXEMPT_KEYS and isinstance(value, str)
+        else _redact_value(value, kinds, recheck)
+        for key, value in data.items()
+    }
     return out, kinds
 
 
@@ -138,9 +163,13 @@ def propose(
     now: datetime | None = None,
     mode: str = "once",
     ttl: timedelta = DEFAULT_TTL,
+    recheck: bool = False,
 ) -> Approval:
     """Make a pending proposal. The payload is validated, DLP-redacted (the
-    owner sees and approves the redacted version), and stored sealed."""
+    owner sees and approves the redacted version), and stored sealed.
+    ``recheck=True`` only when ``payload`` is a stored proposal's payload,
+    already redacted (:func:`propose_again`): a first pass over redacted
+    text would mangle it (#483 review)."""
     kind = KINDS.get(action)
     if kind is None:
         raise ApprovalError("unknown_action")
@@ -155,7 +184,7 @@ def propose(
         typed = parse_payload(action, payload)
     except ValueError:
         raise ApprovalError("invalid_payload") from None
-    cleaned, findings = _redact_strings(typed.model_dump(mode="json"))
+    cleaned, findings = _redact_strings(typed.model_dump(mode="json"), recheck=recheck)
     try:
         typed = parse_payload(action, cleaned)  # still valid after redaction
     except ValueError:
@@ -516,6 +545,7 @@ def propose_again(
         source_ref=row.source_ref,
         task_id=row.task_id,
         now=at,
+        recheck=True,  # the stored payload is already redacted (#483 review)
     )
     fresh.proposed_from = row.id
     db.flush()

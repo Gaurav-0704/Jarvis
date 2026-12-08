@@ -598,10 +598,138 @@ def test_a_dlp_finding_is_refused_by_the_executor(
     """The proposal step redacts; if a finding gets past it anyway, the
     executor refuses rather than sending (switch-it-off on the first layer)."""
     _connect(owner, fake, drafts=True, calendar=False)
-    monkeypatch.setattr(approvals, "_redact_strings", lambda data: (data, []))
+    monkeypatch.setattr(approvals, "_redact_strings", lambda data, **_: (data, []))
     approval_id = _draft_proposal(owner, fake, body="Card 4111 1111 1111 1111 please")
     assert _approve(owner, approval_id).status_code == 200
     assert _run(owner, fake, approval_id) == "refused:dlp_finding"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2",
+        "Reset your password [here](https://x.example/reset/a8Fk" + "29dLq0ZpX7vB3nM2)",
+    ],
+)
+def test_an_approved_draft_with_a_redacted_link_is_sent(
+    owner: Owner, fake: FakeGoogle, body: str
+) -> None:
+    """#458: the executor's recheck of the redacted draft finds nothing new
+    (it used to read the rest of the link as a password and refuse)."""
+    _connect(owner, fake, drafts=True, calendar=False)
+    approval_id = _draft_proposal(owner, fake, body=body)
+    assert _approve(owner, approval_id).status_code == 200
+    assert _run(owner, fake, approval_id) == "executed"
+
+
+def test_strings_at_any_depth_are_redacted_then_rechecked() -> None:
+    """#471: the proposal pass redacts every string, in lists and nested
+    dicts too, so the executor rechecks every string as that pass's output.
+    Exempt id keys skip the filter only at the top level, with a string."""
+    from jarvis_executor.run import _dlp_findings
+
+    card = "card 4111 1111 1111 1111"
+    typed = "password: https://x.example/sunshine/[REDACTED]"
+    link = "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2"
+    payload = {
+        "lines": [card, typed, link],
+        "nested": {"deeper": [{"text": card}], "to": card},
+        "peer_id": [card],  # an exempt key holding a list is still filtered
+        "to": "a7697e6a-eca2-4320-8422-10621b5405fc",
+    }
+    out, kinds = approvals._redact_strings(payload)
+    assert kinds.count("CARD") == 4, kinds
+    assert out["lines"][0] == "card [REDACTED:CARD]"
+    assert out["lines"][1] == "password: [REDACTED:PASSWORD]"  # hides nothing
+    assert out["lines"][2] == (
+        "Sign in: https://app.example.com/magic/[REDACTED:URL_TOKEN]"
+    )
+    assert out["nested"]["deeper"][0]["text"] == "card [REDACTED:CARD]"
+    assert out["nested"]["to"] == "card [REDACTED:CARD]"  # exempt at the top only
+    assert out["peer_id"] == ["card [REDACTED:CARD]"]
+    assert out["to"] == payload["to"]
+    assert _dlp_findings(out) == []  # the recheck passes the pass's output
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"lines": ["card 4111 1111 1111 1111"]},
+        {"nested": {"deeper": [{"text": "card 4111 1111 1111 1111"}]}},
+        {"peer_id": ["card 4111 1111 1111 1111"]},
+        {"nested": {"to": "card 4111 1111 1111 1111"}},
+        {"body": "card 4111 1111 1111 1111"},
+    ],
+)
+def test_the_executor_refuses_what_skipped_the_proposal_pass(
+    payload: dict[str, object],
+) -> None:
+    """Switch-off for the test above: with the proposal pass bypassed, the
+    executor's check finds the card at any depth (the run then refuses)."""
+    from jarvis_executor.run import _dlp_findings
+
+    assert _dlp_findings(payload) == ["CARD"]
+
+
+def test_propose_redacts_a_real_list_payload_and_keeps_it_valid(
+    owner: Owner,
+) -> None:
+    """#483 review: propose() on an action with a list field (GitHub issue
+    labels). The body is redacted, the fixed labels survive the recursive
+    pass and the re-validation, and the executor's recheck finds nothing."""
+    from jarvis_executor.run import _dlp_findings
+
+    payload = {
+        "repo": "owner/name",
+        "item_id": str(uuid.uuid4()),
+        "title": "Fix the export",
+        "body": "Repro used card 4111 1111 1111 1111 by mistake.",
+        "labels": ["fix", "from-assistant"],
+    }
+    with owner.factory() as db, db.begin():
+        row = approvals.propose(
+            db,
+            owner_id=owner.owner,
+            actor="engineering",
+            action="github.issue.create",
+            payload=payload,
+            summary="File an issue",
+            target="github:owner/name",
+            source_ref=None,
+        )
+        assert row.payload is not None
+        stored = json.loads(row.payload)
+    assert stored["body"] == "Repro used card [REDACTED:CARD] by mistake."
+    assert stored["labels"] == ["fix", "from-assistant"]
+    assert stored["repo"] == "owner/name"
+    assert _dlp_findings(stored) == []
+
+
+def test_propose_again_keeps_the_redacted_payload_unchanged(
+    owner: Owner, fake: FakeGoogle
+) -> None:
+    """#483 review: proposing again rechecks the stored payload, which is
+    already redacted, instead of a first pass that would mangle it
+    ("https:/[REDACTED:PASSWORD]")."""
+    from jarvis_guardian.dlp import redact
+
+    _connect(owner, fake, drafts=True, calendar=False)
+    link = "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2"
+    old = _draft_proposal(owner, fake, body=link)
+    assert _approve(owner, old).status_code == 200
+    _set_stop_all(owner, True)
+    assert _run(owner, fake, old) == "refused:outbound_stopped"
+    _set_stop_all(owner, False)
+    before = owner.client.get(f"/approvals/{old}", headers=owner.auth).json()
+    body = before["payload"]["body"]
+    assert "magic/[REDACTED:URL_TOKEN]" in body
+    assert redact(body).text != body  # control: a first pass would mangle it
+    r = owner.client.post(f"/approvals/{old}/propose-again", headers=owner.auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["payload"] == before["payload"]
+    new = uuid.UUID(r.json()["id"])
+    assert _approve(owner, new).status_code == 200
+    assert _run(owner, fake, new) == "executed"
 
 
 def test_the_proposal_step_redacts_before_the_owner_signs(
