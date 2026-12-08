@@ -72,6 +72,9 @@ FEDERATION_CARD = "federation_card"
 # The federation inbox: peers send a few envelopes a minute at most.
 FEDERATION_INBOX = "federation_inbox"
 # The pre-pairing route: an invite code is a credential (like link codes).
+# Its global cap applies only to requests whose lookup names no open invite
+# (#354): a flood can't block a real invite's pairing. The route checks it
+# itself (see ``over_global``) and refuses like any other pairing refusal.
 FEDERATION_PAIR = "federation_pair"
 
 LIMITS: dict[str, Limit] = {
@@ -118,8 +121,10 @@ class RateLimiter:
         self._per_key: OrderedDict[tuple[str, str], _Window] = OrderedDict()
         self._global: dict[str, _Window] = {b: _Window() for b in self._limits}
 
-    def check(self, bucket: str, client: str) -> int | None:
-        """Record a hit and return ``None``, or return seconds to wait (429)."""
+    def check(self, bucket: str, client: str, *, use_global: bool = True) -> int | None:
+        """Record a hit and return ``None``, or return seconds to wait (429).
+        With ``use_global=False`` only the client's own limit applies; the
+        caller decides about the global one with :meth:`over_global`."""
         limit = self._limits[bucket]
         now = self._clock()
         with self._lock:
@@ -135,6 +140,9 @@ class RateLimiter:
             window.prune(now, limit.window_seconds)
             if len(window.hits) >= limit.per_ip:
                 return window.retry_after(now, limit.window_seconds)
+            if not use_global:
+                window.hits.append(now)
+                return None
             overall = self._global[bucket]
             overall.prune(now, limit.window_seconds)
             if len(overall.hits) >= limit.global_:
@@ -142,6 +150,18 @@ class RateLimiter:
             window.hits.append(now)
             overall.hits.append(now)
             return None
+
+    def over_global(self, bucket: str) -> bool:
+        """Whether ``bucket``'s global cap is used up; records a hit if not."""
+        limit = self._limits[bucket]
+        now = self._clock()
+        with self._lock:
+            overall = self._global[bucket]
+            overall.prune(now, limit.window_seconds)
+            if len(overall.hits) >= limit.global_:
+                return True
+            overall.hits.append(now)
+            return False
 
 
 def _normalise(value: str, *, whole_ipv6: bool = False) -> str:
@@ -233,15 +253,17 @@ def client_key(request: Request) -> str:
     return _normalise(request.client.host) if request.client else UNKNOWN_CLIENT
 
 
-def rate_limited(bucket: str) -> Callable[[Request], None]:
-    """A route dependency that answers 429 (with Retry-After) over the limit."""
+def rate_limited(bucket: str, *, use_global: bool = True) -> Callable[[Request], None]:
+    """A route dependency that answers 429 (with Retry-After) over the limit.
+    ``use_global=False``: the client's own limit only (the route applies the
+    global one itself)."""
     if bucket not in LIMITS:
         msg = f"unknown rate-limit bucket {bucket!r}"
         raise ValueError(msg)
 
     def dependency(request: Request) -> None:
         limiter: RateLimiter = request.app.state.rate_limiter
-        wait = limiter.check(bucket, client_key(request))
+        wait = limiter.check(bucket, client_key(request), use_global=use_global)
         if wait is not None:
             logger.warning("auth rate limited", extra={"bucket": bucket})
             raise HTTPException(

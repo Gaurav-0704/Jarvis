@@ -48,6 +48,7 @@ from jarvis_agents.output import (
     load_object,
     quote,
 )
+from jarvis_agents.personal_ceo import PlanCost
 from jarvis_agents.roles import Role
 
 PROMPT = "strategy_research"
@@ -62,6 +63,17 @@ MAX_QUESTION_CHARS = 200
 MAX_SOURCES = 5
 MAX_PAGES = 5
 MAX_PAGE_CHARS = 300
+MAX_COST_CHARS = 200
+# An option's cost level: the same four labels as a plan's cost (ADR 0043).
+CostLevel = PlanCost
+# Free first (ADR 0043 D3): options are shown in this order, keeping the
+# model's order within a level. Unknown sorts last and is treated as paid.
+COST_ORDER = {
+    CostLevel.FREE: 0,
+    CostLevel.METERED: 1,
+    CostLevel.PAID: 2,
+    CostLevel.UNKNOWN: 3,
+}
 
 
 class ResearchKind(StrEnum):
@@ -83,7 +95,9 @@ class Stance(StrEnum):
 _STRINGS = {"type": "array", "items": {"type": "string"}}
 _FINDING_FIELDS = ("text", "sources")
 _POINT_FIELDS = ("stance", "text", "sources")
-_OPTION_FIELDS = ("name", "points")
+_OPTION_FIELDS = ("name", "points", "cost", "free_alternative")
+_COST_FIELDS = ("level", "text", "sources")
+_FREE_FIELDS = ("text", "sources")
 
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -120,6 +134,33 @@ RESULT_SCHEMA: dict[str, Any] = {
                             "additionalProperties": False,
                         },
                     },
+                    "cost": {
+                        "type": "object",
+                        "properties": {
+                            "level": {
+                                "type": "string",
+                                "enum": [c.value for c in CostLevel],
+                            },
+                            "text": {"type": "string"},
+                            "sources": _STRINGS,
+                        },
+                        "required": list(_COST_FIELDS),
+                        "additionalProperties": False,
+                    },
+                    "free_alternative": {
+                        "anyOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "text": {"type": "string"},
+                                    "sources": _STRINGS,
+                                },
+                                "required": list(_FREE_FIELDS),
+                                "additionalProperties": False,
+                            },
+                            {"type": "null"},
+                        ]
+                    },
                 },
                 "required": list(_OPTION_FIELDS),
                 "additionalProperties": False,
@@ -152,12 +193,34 @@ class Point:
 
 
 @dataclass(frozen=True)
+class Cost:
+    """What an option would cost the owner (ADR 0043 D3). ``level`` is a
+    label; ``text`` is a claim (verified when it has sources). An amount
+    without a source is held back by code: ``text`` is then empty."""
+
+    level: CostLevel
+    text: str = ""
+    sources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FreeWay:
+    """A sourced zero-cost way to get what a non-free option gives."""
+
+    text: str
+    sources: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Option:
     """A choice the owner is weighing. Its name is a label, not a claim;
-    every point carries sources."""
+    every point carries sources. ``cost`` is None only for results stored
+    before costs existed (they render as before)."""
 
     name: str
     points: tuple[Point, ...]
+    cost: Cost | None = None
+    free_alternative: FreeWay | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +238,8 @@ class ResearchResult:
     pages: tuple[str, ...] = ()
     # Questions dropped for carrying a figure the owner never gave (#174).
     dropped_questions: int = 0
+    # Cost texts held back for an amount with no source (ADR 0043 D3).
+    costs_held: int = 0
 
     def as_data(self, refs: Mapping[str, str] | None = None) -> str:
         """The result as JSON, for the CEO's review (code-serialised).
@@ -201,6 +266,7 @@ class ResearchResult:
                             }
                             for p in o.points
                         ],
+                        **_cost_data(o, cite),
                     }
                     for o in self.options
                 ],
@@ -209,6 +275,23 @@ class ResearchResult:
             ensure_ascii=False,
             indent=1,
         )
+
+
+def _cost_data(o: Option, cite: Any) -> dict[str, Any]:
+    """An option's cost fields as JSON (none for an old stored result)."""
+    if o.cost is None:
+        return {}
+    free = o.free_alternative
+    return {
+        "cost": {
+            "level": o.cost.level.value,
+            "text": o.cost.text,
+            "sources": cite(o.cost.sources),
+        },
+        "free_alternative": None
+        if free is None
+        else {"text": free.text, "sources": cite(free.sources)},
+    }
 
 
 def clean_questions(raw: object) -> tuple[str, ...]:
@@ -363,7 +446,60 @@ def _point(raw: object, known: Mapping[str, str]) -> Point:
     )
 
 
+def _cost(raw: object, known: Mapping[str, str]) -> tuple[Cost, bool]:
+    """An option's cost, and whether its text was held back.
+
+    The level is the model's word, so it counts only with cited text: with
+    no cited text it becomes ``unknown`` for sorting, the free-way check
+    and the label alike (rule 6). Cost text with no source is held back,
+    never shown. Whether a cited amount is really in its source is the
+    verifier's job (L2), like any claim."""
+    data = exact_fields(raw, _COST_FIELDS, "cost")
+    try:
+        level = CostLevel(data["level"])
+    except (ValueError, TypeError):
+        msg = "unknown cost level"
+        raise AgentOutputError(msg) from None
+    text = " ".join(clean_text(data["text"], "cost text", MAX_COST_CHARS).split())
+    cited = tuple(
+        clean_text(s, "source", 80)
+        for s in clean_list(data["sources"], "sources", MAX_SOURCES)
+    )
+    if not set(cited) <= set(known):
+        msg = "cites a message that isn't the owner's in this thread"
+        raise AgentOutputError(msg)
+    sources = tuple(dict.fromkeys(known[s] for s in cited))
+    if not (text and sources):
+        return Cost(CostLevel.UNKNOWN, "", ()), bool(text)
+    return Cost(level, text, sources), False
+
+
+def _free_way(raw: object, known: Mapping[str, str]) -> FreeWay | None:
+    if raw is None:
+        return None
+    data = exact_fields(raw, _FREE_FIELDS, "free alternative")
+    return FreeWay(
+        text=nonempty_text(data["text"], "free alternative", MAX_TEXT_CHARS),
+        sources=cited_sources(data["sources"], known),
+    )
+
+
+def free_first(options: Sequence[Option]) -> tuple[Option, ...]:
+    """Options free first (free, metered, paid, unknown), keeping the
+    model's order within a level; old options without a cost keep theirs."""
+    return tuple(
+        sorted(
+            options,
+            key=lambda o: 0 if o.cost is None else COST_ORDER[o.cost.level],
+        )
+    )
+
+
 def _option(raw: object, known: Mapping[str, str]) -> Option:
+    return _option_and_held(raw, known)[0]
+
+
+def _option_and_held(raw: object, known: Mapping[str, str]) -> tuple[Option, bool]:
     data = exact_fields(raw, _OPTION_FIELDS, "option")
     name = " ".join(
         nonempty_text(data["name"], "option name", MAX_OPTION_NAME_CHARS).split()
@@ -374,7 +510,16 @@ def _option(raw: object, known: Mapping[str, str]) -> Option:
     if not points:
         msg = "an option has no points"
         raise AgentOutputError(msg)
-    return Option(name=name, points=points)
+    cost, held = _cost(data["cost"], known)
+    return (
+        Option(
+            name=name,
+            points=points,
+            cost=cost,
+            free_alternative=_free_way(data["free_alternative"], known),
+        ),
+        held,
+    )
 
 
 @dataclass(frozen=True)
@@ -446,10 +591,12 @@ def parse_result(
         _finding(f, known_sources)
         for f in clean_list(data["findings"], "findings", MAX_FINDINGS)
     )
-    options = tuple(
-        _option(o, known_sources)
+    parsed = [
+        _option_and_held(o, known_sources)
         for o in clean_list(data["options"], "options", MAX_OPTIONS)
-    )
+    ]
+    options = free_first([o for o, _ in parsed])
+    costs_held = sum(held for _, held in parsed)
     names = [o.name.casefold() for o in options]
     if "none" in names:  # "none" is the Board's "no pick" (#141)
         msg = "an option can't be named none"
@@ -462,6 +609,7 @@ def parse_result(
     if not (summary and (findings or options or questions)):
         msg = "result has no summary, findings, options or questions"
         raise AgentOutputError(msg)
+    check_free_first(options, questions)
     return ResearchResult(
         summary=summary,
         findings=findings,
@@ -470,7 +618,23 @@ def parse_result(
         pages=pages if pages_allowed else (),
         # Statements posing as questions were dropped (#194).
         dropped_questions=max(asked - len(questions), 0),
+        costs_held=costs_held,
     )
+
+
+def check_free_first(options: Sequence[Option], questions: Sequence[str]) -> None:
+    """Free first (ADR 0043 D3, L0): an option that isn't free needs a
+    sourced free way, or a question saying why none was found. Unknown
+    counts as paid, so it can't skip the check. Run again after questions
+    are dropped, so a dropped question can't stand in for one."""
+    if not questions and any(
+        o.cost is not None
+        and o.cost.level is not CostLevel.FREE
+        and o.free_alternative is None
+        for o in options
+    ):
+        msg = "an option that costs money needs a free way or a question"
+        raise AgentOutputError(msg)
 
 
 async def run[R: Reservation](
@@ -525,6 +689,7 @@ async def run[R: Reservation](
     result = parse_result(response.text, known, pages_allowed=pages_allowed)
     owner_text = " ".join(m.text for m in thread if m.role == "user")
     questions = sourced_questions(result.questions, owner_text)
+    check_free_first(result.options, questions)
     return ResearchResult(
         summary=result.summary,
         findings=result.findings,
@@ -536,4 +701,5 @@ async def run[R: Reservation](
         request_id=response.request_id,
         prompt_ref=prompt.ref,
         pages=result.pages,
+        costs_held=result.costs_held,
     )

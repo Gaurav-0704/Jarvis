@@ -589,7 +589,10 @@ def start_link(
 ) -> LinkStartOut:
     """Start linking a new device (step-up). The code is shown once."""
     response.headers["Cache-Control"] = "no-store"
-    started = link.start(db, settings, principal)
+    try:
+        started = link.start(db, settings, principal)
+    except service.AuthError:
+        raise UNAUTHORIZED from None  # its device was revoked meanwhile (#240)
     return LinkStartOut(
         link_id=started.link_id, code=started.code, expires_at=started.expires_at
     )

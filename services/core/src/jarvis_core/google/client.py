@@ -25,7 +25,8 @@ GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 # The only scope this system ever asks for (CLAUDE.md rule 3).
 GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 
-_GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
+# A Gmail message or thread id: lower-case hex, as long as its column at most.
+GMAIL_ID = re.compile(r"[0-9a-f]{1,32}")
 _HISTORY_ID = re.compile(r"[0-9]{1,30}")
 _PAGE_TOKEN = re.compile(r"[A-Za-z0-9_\-.~]{1,512}")
 
@@ -322,7 +323,7 @@ def _json(response: egress.Response) -> dict[str, Any]:
 
 
 def _gmail_id(value: object) -> str:
-    if not isinstance(value, str) or not _GMAIL_ID.fullmatch(value):
+    if not isinstance(value, str) or not GMAIL_ID.fullmatch(value):
         raise GoogleError("malformed message id")
     return value
 
