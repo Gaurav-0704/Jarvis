@@ -40,7 +40,12 @@ CARD = "4111" + " 1111" * 3  # Luhn-valid test card, built at runtime
 _IDS = re.compile(r"\[(S\d+)\] owner:")
 
 PLAN = json.dumps(
-    {"department": "life_admin", "brief": "File the promise.", "reply": "Filing."}
+    {
+        "cost": "free",
+        "department": "life_admin",
+        "brief": "File the promise.",
+        "reply": "Filing.",
+    }
 )
 REVIEW = json.dumps({"verdict": "accept", "notes": "", "reply": "Filed."})
 
@@ -189,7 +194,11 @@ def test_capture_text_is_redacted_before_any_model_call(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
     script = StepScript(
-        plan=[json.dumps({"department": "none", "brief": "", "reply": "Noted."})]
+        plan=[
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            )
+        ]
     )
     provider = _install(client, script)
     _, h = _owner(migrated_engine, app_settings)

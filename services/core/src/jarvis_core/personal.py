@@ -467,6 +467,7 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
         "agent.plan",
         {
             "department": plan.department.value if plan.department else "none",
+            "cost": plan.cost.value,
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
         },

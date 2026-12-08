@@ -87,6 +87,7 @@ def handoff(**kw: Any) -> str:
 
 def plan(**kw: str) -> str:
     base = {
+        "cost": "free",
         "department": "strategy_research",
         "brief": "Pull the facts and lay out the pricing options.",
         "reply": "I've asked Strategy & Research to lay this out.",
@@ -230,7 +231,7 @@ def test_business_request_is_planned_researched_verified_and_reviewed(
         ("agent:strategy_research", "agent.work"),
         ("agent:business_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "business_ceo_plan@2"
+    assert entries[0].details["prompt"] == "business_ceo_plan@3"
     assert entries[1].details["findings"] == 1
     assert entries[1].details["points"] == 2
     assert entries[2].details["level"] == "L3"
@@ -281,7 +282,16 @@ def test_a_personal_request_still_goes_to_the_personal_ceo(
                 }
             )
         ],
-        plan=[json.dumps({"department": "none", "brief": "", "reply": "Which Maya?"})],
+        plan=[
+            json.dumps(
+                {
+                    "cost": "free",
+                    "department": "none",
+                    "brief": "",
+                    "reply": "Which Maya?",
+                }
+            )
+        ],
     )
     _, _, _, task = _start(
         client, migrated_engine, app_settings, script, "remind me about Maya's gift"
@@ -856,3 +866,31 @@ def test_the_post_response_links_the_task_it_started(
     items = client.get("/chat/messages", headers=h).json()["items"]
     again = next(m for m in items if m["id"] == mine["id"])
     assert again["started_task"] == mine["started_task"]
+
+
+def test_a_plan_that_isnt_free_briefs_the_department_to_find_a_free_way(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """ADR 0043 D2: the plan's cost is recorded, and when it isn't free code
+    adds the free-first instruction to the brief the department gets. A
+    free plan's brief is passed as written."""
+    from jarvis_agents.personal_ceo import FREE_FIRST
+
+    for cost, briefed in (("paid", True), ("free", False)):
+        script = StepScript(
+            router=[handoff()],
+            business_plan=[plan(cost=cost)],
+            research=[research],
+            business_review=[review()],
+        )
+        owner, _h, provider, _task = _start(
+            client, migrated_engine, app_settings, script
+        )
+        work_call = next(
+            c for c in provider.calls if StepScript.step_of(c) == "research"
+        )
+        assert (FREE_FIRST in work_call.messages[0].content) is briefed
+        (planned,) = [
+            e for e in _audit(migrated_engine, owner) if e.action == "agent.plan"
+        ]
+        assert planned.details["cost"] == cost

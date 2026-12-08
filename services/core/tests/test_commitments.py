@@ -74,7 +74,12 @@ ROUTER = json.dumps(
     }
 )
 PLAN = json.dumps(
-    {"department": "life_admin", "brief": "List both promises.", "reply": "Asked."}
+    {
+        "cost": "free",
+        "department": "life_admin",
+        "brief": "List both promises.",
+        "reply": "Asked.",
+    }
 )
 
 

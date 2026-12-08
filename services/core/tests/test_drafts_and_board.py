@@ -89,7 +89,12 @@ def handoff(kinds: list[str] | None = None) -> str:
 
 def plan(department: str) -> str:
     return json.dumps(
-        {"department": department, "brief": "From the notes.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": department,
+            "brief": "From the notes.",
+            "reply": "On it.",
+        }
     )
 
 
@@ -520,7 +525,9 @@ def test_the_board_needs_research_first(
     script = StepScript(
         router=[handoff()],
         business_plan=[
-            json.dumps({"department": "none", "brief": "", "reply": "Which?"})
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Which?"}
+            )
         ],
     )
     _install(client, script)
@@ -591,7 +598,11 @@ def test_ask_the_board_in_a_personal_task_goes_to_its_ceo(
     """Only a business task has a Board; in a personal task the words are a
     follow-up for the Personal CEO (#324), never the Board."""
     script = StepScript(
-        plan=[json.dumps({"department": "none", "brief": "", "reply": "Noted."})]
+        plan=[
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            )
+        ]
     )
     _install(client, script)
     _, h = _owner(migrated_engine, app_settings)

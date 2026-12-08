@@ -644,6 +644,7 @@ def _work(
         "agent.plan",
         {
             "department": plan.department.value if plan.department else "none",
+            "cost": plan.cost.value,
             "prompt": plan.prompt_ref,
             "model_request_id": ref(plan.request_id),
             # The owner message this turn answers, and how many read pages
