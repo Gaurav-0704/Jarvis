@@ -24,6 +24,11 @@
     {"id": "proof-private-jwk", "kind": "private_jwk", "why": "a jwk header that carries a private key member"},
     {"id": "unbound-legacy-session", "kind": "unbound", "why": "a session from before #17 with no key bound"},
     {"id": "idle-session", "kind": "idle", "why": "a token used after the session sat idle past the limit"},
-    {"id": "sign-in-without-proof", "kind": "sign_in_no_proof", "why": "login verify with no proof: no session is created"}
+    {"id": "sign-in-without-proof", "kind": "sign_in_no_proof", "why": "login verify with no proof: no session is created"},
+    {"id": "kept-token-attacker-key", "kind": "kept_other_key", "why": "a kept session's token taken from the device's storage, signed with the thief's key (ADR 0041)"},
+    {"id": "kept-session-past-kept-idle", "kind": "kept_idle", "why": "a kept session unused past the kept idle limit (7 days)"},
+    {"id": "kept-session-past-expiry", "kind": "kept_expired", "why": "a kept session used every day, past its absolute expiry: never extended"},
+    {"id": "kept-session-after-kill-switch", "kind": "kept_kill_switch", "why": "the owner turned the kill switch on from another session: every other kept session ends"},
+    {"id": "kept-session-after-stop-all", "kind": "kept_stop_all", "why": "the owner turned stop-all-outbound on from another session: every other kept session ends"}
   ]
 }

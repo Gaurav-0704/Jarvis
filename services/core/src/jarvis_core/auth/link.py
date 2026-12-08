@@ -499,7 +499,12 @@ def verify(
 
 
 def claim(
-    db: Session, settings: Settings, *, link_id: uuid.UUID, jkt: str
+    db: Session,
+    settings: Settings,
+    *,
+    link_id: uuid.UUID,
+    jkt: str,
+    kept: bool = False,
 ) -> ClaimResult:
     """For the new device, proving the key it registered with: a session once
     the owner confirmed (once only), else waiting or ended."""
@@ -524,9 +529,9 @@ def claim(
         # Confirmed earlier but the claim window passed: the device exists.
         added = device is not None and link.status in ("confirmed", "claimed")
         return ClaimResult("added" if added and link.status != "claimed" else "ended")
-    session = _issue_session(db, settings, device, jkt=jkt, fresh=False)
+    session = _issue_session(db, settings, device, jkt=jkt, fresh=False, kept=kept)
     link.status = "claimed"
-    _audit(db, link, "auth.link.claim", f"user:{link.owner_id}")
+    _audit(db, link, "auth.link.claim", f"user:{link.owner_id}", kept=kept)
     return ClaimResult("signed_in", session)
 
 

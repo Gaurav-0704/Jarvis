@@ -209,6 +209,8 @@ export interface IssuedSession {
   expires_at: string;
   user_id: string;
   device_id: string;
+  /** "Keep me signed in on this device" (ADR 0041). */
+  kept?: boolean;
 }
 
 export interface RecoveryStatus {
@@ -221,6 +223,8 @@ export interface Me {
   display_name: string;
   assistant_name: string;
   device_id: string;
+  /** Whether this session is kept (ADR 0041). */
+  kept?: boolean;
 }
 
 export interface Device {
@@ -412,11 +416,11 @@ export class ApiClient {
     );
   }
 
-  registerVerify(bootstrapToken: string, challengeId: string, credential: Json) {
+  registerVerify(bootstrapToken: string, challengeId: string, credential: Json, keep = false) {
     return this.request<IssuedSession>(
       'POST',
       '/auth/register/verify',
-      { challenge_id: challengeId, credential },
+      { challenge_id: challengeId, credential, keep },
       { 'X-Bootstrap-Token': bootstrapToken },
     );
   }
@@ -425,10 +429,11 @@ export class ApiClient {
     return this.request<Ceremony>('POST', '/auth/login/options');
   }
 
-  loginVerify(challengeId: string, credential: Json) {
+  loginVerify(challengeId: string, credential: Json, keep = false) {
     return this.request<IssuedSession>('POST', '/auth/login/verify', {
       challenge_id: challengeId,
       credential,
+      keep,
     });
   }
 
@@ -697,9 +702,10 @@ export class ApiClient {
 
   /** The new device asks whether the owner confirmed it: a session (200),
    * still waiting (202) or ended (410, thrown as an ApiError). */
-  linkClaim(linkId: string) {
+  linkClaim(linkId: string, keep = false) {
     return this.request<IssuedSession | { status: 'waiting' }>('POST', '/auth/link/claim', {
       link_id: linkId,
+      keep,
     });
   }
 

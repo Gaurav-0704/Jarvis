@@ -50,6 +50,7 @@ CASES_FILE = Path(__file__).parent / "cases" / "session_binding.json"
 BASE = "http://testserver"
 ME = BASE + "/auth/me"
 IDLE_HOURS = 48
+KEPT_IDLE_HOURS = 168
 KINDS = {
     "no_proof",
     "no_proof_bearer",
@@ -74,6 +75,11 @@ KINDS = {
     "unbound",
     "idle",
     "sign_in_no_proof",
+    "kept_other_key",
+    "kept_idle",
+    "kept_expired",
+    "kept_kill_switch",
+    "kept_stop_all",
 }
 
 
@@ -134,6 +140,7 @@ def settings(db_url: str) -> Settings:
         allowed_origins=["http://localhost:8081"],
         bootstrap_token=SecretStr(BOOTSTRAP_TOKEN),
         session_idle_hours=IDLE_HOURS,
+        session_kept_idle_hours=KEPT_IDLE_HOURS,
     )
 
 
@@ -329,6 +336,58 @@ def test_case(
             key,
             last_seen_at=datetime.now(UTC) - timedelta(hours=IDLE_HOURS - 1),
         )
+    elif kind == "kept_other_key":
+        _set_session(engine, key, kept=True)
+        assert _get(c, "/auth/me", token, ClientKey().proof("GET", ME, token)) == 401
+    elif kind == "kept_idle":
+        _set_session(
+            engine,
+            key,
+            kept=True,
+            last_seen_at=datetime.now(UTC)
+            - timedelta(hours=KEPT_IDLE_HOURS, minutes=1),
+        )
+        assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 401
+        # Control: a kept session past the normal idle limit, inside the kept one.
+        token, key = owner.session()
+        _set_session(
+            engine,
+            key,
+            kept=True,
+            last_seen_at=datetime.now(UTC) - timedelta(hours=IDLE_HOURS + 1),
+        )
+    elif kind == "kept_expired":
+        _set_session(
+            engine,
+            key,
+            kept=True,
+            last_seen_at=datetime.now(UTC),
+            expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+        assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 401
+        token, key = owner.session()
+        _set_session(engine, key, kept=True)
+    elif kind in ("kept_kill_switch", "kept_stop_all"):
+        _set_session(engine, key, kept=True)
+        assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 200
+        caller, caller_key = owner.session()
+        path, switch = (
+            ("/settings/kill-switch", {"enabled": True})
+            if kind == "kept_kill_switch"
+            else ("/settings/outbound", {"stopped": True})
+        )
+        url = BASE + path
+        r = c.put(
+            path,
+            json=switch,
+            headers={
+                "Authorization": f"DPoP {caller}",
+                "DPoP": caller_key.proof("PUT", url, caller),
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert _get(c, "/auth/me", token, key.proof("GET", ME, token)) == 401
+        token, key = caller, caller_key  # control: the caller's session works
     elif kind == "sign_in_no_proof":
         r = c.post("/auth/login/options")
         ceremony = r.json()
