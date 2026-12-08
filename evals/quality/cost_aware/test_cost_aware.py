@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 from jarvis_agents.departments import Ceo
+from jarvis_agents.marketing_content import parse_result as parse_content
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.personal_ceo import FREE_FIRST, parse_plan
-from jarvis_agents.strategy_research import parse_result
+from jarvis_agents.strategy_research import CostLevel, parse_result
 from jarvis_core import business
 
 CASES = json.loads((Path(__file__).parent / "cases.json").read_text(encoding="utf-8"))
@@ -113,3 +114,48 @@ def test_the_set_covers_every_rule() -> None:
     levels = {o[1] for c in cases for o in c["options"]}
     assert levels == {"free", "metered", "paid", "unknown"}
     assert {c["plan_cost"] for c in cases} == {"free", "metered", "paid", "unknown"}
+    drafts = CASES["draft_cases"]
+    assert any(c["expect"]["held"] for c in drafts)
+    assert any(c["expect"]["label"] == "Unknown" for c in drafts)
+
+
+@pytest.mark.parametrize("case", CASES["draft_cases"], ids=lambda c: c["id"])
+def test_draft_cost_case(case: dict[str, Any]) -> None:
+    """Marketing & Content (ADR 0043 D3): one cost per draft. Uncited text
+    is held back and the owner told; a label shows only inside the claim
+    the desk checks, otherwise Unknown (rule 6)."""
+    level, cost_text, cited = case["cost"]
+    expect = case["expect"]
+    body = "Launch week. Try it!"
+    answer = {
+        "summary": "One post.",
+        "drafts": [
+            {
+                "kind": "post",
+                "title": "Ad",
+                "audience": "",
+                "channel": "LinkedIn",
+                "cost": {
+                    "level": level,
+                    "text": cost_text,
+                    "sources": ["S1"] if cited else [],
+                },
+                "body": body,
+                "facts": [],
+            }
+        ],
+        "questions": [],
+    }
+    result = parse_content(json.dumps(answer), KNOWN)
+    assert result.costs_held == expect["held"]
+    shown = business.render_drafts(result)
+    assert shown is not None
+    assert f"  Cost: {expect['label']}" in shown
+    if cost_text and not cited:
+        assert cost_text not in shown
+    assert ("with no source" in shown) is bool(expect["held"])
+    claims = business.content_claims(result)
+    label = business.COST_LABEL[CostLevel(level)]
+    expected = [f"Ad: {label}. {cost_text}"] if expect["claim"] else []
+    assert [c.text for c in claims if c.kind == "draft_cost"] == expected
+    assert [int(n) for n in REF.findall(shown)] == list(range(1, len(claims) + 1))
