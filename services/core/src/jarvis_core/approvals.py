@@ -120,27 +120,30 @@ DLP_EXEMPT_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _redact_value(value: Any, kinds: list[str]) -> Any:
+def _redact_value(value: Any, kinds: list[str], recheck: bool) -> Any:
     if isinstance(value, str):
-        result = redact(value)
+        result = redact(value, recheck=recheck)
         kinds += [f.kind for f in result.findings]
         return result.text
     if isinstance(value, (list, tuple)):
-        return [_redact_value(item, kinds) for item in value]
+        return [_redact_value(item, kinds, recheck) for item in value]
     if isinstance(value, dict):
-        return {key: _redact_value(item, kinds) for key, item in value.items()}
+        return {key: _redact_value(item, kinds, recheck) for key, item in value.items()}
     return value
 
 
-def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def _redact_strings(
+    data: dict[str, Any], *, recheck: bool = False
+) -> tuple[dict[str, Any], list[str]]:
     """Every string in ``data``, in lists and nested dicts too (#471),
     through the DLP filter, except the string values of top-level exempt
-    id keys."""
+    id keys. ``recheck`` only for a payload that is already this pass's
+    output (propose again), as in the executor (#458)."""
     kinds: list[str] = []
     out = {
         key: value
         if key in DLP_EXEMPT_KEYS and isinstance(value, str)
-        else _redact_value(value, kinds)
+        else _redact_value(value, kinds, recheck)
         for key, value in data.items()
     }
     return out, kinds
@@ -160,9 +163,13 @@ def propose(
     now: datetime | None = None,
     mode: str = "once",
     ttl: timedelta = DEFAULT_TTL,
+    recheck: bool = False,
 ) -> Approval:
     """Make a pending proposal. The payload is validated, DLP-redacted (the
-    owner sees and approves the redacted version), and stored sealed."""
+    owner sees and approves the redacted version), and stored sealed.
+    ``recheck=True`` only when ``payload`` is a stored proposal's payload,
+    already redacted (:func:`propose_again`): a first pass over redacted
+    text would mangle it (#483 review)."""
     kind = KINDS.get(action)
     if kind is None:
         raise ApprovalError("unknown_action")
@@ -177,7 +184,7 @@ def propose(
         typed = parse_payload(action, payload)
     except ValueError:
         raise ApprovalError("invalid_payload") from None
-    cleaned, findings = _redact_strings(typed.model_dump(mode="json"))
+    cleaned, findings = _redact_strings(typed.model_dump(mode="json"), recheck=recheck)
     try:
         typed = parse_payload(action, cleaned)  # still valid after redaction
     except ValueError:
@@ -539,6 +546,7 @@ def propose_again(
         source_ref=row.source_ref,
         task_id=row.task_id,
         now=at,
+        recheck=True,  # the stored payload is already redacted (#483 review)
     )
     audit.append(
         db,
