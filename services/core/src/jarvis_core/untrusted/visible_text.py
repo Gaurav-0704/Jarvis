@@ -141,9 +141,9 @@ HIDING_PROPS = frozenset(
         *("mask", "-webkit-mask", "font-family", "mask-image", "-webkit-mask-image"),
         *("z-index", "backdrop-filter", "letter-spacing", "word-spacing"),
         *("padding", "padding-top", "padding-left", "padding-inline-start"),
-        *("margin-inline-start", "margin-inline", "padding-inline", "border-left"),
-        *("border-left-width", "border-inline-start", "border-inline-start-width"),
-        *("border-width", "box-sizing", "white-space", "text-wrap-mode"),
+        *("margin-inline-start", "margin-inline", "padding-inline"),
+        *("border-left-width", "border-inline-start-width", "border-width"),
+        *("box-sizing", "white-space", "text-wrap-mode"),
         *("-webkit-line-clamp", "line-clamp"),
     }
 )
@@ -712,6 +712,8 @@ def _clip_sideways(
     ]
     if d.get("position") == "relative" and d.get("direction") != "rtl":
         moves.append(d.get("left", ""))
+        if "left" not in d and (right := _length_px(d.get("right", ""), s.font_px)):
+            shift -= right  # right:-400px moves it 400px to the right
     if m := _TRANSLATE_X.search(d.get("transform", "")):
         moves.append(m.group(1))
     moves.append(_first_value(d.get("translate", "")))
@@ -735,7 +737,7 @@ def _clip_sideways(
             unsure = True
         own += max(px or 0.0, 0.0)
     border = 0.0
-    for prop in ("border-left", "border-inline-start", "border"):
+    for prop in ("border-left", "border-inline-start", "border-inline", "border"):
         if prop in d:
             border = max(border, _border_px(d[prop], s.font_px))
     for value in (

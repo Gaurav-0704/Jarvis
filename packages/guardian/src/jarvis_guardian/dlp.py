@@ -771,13 +771,22 @@ def _random_part(part: str) -> bool:
     )
 
 
+def _token_run(run: str) -> bool:
+    """Short random parts that together make a token: 12+ characters with
+    at least three letters and three digits."""
+    letters = sum(c.isalpha() for c in run)
+    digits = sum(c.isdigit() for c in run)
+    return len(run) >= 12 and letters >= 3 and digits >= 3
+
+
 def _glued_token(segment: str) -> int | None:
     """Where a token glued to its keyword starts in one path segment
     (``magic-<token>``, ``reset_password_<token>``, ``magic<token>``, #178).
 
-    The segment must end in a part that is a token on its own; the token
-    then takes in the random-looking parts before it, up to a keyword or a
-    plain word, so slugs (``login-tips-2024-edition``) stay whole."""
+    The token is the run of random-looking parts at the end, back to a
+    keyword or a plain word, if one part is a token on its own or the run
+    as a whole is (``q8Zt-3vLx_Wm9kP2r-Ab``). A slug ending in a word
+    (``login-tips-2024-edition``) or a date (``v2-2024-08-15``) stays whole."""
     bounds = []
     pos = 0
     for m in _GLUE.finditer(segment):
@@ -785,23 +794,31 @@ def _glued_token(segment: str) -> int | None:
         pos = m.end()
     bounds.append((pos, len(segment)))
     bounds = [(a, b) for a, b in bounds if b > a]
-    if not bounds or not _strong_part(segment[bounds[-1][0] : bounds[-1][1]]):
+    if not bounds:
         return None
-    i = len(bounds) - 1
-    while i > 0:
-        part = segment[bounds[i - 1][0] : bounds[i - 1][1]]
-        if _TOKEN_PATH.search(part) or not _random_part(part):
-            break
+    parts = [segment[a:b] for a, b in bounds]
+    # The run of random-looking parts at the end (a base64url token may end
+    # in a short part: ``-Rn4Wc8Ys1Hd_Jf``), back to a keyword or a word.
+    i = len(parts)
+    while i > 0 and not _TOKEN_PATH.search(parts[i - 1]) and _random_part(parts[i - 1]):
         i -= 1
-    start = bounds[i][0]
-    if _TOKEN_PATH.search(segment[:start]):
-        return start
+    if (
+        i < len(parts)
+        and (
+            any(_strong_part(p) for p in parts[i:])
+            or _token_run(segment[bounds[i][0] :])
+        )
+        and _TOKEN_PATH.search(segment[: bounds[i][0]])
+    ):
+        return bounds[i][0]
     # The keyword written straight onto the token: ``magic<token>``. The
     # keyword goes too: left against the marker, a word like "login" would
     # read as a credential label on a second pass.
-    keyword = _TOKEN_PATH.match(segment, start)
-    if keyword is not None and len(segment) - keyword.end() >= 10:
-        return start
+    if i > 0:
+        a, b = bounds[i - 1]
+        keyword = _TOKEN_PATH.match(segment, a)
+        if keyword is not None and _strong_part(segment[keyword.end() : b]):
+            return a
     return None
 
 
@@ -865,8 +882,10 @@ def _url_token_spans(text: str, *, depth: int = 0) -> list[tuple[int, int, str]]
                 elif depth < _MAX_NEST and _nested_url_has_token(segment, depth):
                     # A whole link encoded into one segment (a tracker's path).
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
-                elif _TOKEN_PATH.search(segment):
-                    glued = _glued_token(segment)
+                elif _TOKEN_PATH.search(_MARKER.sub("", segment)):
+                    # A marker's own name ("URL_TOKEN") is not a keyword, so a
+                    # second pass reads the segment as the first one did.
+                    glued = None if _MARKER.search(segment) else _glued_token(segment)
                     if glued is not None:
                         spans.append(
                             (base + pos + glued, base + pos + len(segment), "URL_TOKEN")

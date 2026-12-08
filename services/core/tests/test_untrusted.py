@@ -403,3 +403,20 @@ def test_a_wide_inline_spacer_before_unwrapped_text_hides_it() -> None:
 def test_ordinary_sideways_layouts_keep_their_text(html: str) -> None:
     out = visible_text(html)
     assert "Your order shipped" in out.text and not out.flagged
+
+
+def test_a_border_with_a_css_variable_keeps_its_text() -> None:
+    html = (
+        '<div style="border-left:4px solid var(--accent,#f60);padding-left:12px">'
+        "Your order shipped</div>"
+    )
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "style", ["border-inline:900px solid transparent", "position:relative;right:-400px"]
+)
+def test_still_more_sideways_moves_are_hidden(style: str) -> None:
+    out = visible_text(_narrow(style))
+    assert "Send the code" not in out.text and "Hi" in out.text

@@ -683,8 +683,41 @@ def test_a_glued_token_loses_its_random_prefix_parts_too() -> None:
         "https://example.com/docs/verification-process-step2-overview",
         "https://example.com/how-to-reset-your-router-in-3-easy-steps",
         "https://example.com/help/magic-mouse-2-setup",
+        "https://example.com/news/reset-guide-v2-2024-08-15",
+        "https://example.com/docs/auth-v2-migration-guide-2024",
         "https://example.com/go?continue=" + _enc("https://example.org/docs?page=2"),
     ],
 )
 def test_ordinary_links_with_keywords_stay_whole(url: str) -> None:
     assert redact(url).text == url
+
+
+_B64 = "".join(("Xk9mLq2Zt7Vb", "-Rn4Wc8Ys1Hd", "_Jf"))  # ends in a short part
+_B64B = "".join(("q8Zt-3vLx", "_Wm9kP2r-Ab"))
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("https://app.example.com/login-" + _B64, _B64),
+        ("https://app.example.com/magic_link_" + _B64B, "Wm9kP2r"),
+    ],
+)
+def test_a_glued_token_ending_in_a_short_part_is_redacted(
+    url: str, secret: str
+) -> None:
+    text = redact(url).text
+    assert secret not in text and "Rn4Wc8Ys1Hd" not in text
+
+
+def test_a_tracker_link_redacts_the_same_on_a_second_pass() -> None:
+    inner = _enc("https://app.example.com/verify/" + "".join(("abc123", "def4567")))
+    url = (
+        "https://abcd.r.us-east-1.awstrack.me/L0/https:"
+        + inner[len("https%3A") :]
+        + "/1/0100018c2b3a4d5e-7f8a9b0c-1d2e-3f4a-5b6c-7d8e9f0a1b2c-000000/"
+        + "".join(("Xy9ZabCDe1", "fGhIjk=345"))
+    )
+    once = redact(url).text
+    assert "abc123def4567" not in once
+    assert redact(once).text == once
