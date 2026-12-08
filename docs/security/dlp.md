@@ -46,6 +46,21 @@ Owner-approved reuse (reuse survey, #446): data and checks only, no dependency a
 - **Context word "debit"** for the banking-sentence rule.
 - Not taken: Presidio's card rule (we already redact every Luhn-valid 13-19 digit number, with or without a card word), its weak SSN shapes (`123 45 6789` after an SSN word is already a `GOV_ID`; without one it is too often something else) and its US bank rule (8-17 bare digits near "check" or "save": our banking-sentence rule with its exclusions is narrower on purpose, #120).
 
+## Stable on a second pass (#458)
+The executor reruns the filter on approved text, which is already redacted, and refuses if anything is found (ADR 0022 D5). So redacting twice must equal redacting once. Before #458 it didn't for links next to password and sign-in words: "Sign in: https://.../magic/[REDACTED:URL_TOKEN]" became "Sign in: https:/[REDACTED:PASSWORD]" on the second pass, and the approved draft was refused.
+- On the first pass, a password rule's value that overlaps a stronger span (a URL token, a card in a link) is skipped. On the second pass that span is a marker, and nothing blocked the rule. Now a password rule's value is skipped on every pass when all of these hold:
+  - it starts inside a link (or just before one: `<`, `(`, a markdown `[text](` with nothing secret-like in the text);
+  - it is URL structure (`/ ? & = #`) up to one marker;
+  - nothing but punctuation or more URL follows the marker.
+
+  A secret next to a marker is still redacted ("?pw=Hunter22![REDACTED:URL_TOKEN]", anything outside a link). Card, SSN and other rules never skip.
+- The keyword in a marker's own kind ("[REDACTED:PASSWORD]") followed only by markers is not a password rule match.
+- A password word joined into a link's path ("https://example.com/reset-password then") followed by a word that carries on the sentence (then, and, here, below, ...) is not a value. Any other word ("/reset-password correcthorsebattery", "/password fluffybunny") still is.
+- **Left:** glued shapes such as `key:=https://...?pin=1234` or `login=www.x.com/reset-password/x=1.` are still unstable on a second pass (a random mix of links and keywords: 1,132 of 20,000 vs 8,169 before; no new leaks). The executor then refuses, so they fail closed.
+- Over-redaction stays where it was: "reset-password?x=1." still redacts "?x=1.", and that is stable.
+- `evals/security/test_security_evals.py` checks that every DLP case in `data_leak.json` is stable on a second pass. Before the fix, two existing cases failed it.
+- A first, broader attempt (skipping any value inside or shaped like a URL) let real secrets through ("https://x.com/reset-password Hunter22!", "password: https://user:Hunter22!@host"). The review caught it, and those cases are now controls in `test_dlp.py`.
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).

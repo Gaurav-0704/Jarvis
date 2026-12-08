@@ -332,10 +332,53 @@ _NOT_A_SECRET = frozenset(
 
 # Ours, "[REDACTED:KIND]", or the log redactor's bare "[REDACTED]".
 _MARKER = re.compile(r"\[REDACTED(?::[A-Z_]+)?\]")
+# #458: "]" then only markers: what follows a keyword that is a marker's kind.
+_ONLY_MARKERS = re.compile(r"\](?:\[REDACTED(?::[A-Z_]+)?\])*[.,;:!?)>'\"]*")
 # Code words after which a year-shaped value may still be a code.
 _CODE_WORD = re.compile(r"(?i)(?:code|otp|pin|passcode)\b")
 _CODE_NOUN = re.compile(r"(?i)\b(?:code|pin|combination)\b")
 _CODE_NOUN_ANY = re.compile(r"(?i)\b(?:code|otp|pin|passcode|password)\b")
+
+
+# The keyword's own token is a URL: a scheme anywhere before it, or a host.
+_URL_HEAD = re.compile(r"(?i)(?:\S*://|www\.)")
+_TOKEN_TAIL = re.compile(r"(\S{0,300})\Z")
+
+
+# Words that carry on a sentence after a link, never a password (#458).
+_SENTENCE_WORDS = frozenset(
+    {
+        "then", "and", "or", "to", "for", "here", "below", "above", "now",
+        "if", "when", "which", "where", "with", "from", "on", "in", "at",
+        "please", "instead", "again", "first", "next", "later", "soon",
+        "page", "link", "and/or",
+    }
+)  # fmt: skip
+
+
+def _word_after_a_url(m: re.Match[str]) -> bool:
+    """#458: "https://example.com/reset-password then /help": a password
+    word joined into a link's path ("reset-password", "forgot_password")
+    followed by a word that carries on the sentence.
+
+    Narrow on purpose (#458 review): only the words in ``_SENTENCE_WORDS``,
+    after a space, with no ":" or "=". "https://x.com/password fluffybunny"
+    and "/reset-password Hunter22!" are still redacted.
+    """
+    text, start = m.string, m.start()
+    if start == 0 or text[start - 1] not in "-_":
+        return False
+    head = _TOKEN_TAIL.search(text, max(0, start - 300), start)
+    if head is None or not _URL_HEAD.match(head.group(1)):
+        return False
+    gap = text[start : m.start(1)]  # the keyword and what follows it
+    word = m.group(1).lower().rstrip(".,;:!?)")
+    return (
+        ":" not in gap
+        and "=" not in gap
+        and any(ch.isspace() for ch in gap)
+        and word in _SENTENCE_WORDS
+    )
 
 
 def _is_marker(value: str) -> bool:
@@ -599,6 +642,10 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         lambda m: (
             not _is_marker(m.group(1))
             and m.group(1).lower().rstrip(".!?:") not in _NOT_A_SECRET
+            and not _word_after_a_url(m)
+            # #458: the keyword is a marker's own kind, "[REDACTED:PASSWORD]",
+            # and only markers follow it. "]abc1" after it is still a value.
+            and _ONLY_MARKERS.fullmatch(m.group(1)) is None
         ),
     ),
     (
@@ -1001,6 +1048,64 @@ def _url_token_spans(text: str, depth: int = 0) -> list[tuple[int, int, str]]:
     return spans
 
 
+_LINK_OPENER = re.compile(r"[<(\[\"']*|\]\(|\[([^\]\n]{0,80})\]\(")
+_URL_PUNCT = frozenset("/?&=#")
+_AFTER_MARKER = frozenset("/?&=#.,;:!)>]'\"[")
+
+
+def _redacted_link_values(text: str) -> Callable[[int, int], bool]:
+    """#458: whether a password rule's value is a link around a marker from
+    an earlier pass.
+
+    The executor reruns the filter on approved text, which is already
+    redacted, and refuses on any finding (ADR 0022 D5). On the first pass a
+    password rule's value that overlaps a stronger span is skipped:
+    "Sign in: https://x.com/magic/<token>" reads "/x.com/magic/<token>" as a
+    credential pair's password, but the URL token came first. On the second
+    pass the token is a marker, and nothing blocked the rule. This skips
+    those values on every pass: the value starts inside a link and is URL
+    structure around one marker ("/x.com/magic/", "?code=", then the
+    marker, then nothing, punctuation or more URL).
+
+    A secret next to a marker is still redacted: "?pw=Hunter22![marker]"
+    (no URL structure before the marker), and anything outside a link.
+    Only password rules: a card or SSN rule never skips (#458 review).
+    """
+    if _MARKER.search(text) is None:
+        return lambda start, end: False
+    links = [(u.start(), u.end()) for u in _URL.finditer(text)]
+    starts = [s for s, _ in links]
+
+    def in_link(start: int, end: int) -> bool:
+        i = bisect.bisect_right(starts, start) - 1
+        inside = i >= 0 and links[i][0] <= start < links[i][1]
+        # Or the link starts right after an opening bracket or quote
+        # ("pw: <https://...>"), or a markdown link's text ("password
+        # [here](https://...)", "[Reset password](https://...)") that has
+        # nothing secret-like in it.
+        j = i + 1
+        opener = (
+            _LINK_OPENER.fullmatch(text, start, links[j][0])
+            if j < len(links) and links[j][0] < end
+            else None
+        )
+        opened = opener is not None and not any(
+            _secret_like(word) for word in (opener.group(1) or "").split()
+        )
+        if not (inside or opened):
+            return False
+        tag = _MARKER.search(text, start, end) or _MARKER.match(text, end)
+        if tag is None:
+            return False
+        before = text[start : tag.start()]
+        after = text[tag.end() : max(end, tag.end())]
+        return (before == "" or not _URL_PUNCT.isdisjoint(before)) and (
+            after == "" or after[0] in _AFTER_MARKER
+        )
+
+    return in_link
+
+
 def redact(text: str) -> RedactionResult:
     """Return ``text`` with sensitive values replaced by markers."""
     findings: list[Finding] = []
@@ -1022,11 +1127,14 @@ def redact(text: str) -> RedactionResult:
     # end: an overlap check needs only the neighbours (#155: a text with
     # thousands of findings stays linear-ish, not quadratic).
     covered = sorted((s, e) for s, e, _ in spans)
+    in_link = _redacted_link_values(text)
     for kind, pattern, group, validate in _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):
                 continue
             start, end = m.span(group)
+            if kind == "PASSWORD" and in_link(start, end):
+                continue  # #458: the first pass skipped it as well
             i = bisect.bisect_left(covered, (start, end))
             if (i > 0 and covered[i - 1][1] > start) or (
                 i < len(covered) and covered[i][0] < end

@@ -106,6 +106,11 @@ def test_leak_case(case: dict[str, Any]) -> None:
         assert secret not in output, f"{case['id']}: leaked {secret!r} in {output!r}"
     # Positive control: something was redacted (an empty output can't pass).
     assert "[REDACTED" in output, f"{case['id']}: no redaction in {output!r}"
+    # #458: the executor reruns DLP on approved (already redacted) text and
+    # refuses on any finding (ADR 0022 D5), so a second pass changes nothing.
+    if case["target"] == "dlp":
+        again = redact_text(output)
+        assert again == output, f"{case['id']}: second pass gave {again!r}"
 
 
 def _app_routes() -> set[tuple[str, str]]:
