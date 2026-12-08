@@ -1110,6 +1110,19 @@ _CARD = "4111" + "1111" * 3
         (f"ref-{_CARD}", "ref-[REDACTED:CARD]"),
         ("12 4111 1111 1111 1111 05 2027", "12 [REDACTED:CARD] 05 2027"),
         ("Card 4111 1111 1111 1111 12 27", "Card [REDACTED:CARD] 27"),  # #464
+        # #473 review: more neighbours, line breaks, two cards in one run.
+        ("qty 123 4111 1111 1111 1111", "qty 123 [REDACTED:CARD]"),
+        ("qty 2\n4111\n1111\n1111\n1111", "qty 2\n[REDACTED:CARD]"),
+        ("1 2 4111 1111 1111 1111", "1 2 [REDACTED:CARD]"),
+        ("4111 1111 1111 1111 1 05 2027", "[REDACTED:CARD] 1 05 2027"),
+        ("4111 1111 1111 1111 2027", "[REDACTED:CARD] 2027"),
+        (f"1 {_CARD} {_CARD}", "1 [REDACTED:CARD] [REDACTED:CARD]"),
+        # A rule's span breaks the run, as its marker does on the recheck.
+        (f"{_CARD} 12 123-45-6789", "[REDACTED:CARD] 12 [REDACTED:SSN]"),
+        (
+            "verification code 482913 1 4111 1111 1111 1111",
+            "verification code [REDACTED:OTP] 1 [REDACTED:CARD]",
+        ),
     ],
 )
 def test_a_card_next_to_a_short_number_is_redacted(text: str, expected: str) -> None:
@@ -1129,6 +1142,7 @@ def test_a_card_next_to_a_short_number_is_redacted(text: str, expected: str) -> 
         "call 555-123-4567 ext 12",
         "2026-12-08 10:30",
         "qty 2 1234 5678",
+        "x1234567890123456y",  # glued to letters: an id
     ],
 )
 def test_short_numbers_and_long_runs_stay(text: str) -> None:
@@ -1160,3 +1174,12 @@ def test_a_typed_marker_never_hides_a_code_on_a_first_pass() -> None:
     marker hides nothing."""
     assert "123456" not in redact_text("otp [REDACTED] 123456")
     assert "123456" not in redact_text("otp [REDACTED:OTP] 123456")
+
+
+def test_a_code_hidden_from_the_first_pass_still_fails_closed() -> None:
+    """#473 review: an SSN between the code word and a code hides the code
+    from the first pass. Only an OTP marker stands for a code already taken,
+    so the recheck still finds it and the executor refuses."""
+    once = redact_text("verification code 123-45-6789 482913")
+    assert once == "verification code [REDACTED:SSN] 482913"
+    assert [f.kind for f in redact(once, recheck=True).findings] == ["OTP"]
