@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import anyio
 import pytest
+from sealed_check import is_envelope
 from signing_client import SigningTestClient as TestClient
 from softauthn import issue_session
 from sqlalchemy import Engine, select, text, update
@@ -98,6 +99,7 @@ def handoff(**kw: Any) -> str:
 
 def plan(**kw: str) -> str:
     base = {
+        "cost": "free",
         "department": "life_admin",
         "brief": "Make a reminder to buy Maya's gift, due before Friday.",
         "reply": "I've asked Life Admin for a reminder.",
@@ -206,7 +208,7 @@ def test_handoff_is_planned_worked_and_reviewed(
         ("agent:life_admin", "agent.work"),
         ("agent:personal_ceo", "agent.review"),
     ]
-    assert entries[0].details["prompt"] == "personal_ceo_plan@2"
+    assert entries[0].details["prompt"] == "personal_ceo_plan@3"
     assert entries[1].details["items"] == 1
     assert entries[2].details["verdict"] == "accept"
     assert entries[2].details["level"] == "L3"
@@ -1232,7 +1234,7 @@ def test_the_task_keeps_its_structured_scope_sealed(
             text("SELECT title, scope, scope_people FROM tasks WHERE id = :i"),
             {"i": task.id},
         ).one()
-    assert all(v.startswith("v1:") and "Maya" not in v for v in raw)
+    assert all(is_envelope(v) for v in raw)  # sealed, not plain (#511)
 
 
 def test_an_injected_extra_item_is_held_back_and_audited(

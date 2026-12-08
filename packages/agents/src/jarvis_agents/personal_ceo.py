@@ -42,6 +42,24 @@ MAX_NOTES_CHARS = 1200
 NO_DEPARTMENT = "none"
 
 
+class PlanCost(StrEnum):
+    """How the owner's task itself would be done (ADR 0043 D2): not what
+    the assistant spends (code states that, never a model)."""
+
+    FREE = "free"
+    METERED = "metered"
+    PAID = "paid"
+    UNKNOWN = "unknown"
+
+
+# Code-set, appended to the department's brief whenever the plan's cost
+# isn't free (ADR 0043 D2), so thread text can't drop it.
+FREE_FIRST = (
+    "Find a zero-cost way first and list it as the first option; "
+    "mark every option's cost."
+)
+
+
 PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -51,8 +69,9 @@ PLAN_SCHEMA: dict[str, Any] = {
         },
         "brief": {"type": "string"},
         "reply": {"type": "string"},
+        "cost": {"type": "string", "enum": [c.value for c in PlanCost]},
     },
-    "required": ["department", "brief", "reply"],
+    "required": ["department", "brief", "reply", "cost"],
     "additionalProperties": False,
 }
 
@@ -79,11 +98,13 @@ REVIEW_SCHEMA: dict[str, Any] = {
 
 @dataclass(frozen=True)
 class CeoPlan:
-    """A checked plan. ``department`` None means no department is needed."""
+    """A checked plan. ``department`` None means no department is needed.
+    ``brief`` already ends with :data:`FREE_FIRST` when ``cost`` isn't free."""
 
     department: Department | None
     brief: str
     reply: str
+    cost: PlanCost = PlanCost.UNKNOWN
     request_id: uuid.UUID | None = None
     prompt_ref: str = ""
 
@@ -123,9 +144,16 @@ def parse_plan(text: str, ceo: Ceo = Ceo.PERSONAL) -> CeoPlan:
     if department is not None and not brief:
         msg = "a department needs a brief"
         raise AgentOutputError(msg)
+    try:
+        cost = PlanCost(data["cost"])
+    except (ValueError, TypeError):
+        msg = "unknown plan cost"
+        raise AgentOutputError(msg) from None
     if department is None:
         brief = ""
-    return CeoPlan(department=department, brief=brief, reply=reply)
+    elif cost is not PlanCost.FREE:
+        brief = f"{brief}\n\n{FREE_FIRST}"
+    return CeoPlan(department=department, brief=brief, reply=reply, cost=cost)
 
 
 def parse_review(text: str) -> CeoReview:
@@ -200,6 +228,7 @@ async def plan_task[R: Reservation](
         department=plan.department,
         brief=plan.brief,
         reply=plan.reply,
+        cost=plan.cost,
         request_id=request_id,
         prompt_ref=prompt.ref,
     )
