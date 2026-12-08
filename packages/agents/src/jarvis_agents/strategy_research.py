@@ -98,6 +98,17 @@ _POINT_FIELDS = ("stance", "text", "sources")
 _OPTION_FIELDS = ("name", "points", "cost", "free_alternative")
 _COST_FIELDS = ("level", "text", "sources")
 _FREE_FIELDS = ("text", "sources")
+# One cost, for an option or a draft (ADR 0043 D3).
+COST_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "level": {"type": "string", "enum": [c.value for c in CostLevel]},
+        "text": {"type": "string"},
+        "sources": _STRINGS,
+    },
+    "required": list(_COST_FIELDS),
+    "additionalProperties": False,
+}
 
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -134,19 +145,7 @@ RESULT_SCHEMA: dict[str, Any] = {
                             "additionalProperties": False,
                         },
                     },
-                    "cost": {
-                        "type": "object",
-                        "properties": {
-                            "level": {
-                                "type": "string",
-                                "enum": [c.value for c in CostLevel],
-                            },
-                            "text": {"type": "string"},
-                            "sources": _STRINGS,
-                        },
-                        "required": list(_COST_FIELDS),
-                        "additionalProperties": False,
-                    },
+                    "cost": COST_SCHEMA,
                     "free_alternative": {
                         "anyOf": [
                             {
@@ -446,8 +445,8 @@ def _point(raw: object, known: Mapping[str, str]) -> Point:
     )
 
 
-def _cost(raw: object, known: Mapping[str, str]) -> tuple[Cost, bool]:
-    """An option's cost, and whether its text was held back.
+def parse_cost(raw: object, known: Mapping[str, str]) -> tuple[Cost, bool]:
+    """An option's or a draft's cost, and whether its text was held back.
 
     The level is the model's word, so it counts only with cited text: with
     no cited text it becomes ``unknown`` for sorting, the free-way check
@@ -510,7 +509,7 @@ def _option_and_held(raw: object, known: Mapping[str, str]) -> tuple[Option, boo
     if not points:
         msg = "an option has no points"
         raise AgentOutputError(msg)
-    cost, held = _cost(data["cost"], known)
+    cost, held = parse_cost(data["cost"], known)
     return (
         Option(
             name=name,
