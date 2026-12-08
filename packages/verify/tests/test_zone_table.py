@@ -37,12 +37,51 @@ def passes(claim: str, source: str) -> bool:
         "4pm MT exam",
     ],
 )
-def test_a_word_like_abbreviation_before_another_word_is_not_a_zone(text: str) -> None:
+def test_a_word_like_abbreviation_before_another_word_is_not_converted(
+    text: str,
+) -> None:
+    """Not converted, and the time is never plain: it fails closed (#470)."""
     assert converted(text) == []
+    time_said = zones._ANY_TIME.search(text)
+    assert time_said is not None
+    assert not passes(f"Booked {time_said.group(0)}", text)
 
 
-def test_a_true_claim_citing_a_pt_appointment_passes() -> None:
-    assert passes("PT at 3pm", "Reminder: 3pm PT appointment on Friday")
+def test_a_pt_appointment_is_no_longer_misconverted_but_stays_unverifiable() -> None:
+    """#105's wrong conversion is gone; the time is unverifiable rather than
+    plain, since "PT" right after a time may still be the zone (#470)."""
+    source = "Reminder: 3pm PT appointment on Friday"
+    assert converted(source) == []
+    assert not passes("PT at 3pm", source)
+
+
+@pytest.mark.parametrize(
+    ("text", "local"),
+    [
+        ("Call 3pm PT Monday", "18:00"),
+        ("Meeting 3PM ET Thursday", "15:00"),
+        ("3PM ET Dec 4", "2026-12-04 15:00"),
+        ("Call 3pm CT next week", "16:00"),
+    ],
+)
+def test_a_zone_before_a_date_word_is_converted(text: str, local: str) -> None:
+    """#470 review: a weekday, month or date after the zone ends the clause."""
+    [(_, got)] = converted(text)
+    assert got.endswith(local)
+
+
+def test_the_unconverted_pacific_time_no_longer_passes_as_owner_time() -> None:
+    """The verified fail-open: 3pm PT is 6pm for a New York owner."""
+    assert not passes("Call at 3pm Monday", "Call 3pm PT Monday")
+    assert passes("Call at 6pm Monday", "Call 3pm PT Monday")
+
+
+@pytest.mark.parametrize(
+    "text", ["3pm pt tmrw", "call 3pm Pt re: knee", "3pm PT appointment"]
+)
+def test_a_time_right_before_et_ct_mt_pt_in_any_case_is_never_plain(text: str) -> None:
+    assert converted(text) == []
+    assert not passes("Call at 3pm", text)
 
 
 @pytest.mark.parametrize(
@@ -173,4 +212,6 @@ def test_our_abbreviations_agree_with_dateparser(abbr: str) -> None:
 def test_the_data_file_keeps_its_attribution() -> None:
     doc = zone_data.__doc__ or ""
     assert "dateparser" in doc and "Scrapinghub" in doc and "BSD-3-Clause" in doc
+    # Word for word as in dateparser v1.5.1's LICENSE (#470 review).
+    assert "Neither the name of DateParser nor the names of its contributors" in doc
     assert "4cb76b614b0bb6637942a0ca7f54f0ecafda6231" in doc

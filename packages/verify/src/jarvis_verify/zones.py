@@ -16,7 +16,8 @@ abbreviations (``ET``, ``PST``, ``CET``, ``JST`` ...). A bare offset
 
 Two-letter US forms (``ET``, ``CT``, ``MT``, ``PT``) are also words ("3pm
 PT appointment" is physical therapy, #105): they count only in upper case
-and at the end of a clause. A four-digit offset counts only after an HH:MM
+and at the end of a clause (a date word may follow). A time right before
+one that doesn't count is unverifiable, never plain. A four-digit offset counts only after an HH:MM
 clock, when it is a real UTC offset and can't be the end of a range
 ("10:00 -1200", #251). A bare "1200Z" needs a time word before it. Offsets
 must be real ones and other zone abbreviations make a time unverifiable,
@@ -66,10 +67,16 @@ _ABBREVIATIONS: dict[str, str] = {
 # Abbreviations that are also words: upper case only, and only at the end of
 # a clause (#105). The rest match in any case.
 _WORDLIKE = ("et", "ct", "mt", "pt")
-# Not followed, on the same line, by another word bar a few connectors.
+# Not followed, on the same line, by another word bar a few connectors and
+# date words: "3pm PT Monday", "3PM ET Dec 4" are zones (#470 review).
 _CLAUSE_END = (
-    r"(?![ \t]+(?!(?:on|at|to|for|and|or|until|till|today|tomorrow|tonight"
-    r"|is|was|please|sharp)\b)[a-z])"
+    r"(?![ \t]+(?!(?:on|at|to|for|and|or|until|till|today|tomorrow|tmrw|tonight"
+    r"|is|was|please|sharp|this|next"
+    r"|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?"
+    r"|sat(?:urday)?|sun(?:day)?"
+    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    r"|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)"
+    r"[a-z])"
 )
 _ABBR_LONG = "|".join(
     sorted((a for a in _ABBREVIATIONS if a not in _WORDLIKE), key=len, reverse=True)
@@ -209,7 +216,11 @@ _RANGE_START = re.compile(
 # A word that looks like a zone right after a time the parser didn't read:
 # the time is unverifiable, so a claim can't rely on it.
 _ZONE_HINT = re.compile(
-    rf"[\s,(]*(?:in\s+)?(?:utc|gmt|z\b|{_ABBR}"
+    rf"[\s,(]*(?:in\s+)?(?:utc|gmt|z\b|(?:{_ABBR_LONG})\b"
+    # ET/CT/MT/PT in any case and before any word: not converted unless they
+    # end a clause, but a time right before one is never plain (fails closed,
+    # #470 review). "3pm PT appointment" is unverifiable, not 3pm owner time.
+    rf"|(?:{'|'.join(_WORDLIKE)})\b"
     rf"|(?-i:(?:{_OTHER_ABBR})\b){_CLAUSE_END}"
     # A four-digit offset not read as one (a possible range end, or not a
     # real offset): the time can't be trusted either way (#251).
