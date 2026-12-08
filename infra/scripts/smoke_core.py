@@ -168,6 +168,7 @@ def answer(call: ProviderCall) -> str:
                         "title": "Launch post",
                         "audience": "founders",
                         "channel": "LinkedIn",
+                        "cost": {"level": "free", "text": "", "sources": []},
                         "body": "Churn was 4% last quarter. Talk to us!",
                         "facts": [
                             {"text": "Churn was 4% last quarter.", "sources": cited}
