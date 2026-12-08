@@ -1,4 +1,6 @@
-# CI runner on the laptop
+# CI runner on the laptop (retired)
+
+**Retired 2026-12-08 (#475).** The repository is public, so CI runs on GitHub-hosted runners for free. The runner was unregistered and the `jarvis-ci` WSL distro removed (`wsl --unregister jarvis-ci`). The notes below are kept as a record and for a private fork that wants the same setup.
 
 CI runs on one self-hosted GitHub Actions runner on the laptop (ADR 0042,
 issue #420). It costs nothing in Actions minutes.
