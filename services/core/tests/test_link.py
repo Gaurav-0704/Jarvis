@@ -92,11 +92,11 @@ class NewDevice:
             self.link_id = r.json()["link_id"]
         return r
 
-    def claim(self, key: ClientKey | None = None) -> Any:
+    def claim(self, key: ClientKey | None = None, *, keep: bool = False) -> Any:
         k = key or self.key
         r = self.c.post(
             "/auth/link/claim",
-            json={"link_id": self.link_id},
+            json={"link_id": self.link_id, "keep": keep},
             headers={"DPoP": k.proof("POST", "http://testserver/auth/link/claim")},
         )
         if r.status_code == 200:
@@ -195,6 +195,33 @@ def test_link_flow_confirm_then_claim_once(
         "auth.link.claim",
     ):
         assert action in actions
+
+
+def test_a_claim_can_keep_the_new_device_signed_in_and_is_audited(
+    client: TestClient, owner: dict[str, Any], migrated_engine: Engine
+) -> None:
+    """ADR 0041: the new device chooses keep at claim; the audit says so."""
+    started = _start(client, owner["token"])
+    phone = NewDevice(client)
+    match = phone.up_to_waiting(started["code"])
+    r = client.post(
+        f"/auth/links/{started['link_id']}/confirm",
+        json={"match": match},
+        headers=_bearer(owner["token"]),
+    )
+    assert r.status_code == 204, r.text
+    claimed = phone.claim(keep=True)
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["kept"] is True
+    with migrated_engine.connect() as conn:
+        details = conn.execute(
+            text(
+                "SELECT details FROM audit_log WHERE owner_id = :o"
+                " AND action = 'auth.link.claim' ORDER BY seq DESC LIMIT 1"
+            ),
+            {"o": owner["user_id"]},
+        ).scalar_one()
+    assert details == {"kept": True}
 
 
 def test_the_code_and_secret_never_reach_the_database(

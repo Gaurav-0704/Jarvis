@@ -19,7 +19,7 @@ import type { Paged } from '@/usePaged';
 import EmailScreen from '../app/email/[id]';
 
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), canGoBack: () => true }),
   useLocalSearchParams: () => ({ id: 'e1' }),
   Stack: { Screen: () => null },
 }));

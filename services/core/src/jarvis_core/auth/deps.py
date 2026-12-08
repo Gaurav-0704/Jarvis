@@ -156,7 +156,11 @@ def require_principal(
     now = datetime.now(UTC)
     try:
         principal = authenticate(
-            db, token, idle_hours=settings.session_idle_hours, now=now
+            db,
+            token,
+            idle_hours=settings.session_idle_hours,
+            kept_idle_hours=settings.session_kept_idle_hours,
+            now=now,
         )
     except AuthError:
         raise UNAUTHORIZED from None

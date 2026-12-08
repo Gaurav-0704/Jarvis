@@ -63,6 +63,7 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | `JARVIS_LOG_LEVEL` | no | `INFO` | |
 | `JARVIS_SESSION_TTL_HOURS` | no | `168` | Optional |
 | `JARVIS_SESSION_IDLE_HOURS` | no | `48` | #17: a session unused this long ends (ADR 0016). Optional |
+| `JARVIS_SESSION_KEPT_IDLE_HOURS` | no | `168` | #397: a session the owner chose to keep ("Keep me signed in on this device") may be unused this long; it still ends at its absolute 7-day expiry (ADR 0041). Optional |
 | `JARVIS_AUDIT_KEYS` | no (yes once set) | `a1:<key>` | #18: audit-log HMAC keys (ADR 0015). Same format and generator as `JARVIS_ENCRYPTION_KEYS`, a **different** key. Unset: plain SHA-256 entries. Once a keyed entry exists, a process without it can't write audit entries. OWNER_ACTIONS #11 |
 | `JARVIS_MIGRATION_DATABASE_URL` | no | the owner-role URL | #18: migrations run as this role; `JARVIS_DATABASE_URL` then names `jarvis_app`, and the app refuses to start if its role could rewrite the audit log. Unset: migrations use `JARVIS_DATABASE_URL`, no check |
 | `JARVIS_AUDIT_CHECKPOINT_PATH` | no | `/data/audit/checkpoints.jsonl` | #18: append-only file for signed checkpoints, on a volume. Needs `JARVIS_AUDIT_KEYS` and, on Railway, `RAILWAY_RUN_UID=0` (the entrypoint drops back to the app user) |
