@@ -107,7 +107,7 @@ export function PushSettings({ env = currentEnv(), browser = { subscribe, unsubs
               onPress={() =>
                 run(async () => {
                   const r = await call((api) => api.pushTest());
-                  const fresh = await call((api) => api.pushConfig()).catch(() => null);
+                  const fresh = await call((api) => api.pushConfig({ fresh: true })).catch(() => null);
                   if (fresh) setConfig(fresh);
                   else if (r.this_device === 'removed') setConfig({ ...config, subscribed: false });
                   return testMessage(r);

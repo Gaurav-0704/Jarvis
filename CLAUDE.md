@@ -5,7 +5,7 @@ Read this file at the start of every session. Then read `docs/OPERATING_MODEL.md
 ## Project
 Jarvis is an open-source, self-hosted personal assistant: a chief-of-staff agent (Jarvis) with a Personal CEO, a Business CEO, and a Guardian (security), a verification desk, and an approval-first execution model. The assistant name is a user setting (default "Jarvis"); never hard-code it in user-facing strings.
 
-Owner: Gaurav (GitHub `Gaurav-0704`). Repo: `Gaurav-0704/Jarvis` (private for now; will become public).
+Owner: Gaurav (GitHub `Gaurav-0704`). Repo: `Gaurav-0704/Jarvis` (public since 2026-12-08). The app itself is not published to any store.
 
 ## Non-negotiable rules (apply to all code you write)
 1. **Approval-first.** Nothing leaves the system (email send, post, booking, delete, share, message to anyone) without an explicit, signed user approval. Agents never get direct execute tools; they create proposals. Only `services/executor` runs approved actions and it verifies the approval first.
@@ -41,7 +41,7 @@ Owner: Gaurav (GitHub `Gaurav-0704`). Repo: `Gaurav-0704/Jarvis` (private for no
 - Jobs: Postgres-backed queue + scheduler.
 - Laptop worker: Windows 11 Home, WSL2 + Docker.
 - Observability: Langfuse (traces/evals), Sentry (errors).
-- CI: GitHub Actions (lint, type check, tests, secret scanning, dependency audit, security evals).
+- CI: GitHub Actions on GitHub-hosted runners, free for the public repo (lint, type check, tests, secret scanning, dependency audit, security evals). Never self-hosted runners on the public repo.
 
 ## Repo layout (target)
 ```
@@ -66,3 +66,5 @@ docs/                Brief, phases, ADRs, security
 
 ## How to talk to Gaurav
 Direct, structured, no filler. Explain trade-offs and confidence. Disagree when warranted. Ask before assumptions that change scope, cost, or security.
+
+Zero-cost first: before any plan that spends money (CI minutes, cloud services, APIs, subscriptions), find the free way and propose it first, with the trade-off. Raise a cost before it is spent, never after.
