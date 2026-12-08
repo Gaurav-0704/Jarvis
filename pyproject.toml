@@ -59,6 +59,6 @@ module = ["webauthn", "webauthn.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "services/core/tests", "packages/guardian/tests", "packages/agents/tests", "packages/verify/tests", "packages/federation/tests", "evals/dlp", "evals/agentdojo", "services/redactor/tests"]
+testpaths = ["tests", "services/core/tests", "packages/guardian/tests", "packages/agents/tests", "packages/verify/tests", "packages/federation/tests", "evals/dlp", "evals/agentdojo", "evals/quality", "services/redactor/tests"]
 pythonpath = ["services/core/tests/support"]
 addopts = "-ra --strict-markers --import-mode=importlib -p skip_guard"

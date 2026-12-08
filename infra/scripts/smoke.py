@@ -456,14 +456,17 @@ def _phase2(c: httpx.Client, bearer: dict[str, str]) -> None:
     blinks = [s["link"] for cl in bver.get("claims", []) for s in cl["sources"]]
     check(
         "business findings cite their source with a link",
-        len(bver.get("claims", [])) == 3 and bool(blinks) and all(blinks),
+        # A finding, then per option a point and its cited cost (ADR 0043 D3).
+        len(bver.get("claims", [])) == 5 and bool(blinks) and all(blinks),
         str(blinks),
     )
     body = (biz or {}).get("body", "")
     check(
         "business result is findings and options, rendered by code",
         "- Churn was 4% last quarter. [I1]" in body
-        and "  - For: Margins are thin. [I2]" in body,
+        and "  - For: Margins are thin. [I2]" in body
+        and "- Raise prices (Free)" in body
+        and "  - Cost: No cost to try [I3]" in body,
     )
 
     # 1c. The Board on that task (#141): the owner's exact request, six
