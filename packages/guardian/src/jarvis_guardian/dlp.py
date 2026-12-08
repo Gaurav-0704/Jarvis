@@ -516,21 +516,49 @@ def _secret_like(value: str) -> bool:
 
 
 # #464: a card number with a typo (or a made-up check digit) is still a card
-# number to whoever reads it. Without a valid Luhn check it counts when a
-# card word comes shortly before it, or when it is grouped like a card.
+# number to whoever reads it. Without a valid Luhn check it counts when it is
+# grouped like a card (4-4-4-4, 4-6-5) with no more digit groups around it,
+# or when a card word comes just before it. Not the everyday words "credit",
+# "visa", "cc" or "pan" (#464 review: "cc: bob, order 1234...").
 _CARD_WORD = re.compile(
-    r"(?i)\b(?:cards?|credit|debit|visa|master ?card|amex|american express"
-    r"|discover|maestro|cc|cvv|cvc|pan)\b"
+    r"(?i)\b(?:cards?|master ?card|amex|american express|cvv|cvc)\b"
 )
+_CARD_WORD_REACH = 25  # characters before the number
 _CARD_GROUPS = re.compile(r"\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{5}")
+# A digit group or a marker right next to it: a marker stands for what was
+# there on the first pass (digits, an IBAN, a code), so both passes agree.
+_MORE_GROUPS_AFTER = re.compile(r"[ -](?:\d|\[REDACTED)")
+_MORE_GROUPS_BEFORE = re.compile(r"(?:\d|\])[ -]\Z")
 
 
 def _card_like(m: re.Match[str]) -> bool:
     if luhn_valid(_digits(m)):
         return True
-    if _CARD_GROUPS.fullmatch(m.group(0)):
+    text, start, end = m.string, m.start(), m.end()
+    if (start > 0 and text[start - 1].isalnum()) or (
+        end < len(text) and text[end].isalnum()
+    ):
+        return False  # part of a code ("1Z9999..."), not a number on its own
+    if (
+        _CARD_GROUPS.fullmatch(m.group(0))
+        and not _MORE_GROUPS_AFTER.match(text, end)
+        and not _MORE_GROUPS_BEFORE.search(text, max(0, start - 2), start)
+    ):
         return True
-    return _CARD_WORD.search(m.string, max(0, m.start() - 40), m.start()) is not None
+    # A card word just before it, with no digits or markers in between. A
+    # marker's own kind ("[REDACTED:CARD]") is not a card word: markers are
+    # blanked first. Nothing redacted in between, so a long value replaced by
+    # a short marker can't bring the word closer on the second pass (#464
+    # review).
+    lo = max(0, start - _CARD_WORD_REACH)
+    window = text[max(0, lo - 40) : start]
+    window = _MARKER.sub(lambda t: " " * len(t.group(0)), window)
+    window = re.sub(r"^[A-Z_:]*\]", "", window)  # a marker cut by the window
+    words = list(_CARD_WORD.finditer(window[-(start - lo) :] if start > lo else ""))
+    if not words:
+        return False
+    between = text[start - (start - lo) + words[-1].end() : start]
+    return not any(ch.isdigit() for ch in between) and "[REDACTED" not in between
 
 
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [

@@ -1049,3 +1049,47 @@ def test_ibans_dashed_mixed_case_or_behind_a_decoy_are_redacted(text: str) -> No
 )
 def test_iban_shaped_text_that_fails_the_check_is_left_alone(text: str) -> None:
     assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tracking 9400 1000 0000 0000 0000 00",
+        "Tracking 9400 1111 2222 3333 4444",
+        "cc: bob, order 12345678901234",
+        "Pan-fried, order no 1234567890123",
+        "Discover our deals: invoice 2026120712304",
+        "Visa appointment ref 2026120700001234",
+        "my credit score; phone 0049 1512 3456 789",
+        "Card table delivery, tracking 1Z9999999999999999",
+    ],
+)
+def test_everyday_words_and_long_grouped_numbers_are_not_cards(text: str) -> None:
+    """#464 review: false positives of the first version."""
+    assert redact_text(text) == text
+
+
+def test_a_redacted_card_is_not_card_context_on_the_second_pass() -> None:
+    """#464 review: "[REDACTED:CARD]" contains the word CARD; the number after
+    it must not become a card on the executor's recheck."""
+    once = redact_text("Paid with 4111111111111111, order 1234567890123 shipped")
+    assert once == "Paid with [REDACTED:CARD], order 1234567890123 shipped"
+    assert redact(once, recheck=True).findings == ()
+    assert redact(once).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssn 123-45-6789 1234 5678 9012 3456",
+        "DE89 3704 0044 0532 0130 00 1234 5678 9012 3456",
+        "amex GB82 WEST 1234 5698 7654 32 - 1234567890123",
+        "Your card [REDACTED:CARD]s 1234567890123",
+    ],
+)
+def test_card_checks_agree_on_both_passes(text: str) -> None:
+    """#464 re-review: a marker where the first pass saw digits (next to a
+    grouped number, or between a card word and a number) gives the same
+    answer on the recheck."""
+    once = redact_text(text)
+    assert redact(once, recheck=True).findings == ()

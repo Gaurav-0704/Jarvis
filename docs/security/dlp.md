@@ -70,7 +70,12 @@ The executor reruns the filter on approved text, which is already redacted, and 
 
 ## Leaks closed after the #451 review (#464)
 Over-redaction is preferred to a leak.
-- **Cards with a bad check digit:** a 13-19 digit number that fails Luhn is still a card when a card word (card, credit, debit, visa, mastercard, amex, cc, cvv, ...) comes up to 40 characters before it, or when it is grouped like a card (4-4-4-4 or 4-6-5). Order, tracking and phone numbers with neither stay as they are.
+- **Cards with a bad check digit:** a 13-19 digit number that fails Luhn is still a card in two cases.
+  - It is grouped like a card (4-4-4-4 or 4-6-5) with no more digit groups (or markers) around it. A 22-digit tracking number in groups of four is not a card.
+  - A card word (card, cards, mastercard, amex, cvv, cvc) comes up to 25 characters before it, with no digits or markers in between. A marker's own text (`[REDACTED:CARD]`) is not a card word, so the next number is not a card on the second pass.
+
+  Not the everyday words credit, debit, visa, cc or pan, and not digits glued to letters (`1Z999...`). Order, tracking and phone numbers stay as they are.
+- **Accepted:** about 1 in 100 product or licence codes shaped like `Ab12 xxxx xxxx xxxx` passes the mod-97 check by chance and is redacted as an IBAN (fresh review, 20,000 random codes). Over-redaction is the safe side.
 - **IBANs:** any case ("De89 ...", "Gb82WeSt..."), spaces or dashes between groups. A candidate that fails is retried from its next group, so "XX12 DE89 3704 ..." no longer hides the real IBAN behind a decoy.
 - `evals/dlp` is unchanged: regex 43/48 and 23/30, nothing ordinary lost (69/69, 40/40). Evals: four new `data_leak.json` cases.
 
