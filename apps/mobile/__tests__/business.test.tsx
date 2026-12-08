@@ -15,6 +15,9 @@ jest.mock('expo-router', () => ({
   Stack: { Screen: () => null },
 }));
 
+const mockSetString = jest.fn(async (_text: string) => true);
+jest.mock('expo-clipboard', () => ({ setStringAsync: (t: string) => mockSetString(t) }));
+
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 
 async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest.Mock>>) {
@@ -57,6 +60,25 @@ const draft = (over: Partial<Draft> = {}): Draft => ({
 });
 
 describe('Drafts (#138)', () => {
+  it('copies a draft on a phone too (expo-clipboard, #261)', async () => {
+    mockSetString.mockResolvedValueOnce(true);
+    await mount(<DraftsScreen />, {
+      drafts: jest.fn(async () => ({ items: [draft()], next_cursor: null })),
+    });
+    await press('Copy');
+    expect(mockSetString).toHaveBeenCalledWith('We cut onboarding to 3 days.');
+    expect(screen.getByText('Copied.')).toBeTruthy();
+  });
+
+  it('says to select the text when copying fails', async () => {
+    mockSetString.mockRejectedValueOnce(new Error('no clipboard'));
+    await mount(<DraftsScreen />, {
+      drafts: jest.fn(async () => ({ items: [draft()], next_cursor: null })),
+    });
+    await press('Copy');
+    expect(screen.getByText('Select the text to copy it.')).toBeTruthy();
+  });
+
   it('lists drafts with no way to send, post or schedule them', async () => {
     const drafts = jest.fn(async () => ({ items: [draft()], next_cursor: null }));
     await mount(<DraftsScreen />, { drafts });

@@ -429,7 +429,7 @@ def redeem_route(
     if problem is not None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, problem)
     return ApprovalOut(
-        approval_id=_propose(
+        approval_id=propose(
             db,
             principal.user_id,
             "federation.pair",
@@ -442,7 +442,7 @@ def redeem_route(
     )
 
 
-def _propose(
+def propose(
     db: Session, owner_id: uuid.UUID, action: str, payload: dict[str, Any], summary: str
 ) -> uuid.UUID:
     try:
@@ -461,7 +461,7 @@ def _propose(
     return card.id
 
 
-def _own_peer(db: Session, owner_id: uuid.UUID, peer_id: uuid.UUID) -> FederationPeer:
+def own_peer(db: Session, owner_id: uuid.UUID, peer_id: uuid.UUID) -> FederationPeer:
     peer = db.scalar(
         select(FederationPeer)
         .where(FederationPeer.id == peer_id, FederationPeer.owner_id == owner_id)
@@ -478,7 +478,7 @@ def confirm_route(
 ) -> ApprovalOut:
     """The inviter's owner types the number. Right: a ``federation.accept``
     proposal. Wrong: counted; the third ends the pairing."""
-    peer = _own_peer(db, principal.user_id, peer_id)
+    peer = own_peer(db, principal.user_id, peer_id)
     now = datetime.now(UTC)
     if (
         peer.status != "pending"
@@ -512,7 +512,7 @@ def confirm_route(
     if body.level not in FEDERATION_LEVELS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_level")
     return ApprovalOut(
-        approval_id=_propose(
+        approval_id=propose(
             db,
             principal.user_id,
             "federation.accept",
@@ -579,7 +579,7 @@ def level_route(
     lowering it needs only the session."""
     if body.level not in FEDERATION_LEVELS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_level")
-    peer = _own_peer(db, principal.user_id, peer_id)
+    peer = own_peer(db, principal.user_id, peer_id)
     if peer.status != "active":
         raise HTTPException(status.HTTP_409_CONFLICT, "not_active")
     if body.level == "partner" and peer.level != "partner":
@@ -603,7 +603,7 @@ def unpair_route(
     """Unpair (or end a pending pairing) at once: the peer's keys, messages
     and pairing state go (D10). A session is enough. Telling the peer is a
     separate, approved send (``POST /federation/peers/{id}/notice``)."""
-    peer = _own_peer(db, principal.user_id, peer_id)
+    peer = own_peer(db, principal.user_id, peer_id)
     db.execute(delete(FederationPeer).where(FederationPeer.id == peer.id))
     audit.append(
         db,
@@ -620,9 +620,9 @@ def unpair_notice_route(
     peer_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
 ) -> ApprovalOut:
     """Tell the peer, then unpair: a ``federation.unpair_notice`` proposal."""
-    _own_peer(db, principal.user_id, peer_id)
+    own_peer(db, principal.user_id, peer_id)
     return ApprovalOut(
-        approval_id=_propose(
+        approval_id=propose(
             db,
             principal.user_id,
             "federation.unpair_notice",
@@ -645,7 +645,7 @@ def rotate_route(
         # A pairing in progress holds the old keys on both sides (review).
         raise HTTPException(status.HTTP_409_CONFLICT, "pairings_pending")
     return ApprovalOut(
-        approval_id=_propose(
+        approval_id=propose(
             db,
             principal.user_id,
             "federation.key_rotation",
