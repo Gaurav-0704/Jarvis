@@ -98,6 +98,7 @@ HANDOFF = json.dumps(
 )
 PLAN = json.dumps(
     {
+        "cost": "free",
         "department": "strategy_research",
         "brief": "Compare prices with what the owner pays now.",
         "reply": "I've asked Strategy & Research.",
