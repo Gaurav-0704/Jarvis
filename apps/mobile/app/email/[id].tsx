@@ -13,6 +13,7 @@ import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { formatDateTime } from '@/format';
+import { onEmailChecked } from '@/google/emailCheck';
 import { appHref } from '@/navigation';
 import { useTheme } from '@/theme';
 import { errorText } from '@/usePaged';
@@ -64,8 +65,15 @@ export default function EmailScreen() {
           setFeatures({ drafts: Boolean(s.drafts_enabled), calendar: Boolean(s.calendar_enabled) }),
       )
       .catch(() => undefined);
+    // A finished email check may have read this email (#371).
+    const off = onEmailChecked(() => {
+      call((api) => api.email(id))
+        .then((e) => active && setEmail(e))
+        .catch(() => undefined); // keep what's shown
+    });
     return () => {
       active = false;
+      off();
     };
   }, [call, id]);
 
@@ -85,7 +93,15 @@ export default function EmailScreen() {
 
   return (
     <Screen>
-      <Stack.Screen options={{ headerShown: true, title: 'Email' }} />
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          title: 'Email',
+          // Follow the theme, like the task and person pages (#377).
+          headerStyle: { backgroundColor: t.surface },
+          headerTintColor: t.text,
+        }}
+      />
       <ScrollView contentContainerStyle={styles.content}>
         {error && (
           <Text accessibilityRole="alert" style={{ color: t.danger }}>

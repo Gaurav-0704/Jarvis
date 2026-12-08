@@ -19,21 +19,22 @@ Security is enforced in code, not in prompts:
 - a self-audit command.
 
 ## What you need
-- **An always-on computer:** Windows 11 with WSL2, or Linux, with Docker. It is the server; calls and alerts happen only while it is on.
+- **An always-on computer:** Windows 11 with WSL2, or Linux, with Docker. It is the server; alerts happen only while it is on.
 - **[Tailscale](https://tailscale.com)** on that computer and your phone (free for personal use).
 - **An Anthropic Console API key**, with your own spend limit. The app adds its own daily and monthly caps.
 - **Optional:**
   - a Google Cloud project for Gmail and calendar (your own OAuth client; step-by-step in the docs);
-  - a Twilio account for emergency phone calls.
+  - a Twilio account, only if you turn on emergency phone calls (built, off by default; push alerts are the default).
 
-**What it costs:** your Anthropic usage, under the caps you set. Everything else above has a free tier for one person; Twilio is paid if you use calls.
+**What it costs:** your Anthropic usage, under the caps you set. Everything else above has a free tier for one person; Twilio is paid, and only needed if you turn calls on.
 
 ## Install
+**There is no installable signed release yet.** No release key is pinned (`infra/release/allowed_signers` is empty), so `infra/laptop/update.sh` refuses every tag. Until the first signed release, you can install from `main` at your own risk: it is work in progress and not reviewed for outside use.
+
 In WSL (or a Linux shell), with Docker running:
 ```bash
 git clone https://github.com/Gaurav-0704/Jarvis.git
 cd Jarvis
-git checkout <latest release tag>
 bash infra/laptop/install.sh
 ```
 It asks for your tailnet name and your Anthropic key, starts everything, and runs the self-audit. It then lists the next steps:
