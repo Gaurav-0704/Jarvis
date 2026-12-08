@@ -20,6 +20,7 @@ from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
     AuditLogEntry,
     Base,
+    FederationInvite,
     User,
     UserSettings,
 )
@@ -265,3 +266,132 @@ def test_step_up_backfill_uses_created_at(migrated_engine: Engine) -> None:
         / "src/jarvis_core/migrations/versions/0003_session_step_up.py"
     ).read_text(encoding="utf-8")
     assert "SET authenticated_at = created_at" in text_0003
+
+
+# --- federation invites: an ended invite has no key (#498) -------------------
+
+
+def _invite_row(owner: uuid.UUID, status: str, key: str | None) -> FederationInvite:
+    return FederationInvite(
+        owner_id=owner,
+        lookup_hash=uuid.uuid4().bytes,
+        key=key,
+        status=status,
+        attempts=0,
+        expires_at=datetime.now(UTC),
+    )
+
+
+def _owner(db: Session) -> uuid.UUID:
+    uid = uuid.uuid4()
+    db.add(User(id=uid, owner_id=uid, display_name="Owner"))
+    db.flush()
+    return uid
+
+
+@pytest.mark.parametrize(
+    ("status", "key"),
+    [("ended", "a2V5"), ("open", None), ("used", None)],
+)
+def test_an_invite_key_must_match_its_status(
+    db: Session, status: str, key: str | None
+) -> None:
+    owner = _owner(db)
+    db.add(_invite_row(owner, status, key))
+    with pytest.raises(IntegrityError, match="key_matches_status"):
+        db.flush()
+
+
+@pytest.mark.parametrize(
+    "change", [{"key": None}, {"status": "ended"}, {"status": "used", "key": None}]
+)
+def test_an_update_that_splits_key_and_status_is_refused(
+    db: Session, change: dict[str, str | None]
+) -> None:
+    owner = _owner(db)
+    live = _invite_row(owner, "open", "a2V5")
+    db.add(live)
+    db.flush()
+    for name, value in change.items():
+        setattr(live, name, value)
+    with pytest.raises(IntegrityError, match="key_matches_status"):
+        db.flush()
+
+
+def test_the_invite_key_check_has_the_models_name(migrated_engine: Engine) -> None:
+    """The migration's constraint is named as the model names it, so a later
+    migration can drop it by that name (#498 review)."""
+    with migrated_engine.connect() as conn:
+        names = set(
+            conn.execute(
+                text(
+                    "SELECT conname FROM pg_constraint"
+                    " WHERE conrelid = 'federation_invites'::regclass AND contype = 'c'"
+                )
+            ).scalars()
+        )
+    assert "ck_federation_invites_key_matches_status" in names
+
+
+def test_ending_an_invite_passes_the_key_check(db: Session) -> None:
+    """Control: live invites keep their key, and end() clears it with the status."""
+    owner = _owner(db)
+    live = _invite_row(owner, "open", "a2V5")
+    used = _invite_row(owner, "used", "a2V5")
+    db.add_all([live, used])
+    db.flush()
+    live.end()
+    db.flush()
+    db.refresh(live)
+    assert (live.status, live.key, used.key is not None) == ("ended", None, True)
+
+
+def test_the_invite_key_migration_ends_broken_rows(
+    db_url: str, migrated_engine: Engine
+) -> None:
+    """Rows that break the check before 0048 are ended (their key cleared).
+    If the upgrade here fails, the shared test database is left at 0047 and
+    later tests fail too: look at this test's error first."""
+    owner: uuid.UUID | None = None
+    downgrade(db_url, "0047")
+    try:
+        with Session(migrated_engine) as db, db.begin():
+            owner = _owner(db)
+            rows = {
+                "keyless_open": _invite_row(owner, "open", None),
+                "keyed_ended": _invite_row(owner, "ended", "a2V5"),
+                "fine_open": _invite_row(owner, "open", "a2V5"),
+                "fine_ended": _invite_row(owner, "ended", None),
+            }
+            db.add_all(rows.values())
+            db.flush()
+            ids = {name: row.id for name, row in rows.items()}
+        upgrade(db_url)
+        with migrated_engine.connect() as conn:
+            got = {
+                name: tuple(
+                    conn.execute(
+                        text(
+                            "SELECT status, key IS NULL FROM federation_invites"
+                            " WHERE id = :i"
+                        ),
+                        {"i": row_id},
+                    ).one()
+                )
+                for name, row_id in ids.items()
+            }
+        assert got == {
+            "keyless_open": ("ended", True),
+            "keyed_ended": ("ended", True),
+            "fine_open": ("open", False),  # control: left alone
+            "fine_ended": ("ended", True),
+        }
+    finally:
+        upgrade(db_url)
+        if owner is not None:
+            with migrated_engine.begin() as conn:
+                conn.execute(
+                    text("DELETE FROM federation_invites WHERE owner_id = :o"),
+                    {"o": owner},
+                )
+                conn.execute(text("DELETE FROM users WHERE id = :o"), {"o": owner})

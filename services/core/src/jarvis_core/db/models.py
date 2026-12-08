@@ -1869,6 +1869,11 @@ class FederationInvite(Base):
     __tablename__ = "federation_invites"
     __table_args__ = (
         CheckConstraint(_in("status", FEDERATION_INVITE_STATUSES), name="status_valid"),
+        # end() clears the key and sets "ended" together; this holds every
+        # other write to it too (#498).
+        CheckConstraint(
+            "(status = 'ended') = (key IS NULL)", name="key_matches_status"
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
