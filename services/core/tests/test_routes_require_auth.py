@@ -51,6 +51,50 @@ def test_every_non_public_route_returns_401(
     assert checked >= 5
 
 
+# OpenClaw advisory families (#450): forged identity headers from a "trusted"
+# proxy, client-declared scopes, and loopback locality each let a caller in
+# there. Here a caller's identity is its session token plus a proof from the
+# key that session is bound to, nothing else.
+_FORGED_HEADERS = {
+    "X-Forwarded-User": "owner",
+    "X-Remote-User": "owner",
+    "Remote-User": "owner",
+    "X-Auth-Request-Email": "owner@example.com",
+    "Tailscale-User-Login": "owner@example.com",
+    "X-Owner-Id": "00000000-0000-0000-0000-000000000001",
+    "X-Scopes": "operator.admin",
+    "X-Forwarded-For": "127.0.0.1",
+    "X-Real-IP": "127.0.0.1",
+    "Forwarded": "for=127.0.0.1",
+    "Origin": "http://localhost:8081",
+}
+_FORGED_BODY = {
+    "owner_id": "00000000-0000-0000-0000-000000000001",
+    "scopes": ["operator.admin"],
+    "role": "admin",
+}
+
+
+def test_forged_identity_scope_or_loopback_get_nothing(
+    app_settings: Settings, clean_accounts: None
+) -> None:
+    app = create_app(app_settings)
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:
+        # Positive control: the loopback caller reaches the app at all.
+        assert c.get("/health", headers=_FORGED_HEADERS).status_code == 200
+        checked = 0
+        for method, path in _routes(app_settings):
+            if (method, path) in PUBLIC_ROUTES:
+                continue
+            r = c.request(
+                method, _concrete(path), json=_FORGED_BODY, headers=_FORGED_HEADERS
+            )
+            assert r.status_code == 401, f"{method} {path} -> {r.status_code}"
+            checked += 1
+        assert checked >= 5
+    app.state.engine.dispose()
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
