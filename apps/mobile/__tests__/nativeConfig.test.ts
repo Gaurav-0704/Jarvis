@@ -60,9 +60,29 @@ describe('no over-the-air updates (D9)', () => {
 describe('permissions match what the app uses today', () => {
   it('asks Android for the network only and blocks the usual extras', () => {
     expect(APP.android.permissions).toEqual(['android.permission.INTERNET']);
-    for (const p of ['CAMERA', 'RECORD_AUDIO', 'READ_EXTERNAL_STORAGE', 'SYSTEM_ALERT_WINDOW']) {
-      expect(APP.android.blockedPermissions).toContain(`android.permission.${p}`);
-    }
+    expect([...APP.android.blockedPermissions].sort()).toEqual(
+      [
+        'CAMERA',
+        'RECORD_AUDIO',
+        'READ_EXTERNAL_STORAGE',
+        'WRITE_EXTERNAL_STORAGE',
+        'SYSTEM_ALERT_WINDOW',
+        'VIBRATE',
+        'USE_BIOMETRIC',
+        'USE_FINGERPRINT',
+      ]
+        .map((p) => `android.permission.${p}`)
+        .sort(),
+    );
+  });
+
+  it('keeps app data out of Android Auto Backup (Google Drive)', () => {
+    expect(APP.android.allowBackup).toBe(false);
+  });
+
+  it('never turns on cleartext (plain HTTP) traffic', () => {
+    expect(JSON.stringify(APP)).not.toMatch(/usesCleartextTraffic|NSAllowsArbitraryLoads/);
+    expect(plugin('expo-build-properties')).toBeUndefined();
   });
 
   it('adds no iOS permission prompt (no Face ID text from secure store)', () => {

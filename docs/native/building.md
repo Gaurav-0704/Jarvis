@@ -11,6 +11,7 @@ Nothing here publishes anything. There is no store enrollment and no publishing 
 | Icons and splash | `apps/mobile/assets/`, from `assets/brand/icon.svg` | Re-render with `node scripts/render-icons.cjs` (D3) |
 | Over-the-air updates | `app.json` `updates` | Off, and `expo-updates` isn't installed (D9). Every change ships as a reviewed, rebuilt release |
 | Android permissions | `app.json` `android` | `INTERNET` only; camera, microphone, storage, overlay, vibrate and biometrics are blocked |
+| Android backup | `app.json` `android.allowBackup` | Off: Android Auto Backup never copies app data (the session token among it) to Google Drive. Cleartext HTTP stays off (the Android default) |
 | iOS permission prompts | `app.json` plugins | None. The secure-store plugin's Face ID text is turned off, since the app doesn't use biometrics on the device key today |
 | Build profiles | `apps/mobile/eas.json` | `development` (debug), `preview` (Android APK, iOS simulator), `production` (Android AAB). There are no account, project, submit or credential settings |
 
