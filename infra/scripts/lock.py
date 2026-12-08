@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-DEV_TOOLS = ["ruff==0.17.6", "mypy==2.4.1", "pytest==9.2.0", "httpx2==2.16.2"]
+DEV_TOOLS = ["ruff==0.17.6", "mypy==2.4.1", "pytest==9.2.0", "httpx2==2.17.1"]
 AUDIT_TOOLS = ["pip-audit==2.10.1"]
 
 LOCKS: dict[Path, tuple[str, list[str]]] = {
