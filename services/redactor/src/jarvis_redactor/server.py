@@ -137,6 +137,10 @@ def make_handler(
                     return
                 try:
                     for i, text in enumerate(texts):
+                        if done[i] is None:
+                            # Again: another request may have scored it while
+                            # this one waited for a slot (review of #280).
+                            done[i] = results.get(scope, text)
                         if done[i] is not None:
                             continue
                         # The core gives up after 60 s: stop then and free the
@@ -159,6 +163,9 @@ def make_handler(
                 finally:
                     slots.release()
             out = [item for item in done if item is not None]
+            if len(out) != len(texts):  # pragma: no cover - every text is done
+                self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "incomplete"})
+                return
             self._send(
                 HTTPStatus.OK,
                 {"texts": [t for t, _ in out], "kinds": [k for _, k in out]},

@@ -291,3 +291,74 @@ def test_work_past_the_core_timeout_stops_and_frees_the_slot(
         assert _call(base, "POST", "/redact", {"texts": ["a"]})[0] == 503
     monkeypatch.setattr(srv, "WORK_DEADLINE", 58.0)
     assert _call(base, "POST", "/redact", {"texts": ["a"]})[0] == 200  # control
+
+
+def test_a_request_with_nothing_new_answers_while_every_slot_is_busy() -> None:
+    """#280 review: cached texts need no scoring slot. Two requests hold both
+    slots in a detector that waits; a third with only cached texts answers."""
+    cache = ResultCache()
+    cache.put("a", "seen", "seen", [])
+    release = threading.Event()
+    started = threading.Semaphore(0)
+
+    def slow(text: str) -> list[FakeSpan]:
+        started.release()
+        release.wait(10)
+        return []
+
+    server = srv.serve("127.0.0.1", 0, TOKEN, slow, cache)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    busy = [
+        threading.Thread(
+            target=_call,
+            args=(server.server_address, "POST", "/redact", {"texts": [f"new {i}"]}),
+        )
+        for i in range(srv.MAX_CONCURRENT)
+    ]
+    try:
+        for t in busy:
+            t.start()
+        for _ in busy:
+            assert started.acquire(timeout=5)  # both slots held
+        status, out = _call(
+            server.server_address, "POST", "/redact", {"texts": ["seen"], "scope": "a"}
+        )
+        assert (status, out) == (200, {"texts": ["seen"], "kinds": [[]]})
+    finally:
+        release.set()
+        for t in busy:
+            t.join(5)
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_text_that_failed_is_not_cached() -> None:
+    """A detector failure is a 500 (fail closed) and leaves nothing behind:
+    the next request scores the text again."""
+    calls: list[str] = []
+
+    def flaky(text: str) -> list[FakeSpan]:
+        calls.append(text)
+        if len(calls) == 1:
+            raise RuntimeError("model hiccup")
+        return fake_detect(text)
+
+    cache = ResultCache()
+    server = srv.serve("127.0.0.1", 0, TOKEN, flaky, cache)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        body = {"texts": ["pw hunter2"], "scope": "a"}
+        assert _call(server.server_address, "POST", "/redact", body)[0] == 500
+        assert len(cache) == 0
+        status, out = _call(server.server_address, "POST", "/redact", body)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 200 and out["texts"] == ["pw [REDACTED:MODEL_PASSWORD]"]
+    assert calls == ["pw hunter2", "pw hunter2"]
+
+
+def test_a_lone_surrogate_is_not_the_same_text_as_a_question_mark() -> None:
+    cache = ResultCache()
+    cache.put("s", "a?", "a?", [])
+    assert cache.get("s", "a\udc80") is None

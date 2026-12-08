@@ -27,9 +27,11 @@ MAX_SCOPE = 64
 
 def _key(scope: str, text: str) -> bytes:
     h = hashlib.sha256()
-    h.update(scope.encode("utf-8", "replace"))
+    # surrogatepass: a lone surrogate must not hash like the "?" that
+    # "replace" would make of it, a different text (review of #280).
+    h.update(scope.encode("utf-8", "surrogatepass"))
     h.update(b"\x00")
-    h.update(text.encode("utf-8", "replace"))
+    h.update(text.encode("utf-8", "surrogatepass"))
     return h.digest()
 
 
