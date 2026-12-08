@@ -141,7 +141,9 @@ HIDING_PROPS = frozenset(
         *("mask", "-webkit-mask", "font-family", "mask-image", "-webkit-mask-image"),
         *("z-index", "backdrop-filter", "letter-spacing", "word-spacing"),
         *("padding", "padding-top", "padding-left", "padding-inline-start"),
-        *("margin-inline-start",),
+        *("margin-inline-start", "margin-inline", "padding-inline", "border-left"),
+        *("border-left-width", "border-inline-start", "border-inline-start-width"),
+        *("border-width", "box-sizing", "white-space", "text-wrap-mode"),
         *("-webkit-line-clamp", "line-clamp"),
     }
 )
@@ -638,6 +640,8 @@ class _Style:
     clip_id: int | None = None  # which clipping box, for the converter
     # Room left (px) in the nearest fixed-width box that clips overflow (#115).
     clip_x_px: float | None = None
+    clip_x_id: int | None = None  # which sideways clipping box (#115)
+    nowrap: bool = False  # white-space: lines don't wrap (inherited)
     # On a closed <details>: the style its <summary> is computed from.
     opened: _Style | None = None
 
@@ -652,35 +656,101 @@ def _left_value(shorthand: str) -> str:
     return parts[0] if parts else ""
 
 
+_PULL_PX = 100.0  # a pull left this far out of a clipping box hides text
+_BORDER_KEYWORDS = {"thin": 1.0, "medium": 3.0, "thick": 5.0}
+_TRANSLATE_X = re.compile(r"(?i)\btranslate(?:x|3d)?\(\s*([^,\s)]+)")
+
+
+def _first_value(shorthand: str) -> str:
+    """The start value of a ``*-inline`` shorthand."""
+    parts = shorthand.split()
+    return parts[0] if parts else ""
+
+
+def _border_px(value: str, font_px: float) -> float:
+    """The width in a border shorthand (``900px solid transparent``)."""
+    tokens = value.lower().split()
+    if "none" in tokens or "hidden" in tokens:
+        return 0.0
+    for tok in tokens:
+        if tok in _BORDER_KEYWORDS:
+            return _BORDER_KEYWORDS[tok]
+        px = _length_px(tok, font_px)
+        if px is not None:
+            return max(px, 0.0)
+    return 0.0
+
+
+def _overflow_hidden(d: dict[str, str]) -> bool:
+    return any(
+        tok in ("hidden", "clip", "auto", "scroll", "overlay")
+        for k in ("overflow", "overflow-x", "overflow-y")
+        for tok in d.get(k, "").split()
+    )
+
+
 def _clip_sideways(
     d: dict[str, str], s: _Style, overflow_hidden: bool
 ) -> tuple[_Style, str | None, bool]:
     """Horizontal clipping (#115): the new style, "clipped" or None, and
-    whether a value couldn't be read."""
+    whether a value couldn't be read.
+
+    Everything that moves the content sideways adds up: margins (a negative
+    one pulls left), text-indent, a relative offset, a translation, and the
+    box's own padding and left border. Inside a fixed-width box that clips,
+    content moved past the room left (or pulled far to the left) is gone.
+    The box's own padding and border eat its room only in a border-box."""
     unsure = False
-    pushed = 0.0
-    own_pad = 0.0
-    for value, own in (
-        (d.get("margin-left", ""), False),
-        (d.get("margin-inline-start", ""), False),
-        (d.get("text-indent", ""), False),
-        (d.get("padding-left", ""), True),
-        (d.get("padding-inline-start", ""), True),
-        (_left_value(d.get("margin", "")), False),
-        (_left_value(d.get("padding", "")), True),
+    shift = 0.0
+    own = 0.0
+    moves = [
+        d.get("margin-left", ""),
+        d.get("margin-inline-start", ""),
+        _first_value(d.get("margin-inline", "")),
+        _left_value(d.get("margin", "")),
+        d.get("text-indent", ""),
+    ]
+    if d.get("position") == "relative" and d.get("direction") != "rtl":
+        moves.append(d.get("left", ""))
+    if m := _TRANSLATE_X.search(d.get("transform", "")):
+        moves.append(m.group(1))
+    moves.append(_first_value(d.get("translate", "")))
+    for value in moves:
+        if not value:
+            continue
+        px = _length_px(value, s.font_px)
+        if px is None and value not in _NEUTRAL | {"auto", "none"}:
+            unsure = True
+        shift += px or 0.0
+    for value in (
+        d.get("padding-left", ""),
+        d.get("padding-inline-start", ""),
+        _first_value(d.get("padding-inline", "")),
+        _left_value(d.get("padding", "")),
     ):
         if not value:
             continue
         px = _length_px(value, s.font_px)
         if px is None and value not in _NEUTRAL | {"auto"}:
             unsure = True
-        pushed += max(px or 0.0, 0.0)
-        if own:
-            own_pad += max(px or 0.0, 0.0)
+        own += max(px or 0.0, 0.0)
+    border = 0.0
+    for prop in ("border-left", "border-inline-start", "border"):
+        if prop in d:
+            border = max(border, _border_px(d[prop], s.font_px))
+    for value in (
+        d.get("border-left-width", ""),
+        d.get("border-inline-start-width", ""),
+        _left_value(d.get("border-width", "")),
+    ):
+        if value:
+            border = max(border, _border_px(value, s.font_px))
+    own += border
+    pushed = shift + own
     if s.clip_x_px is not None:
-        if pushed >= s.clip_x_px:
+        if pushed >= s.clip_x_px or -pushed >= max(s.clip_x_px, _PULL_PX):
             return s, "clipped", unsure
-        s = replace(s, clip_x_px=s.clip_x_px - pushed)
+        s = replace(s, clip_x_px=s.clip_x_px - max(pushed, 0.0))
     if overflow_hidden:
         # A width relative to the page (%, vw, vh) can't be known here:
         # responsive email uses width:100% everywhere, so it sets no room.
@@ -692,10 +762,14 @@ def _clip_sideways(
             and (px := _length_px(d[dim], s.font_px)) is not None
         ]
         if widths:
-            room = min(widths) - own_pad
+            border_box = d.get("box-sizing", "").strip().lower() == "border-box"
+            room = min(widths) - (own if border_box else 0.0)
             if room <= 0:
                 return s, "clipped", unsure
             s = replace(s, clip_x_px=min(room, s.clip_x_px or room))
+    wrap = d.get("text-wrap-mode") or _first_value(d.get("white-space", ""))
+    if wrap:
+        s = replace(s, nowrap=wrap.lower() in ("nowrap", "pre"))
     return s, None, unsure
 
 
@@ -756,11 +830,7 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
             elif px <= limit * s.font_px:
                 return s, "collapsed_spacing", unsure
     # Anything but "visible" can cut off content that doesn't fit.
-    overflow_hidden = any(
-        tok in ("hidden", "clip", "auto", "scroll", "overlay")
-        for k in ("overflow", "overflow-x", "overflow-y")
-        for tok in d.get(k, "").split()
-    )
+    overflow_hidden = _overflow_hidden(d)
     for dim in ("width", "height", "max-width", "max-height"):
         if dim in d:
             px = _length_px(d[dim], s.font_px)
@@ -1135,6 +1205,28 @@ class _Converter(HTMLParser):
         if s.clip_px is not None and {"height", "max-height"} & set(decls):
             self.clip_boxes += 1
             s = replace(s, clip_id=self.clip_boxes)
+        # Sideways (#115): a wide inline block in a line that can't wrap
+        # pushes the rest of that line out of a narrow clipping box.
+        room = parent.clip_x_px
+        if (
+            parent.clip_x_id is not None
+            and room is not None
+            and parent.nowrap
+            and decls.get("display", "").startswith("inline")
+            and any(
+                (px := _length_px(decls[k], parent.font_px)) is not None and px > room
+                for k in ("width", "min-width")
+                if k in decls and not decls[k].strip().endswith("%")
+            )
+        ):
+            self.disturbed.add(parent.clip_x_id)
+        if (
+            s.clip_x_px is not None
+            and {"width", "max-width"} & set(decls)
+            and _overflow_hidden(decls)
+        ):
+            self.clip_boxes += 1
+            s = replace(s, clip_x_id=self.clip_boxes)
         return s
 
     # -- parser callbacks ------------------------------------------------------------
@@ -1241,6 +1333,7 @@ class _Converter(HTMLParser):
             or style.suspect
             or style.background is None
             or (style.clip_id is not None and style.clip_id in self.disturbed)
+            or (style.clip_x_id is not None and style.clip_x_id in self.disturbed)
         ):
             self.suspect += 1
             return
