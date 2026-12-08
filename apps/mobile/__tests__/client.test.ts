@@ -37,6 +37,13 @@ function setup(responses: Response[], token: string | null = 'jvs_test') {
 const headers = (init?: RequestInit) => (init?.headers ?? {}) as Record<string, string>;
 
 describe('ApiClient', () => {
+  it('lists the Inbox with GET /email and the cursor (#391)', async () => {
+    const { api, calls } = setup([reply(200, { items: [], next_cursor: null })]);
+    await api.emails('c1');
+    expect(calls[0]?.url).toBe('https://core.test/email?cursor=c1');
+    expect(calls[0]?.init?.method).toBe('GET');
+  });
+
   it('sends the bearer token and parses JSON', async () => {
     const me = { user_id: 'u', display_name: 'G', assistant_name: 'Friday', device_id: 'd' };
     const { api, calls } = setup([reply(200, me)]);

@@ -39,6 +39,11 @@ function messageFor(err: unknown): string {
         return 'This sign-in link expired or was started elsewhere. Start again from Settings.';
       case 'scope_refused':
         return 'Google granted more than read-only access, so it was refused and revoked.';
+      case 'scope_refused_reconnect':
+        return (
+          'Google granted more than read-only access, so it was refused and revoked. ' +
+          'That also ended the existing Gmail connection: connect again from Settings.'
+        );
       case 'other_account_connected':
         return 'Another Gmail account is connected. Disconnect it first.';
       case 'code_refused':

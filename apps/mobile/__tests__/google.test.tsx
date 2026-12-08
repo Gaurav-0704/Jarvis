@@ -112,6 +112,23 @@ describe('GoogleSettings', () => {
     expect(open).toHaveBeenCalledWith(CONSENT);
   });
 
+  it.each([
+    ['ok', null],
+    ['partial', 'Some emails couldn’t be fetched; the next check tries them again.'],
+    ['error', 'The last check couldn’t reach Gmail; it will try again.'],
+  ])('says how the last sync went (%s, #177)', async (outcome, line) => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({
+        ...CONNECTED,
+        last_sync_at: '2026-12-04T10:00:00Z',
+        last_sync_outcome: outcome,
+      })),
+    });
+    await waitFor(() => expect(screen.getByText(/12 emails synced/)).toBeTruthy());
+    if (line) expect(screen.getByText(new RegExp(line))).toBeTruthy();
+    expect(screen.queryByText(/couldn’t/)).toBe(line ? screen.getByText(/couldn’t/) : null);
+  });
+
   it('says so when Google isn’t configured', async () => {
     await mount(<GoogleSettings open={jest.fn()} />, {
       googleStatus: jest.fn(async () => ({ ...DISCONNECTED, configured: false })),
@@ -321,6 +338,17 @@ describe('Google callback page', () => {
       }),
     });
     await waitFor(() => expect(screen.getByText(/more than read-only access/)).toBeTruthy());
+  });
+
+  it('says when refusing the grant also ended the existing connection (#179)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    await mount(<GoogleCallbackScreen />, {
+      googleCallback: jest.fn(async () => {
+        throw new ApiError(400, 'scope_refused_reconnect');
+      }),
+    });
+    await waitFor(() => expect(screen.getByText(/more than read-only access/)).toBeTruthy());
+    expect(screen.getByText(/ended the existing Gmail connection/)).toBeTruthy();
   });
 });
 

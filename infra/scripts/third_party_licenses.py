@@ -74,6 +74,14 @@ DATA = (
         "`packages/verify/src/jarvis_verify/injection_fixtures_agentdojo.json`",
         "`packages/verify/src/jarvis_verify/third_party/agentdojo-LICENSE.txt`",
     ),
+    (
+        "dateparser time-zone abbreviations and UTC offsets (#105, #251)",
+        "https://github.com/scrapinghub/dateparser v1.5.1 at "
+        "4cb76b614b0bb6637942a0ca7f54f0ecafda6231",
+        "BSD-3-Clause",
+        "`packages/verify/src/jarvis_verify/zone_data.py`",
+        "`packages/verify/src/jarvis_verify/third_party/dateparser-LICENSE.txt`",
+    ),
 )
 _PIN = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s\\;]+)")
 
