@@ -1113,6 +1113,76 @@ def test_a_deleted_message_is_skipped_for_good(
         assert entry is not None and entry.details["gone"] == 1
 
 
+def test_mail_moved_into_the_inbox_is_synced(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#188: a message moved into INBOX (out of Spam or the archive) shows in
+    history as a label added, not a message added."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    fake.add(gmail_message("f2", plain="Already here"))
+    sync(factory, g_settings, owner, fake.client())  # first sync stores f2
+    fake.move_to_inbox(gmail_message("f1", plain="Out of the archive"))
+    fake.labels_added.append(("f2", ["STARRED"]))  # not a move into INBOX
+    fake.requests.clear()
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored, result.mode) == ("ok", 1, "incremental")
+    with factory() as db:
+        assert set(db.scalars(select(EmailMessage.gmail_id))) == {"f1", "f2"}
+    fetched = [u for _, u in fake.requests if "/messages/" in u]
+    assert fetched == ["gmail.googleapis.com/gmail/v1/users/me/messages/f1"]
+
+
+def test_a_message_answered_under_another_id_is_not_stored(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#487: asked for f3, Google answers with f4: neither is stored as f3,
+    and f4 isn't stored from an answer nobody asked for."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    fake.add(gmail_message("f3", plain="Asked for"), new=True)
+    fake.messages["f3"] = gmail_message("f4", plain="Not asked for")
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored, result.skipped) == ("ok", 0, 1)
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(EmailMessage)) == 0
+
+
+def test_a_google_error_while_listing_is_recorded_on_the_connection(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """#177: a 503 from the History API ends the pass (the job retries), but
+    Settings must not keep saying the last sync was fine."""
+    from jarvis_core.google.client import GoogleError
+
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    with factory() as db:
+        before = db.scalars(select(GoogleConnection)).one().history_id
+    fake.add(gmail_message("f5", plain="Waiting"), new=True)
+    fake.history_fails = True
+    with pytest.raises(GoogleError):
+        sync(factory, g_settings, owner, fake.client())
+    with factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+        assert conn.last_sync_outcome == "error"
+        assert conn.history_id == before  # nothing skipped
+        assert conn.status == "active"  # not a reconnect
+    fake.history_fails = False
+    result = sync(factory, g_settings, owner, fake.client())
+    assert (result.outcome, result.stored) == ("ok", 1)
+    with factory() as db:
+        assert db.scalars(select(GoogleConnection)).one().last_sync_outcome == "ok"
+
+
 def test_a_failed_fetch_on_the_first_sync_stays_a_first_sync(
     factory: sessionmaker[Session],
     g_settings: Settings,
