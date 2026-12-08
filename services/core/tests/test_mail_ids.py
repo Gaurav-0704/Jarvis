@@ -19,6 +19,12 @@ def test_a_well_formed_message_keeps_its_ids() -> None:
     assert parsed.thread_id == "f18c2f0a1b2c3d4e5"
 
 
+def test_a_32_character_thread_id_is_kept_whole() -> None:
+    message = gmail_message("18c2f0a1b2c3d4e5")
+    message["threadId"] = "0123456789abcdef" * 2
+    assert mail.parse(message).thread_id == "0123456789abcdef" * 2
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
