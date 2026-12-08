@@ -11,6 +11,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
+import { Platform } from 'react-native';
 
 import { ApiClient, ApiError, ClockSkewError, UnauthorizedError, withStepUp } from '@/api/client';
 import type { Approval, IssuedSession, Me } from '@/api/client';
@@ -22,7 +23,10 @@ import { defaultKeep, tokenStore as defaultStore } from './tokenStore';
 import type { TokenStore } from './tokenStore';
 
 export type AuthState =
-  | { status: 'loading' }
+  /** `resuming`: a saved session is being checked (`/auth/me` in flight).
+   * The app mounts its screens hidden meanwhile, so their code and data
+   * load in parallel with the check instead of after it (#384). */
+  | { status: 'loading'; resuming?: boolean }
   | { status: 'signedOut' }
   /** A saved session exists but the server couldn't be reached (not a 401). */
   | { status: 'unreachable' }
@@ -93,6 +97,38 @@ export interface AuthProviderProps {
   makeClient?: () => ApiClient;
 }
 
+/**
+ * Web: check a saved session as soon as this module loads, before React's
+ * first render, instead of from the provider's effect a few hundred ms
+ * later (#384). The provider adopts this client and answer when it uses
+ * the default store and client; tests (with seams) never see it.
+ */
+const early: { api: ApiClient; check: Promise<{ token: string; me: Promise<Me> } | null> } | null =
+  Platform.OS === 'web' ? startEarly() : null;
+
+function startEarly() {
+  const api = new ApiClient({ prover: defaultProver() });
+  const check = (async () => {
+    const token = await defaultStore.load();
+    if (!token) return null;
+    api.setToken(token);
+    const me = api.me();
+    me.catch(() => undefined); // handled where the provider awaits it
+    return { token, me };
+  })().catch(() => null);
+  return { api, check };
+}
+
+/** The early check's answer for `token`, once (later checks ask again). */
+let earlyUsed = false;
+async function takeEarly(api: ApiClient, token: string): Promise<{ me: Promise<Me> } | null> {
+  if (!early || earlyUsed || api !== early.api) return null;
+  earlyUsed = true;
+  const result = await early.check;
+  // Wrapped: an async function would otherwise wait for `me` itself.
+  return result && result.token === token ? { me: result.me } : null;
+}
+
 export function AuthProvider({ children, store = defaultStore, passkeys, makeClient }: AuthProviderProps) {
   const [state, setState] = useState<AuthState>({ status: 'loading' });
   const [keepSignedIn, setKeepSignedIn] = useState(defaultKeep);
@@ -100,10 +136,11 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     () => passkeys ?? { create: createPasskey, get: getPasskey },
     [passkeys],
   );
-  const api = useMemo(
-    () => (makeClient ?? (() => new ApiClient({ prover: defaultProver() })))(),
-    [makeClient],
-  );
+  const api = useMemo(() => {
+    if (makeClient) return makeClient();
+    if (early && store === defaultStore) return early.api;
+    return new ApiClient({ prover: defaultProver() });
+  }, [makeClient, store]);
 
   const signedOut = useCallback(async () => {
     api.setToken(null);
@@ -112,19 +149,24 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
     setState({ status: 'signedOut' });
   }, [api, store]);
 
-  const loadMe = useCallback(async () => {
-    try {
-      const me = await api.me();
-      // The server is the authority (ADR 0041): a session it doesn't keep
-      // (e.g. after the kill switch) has no stored copy here.
-      if (!me.kept) await store.unkeep?.().catch(() => undefined);
-      setState({ status: 'signedIn', me });
-    } catch (err) {
-      if (err instanceof UnauthorizedError) return signedOut();
-      if (err instanceof ClockSkewError) return setState({ status: 'clockWrong' });
-      throw err;
-    }
-  }, [api, store, signedOut]);
+  const loadMeFrom = useCallback(
+    async (pending: Promise<Me>) => {
+      try {
+        const me = await pending;
+        // The server is the authority (ADR 0041): a session it doesn't keep
+        // (e.g. after the kill switch) has no stored copy here.
+        if (!me.kept) await store.unkeep?.().catch(() => undefined);
+        setState({ status: 'signedIn', me });
+      } catch (err) {
+        if (err instanceof UnauthorizedError) return signedOut();
+        if (err instanceof ClockSkewError) return setState({ status: 'clockWrong' });
+        throw err;
+      }
+    },
+    [store, signedOut],
+  );
+
+  const loadMe = useCallback(() => loadMeFrom(api.me()), [api, loadMeFrom]);
 
   const adopt = useCallback(
     async (session: IssuedSession) => {
@@ -142,13 +184,15 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
       if (!active) return;
       if (!saved) return setState({ status: 'signedOut' });
       api.setToken(saved);
-      // Only a 401 (handled in loadMe) signs out; a network blip must not.
-      await loadMe().catch(() => setState({ status: 'unreachable' }));
+      setState({ status: 'loading', resuming: true });
+      const me = (await takeEarly(api, saved))?.me ?? api.me();
+      // Only a 401 (handled in loadMeFrom) signs out; a network blip must not.
+      await loadMeFrom(me).catch(() => setState({ status: 'unreachable' }));
     })();
     return () => {
       active = false;
     };
-  }, [api, store, loadMe]);
+  }, [api, store, loadMeFrom]);
 
   const signIn = useCallback(async () => {
     const ceremony = await api.loginOptions();
