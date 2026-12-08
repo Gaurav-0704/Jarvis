@@ -128,6 +128,8 @@ def research(call: ProviderCall, options: int = 2) -> str:
             "options": [
                 {
                     "name": n,
+                    "cost": {"level": "free", "text": "", "sources": []},
+                    "free_alternative": None,
                     "points": [
                         {"stance": "pro", "text": "Margins are thin.", "sources": cited}
                     ],
@@ -827,6 +829,8 @@ def test_the_envelope_covers_the_largest_follow_up_inputs() -> None:
                     "options": [
                         {
                             "name": n,
+                            "cost": {"level": "free", "text": "", "sources": []},
+                            "free_alternative": None,
                             "points": [
                                 {"stance": "pro", "text": "t", "sources": ["message:a"]}
                             ],

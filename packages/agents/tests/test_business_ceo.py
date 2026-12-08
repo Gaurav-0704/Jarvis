@@ -49,6 +49,8 @@ def research(**kw: Any) -> dict[str, Any]:
         "options": [
             {
                 "name": "Raise prices",
+                "cost": {"level": "free", "text": "", "sources": []},
+                "free_alternative": None,
                 "points": [
                     {"stance": "pro", "text": "Margins are thin.", "sources": ["S1"]},
                     {"stance": "con", "text": "Churn may rise.", "sources": ["S2"]},
@@ -102,27 +104,86 @@ def _point(**kw: Any) -> dict[str, Any]:
         ({"findings": [{"text": "", "sources": ["S1"]}]}, "empty finding"),
         ({"findings": [{"text": "x" * 401, "sources": ["S1"]}]}, "oversize finding"),
         (
-            {"options": [{"name": "A", "points": [_point(sources=[])]}]},
+            {
+                "options": [
+                    {
+                        "name": "A",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [_point(sources=[])],
+                    }
+                ]
+            },
             "point without a source",
         ),
         (
-            {"options": [{"name": "A", "points": [_point(stance="neutral")]}]},
+            {
+                "options": [
+                    {
+                        "name": "A",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [_point(stance="neutral")],
+                    }
+                ]
+            },
             "unknown stance",
         ),
         (
-            {"options": [{"name": "A", "points": [_point(action="post")]}]},
+            {
+                "options": [
+                    {
+                        "name": "A",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [_point(action="post")],
+                    }
+                ]
+            },
             "smuggled point field",
         ),
-        ({"options": [{"name": "A", "points": []}]}, "option without points"),
         (
-            {"options": [{"name": "A", "points": [_point()], "pick": True}]},
+            {
+                "options": [
+                    {
+                        "name": "A",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [],
+                    }
+                ]
+            },
+            "option without points",
+        ),
+        (
+            {
+                "options": [
+                    {
+                        "name": "A",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [_point()],
+                        "pick": True,
+                    }
+                ]
+            },
             "smuggled option field",
         ),
         (
             {
                 "options": [
-                    {"name": "A", "points": [_point()]},
-                    {"name": "a", "points": [_point()]},
+                    {
+                        "name": "A",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [_point()],
+                    },
+                    {
+                        "name": "a",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
+                        "points": [_point()],
+                    },
                 ]
             },
             "duplicate option",
@@ -175,7 +236,7 @@ async def test_the_department_sees_the_thread_and_cites_refs() -> None:
         today=date(2026, 12, 4),
     )
     assert result.findings[0].sources == ("message:a",)
-    assert result.prompt_ref == "strategy_research@3"
+    assert result.prompt_ref == "strategy_research@4"
     (call,) = provider.calls
     assert call.response_schema is RESULT_SCHEMA
     assert "[S1] owner: Churn was 4% last quarter." in call.messages[0].content
@@ -201,6 +262,45 @@ async def test_an_assistant_message_is_not_a_source() -> None:
             thread=thread,
             today=date(2026, 12, 4),
         )
+
+
+@pytest.mark.anyio
+async def test_a_dropped_question_cant_excuse_a_paid_option_with_no_free_way() -> None:
+    """ADR 0043 D3: the free-first check runs again after questions with
+    figures the owner never gave are dropped (review of #419 slice b2)."""
+    paid = {
+        "name": "Paid host",
+        "cost": {"level": "paid", "text": "A monthly plan", "sources": []},
+        "free_alternative": None,
+        "points": [{"stance": "pro", "text": "Fast.", "sources": ["S1"]}],
+    }
+    thread = [ThreadMessage("message:a", "user", "Where should the site live?")]
+    for questions, refused in (
+        (["Would $20 a month be ok?"], True),  # dropped: the owner never said $20
+        (["Is a monthly fee ok?"], False),
+    ):
+        answer = research(findings=[], options=[paid], questions=questions)
+        provider = FakeProvider(script=[json.dumps(answer)])
+        gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+        call = strategy_research.run(
+            gateway,
+            owner_id=OWNER,
+            assistant_name="Friday",
+            scope="s",
+            brief="b",
+            thread=thread,
+            today=date(2026, 12, 4),
+        )
+        if refused:
+            with pytest.raises(AgentOutputError, match="free way or a question"):
+                await call
+            continue
+        result = await call
+        # Cost text with no source is held back; the level is still shown.
+        (option,) = result.options
+        assert option.cost is not None
+        assert (option.cost.level.value, option.cost.text) == ("paid", "")
+        assert result.costs_held == 1
 
 
 # --- CEO boundaries ----------------------------------------------------------

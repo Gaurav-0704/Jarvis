@@ -209,6 +209,8 @@ def answer(call: ProviderCall) -> str:
                 "options": [
                     {
                         "name": "Raise prices",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
                         "points": [
                             {
                                 "stance": "pro",
@@ -219,6 +221,8 @@ def answer(call: ProviderCall) -> str:
                     },
                     {
                         "name": "Keep prices",
+                        "cost": {"level": "free", "text": "", "sources": []},
+                        "free_alternative": None,
                         "points": [
                             {
                                 "stance": "con",

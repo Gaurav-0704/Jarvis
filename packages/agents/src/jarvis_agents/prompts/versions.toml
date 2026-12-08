@@ -35,8 +35,8 @@ version = 2
 sha256 = "05430177b3ecc615792afe0739d1b40d1babe3da7e1040c749f94d84676645e8"
 
 [strategy_research]
-version = 3
-sha256 = "af3fba1ed1f96693f20e2d7e90c082f345da89b7ef9c704e5c752eb761adecb3"
+version = 4
+sha256 = "4238eefcd06a1e8ca51b13ffe050e356e0a04d0047d20f7503b7af13da476e99"
 
 [marketing_content]
 version = 1
