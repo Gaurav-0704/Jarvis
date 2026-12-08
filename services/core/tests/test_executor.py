@@ -516,17 +516,53 @@ def test_an_approved_draft_with_a_redacted_link_is_sent(
     assert _run(owner, fake, approval_id) == "executed"
 
 
-def test_only_top_level_strings_are_rechecked() -> None:
-    """#468 review: list items had no proposal-time pass, so a marker typed
-    into one doesn't hide a password; a top-level string is the proposal's
-    redacted output and is rechecked as such."""
+def test_strings_at_any_depth_are_redacted_then_rechecked() -> None:
+    """#471: the proposal pass redacts every string, in lists and nested
+    dicts too, so the executor rechecks every string as that pass's output.
+    Exempt id keys skip the filter only at the top level, with a string."""
     from jarvis_executor.run import _dlp_findings
 
+    card = "card 4111 1111 1111 1111"
     typed = "password: https://x.example/sunshine/[REDACTED]"
-    produced = "Sign in: https://app.example.com/magic/[REDACTED:URL_TOKEN]"
-    assert _dlp_findings({"body": produced}) == []
-    assert _dlp_findings({"lines": [typed]}) == ["PASSWORD"]
-    assert _dlp_findings({"body": typed}) == []  # the proposal pass redacts it first
+    link = "Sign in: https://app.example.com/magic/a8Fk" + "29dLq0ZpX7vB3nM2"
+    payload = {
+        "lines": [card, typed, link],
+        "nested": {"deeper": [{"text": card}], "to": card},
+        "peer_id": [card],  # an exempt key holding a list is still filtered
+        "to": "a7697e6a-eca2-4320-8422-10621b5405fc",
+    }
+    out, kinds = approvals._redact_strings(payload)
+    assert kinds.count("CARD") == 4, kinds
+    assert out["lines"][0] == "card [REDACTED:CARD]"
+    assert out["lines"][1] != typed  # the typed marker hides nothing
+    assert out["lines"][2] == (
+        "Sign in: https://app.example.com/magic/[REDACTED:URL_TOKEN]"
+    )
+    assert out["nested"]["deeper"][0]["text"] == "card [REDACTED:CARD]"
+    assert out["nested"]["to"] == "card [REDACTED:CARD]"  # exempt at the top only
+    assert out["peer_id"] == ["card [REDACTED:CARD]"]
+    assert out["to"] == payload["to"]
+    assert _dlp_findings(out) == []  # the recheck passes the pass's output
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"lines": ["card 4111 1111 1111 1111"]},
+        {"nested": {"deeper": [{"text": "card 4111 1111 1111 1111"}]}},
+        {"peer_id": ["card 4111 1111 1111 1111"]},
+        {"nested": {"to": "card 4111 1111 1111 1111"}},
+        {"body": "card 4111 1111 1111 1111"},
+    ],
+)
+def test_the_executor_refuses_what_skipped_the_proposal_pass(
+    payload: dict[str, object],
+) -> None:
+    """Switch-off for the test above: with the proposal pass bypassed, the
+    executor's check finds the card at any depth (the run then refuses)."""
+    from jarvis_executor.run import _dlp_findings
+
+    assert _dlp_findings(payload) == ["CARD"]
 
 
 def test_the_proposal_step_redacts_before_the_owner_signs(

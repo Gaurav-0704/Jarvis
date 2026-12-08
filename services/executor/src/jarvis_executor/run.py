@@ -51,7 +51,7 @@ from jarvis_core.actions import (
     WebFetch,
     parse_payload,
 )
-from jarvis_core.approvals import canonical_payload, payload_hash
+from jarvis_core.approvals import DLP_EXEMPT_KEYS, canonical_payload, payload_hash
 from jarvis_core.db.models import (
     Approval,
     Device,
@@ -105,34 +105,29 @@ def _refuse(db: Session, row: Approval, code: str, at: datetime) -> str:
 
 
 def _dlp_findings(payload: dict[str, Any]) -> list[str]:
+    """DLP kinds found in ``payload``: every string at any depth, except the
+    string values of top-level exempt id keys (the proposal pass's own set).
+
+    Every string is the output of the proposal's DLP pass
+    (approvals._redact_strings, recursive since #471), so it is rechecked as
+    such (#458): a link around a marker from that pass isn't read as a new
+    password. Anything else found is refused, never redacted."""
     found: list[str] = []
-    for key, value in payload.items():
-        if key in (
-            "to",
-            "thread_id",
-            "time_zone",
-            "in_reply_to",
-            "number_id",
-            "number_hash",
-            # The pasted invite (Phase 10): a code for the inviter's pairing
-            # route, never sent itself; only HMACs derived from it leave.
-            "invite",
-            "peer_id",  # an id (Phase 10)
-            "repo",  # matched exactly against config (ADR 0040)
-            "item_id",
-        ):
-            continue
-        # A top-level string is the output of the proposal's DLP pass
-        # (approvals._redact_strings), so it is rechecked as such (#458): a
-        # link around a marker from that pass isn't read as a new password.
-        # List items had no first pass, so they get the full check.
+
+    def walk(value: Any) -> None:
         if isinstance(value, str):
-            found += [f.kind for f in redact(value, recheck=True).findings]
+            found.extend(f.kind for f in redact(value, recheck=True).findings)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+
+    for key, value in payload.items():
+        if key in DLP_EXEMPT_KEYS and isinstance(value, str):
             continue
-        values = value if isinstance(value, list) else [value]
-        for item in values:
-            if isinstance(item, str):
-                found += [f.kind for f in redact(item).findings]
+        walk(value)
     return found
 
 

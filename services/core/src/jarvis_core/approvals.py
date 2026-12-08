@@ -94,33 +94,55 @@ def payload_hash(payload_json: str) -> str:
     return hashlib.sha256(payload_json.encode()).hexdigest()
 
 
+# Values of these top-level keys are ids, codes or exact config values, not
+# text, and skip the DLP filter (string values only; nested keys of the same
+# name are filtered). The executor's recheck uses the same set, so the two
+# passes always agree.
+DLP_EXEMPT_KEYS: frozenset[str] = frozenset(
+    {
+        "to",
+        "thread_id",
+        "time_zone",
+        "in_reply_to",
+        "repo",  # matched exactly against config (ADR 0040)
+        "item_id",
+        # Ids and keyed hashes, not text (Phase 8): a hex digest can look
+        # like a card number to the filter and be silently redacted.
+        "number_id",
+        "number_hash",
+        # Phase 10: a peer id, and an invite the owner pasted (a code for
+        # the inviter's pairing route, never sent itself; only HMACs
+        # derived from it leave). Random characters can look like a card
+        # or a code to the filter and be silently redacted.
+        "peer_id",
+        "invite",
+    }
+)
+
+
+def _redact_value(value: Any, kinds: list[str]) -> Any:
+    if isinstance(value, str):
+        result = redact(value)
+        kinds += [f.kind for f in result.findings]
+        return result.text
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item, kinds) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_value(item, kinds) for key, item in value.items()}
+    return value
+
+
 def _redact_strings(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    out: dict[str, Any] = {}
+    """Every string in ``data``, in lists and nested dicts too (#471),
+    through the DLP filter, except the string values of top-level exempt
+    id keys."""
     kinds: list[str] = []
-    for key, value in data.items():
-        if isinstance(value, str) and key not in (
-            "to",
-            "thread_id",
-            "time_zone",
-            "in_reply_to",
-            "repo",
-            "item_id",
-            # Ids and keyed hashes, not text (Phase 8): a hex digest can look
-            # like a card number to the filter and be silently redacted.
-            "number_id",
-            "number_hash",
-            # Phase 10: a peer id, and an invite the owner pasted (a code for
-            # the inviter's pairing route, never sent itself; only HMACs
-            # derived from it leave). Random characters can look like a card
-            # or a code to the filter and be silently redacted.
-            "peer_id",
-            "invite",
-        ):
-            result = redact(value)
-            kinds += [f.kind for f in result.findings]
-            out[key] = result.text
-        else:
-            out[key] = value
+    out = {
+        key: value
+        if key in DLP_EXEMPT_KEYS and isinstance(value, str)
+        else _redact_value(value, kinds)
+        for key, value in data.items()
+    }
     return out, kinds
 
 
