@@ -653,8 +653,40 @@ def test_a_flood_cant_block_a_real_pairing(
     # A wrong MAC on the real invite is not capped (it is counted, though).
     assert _wrong_mac(_stranger(two, "100.64.8.10"), invite.lookup) == 400
     assert calls == ["mac"]
+    with two.alice.factory() as db:
+        row = db.scalar(select(FederationInvite))
+        assert row is not None and row.attempts == 1 and row.status == "open"
     # And the real pairing goes through.
     assert _redeem(two, invite.to_string()).exec_status == "executed"
+
+
+def test_a_locked_live_invite_is_not_under_the_global_cap(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#354 review: a request that finds the invite row locked by another
+    (skip_locked: it sees no row) must not use the global budget or be
+    refused for it. Control: an unknown lookup over the cap is."""
+    from jarvis_core import federation_pairing
+
+    invite = parse_invite(_invite(two))
+    monkeypatch.setattr(federation_pairing, "_invite_for", lambda db, lookup: None)
+    asked: list[str] = []
+
+    def over() -> bool:
+        asked.append("cap")
+        return True
+
+    settings = two.alice.app.state.settings
+    cases = ((invite.lookup, "no_invite", []), ("ZZZZ", "busy", ["cap"]))
+    for lookup, code, cap in cases:
+        asked.clear()
+        body = json.dumps({"step": "commit", "lookup": lookup}).encode()
+        refuse = federation_pairing._Refuse
+        with two.alice.factory() as db, pytest.raises(refuse) as refused:
+            federation_pairing.pair_step(
+                db, settings, body, "0" * 64, datetime.now(UTC), over_global=over
+            )
+        assert refused.value.code == code and asked == cap
 
 
 # --- after pairing ------------------------------------------------------------

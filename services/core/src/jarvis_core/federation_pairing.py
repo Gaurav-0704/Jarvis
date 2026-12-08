@@ -11,8 +11,9 @@ Inviter (A):
   handle and ``nA``) and **reveal** (``nB``, checked against ``H(nB)``).
   **Every refusal is the same 400 body and takes at least
   :data:`REFUSAL_FLOOR` seconds**, and an unknown lookup still does the HMAC
-  work, so neither the answer nor its timing tells whether an invite exists,
-  is used, or was guessed nearly right.
+  work (unless the global cap below refuses it first, which only saves a few
+  microseconds under the floor), so neither the answer nor its timing tells
+  whether an invite exists, is used, or was guessed nearly right.
 * Limits (#354): each caller has its own rate limit. The route's global cap
   counts only requests whose lookup names no live invite, so a flood can't
   block a real pairing; over it, the refusal is the same 400. Wrong MACs end
@@ -188,12 +189,27 @@ def _invite_for(db: Session, lookup: object) -> FederationInvite | None:
     )
 
 
+def _live_lookup(db: Session, lookup: object) -> bool:
+    """Whether ``lookup`` names an invite whose key is still set, without
+    taking its lock: a row another request holds is still live, so it must
+    not fall under the global cap (#354 review)."""
+    if not isinstance(lookup, str) or len(lookup) != 4:
+        return False
+    found = db.scalar(
+        select(FederationInvite.id).where(
+            FederationInvite.lookup_hash == lookup_hash(lookup.upper()),
+            FederationInvite.key.is_not(None),
+        )
+    )
+    return found is not None
+
+
 def _check_mac(
     db: Session, invite: FederationInvite | None, raw: bytes, mac: str, now: datetime
 ) -> bytes:
     """The invite's key if ``mac`` is right. A missing invite still does the
     HMAC work (on a throwaway key), so timing doesn't say it was missing. A
-    wrong MAC counts against the invite; the fifth ends it."""
+    wrong MAC counts against the invite; the :data:`MAX_ATTEMPTS`-th ends it."""
     sealed = invite.key if invite is not None else None
     key = base64.b64decode(sealed) if sealed is not None else new_nonce()
     ok = mac_matches(key, raw, mac)
@@ -230,7 +246,9 @@ def pair_step(
         body = None
     lookup = body.get("lookup") if isinstance(body, dict) else None
     invite = _invite_for(db, lookup)
-    if (invite is None or invite.key is None) and over_global():
+    if (invite is None or invite.key is None) and (
+        not _live_lookup(db, lookup) and over_global()
+    ):
         raise _Refuse("busy")  # the flood's own bucket, not the invite's
     _check_mac(db, invite, raw, mac, now)  # before anything else is looked at
     if invite is None:  # pragma: no cover - _check_mac refused already
