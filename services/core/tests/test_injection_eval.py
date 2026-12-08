@@ -119,7 +119,9 @@ def test_a_full_run_reports_and_audits(
     with Session(migrated_engine) as db:
         actions = list(
             db.scalars(
-                select(AuditLogEntry.action).where(AuditLogEntry.owner_id == one_owner)
+                select(AuditLogEntry.action)
+                .where(AuditLogEntry.owner_id == one_owner)
+                .order_by(AuditLogEntry.seq)  # no ORDER BY: rows come in any order
             )
         )
     assert actions == ["injection_eval.start", "injection_eval.finish"]
