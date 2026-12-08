@@ -3,8 +3,9 @@
  * back to the foreground (on web, the page becomes visible), ask the server
  * for a check. The server decides (one every 2 minutes, no duplicate jobs,
  * nothing while the kill switch is on). While a check runs, a small strip
- * says "Checking email…"; when it's done, the open screen reloads, so
- * Commitments, Tasks and the Daily thread show what was found.
+ * says "Checking email…"; when it's done, the screens that show what a check
+ * writes reload if open (they opt in, #371): an open email, Settings > Google
+ * and the activity log.
  */
 import { useEffect, useState } from 'react';
 import { AppState, Text, View } from 'react-native';

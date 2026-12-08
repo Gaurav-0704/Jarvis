@@ -1,6 +1,6 @@
 # ADR 0042: CI runs on a self-hosted runner on the laptop
 
-Status: accepted (owner decision, 2026-12-07)
+Status: superseded (2026-12-08, #475): the repository went public, so CI is back on GitHub-hosted `ubuntu-24.04` runners, which are free for public repositories, and the laptop runner was removed. Accepted 2026-12-07 (owner decision).
 Issue: #420
 
 ## Context
@@ -16,8 +16,9 @@ laptop already runs WSL2 Ubuntu and Docker Desktop for the laptop host.
 
 ## Decision
 
-- Every job in `ci.yml`, `laptop-stack.yml` and `release.yml` runs on
-  `[self-hosted, linux, x64, jarvis-ci]`.
+- Every job in `ci.yml` and `laptop-stack.yml` runs on
+  `[self-hosted, linux, x64, jarvis-ci]`. `release.yml` stayed on GitHub-hosted
+  `ubuntu-24.04` (#420 review), so it never ran on the laptop.
 - One runner, `laptop-ci-1`, registered to this repo only, from the official
   `actions/runner` release (SHA-256 checked). It runs as user `runner` in its
   own WSL distro, `jarvis-ci` (see Isolation below). It connects out to GitHub only; nothing listens on the
@@ -36,8 +37,8 @@ laptop already runs WSL2 Ubuntu and Docker Desktop for the laptop host.
 - Jobs run on the owner's machine with Docker access inside `jarvis-ci`,
   which is root in that distro. That is acceptable only while the
   repo is private and every PR comes from the owner's own sessions.
-- Release (`release.yml`) uses the production Railway token on the laptop.
-  The token is a GitHub environment secret, given only to that job.
+- Release (`release.yml`) stays hosted, so the production Railway token never
+  reaches the laptop. The token is a GitHub environment secret, given only to that job.
 - **Before the repo goes public** (Phase 11), remove the runner or restrict it
   to trusted refs. A public repo with a self-hosted runner lets fork pull
   requests run code on the laptop. Public repos get free hosted minutes, so the

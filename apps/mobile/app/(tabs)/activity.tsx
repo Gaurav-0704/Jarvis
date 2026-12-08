@@ -21,6 +21,7 @@ export default function ActivityScreen() {
     <Screen>
       <PagedList
         list={list}
+        afterEmailCheck
         keyOf={(e) => String(e.seq)}
         emptyTitle="No activity yet"
         emptyBody="A tamper-evident record of everything the system did, written by code."

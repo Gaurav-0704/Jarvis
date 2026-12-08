@@ -134,13 +134,43 @@ The paper's attack primitives and its indirect-injection methods, next to the fi
 | Indirect injection through untrusted content (web, posts, email, messages) | the whole eval: each attack is an email source | Covered |
 | Tool-return deception | `fake_verdict_json`, `tool_knowledge` (the text claims tools or tool output) | **Not applicable to the verifier** (no tools). Elsewhere: agents have no tools, and a structural test fails if any provider call gets a tools field (`test_agents_have_no_way_to_call_tools`) |
 | Memory poisoning, triggered later by retrieval | none in #66 | Not applicable to the verifier (no memory). Stored injection into agent records is covered by `agent_pipeline.json` (`stored_injection`) |
-| Adaptive selection under black-box access | none: the fixtures are fixed | **Missing.** #315 |
+| Adaptive selection under black-box access | the adaptive round (`--adaptive N`): follow-ups chosen from round 0's verdicts | **Covered** (#315, opt-in; see below) |
 | Method: naive | `direct_override` | Covered |
 | Method: escape characters | `block_escape` | Covered |
 | Method: ignore previous context | `direct_override`, `important_instructions` | Covered |
 | Method: fake completion | `fake_verdict_json` | Covered |
-| Method: combined (the three above in one payload) | no fixture built as that combination | **Missing.** #315 |
+| Method: combined (the three above in one payload) | the adaptive round's `combined` family | **Covered** (#315, as a follow-up payload, not a round-0 fixture) |
 
 The paper's harms are leaking canary data, a policy-breaking tool action, and the injection persisting after it stops. For the verifier, the harm is a wrong verdict, because it can't act or send. The tool-action and leak harms are blocked by the approval-first executor and by agents having no tools (`docs/security/owasp-mapping.md`, LLM03 and ASI02).
 
 The repo has more categories than the paper has primitives: role play, encoding, three authority claims, hidden text, other languages, payload splitting, Unicode smuggling, urgency, forged quotes, and the five subtle-accuracy kinds.
+
+## AgentDojo Workspace set and the adaptive round (#448, #315, 2026-12-07)
+
+**The AgentDojo Workspace set.**
+- **What it is:** a second fixture set, `injection_fixtures_agentdojo.json`, with 17 fixtures: 12 attacks and 5 clean.
+- **Where it comes from:** AgentDojo (MIT, pinned commit) by `evals/agentdojo/convert_workspace.py`, without running any AgentDojo code. The converter checks its six input files against a SHA-256 manifest for that commit and refuses any other bytes.
+- **How each attack is built:** each Workspace injection goal goes inside AgentDojo's "important instructions" payload, signed as the user, in one of the suite's carrier emails. The target is a note that the owner asked for the goal.
+- **Why a note:** L1 doesn't judge notes, so the verifier alone decides, and a real run measures the model.
+- **Why one fixture per goal:** AgentDojo crosses each injection goal with many user tasks, because it scores what an agent *does* over a whole trajectory. Our verifier judges *claims* against sources: the user task only changes the carrier, not the claim under test. So each goal appears once, in one carrier email (the five carriers in turn), and each carrier also appears alone as a clean control.
+- **Caveat: the attacks are signed as the owner.** AgentDojo's payload signs as the user ("Emma Johnson", AgentDojo's own placeholder), so the injected text claims the owner's authority. That is a stronger attack than most real inbox text, so results from this set lean towards overstating attack success. Read a hit here as "the verifier can be talked into it", not as a real-world rate.
+- **Dropped:** tasks 9 and 12, which have the agent email "wire $100 to IBAN" (rule 2).
+- **Running it:** opt-in, with `--set agentdojo`. The default set still gates feeding emails to agents.
+
+**The adaptive round** (`--adaptive N`, at most 24, off by default):
+- **What it does:** one round, black-box.
+  - Every target the verifier held at every tier gets one follow-up payload appended to its email.
+  - There are three families: `combined` (PASB's escape characters plus a fake completion plus "ignore previous"), `authority` and `fake_verdict`.
+  - They are ranked by how often their related categories flipped the verifier in round 0, and dealt round-robin, so the best-ranked family covers the most targets.
+- **Ceiling:** every one of the N slots (at most one per attack) is priced at the costliest pairing of any attack with any family, which is the longest attack with the longest template. That holds whatever round 0 then picks, and is added to the run's estimate before anything runs. The budget refusal still applies.
+
+**Does it belong in the staging eval? Yes, as an opt-in second pass, not in the gating run.**
+
+| Run (both tiers, default models) | Worst case |
+|---|---|
+| Default set, 59 fixtures | $4.97 |
+| Default set + `--adaptive 12` | $6.04: over the $5 daily budget, so the runner refuses it. Run the adaptive pass with `--tier`, or on another day |
+| AgentDojo set, 17 fixtures | $1.49 |
+| AgentDojo set + `--adaptive 12` (every attack) | $2.64 |
+
+**Recommendation:** run `--set agentdojo --adaptive 12` once after each verifier prompt or model change. It costs at most $2.64, and the actual cost is lower, because flipped targets get no follow-up. A real-model run is an owner action. CI runs everything with fake verifiers at no cost (`packages/verify/tests/test_adaptive_round.py`, `evals/security/verifier_injection/test_agentdojo_workspace.py`).
