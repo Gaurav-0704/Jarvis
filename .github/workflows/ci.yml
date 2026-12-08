@@ -12,9 +12,8 @@ on:
   schedule:
     - cron: "17 9 * * 1"
 
-# Every job runs on the free self-hosted runner on the laptop (ADR 0042, #420):
-# one runner, so jobs run one at a time and their fixed ports don't clash.
-# Before the repo goes public, move back to ubuntu-24.04 (docs/ci-runner.md).
+# GitHub-hosted runners: free for a public repository. The laptop runner
+# (ADR 0042) was retired when the repository went public (#475).
 
 permissions:
   contents: read
@@ -31,35 +30,13 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 
 jobs:
-  # Only the owner's own branches run on the laptop runner (ADR 0042, #420
-  # review): Dependabot and fork PRs fail here, so nothing from them runs on
-  # the laptop and the CI result fails. Their bumps are re-created on an
-  # owner branch. No checkout: this job runs no code from the PR.
-  trusted:
-    name: Trusted source
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
-    timeout-minutes: 2
-    steps:
-      - name: Refuse Dependabot and fork pull requests on the laptop
-        env:
-          EVENT: ${{ github.event_name }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          if [ "$EVENT" = "pull_request" ] && { [ "$AUTHOR" = "dependabot[bot]" ] || [ "$HEAD_REPO" != "$REPO" ]; }; then
-            echo "::error::Not run on the laptop runner: Dependabot or fork PR (ADR 0042). Re-create the change on an owner branch."
-            exit 1
-          fi
-
   # Which parts a change touches (#308): jobs a change can't affect are
   # skipped on pull requests to stay inside the Actions budget. Pushes to main
   # run everything. Python tests, the secret scan and the migrations check
   # always run (repo tests read the docs and CLAUDE.md).
   changes:
     name: Changed areas
-    needs: trusted
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       code: ${{ steps.areas.outputs.code }}
@@ -101,8 +78,7 @@ jobs:
 
   python:
     name: Python (ruff, mypy, pytest)
-    needs: trusted
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
@@ -154,7 +130,7 @@ jobs:
     # scripted fake model, on a fresh database. No network beyond the runner,
     # no keys; it never calls a real model.
     name: Smoke test (core + fake model)
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
@@ -192,7 +168,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Core image (build, run, probe)
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -207,7 +183,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     name: TypeScript (eslint, tsc, jest)
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -241,8 +217,7 @@ jobs:
 
   secret-scan:
     name: Secret scan (gitleaks)
-    needs: trusted
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,8 +238,7 @@ jobs:
     # A migration already on main has run (or will run) on staging and
     # production; it must never be edited or removed. Fix forward instead.
     name: Migrations on main unchanged
-    needs: trusted
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -278,7 +252,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.deps == 'true'
     name: Dependency audit (pip-audit, npm audit)
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -310,7 +284,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Security evals
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
@@ -352,8 +326,8 @@ jobs:
   ci-ok:
     name: CI result
     if: always()
-    needs: [trusted, changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    needs: [changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Check every job
