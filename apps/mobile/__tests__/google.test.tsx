@@ -549,7 +549,7 @@ describe('signed approvals (ADR 0022)', () => {
       approveVerify: jest.fn(async () => ({ ...PENDING, status: 'approved' })),
     });
     await act(async () => {
-      fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+      fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
     await waitFor(() => expect(approval).toHaveBeenCalled());
     await act(async () => {
