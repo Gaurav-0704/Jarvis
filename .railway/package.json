@@ -3,6 +3,6 @@
   "private": true,
   "description": "Railway Infrastructure as Code for the core service (issue #23). Types and runner for railway.ts only; nothing here ships.",
   "dependencies": {
-    "railway": "3.17.0"
+    "railway": "3.20.3"
   }
 }
