@@ -72,25 +72,24 @@ class RedactorClient:
         self._transport = transport
 
     async def redact(
-        self, texts: Sequence[str], *, scope: str | None = None
+        self, texts: Sequence[str], *, scope: str
     ) -> list[tuple[str, list[str]]]:
         """Redacted texts and kinds, in order; raise on any failure.
-        ``scope`` (the owner) partitions the sidecar's result cache (#280)."""
+        ``scope`` (the owner) partitions the sidecar's result cache (#280);
+        the sidecar refuses a request without one."""
         out: list[tuple[str, list[str]]] = []
         for batch in _batches(list(texts)):
             out += await self._redact_batch(batch, scope)
         return out
 
     async def _redact_batch(
-        self, texts: list[str], scope: str | None
+        self, texts: list[str], scope: str
     ) -> list[tuple[str, list[str]]]:
         # UTF-8 as is, not \u escapes: non-Latin text would grow up to 6x.
         # A lone surrogate (from a malformed email) has no UTF-8 form: it is
         # sent, and so reaches the model, as "?" rather than refusing every
         # call with that text for ever.
-        request: dict[str, object] = {"texts": texts}
-        if scope is not None:
-            request["scope"] = scope
+        request: dict[str, object] = {"texts": texts, "scope": scope}
         payload = json.dumps(request, ensure_ascii=False).encode("utf-8", "replace")
         async with httpx2.AsyncClient(
             base_url=self._base,

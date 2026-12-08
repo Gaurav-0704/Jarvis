@@ -75,7 +75,10 @@ def _call(
 
 def test_redacts_with_the_token(base: tuple[str, int]) -> None:
     status, out = _call(
-        base, "POST", "/redact", {"texts": ["I live at 1 Baker Street", "hi"]}
+        base,
+        "POST",
+        "/redact",
+        {"texts": ["I live at 1 Baker Street", "hi"], "scope": "a"},
     )
     assert status == 200
     assert out["texts"] == ["I live at 1 [REDACTED:MODEL_STREET_ADDRESS]", "hi"]
@@ -90,7 +93,9 @@ def test_redacts_with_the_token(base: tuple[str, int]) -> None:
 def test_every_route_needs_the_token(
     base: tuple[str, int], method: str, path: str, token: str | None
 ) -> None:
-    status, out = _call(base, method, path, {"texts": ["hunter2"]}, token=token)
+    status, out = _call(
+        base, method, path, {"texts": ["hunter2"], "scope": "a"}, token=token
+    )
     assert status == 401 and out == {"error": "unauthorized"}
 
 
@@ -107,6 +112,9 @@ def test_health_with_the_token(base: tuple[str, int]) -> None:
         {"texts": ["x"] * 65},
         {"texts": ["x"], "scope": 7},
         {"texts": ["x"], "scope": "s" * 65},
+        {"texts": ["x"]},  # no scope: refused, not a shared partition
+        {"texts": ["x"], "scope": ""},
+        {"texts": ["x"], "scope": None},
     ],
 )
 def test_bad_bodies_are_refused(base: tuple[str, int], body: object) -> None:
@@ -133,7 +141,9 @@ def test_a_failing_detector_is_a_500_so_the_core_fails_closed() -> None:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        status, out = _call(server.server_address, "POST", "/redact", {"texts": ["x"]})
+        status, out = _call(
+            server.server_address, "POST", "/redact", {"texts": ["x"], "scope": "a"}
+        )
         assert status == 500 and out == {"error": "detect_failed"}
     finally:
         server.shutdown()
@@ -218,6 +228,139 @@ def test_the_cache_is_bounded_least_recently_used_first() -> None:
     assert cache.get("s", "big") == ("y" * 9, ["K"])
 
 
+def test_a_64_character_scope_is_accepted_and_kept_apart() -> None:
+    """The core sends a 32-character owner hex; the limit is 64 (65 is
+    refused, in ``test_bad_bodies_are_refused``)."""
+    server, scored = _counting_server()
+    try:
+        for scope in ("s" * 64, "s" * 64, "t" * 64):
+            status, out = _call(
+                server.server_address,
+                "POST",
+                "/redact",
+                {"texts": ["pw hunter2"], "scope": scope},
+            )
+            assert (status, out["texts"]) == (200, ["pw [REDACTED:MODEL_PASSWORD]"])
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert scored == ["pw hunter2", "pw hunter2"]  # the repeat was a hit
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_result_expires_after_its_ttl_even_if_used() -> None:
+    clock = FakeClock()
+    cache = ResultCache(ttl=3600, clock=clock)
+    cache.put("s", "text", "redacted", ["K"])
+    clock.now += 3599
+    assert cache.get("s", "text") == ("redacted", ["K"])  # control: still fresh
+    clock.now += 1  # a hit didn't extend it: 3600 s after it was stored
+    assert cache.get("s", "text") is None and len(cache) == 0
+    # Stored again, it lives a full TTL from then.
+    cache.put("s", "text", "redacted", ["K"])
+    clock.now += 3599
+    assert cache.get("s", "text") == ("redacted", ["K"])
+
+
+def test_the_sweep_drops_expired_results_without_a_request() -> None:
+    clock = FakeClock()
+    cache = ResultCache(ttl=3600, clock=clock)
+    cache.put("s", "old", "1", [])
+    clock.now += 1800
+    cache.put("s", "new", "2", [])
+    clock.now += 1800
+    assert cache.sweep() == 1 and len(cache) == 1  # "old" went, "new" stays
+    assert cache.get("s", "new") == ("2", [])
+    # Its bytes were freed too: a result the size of the whole budget fits.
+    small = ResultCache(max_bytes=4, ttl=10, clock=clock)
+    small.put("s", "a", "xxxx", [])
+    clock.now += 10
+    assert small.sweep() == 1
+    small.put("s", "b", "yyyy", [])
+    assert small.get("s", "b") == ("yyyy", [])
+
+
+def test_the_server_sweeps_on_a_timer() -> None:
+    clock = FakeClock()
+    cache = ResultCache(ttl=10, clock=clock)
+    cache.put("s", "text", "r", [])
+    stop = srv.start_sweeper(cache, every=0.01)
+    try:
+        threading.Event().wait(0.05)
+        assert len(cache) == 1  # control: several sweeps, nothing expired yet
+        clock.now += 10
+        for _ in range(500):
+            if len(cache) == 0:
+                break
+            threading.Event().wait(0.01)
+        assert len(cache) == 0
+    finally:
+        stop.set()
+
+
+def test_the_sweeper_survives_a_failing_sweep() -> None:
+    clock = FakeClock()
+    cache = ResultCache(ttl=10, clock=clock)
+    cache.put("s", "text", "r", [])
+    calls = {"n": 0}
+    real = cache.sweep
+
+    def flaky() -> int:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        return real()
+
+    cache.sweep = flaky  # type: ignore[method-assign]
+    clock.now += 10
+    stop = srv.start_sweeper(cache, every=0.01)
+    try:
+        for _ in range(500):
+            if len(cache) == 0:
+                break
+            threading.Event().wait(0.01)
+        assert calls["n"] >= 2 and len(cache) == 0
+    finally:
+        stop.set()
+
+
+def test_closing_the_server_stops_its_sweeper() -> None:
+    server = srv.serve("127.0.0.1", 0, TOKEN, fake_detect)
+    assert isinstance(server, srv._Server)
+    assert not server.sweeper_stop.is_set()
+    server.server_close()
+    assert server.sweeper_stop.is_set()
+
+
+def test_expired_results_are_evicted_before_fresh_ones() -> None:
+    clock = FakeClock()
+    cache = ResultCache(max_entries=2, ttl=10, clock=clock)
+    cache.put("s", "old", "1", [])
+    clock.now += 5
+    cache.put("s", "fresh", "2", [])
+    assert cache.get("s", "old") == ("1", [])  # "old" is now the most recent
+    clock.now += 5  # "old" has expired, "fresh" hasn't
+    cache.put("s", "new", "3", [])
+    assert cache.get("s", "fresh") == ("2", []) and cache.get("s", "new") == ("3", [])
+
+
+def test_the_default_ttl_is_an_hour() -> None:
+    clock = FakeClock()
+    cache = ResultCache(clock=clock)
+    cache.put("s", "text", "r", [])
+    clock.now += 3599
+    assert cache.get("s", "text") is not None
+    clock.now += 1
+    assert cache.get("s", "text") is None
+
+
 def test_a_short_token_is_refused() -> None:
     with pytest.raises(ValueError, match="32"):
         srv.make_handler("short", fake_detect)
@@ -288,9 +431,11 @@ def test_work_past_the_core_timeout_stops_and_frees_the_slot(
     the core treats as a failure: fail closed)."""
     monkeypatch.setattr(srv, "WORK_DEADLINE", -1.0)
     for _ in range(srv.MAX_CONCURRENT + 1):  # slots are released every time
-        assert _call(base, "POST", "/redact", {"texts": ["a"]})[0] == 503
+        assert _call(base, "POST", "/redact", {"texts": ["a"], "scope": "a"})[0] == 503
     monkeypatch.setattr(srv, "WORK_DEADLINE", 58.0)
-    assert _call(base, "POST", "/redact", {"texts": ["a"]})[0] == 200  # control
+    assert (
+        _call(base, "POST", "/redact", {"texts": ["a"], "scope": "a"})[0] == 200
+    )  # control
 
 
 def test_a_request_with_nothing_new_answers_while_every_slot_is_busy() -> None:
@@ -311,7 +456,12 @@ def test_a_request_with_nothing_new_answers_while_every_slot_is_busy() -> None:
     busy = [
         threading.Thread(
             target=_call,
-            args=(server.server_address, "POST", "/redact", {"texts": [f"new {i}"]}),
+            args=(
+                server.server_address,
+                "POST",
+                "/redact",
+                {"texts": [f"new {i}"], "scope": "a"},
+            ),
         )
         for i in range(srv.MAX_CONCURRENT)
     ]

@@ -12,17 +12,26 @@ hash of the caller's scope and the text, and only new messages are scored.
 * **Bounded:** at most :data:`MAX_ENTRIES` results and :data:`MAX_BYTES` of
   text; the least recently used go first. Never written to disk, never
   logged: the texts are the owner's.
+* **Short-lived:** a result is dropped :data:`TTL_SECONDS` after it was
+  stored, used or not (a hit doesn't extend it), so redacted text doesn't
+  stay in memory for the life of the process. The server sweeps every
+  :data:`SWEEP_SECONDS` even when no request comes.
 """
 
 from __future__ import annotations
 
 import hashlib
 import threading
+import time
 from collections import OrderedDict
+from collections.abc import Callable
 
 MAX_ENTRIES = 4096
 MAX_BYTES = 32 * 1024 * 1024  # the redacted texts kept, as UTF-8
+MIN_SCOPE = 1
 MAX_SCOPE = 64
+TTL_SECONDS = 3600.0
+SWEEP_SECONDS = 60.0
 
 
 def _key(scope: str, text: str) -> bytes:
@@ -39,12 +48,22 @@ class ResultCache:
     """Redacted text and kinds per (scope, text), least recently used out."""
 
     def __init__(
-        self, max_entries: int = MAX_ENTRIES, max_bytes: int = MAX_BYTES
+        self,
+        max_entries: int = MAX_ENTRIES,
+        max_bytes: int = MAX_BYTES,
+        *,
+        ttl: float = TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._max_entries = max_entries
         self._max_bytes = max_bytes
+        self._ttl = ttl
+        self._clock = clock
         self._lock = threading.Lock()
-        self._items: OrderedDict[bytes, tuple[str, list[str], int]] = OrderedDict()
+        # key -> (redacted, kinds, size in bytes, expires at)
+        self._items: OrderedDict[bytes, tuple[str, list[str], int, float]] = (
+            OrderedDict()
+        )
         self._bytes = 0
 
     def get(self, scope: str, text: str) -> tuple[str, list[str]] | None:
@@ -53,8 +72,24 @@ class ResultCache:
             item = self._items.get(key)
             if item is None:
                 return None
+            if item[3] <= self._clock():
+                del self._items[key]
+                self._bytes -= item[2]
+                return None
             self._items.move_to_end(key)
             return item[0], list(item[1])
+
+    def sweep(self) -> int:
+        """Drop every expired result; returns how many went."""
+        with self._lock:
+            return self._sweep_locked()
+
+    def _sweep_locked(self) -> int:
+        now = self._clock()
+        gone = [k for k, item in self._items.items() if item[3] <= now]
+        for k in gone:
+            self._bytes -= self._items.pop(k)[2]
+        return len(gone)
 
     def put(self, scope: str, text: str, redacted: str, kinds: list[str]) -> None:
         size = len(redacted.encode("utf-8", "replace"))
@@ -65,10 +100,14 @@ class ResultCache:
             old = self._items.pop(key, None)
             if old is not None:
                 self._bytes -= old[2]
-            self._items[key] = (redacted, list(kinds), size)
+            expires = self._clock() + self._ttl
+            self._items[key] = (redacted, list(kinds), size, expires)
             self._bytes += size
+            if len(self._items) > self._max_entries or self._bytes > self._max_bytes:
+                # Expired results go first, before a fresh one is evicted.
+                self._sweep_locked()
             while len(self._items) > self._max_entries or self._bytes > self._max_bytes:
-                _, (_, _, gone) = self._items.popitem(last=False)
+                _, (_, _, gone, _) = self._items.popitem(last=False)
                 self._bytes -= gone
 
     def __len__(self) -> int:

@@ -380,7 +380,7 @@ class FakeSecondLayer:
         self.answer = answer
 
     async def redact(
-        self, texts: Sequence[str], *, scope: str | None = None
+        self, texts: Sequence[str], *, scope: str
     ) -> list[tuple[str, list[str]]]:
         self.seen.append(list(texts))
         self.scopes.append(scope)
@@ -468,7 +468,7 @@ async def test_a_second_layer_that_drops_a_regex_marker_refuses_the_call(
 
     class PutsItBack(FakeSecondLayer):
         async def redact(
-            self, texts: Sequence[str], *, scope: str | None = None
+            self, texts: Sequence[str], *, scope: str
         ) -> list[tuple[str, list[str]]]:
             return [(t.replace("[REDACTED:CARD]", CARD), []) for t in texts]
 

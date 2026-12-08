@@ -1,8 +1,9 @@
 """The redactor sidecar's HTTP server (#155, ADR 0033).
 
 * ``POST /redact`` ``{"texts": [...], "scope": "..."}``
-  -> ``{"texts": [...], "kinds": [[...]]}``. ``scope`` is optional: the
-  caller's partition of the result cache (#280).
+  -> ``{"texts": [...], "kinds": [[...]]}``. ``scope`` (1-64 characters) is
+  required: the caller's partition of the result cache (#280). A request
+  without one is refused, never put in a shared partition.
 * ``GET /health`` -> ``{"ok": true}``
 
 Every route needs ``Authorization: Bearer <token>`` (CLAUDE.md rule 13), the
@@ -24,7 +25,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from jarvis_redactor.cache import MAX_SCOPE, ResultCache
+from jarvis_redactor.cache import MAX_SCOPE, MIN_SCOPE, SWEEP_SECONDS, ResultCache
 from jarvis_redactor.detector import Detect, apply
 
 logger = logging.getLogger("jarvis_redactor")
@@ -113,13 +114,13 @@ def make_handler(
             try:
                 body = json.loads(self.rfile.read(length))
                 texts = body["texts"]
-                scope = body.get("scope", "")
+                scope = body["scope"]
                 if (
                     not isinstance(texts, list)
                     or len(texts) > MAX_TEXTS
                     or not all(isinstance(t, str) for t in texts)
                     or not isinstance(scope, str)
-                    or len(scope) > MAX_SCOPE
+                    or not MIN_SCOPE <= len(scope) <= MAX_SCOPE
                 ):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
@@ -187,5 +188,40 @@ def serve(
     detect: Detect,
     cache: ResultCache | None = None,
 ) -> ThreadingHTTPServer:
-    """A server ready to ``serve_forever()``."""
-    return ThreadingHTTPServer((host, port), make_handler(token, detect, cache))
+    """A server ready to ``serve_forever()``. A daemon thread sweeps expired
+    results from the cache every :data:`SWEEP_SECONDS`; ``server_close()``
+    stops it."""
+    results = cache if cache is not None else ResultCache()
+    return _Server((host, port), make_handler(token, detect, results), results)
+
+
+class _Server(ThreadingHTTPServer):
+    """The HTTP server and its cache's sweeper, closed together."""
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        handler: type[BaseHTTPRequestHandler],
+        cache: ResultCache,
+    ) -> None:
+        super().__init__(address, handler)
+        self.sweeper_stop = start_sweeper(cache)
+
+    def server_close(self) -> None:
+        self.sweeper_stop.set()
+        super().server_close()
+
+
+def start_sweeper(cache: ResultCache, every: float = SWEEP_SECONDS) -> threading.Event:
+    """Sweep ``cache`` every ``every`` seconds until the returned event is set."""
+    stop = threading.Event()
+
+    def run() -> None:
+        while not stop.wait(every):
+            try:
+                cache.sweep()
+            except Exception as exc:  # keep sweeping: the TTL depends on it
+                logger.error("cache sweep failed", extra={"error": type(exc).__name__})
+
+    threading.Thread(target=run, name="cache-sweeper", daemon=True).start()
+    return stop

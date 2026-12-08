@@ -254,7 +254,7 @@ class SecondLayer(Protocol):
     """
 
     async def redact(
-        self, texts: Sequence[str], *, scope: str | None = None
+        self, texts: Sequence[str], *, scope: str
     ) -> list[tuple[str, list[str]]]:
         """Redact ``texts``; raise on any failure."""
         ...
