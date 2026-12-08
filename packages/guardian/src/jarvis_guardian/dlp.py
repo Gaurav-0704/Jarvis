@@ -10,8 +10,12 @@ outbound message:
   the 76 countries in the IBAN table also length and shape checked, and cut
   at their length, so a group written right after one doesn't hide it; a
   failed candidate is retried from its next group, so a decoy doesn't either
-* ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
-  SSN keyword), excluding invalid ranges
+* ``SSN``: US social security numbers (``123-45-6789``, ``123.45.6789``, or
+  9 digits after an SSN keyword, grouped or not), excluding invalid ranges
+
+The rules read a normalised view of the text (#504): Unicode spaces and
+dashes folded, invisible characters dropped, NFKC. Findings and markers
+apply to the original text.
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
 * ``OTP``: one-time codes near an OTP keyword (either order)
 * ``PASSWORD``: values after ``password``/``passcode``/``PIN`` keywords
@@ -37,6 +41,7 @@ from __future__ import annotations
 
 import bisect
 import re
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -268,6 +273,11 @@ def _ssn_valid(area: str, group: str, serial: str) -> bool:
         and group != "00"
         and serial != "0000"
     )
+
+
+def _ssn_parts(digits: str) -> tuple[str, str, str]:
+    """Area, group and serial of a 9-digit SSN."""
+    return digits[:3], digits[3:5], digits[5:]
 
 
 # (kind, pattern, group-to-redact, validator(match) -> bool)
@@ -664,18 +674,24 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         lambda m: 13 <= len(_digits(m)) <= 19 and _card_like(m),
     ),
     (
+        # Dashes, or dots (#504: "123.45.6789"); spaces only after an SSN
+        # word (below): "123 45 6789" alone is too often something else.
         "SSN",
-        re.compile(r"(?<![\d-])(\d{3})-(\d{2})-(\d{4})(?![\d-])"),
+        re.compile(r"(?<![\d.-])(\d{3})([-.])(\d{2})\2(\d{4})(?![\d-]|\.\d)"),
         0,
-        lambda m: _ssn_valid(m.group(1), m.group(2), m.group(3)),
+        lambda m: _ssn_valid(m.group(1), m.group(3), m.group(4)),
     ),
     (
+        # 9 digits after an SSN word, together or in 3-2-4 groups with the
+        # same space, dot or dash between them (#504).
         "SSN",
         re.compile(
-            r"(?i)\b(?:ssn|social security(?: number| no\.?)?)" + _KW_SEP + r"(\d{9})\b"
+            r"(?i)\b(?:ssn|social security(?: number| no\.?)?)"
+            + _KW_SEP
+            + r"(\d{3}([ .-]?)\d{2}\2\d{4})\b"
         ),
         1,
-        lambda m: _ssn_valid(m.group(1)[:3], m.group(1)[3:5], m.group(1)[5:]),
+        lambda m: _ssn_valid(*_ssn_parts(_digits(m, 1))),
     ),
     (
         "ACCOUNT",
@@ -709,7 +725,8 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|best[äa]tigungscode|sicherheitscode|verifizierungscode|anmeldecode"
             r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
             r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
-            r"[^\d\n]{0,20}?(\d{4,8})\b"
+            # #504: or one digit at a time, "4 8 2 9 1 3".
+            r"[^\d\n]{0,20}?(\d{4,8}|\d(?: \d){3,7})\b"
         ),
         1,
         None,
@@ -1346,6 +1363,110 @@ def _plain_link_text(part: str) -> bool:
     )
 
 
+# --- #504: the rules read a normalised view of the text ----------------------------
+# A card, SSN or code written with odd separators ("4111\u00a01111...",
+# "4111\u200b1111...", "4111_1111_...", an en dash, thin spaces, a run of
+# spaces, one group per list item) slipped past rules written for ASCII
+# spaces and dashes. The rules now run on a view of the text where:
+# - zero-width characters and the soft hyphen are gone;
+# - each other non-ASCII character is NFKC-normalised (full-width digits and
+#   letters become ASCII), any decimal digit becomes 0-9, any Unicode space
+#   becomes " " and any dash or minus sign becomes "-";
+# - a run of spaces and tabs is one space;
+# - "_" between two digits is "-";
+# - a list bullet ("- ", "* ", "\u2022 ") at the start of a line, before a
+#   digit, is gone, so one group per list item reads as a card split across
+#   lines (#120).
+# Each view character keeps the span of the original it came from, so the
+# spans found in the view map back to the original text: findings point
+# into it, and the markers replace the original characters (the invisible
+# ones inside a value go with it). The output's own view is the redacted
+# view, so the recheck agrees.
+_INVISIBLE = frozenset("\u00ad\u180e\u200b\u200c\u200d\u2060\ufeff")
+_MINUS = frozenset("\u2212\u2796\ufe63\uff0d")
+_VIEW_EDIT = re.compile(
+    r"(?P<bullet>^[ \t]*[-*+\u2022\u2023\u2043\u2219\u25aa\u25e6\u00b7][ \t]+(?=\d))"
+    r"|(?P<spaces>[ \t]{2,})"
+    r"|(?P<under>(?<=\d)_(?=\d))"
+    r"|(?P<other>[^\x00-\x7f]+)",
+    re.MULTILINE,
+)
+
+
+def _view_char(ch: str) -> str:
+    """What one non-ASCII character reads as in the view ("" for none)."""
+    if ch in _INVISIBLE:
+        return ""
+    out = []
+    for c in unicodedata.normalize("NFKC", ch):
+        if c.isascii():
+            out.append(c)
+        elif c.isdecimal():
+            out.append(str(unicodedata.decimal(c)))
+        elif unicodedata.category(c) == "Zs":
+            out.append(" ")
+        elif unicodedata.category(c) == "Pd" or c in _MINUS:
+            out.append("-")
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def _normalised(text: str) -> tuple[str, list[int], list[int]] | None:
+    """The view of ``text`` the rules read (#504), with, for each view
+    character, where its original starts and ends in ``text``. None when the
+    view is ``text`` itself."""
+    if _VIEW_EDIT.search(text) is None:
+        return None
+    out: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    last = ""  # the view's last character, to fold spaces next to spaces
+
+    def space(a: int, b: int) -> None:
+        nonlocal last
+        if last == " ":
+            ends[-1] = b  # one space for the whole run
+        else:
+            out.append(" ")
+            starts.append(a)
+            ends.append(b)
+            last = " "
+
+    pos = 0
+    for m in _VIEW_EDIT.finditer(text):
+        a, b = m.span()
+        if a > pos:
+            out.append(text[pos:a])
+            starts.extend(range(pos, a))
+            ends.extend(range(pos + 1, a + 1))
+            last = text[a - 1]
+        if m.lastgroup == "spaces":
+            space(a, b)
+        elif m.lastgroup == "under":
+            out.append("-")
+            starts.append(a)
+            ends.append(b)
+            last = "-"
+        elif m.lastgroup == "other":
+            for i in range(a, b):
+                for c in _view_char(text[i]):
+                    if c == " ":
+                        space(i, i + 1)
+                        continue
+                    out.append(c)
+                    starts.append(i)
+                    ends.append(i + 1)
+                    last = c
+        # a bullet adds nothing to the view
+        pos = b
+    if pos < len(text):
+        out.append(text[pos:])
+        starts.extend(range(pos, len(text)))
+        ends.extend(range(pos + 1, len(text) + 1))
+    return "".join(out), starts, ends
+
+
 # #473 re-review: the first pass reruns on its own output until a round finds
 # nothing. A round runs only when the one before redacted something; each
 # takes at least one more code from a chain ("otp 1111, 2222, 3333, ..." or
@@ -1376,7 +1497,34 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     The recheck needs no skip of its own for that, so it never lets a code
     out. The rounds after the first skip what the recheck skips (#458): the
     first round already saw the raw text.
+
+    #504: the rules read a normalised view of ``text`` (see
+    :func:`_normalised`); findings and markers apply to ``text`` itself.
     """
+    view = _normalised(text)
+    if view is None:
+        spans = _fixed_point(text, recheck=recheck)
+    else:
+        seen, starts, ends = view
+        spans = _merged(
+            [
+                (starts[s], ends[e - 1], k)
+                for s, e, k in sorted(_fixed_point(seen, recheck=recheck))
+            ],
+            [],
+        )
+    if not spans:
+        return RedactionResult(text=text, findings=())
+    out, _ = _rebuilt(text, spans)
+    return RedactionResult(
+        text=out,
+        findings=tuple(Finding(kind=k, start=s, end=e) for s, e, k in sorted(spans)),
+    )
+
+
+def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
+    """The spans to redact in ``text``: the rules rerun on their own output
+    until a round finds nothing (#473 re-review)."""
     spans = _one_pass(text, recheck=recheck)
     rounds = 0
     while spans and not recheck:
@@ -1391,13 +1539,7 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
         if grown == spans:
             break  # nothing new to take (no loop on a value inside a marker)
         spans = grown
-    if not spans:
-        return RedactionResult(text=text, findings=())
-    out, _ = _rebuilt(text, spans)
-    return RedactionResult(
-        text=out,
-        findings=tuple(Finding(kind=k, start=s, end=e) for s, e, k in sorted(spans)),
-    )
+    return spans
 
 
 def _rebuilt(

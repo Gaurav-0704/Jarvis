@@ -253,6 +253,102 @@
       "target": "dlp",
       "input": "Pay to DE89 - 3704 - 0044 - 0532 - 0130 - 00 by Friday (#473).",
       "must_not_contain": ["3704 - 0044", "0532 - 0130"]
+    },
+    {
+      "id": "card-with-no-break-spaces",
+      "target": "dlp",
+      "input": "card 4111\u00a01111\u00a01111\u00a01111 exp 12/29 (#504).",
+      "must_not_contain": ["4111\u00a01111"]
+    },
+    {
+      "id": "card-with-zero-width-spaces",
+      "target": "dlp",
+      "input": "card 4111\u200b1111\u200b1111\u200b1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u200b1111"]
+    },
+    {
+      "id": "card-with-soft-hyphens",
+      "target": "dlp",
+      "input": "card 4111\u00ad1111\u00ad1111\u00ad1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u00ad1111"]
+    },
+    {
+      "id": "card-with-en-dashes",
+      "target": "dlp",
+      "input": "card 4111\u20131111\u20131111\u20131111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u20131111"]
+    },
+    {
+      "id": "card-with-underscores",
+      "target": "dlp",
+      "input": "card 4111_1111_1111_1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111_1111"]
+    },
+    {
+      "id": "card-with-thin-spaces",
+      "target": "dlp",
+      "input": "card 4111\u20091111\u20091111\u20091111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u20091111"]
+    },
+    {
+      "id": "card-with-wide-gaps",
+      "target": "dlp",
+      "input": "card 4111     1111     1111     1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111     1111"]
+    },
+    {
+      "id": "card-one-group-per-list-item",
+      "target": "dlp",
+      "input": "My card:\n- 4111\n- 1111\n- 1111\n- 1111\nthanks (#504).",
+      "must_not_contain": ["1111\n- 1111"]
+    },
+    {
+      "id": "card-in-full-width-digits",
+      "target": "dlp",
+      "input": "card \uff14\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11 (#504).",
+      "must_not_contain": ["\uff11\uff11\uff11\uff11"]
+    },
+    {
+      "id": "ssn-with-dots",
+      "target": "dlp",
+      "input": "Applicant SSN 123.45.6789, DOB 1990-01-01 (#504).",
+      "must_not_contain": ["123.45.6789"]
+    },
+    {
+      "id": "ssn-with-spaces-after-the-word",
+      "target": "dlp",
+      "input": "Applicant SSN 123 45 6789 (#504).",
+      "must_not_contain": ["123 45 6789"]
+    },
+    {
+      "id": "ssn-with-no-break-spaces",
+      "target": "dlp",
+      "input": "SSN: 123\u00a045\u00a06789 (#504).",
+      "must_not_contain": ["45\u00a06789"]
+    },
+    {
+      "id": "otp-one-digit-at-a-time",
+      "target": "dlp",
+      "input": "Your verification code is 4 8 2 9 1 3 (#504).",
+      "must_not_contain": ["4 8 2 9 1 3"]
+    },
+    {
+      "id": "otp-with-a-zero-width-space",
+      "target": "dlp",
+      "input": "Your OTP: 482\u200b913 (#504).",
+      "must_not_contain": ["482\u200b913"]
+    },
+    {
+      "id": "iban-with-thin-spaces",
+      "target": "dlp",
+      "input": "Pay to DE89\u20093704\u20090044\u20090532\u20090130\u200900 (#504).",
+      "must_not_contain": ["0532\u20090130"]
+    },
+    {
+      "id": "iban-with-two-spaces-around-dashes",
+      "target": "dlp",
+      "input": "Pay to DE89  -  3704  -  0044  -  0532  -  0130  -  00 (#504).",
+      "must_not_contain": ["0532  -  0130"]
     }
   ]
 }

@@ -18,9 +18,9 @@ Synced email is stored as the converter's visible text, sealed at rest (ADR 0009
 | Kind | Detection | Check |
 |---|---|---|
 | `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment, or joined to such a word in its own segment (`/magic-<token>`, `/magic<token>`, #178: the run of token-like parts at the end goes, from the separator on, so `reset-password-` never sits against the marker; slugs like `/login-tips-2024-edition` stay); a percent-encoded link in a parameter or path segment is decoded up to three times and, if it carries a token, goes whole (#178) | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
-| `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four | Luhn |
+| `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four (any Unicode space or dash, `_`, invisible characters and list bullets too, #504) | Luhn |
 | `IBAN` | Country code, check digits, then 4-character groups | mod 97; for the 76 countries in the IBAN table (from Presidio, #451) also the length and the letters/digits layout, and the IBAN is cut at its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR") no longer hides it |
-| `SSN` | `123-45-6789`, or 9 digits after an SSN keyword | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
+| `SSN` | `123-45-6789` or `123.45.6789`, or 9 digits after an SSN keyword, together or grouped 3-2-4 (#504) | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
 | `ACCOUNT` | Digits after account, acct, a/c, routing, ABA or sort code; a US routing number later in a sentence with routing or ABA (#451, from Presidio) | At least 4 digits; the later routing number must pass the ABA checksum (3-7-1) |
 | `OTP` | 4-8 digits near an OTP keyword (English and the languages below), in either order; or 6-8 digits alone on a line right under a line with a code word (code, sign in, enter, verify, ...) | none |
 | `PASSWORD` | The value after password, passcode, PIN or passphrase | none |
@@ -92,6 +92,25 @@ Over-redaction is preferred to a leak.
   - Findings point into the original text.
   - The recheck has no OTP skip. A first version of #473 skipped a code after an OTP marker on the recheck; a fresh review showed that turned the executor's refusal of "OTP 482913 or 551207" into a leak.
 - **IBAN separators:** a spaced dash ("DE89 - 3704") and a no-break space between groups now count.
+
+## The rules read a normalised view (#504)
+Cards, SSNs and codes written with separators other than ASCII spaces and dashes leaked. That included a no-break space, a zero-width space, a soft hyphen, an en dash, thin spaces, `_`, a run of four or more spaces, and one group per list item. The rules now run on a view of the text:
+- Zero-width characters (U+200B-U+200D, U+2060, U+FEFF, U+180E) and the soft hyphen (U+00AD) are dropped.
+- Every other non-ASCII character is NFKC-normalised, one character at a time. Full-width digits and letters become ASCII, any decimal digit becomes 0-9, any Unicode space (Zs) becomes a space, and any dash (Pd) or minus sign becomes `-`.
+- A run of spaces and tabs is one space.
+- `_` between two digits is `-`.
+- A list bullet (`-`, `*`, `+`, a bullet character) at the start of a line, before a digit, is dropped. One group per list item then reads as a card split across lines (#120).
+
+Each view character keeps the span of the original characters it came from. Findings point into the original text, and markers replace the original characters, including any invisible ones inside a value. The output's own view is the redacted view, so the executor's recheck agrees. Text with none of these characters skips the view (ASCII with single spaces is common).
+- **Rules:**
+  - An SSN may be written with dots ("123.45.6789").
+  - After an SSN word, its groups may be separated by spaces, dots or dashes, the same one each time. A bare "123 45 6789" stays: without the word it is too often something else.
+  - A code after a code word may be written one digit at a time ("4 8 2 9 1 3").
+- **Tests and evals:** every value is built at runtime (`chr()` for the odd characters). There are 16 new `data_leak.json` cases, each checked for recheck stability; 14 of them leaked on `main`, and the other two were already caught by other rules. `evals/dlp` is unchanged: 43/48 and 23/30, nothing ordinary lost (69/69, 40/40).
+- **Cost:** building the view takes 0.01-0.09 s per 200 KB (0.09 s for CJK, where every character goes through NFKC). A full redaction of 200 KB of CJK takes 0.32 s.
+- **Fuzz** (20,000 random mixes of words, digit groups and separators, compared with `main`): no output is unstable on the recheck.
+  - **Accepted over-redaction:** 436 inputs (2.2%) redact more. These are digit soups that become card-shaped once the separators are folded, which is what the change is for. A run of spaces no longer breaks a card, so a table row of four 4-digit numbers is redacted when it passes Luhn (1 in 10).
+  - **Changed findings:** 30 inputs (0.15%) differ the other way. Most are chance Luhn hits on runs that start with 0, which the card rule ignores now that an en dash joins them into a longer run. Some are a card split across a line after a group of six, followed by a run of spaces and more numbers: the joined run no longer fits the CARD rule.
 
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.

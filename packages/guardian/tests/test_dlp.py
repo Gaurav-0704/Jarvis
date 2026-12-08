@@ -1403,3 +1403,139 @@ def test_an_iban_with_spaced_dashes_or_no_break_spaces(sep: str) -> None:
     once = redact_text(f"Pay to {iban} by Friday")
     assert once == "Pay to [REDACTED:IBAN] by Friday"
     assert redact(once, recheck=True).findings == ()
+
+
+# --- #504: a normalised view (Unicode separators, invisible characters) --------------
+# Odd characters are built with chr() so the source stays ASCII.
+
+_NBSP, _ZWSP, _SHY, _EN, _EM = (
+    chr(0xA0),
+    chr(0x200B),
+    chr(0xAD),
+    chr(0x2013),
+    chr(0x2014),
+)
+_THIN, _NNBSP, _IDEO, _MINUS_SIGN = chr(0x2009), chr(0x202F), chr(0x3000), chr(0x2212)
+_BULLET = chr(0x2022)
+_CARD_GROUPS_4 = ["4111", "1111", "1111", "1111"]
+
+
+def _stable(text: str) -> str:
+    """Redact ``text``; the executor's recheck of the output finds nothing."""
+    out = redact_text(text)
+    assert redact(out, recheck=True).findings == (), out
+    return out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        "_",
+        _NBSP,
+        _ZWSP,
+        " " + _ZWSP,
+        _SHY,
+        _EN,
+        _EM,
+        _MINUS_SIGN,
+        _THIN,
+        _NNBSP,
+        _IDEO,
+        "    ",
+        " " * 12,
+        "\t  ",
+        "\n- ",
+        "\n" + _BULLET + " ",
+        "\n  * ",
+    ],
+    ids=lambda s: "+".join(f"U{ord(c):04X}" for c in s),
+)
+def test_a_card_with_any_separator_is_redacted(sep: str) -> None:
+    card = sep.join(_CARD_GROUPS_4)
+    text = f"Pay with {card} by Friday"
+    result = redact(text)
+    assert result.text.count(marker("CARD")) == 1, result.text
+    assert "1111" not in result.text
+    # The finding covers the original characters, separators included.
+    [found] = result.findings
+    assert text[found.start : found.end] == card
+    assert redact(result.text, recheck=True).findings == ()
+
+
+def test_a_card_in_full_width_digits_is_redacted() -> None:
+    card = "".join(chr(0xFF10 + int(d)) for d in "".join(_CARD_GROUPS_4))
+    assert _stable(f"card {card} ok") == f"card {marker('CARD')} ok"
+
+
+def test_a_card_one_group_per_list_item_is_redacted() -> None:
+    items = "\n".join(f"- {g}" for g in _CARD_GROUPS_4)
+    out = _stable(f"My card:\n{items}\nthanks")
+    assert "1111" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "my number 123.45.6789 thanks",
+        "SSN 123 45 6789 thanks",
+        "SSN: 123" + _NBSP + "45" + _NBSP + "6789",
+        "Applicant 123" + _EN + "45" + _EN + "6789 ok",
+        "id 123-" + _ZWSP + "45-6789 ok",
+        "social security number 123.45.6789",
+    ],
+)
+def test_an_ssn_with_odd_separators_is_redacted(text: str) -> None:
+    out = _stable(text)
+    assert marker("SSN") in out and "6789" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your verification code is 4 8 2 9 1 3.",
+        "Your OTP: 48" + _ZWSP + "29" + _ZWSP + "13",
+        "Your code: 482" + _NBSP + "913",
+        "Your code: 482" + _THIN + "913",
+    ],
+)
+def test_a_code_with_odd_spacing_is_redacted(text: str) -> None:
+    out = _stable(text)
+    assert marker("OTP") in out and "913" not in out and "1 3" not in out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["  -  ", _THIN, _NNBSP + "-" + _NNBSP, _EN],
+    ids=["spaced", "thin", "nnbsp", "en"],
+)
+def test_an_iban_with_odd_separators_is_redacted(sep: str) -> None:
+    iban = sep.join(["DE89", "3704", "0044", "0532", "0130", "00"])
+    assert _stable(f"Pay to {iban} by Friday") == f"Pay to {marker('IBAN')} by Friday"
+
+
+def test_findings_and_markers_apply_to_the_original_text() -> None:
+    card = _ZWSP.join(_CARD_GROUPS_4)
+    text = f"{_NBSP}x {card} y {chr(0xFB01)}"  # an NBSP before, a ligature after
+    result = redact(text)
+    [found] = result.findings
+    assert text[found.start : found.end] == card
+    assert result.text == f"{_NBSP}x {marker('CARD')} y {chr(0xFB01)}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Meeting at 10" + _EN + "12 in room 4" + _THIN + "B",
+        "Totals:    1200    3400    5600",
+        "- 5 apples\n- 3 pears\n- 12 plums",
+        "version 1.2.3 released 2026.12.08",
+        "phone 555" + _NBSP + "123" + _NBSP + "4567",
+        "123 45 6789 is a ticket number",
+        "Price " + "".join(chr(0xFF11 + i) for i in range(3)) + " yen",
+        chr(0x4F60) + chr(0x597D) + chr(0xFF0C) + chr(0x4E16) + chr(0x754C),
+        chr(0x1F468) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467) + " hi",
+        "file_2024_0001.txt and snake_case_name",
+    ],
+)
+def test_ordinary_text_with_odd_characters_is_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
