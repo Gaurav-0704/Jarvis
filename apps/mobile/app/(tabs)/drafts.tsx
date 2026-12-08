@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Draft } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { copyText } from '@/clipboard';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
@@ -79,18 +80,7 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
   }
 
   async function copy() {
-    // Web only: on a phone the text is selectable instead.
-    const clip = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-    if (!clip) {
-      setNote('Select the text to copy it.');
-      return;
-    }
-    try {
-      await clip.writeText(current.body);
-      setNote('Copied.');
-    } catch {
-      setNote('Select the text to copy it.');
-    }
+    setNote((await copyText(current.body)) ? 'Copied.' : 'Select the text to copy it.');
   }
 
   return (
@@ -121,7 +111,7 @@ function DraftCard({ draft, onGone }: { draft: Draft; onGone(): void }) {
         ) : (
           <Action label="Edit" onPress={() => setEditing(true)} />
         )}
-        {Platform.OS === 'web' && <Action label="Copy" onPress={() => void copy()} />}
+        <Action label="Copy" onPress={() => void copy()} />
         <Action label="Discard" onPress={() => void discard()} danger />
       </View>
       {note && (

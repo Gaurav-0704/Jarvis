@@ -15,7 +15,6 @@ import type { TokenStore } from '@/auth/tokenStore';
 import { Thread } from '@/chat/Thread';
 
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }) }));
-jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class NoResize {

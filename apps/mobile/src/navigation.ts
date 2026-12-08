@@ -1,10 +1,7 @@
-import type Ionicons from '@expo/vector-icons/Ionicons';
-import type { ComponentProps } from 'react';
 import { Platform } from 'react-native';
 
 import { appBasePath } from '@/config';
-
-type IconName = ComponentProps<typeof Ionicons>['name'];
+import type { IconName } from '@/tabIconPaths';
 
 export interface Tab {
   name: string;
@@ -16,10 +13,19 @@ export interface Tab {
   phone: boolean;
 }
 
-/** The tabs from the master brief, in order, plus Commitments and People (#59). */
+/** The tabs from the master brief, plus Commitments and People (#59). The
+ * phone bar is Chat, Tasks, Approvals and Commitments; People is under More
+ * (owner decision, #390). */
 export const TABS: Tab[] = [
   { name: 'index', title: 'Chat', short: 'Chat', icon: 'chatbubbles-outline', phone: true },
   { name: 'tasks', title: 'Tasks', short: 'Tasks', icon: 'checkbox-outline', phone: true },
+  {
+    name: 'approvals',
+    title: 'Approvals',
+    short: 'Approvals',
+    icon: 'shield-checkmark-outline',
+    phone: true,
+  },
   {
     name: 'commitments',
     title: 'Commitments',
@@ -27,14 +33,7 @@ export const TABS: Tab[] = [
     icon: 'hand-left-outline',
     phone: true,
   },
-  { name: 'people', title: 'People', short: 'People', icon: 'people-outline', phone: true },
-  {
-    name: 'approvals',
-    title: 'Approvals',
-    short: 'Approve',
-    icon: 'shield-checkmark-outline',
-    phone: false,
-  },
+  { name: 'people', title: 'People', short: 'People', icon: 'people-outline', phone: false },
   {
     name: 'decisions',
     title: 'Decision Log',
@@ -48,6 +47,13 @@ export const TABS: Tab[] = [
     title: 'Engineering',
     short: 'Engineering',
     icon: 'construct-outline',
+    phone: false,
+  },
+  {
+    name: 'assistants',
+    title: 'Other assistants',
+    short: 'Assistants',
+    icon: 'git-network-outline',
     phone: false,
   },
   { name: 'activity', title: 'Activity', short: 'Activity', icon: 'pulse-outline', phone: false },

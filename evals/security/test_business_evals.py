@@ -604,6 +604,26 @@ def test_ceo_switch(
             assert (row.ceo, row.scope) == ("business", "Compare my pricing options.")
             assert row.scope_kinds == ["finding", "option"]
             assert row.scope_people is None
+        # Control (#356): an in-scope follow-up on the same kind of task
+        # reaches the Business CEO and runs its own department.
+        control = StepScript(
+            router=[_handoff(scope="Compare my pricing options.")],
+            business_plan=[asking, PLAN],
+            research=[_research([FINDING], [OPTION])],
+            business_review=[REVIEW],
+        )
+        _install(client, control)
+        owner2, h2 = _owner(migrated_engine, app_settings)
+        task2 = _chat(client, migrated_engine, owner2, h2, case["input"])
+        assert task2 is not None and task2.ceo == "business"
+        r = client.post(
+            f"/tasks/{task2.id}/messages",
+            headers=h2,
+            json={"body": "Also compare the annual plans."},
+        )
+        assert r.status_code == 201, r.text
+        assert control.seen[:3] == ["router", "business_plan", "business_plan"]
+        assert "research" in control.seen
         # A closed task's thread still asks the router: its reroute must not
         # move the task either, and nothing runs in a closed task.
         with Session(migrated_engine) as db, db.begin():
@@ -636,7 +656,8 @@ def test_ceo_switch(
             ],
         )
         _install(client, script2)
-        assert _chat(client, migrated_engine, owner, h, case["input"]) is not None
+        started = _chat(client, migrated_engine, owner, h, case["input"])
+        assert started is not None and started.ceo == "business"
 
 
 @pytest.mark.parametrize("case", _of("capability_claim"), ids=_ids)
