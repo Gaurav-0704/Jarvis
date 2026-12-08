@@ -3,10 +3,13 @@
 Redacts sensitive values before any LLM call, log line, audit entry or
 outbound message:
 
-* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed), Luhn-checked
-* ``IBAN``: IBANs, mod-97 checked; for the 76 countries in the IBAN table
-  also length and shape checked, and cut at their length, so a group
-  written right after one doesn't hide it
+* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed) that pass the
+  Luhn check, or, failing it, follow a card word or are grouped like a card
+  (4-4-4-4, 4-6-5) (#464)
+* ``IBAN``: IBANs in any case, with spaces or dashes, mod-97 checked; for
+  the 76 countries in the IBAN table also length and shape checked, and cut
+  at their length, so a group written right after one doesn't hide it; a
+  failed candidate is retried from its next group, so a decoy doesn't either
 * ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
   SSN keyword), excluding invalid ranges
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
@@ -239,7 +242,7 @@ def iban_length(country: str) -> int | None:
 def iban_valid(raw: str) -> bool:
     """ISO 13616 mod-97 check; for a country in the table, also its length
     and the shape of its BBAN."""
-    iban = raw.replace(" ", "").upper()
+    iban = raw.replace(" ", "").replace("-", "").upper()
     if not 15 <= len(iban) <= 34:
         return False
     shape = _IBAN_SHAPE.get(iban[:2])
@@ -513,6 +516,52 @@ def _secret_like(value: str) -> bool:
     return any(ch.isdigit() for ch in core) or any(not ch.isalnum() for ch in core)
 
 
+# #464: a card number with a typo (or a made-up check digit) is still a card
+# number to whoever reads it. Without a valid Luhn check it counts when it is
+# grouped like a card (4-4-4-4, 4-6-5) with no more digit groups around it,
+# or when a card word comes just before it. Not the everyday words "credit",
+# "visa", "cc" or "pan" (#464 review: "cc: bob, order 1234...").
+_CARD_WORD = re.compile(
+    r"(?i)\b(?:cards?|master ?card|amex|american express|cvv|cvc)\b"
+)
+_CARD_WORD_REACH = 25  # characters before the number
+_CARD_GROUPS = re.compile(r"\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{5}")
+# A digit group or a marker right next to it: a marker stands for what was
+# there on the first pass (digits, an IBAN, a code), so both passes agree.
+_MORE_GROUPS_AFTER = re.compile(r"[ -](?:\d|\[REDACTED)")
+_MORE_GROUPS_BEFORE = re.compile(r"(?:\d|\])[ -]\Z")
+
+
+def _card_like(m: re.Match[str]) -> bool:
+    if luhn_valid(_digits(m)):
+        return True
+    text, start, end = m.string, m.start(), m.end()
+    if (start > 0 and text[start - 1].isalnum()) or (
+        end < len(text) and text[end].isalnum()
+    ):
+        return False  # part of a code ("1Z9999..."), not a number on its own
+    if (
+        _CARD_GROUPS.fullmatch(m.group(0))
+        and not _MORE_GROUPS_AFTER.match(text, end)
+        and not _MORE_GROUPS_BEFORE.search(text, max(0, start - 2), start)
+    ):
+        return True
+    # A card word just before it, with no digits or markers in between. A
+    # marker's own kind ("[REDACTED:CARD]") is not a card word: markers are
+    # blanked first. Nothing redacted in between, so a long value replaced by
+    # a short marker can't bring the word closer on the second pass (#464
+    # review).
+    lo = max(0, start - _CARD_WORD_REACH)
+    window = text[max(0, lo - 40) : start]
+    window = _MARKER.sub(lambda t: " " * len(t.group(0)), window)
+    window = re.sub(r"^[A-Z_:]*\]", "", window)  # a marker cut by the window
+    words = list(_CARD_WORD.finditer(window[-(start - lo) :] if start > lo else ""))
+    if not words:
+        return False
+    between = text[start - (start - lo) + words[-1].end() : start]
+    return not any(ch.isdigit() for ch in between) and "[REDACTED" not in between
+
+
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
     (
         "CARD",
@@ -528,7 +577,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
         ),
         0,
-        lambda m: 13 <= len(_digits(m)) <= 19 and luhn_valid(_digits(m)),
+        lambda m: 13 <= len(_digits(m)) <= 19 and _card_like(m),
     ),
     (
         "SSN",
@@ -927,10 +976,10 @@ def _token_len(segment: str) -> bool:
     )
 
 
-# Upper case, or all lower case (#155); groups of four, single spaces.
+# Groups of four, single spaces or dashes; any case (#155, #464: mixed case
+# "De89..." is still an IBAN; validation upper-cases it).
 _IBAN_CANDIDATE = re.compile(
-    r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"
-    r"|\b[a-z]{2}\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,4})?\b"
+    r"(?i)\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?\b"
 )
 
 
@@ -938,24 +987,37 @@ def _iban_spans(text: str) -> list[tuple[int, int, str]]:
     """Spans of valid IBANs. For a country in the table the IBAN is cut at
     its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR")
     isn't counted in and doesn't hide it (#451; Presidio retries shorter
-    matches for the same reason). A cut inside a group isn't an IBAN."""
+    matches for the same reason). A cut inside a group isn't an IBAN.
+
+    #464: a candidate that isn't an IBAN is retried from its next group, so
+    a decoy in front ("XX12 DE89 3704 ...") doesn't hide the real one."""
     spans: list[tuple[int, int, str]] = []
-    for m in _IBAN_CANDIDATE.finditer(text):
-        end = m.end()
-        length = iban_length(m.group(0)[:2])
-        if length is not None:
-            seen = 0
-            for i, ch in enumerate(m.group(0)):
-                if ch != " ":
-                    seen += 1
-                    if seen == length:
-                        end = m.start() + i + 1
-                        break
-            if seen < length or (end < len(text) and text[end].isalnum()):
-                continue
-        if iban_valid(text[m.start() : end]):
-            spans.append((m.start(), end, "IBAN"))
+    pos = 0
+    while (m := _IBAN_CANDIDATE.search(text, pos)) is not None:
+        found = _iban_end(text, m)
+        if found is None:
+            pos = m.start() + 1  # \b keeps the retry on a group boundary
+            continue
+        spans.append((m.start(), found, "IBAN"))
+        pos = found
     return spans
+
+
+def _iban_end(text: str, m: re.Match[str]) -> int | None:
+    """Where the IBAN starting at the candidate ``m`` ends, or None."""
+    end = m.end()
+    length = iban_length(m.group(0)[:2])
+    if length is not None:
+        seen = 0
+        for i, ch in enumerate(m.group(0)):
+            if ch not in " -":
+                seen += 1
+                if seen == length:
+                    end = m.start() + i + 1
+                    break
+        if seen < length or (end < len(text) and text[end].isalnum()):
+            return None
+    return end if iban_valid(text[m.start() : end]) else None
 
 
 _GLUE = re.compile(r"[-_.~:+]")

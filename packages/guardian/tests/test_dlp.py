@@ -1064,3 +1064,115 @@ def test_a_typed_marker_never_hides_a_password_on_a_first_pass(
     """#468 review: the link-around-a-marker skip runs only on a recheck of
     the filter's own output (``recheck=True``), never on raw text."""
     assert secret not in redact_text(text)
+
+
+# --- #464: leaks found in the #451 review ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("card 4111 1111 1111 1112", "4111 1111 1111 1112"),  # one digit off
+        ("my card is 4111111111111112", "4111111111111112"),
+        ("debit 5500-0000-0000-0005", "5500-0000-0000-0005"),
+        ("ref 1234 5678 9012 3456 ok", "1234 5678 9012 3456"),  # grouped like one
+        ("amex 3714 496353 98432", "3714 496353 98432"),
+    ],
+)
+def test_a_card_number_with_a_bad_check_digit_is_redacted(
+    text: str, secret: str
+) -> None:
+    once = redact(text)
+    assert secret not in once.text
+    assert [f.kind for f in once.findings] == ["CARD"]
+    assert redact(once.text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "order 1234567890123",
+        "tracking 9400111899223100123456",
+        "call +44 20 7946 0958",
+        "invoice 2026-0001-2345-678",
+    ],
+)
+def test_long_numbers_without_card_context_are_left_alone(text: str) -> None:
+    """Controls: no card word before them and not grouped like a card."""
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "DE89-3704-0044-0532-0130-00",
+        "De89 3704 0044 0532 0130 00",
+        "de89 3704 0044 0532 0130 00",
+        "Gb82WeSt12345698765432",
+        "XX12 DE89 3704 0044 0532 0130 00",
+        "IBAN: XX12-DE89-3704-0044-0532-0130-00",
+        "AB12 CD34 GB82 WEST 1234 5698 7654 32",
+    ],
+)
+def test_ibans_dashed_mixed_case_or_behind_a_decoy_are_redacted(text: str) -> None:
+    once = redact(text)
+    digits = "".join(ch for ch in text if ch.isdigit())
+    assert digits[-10:] not in "".join(ch for ch in once.text if ch.isdigit())
+    assert "IBAN" in {f.kind for f in once.findings}
+    assert redact(once.text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dear Mr Smith, see Ab12 Cdef Ghij",
+        "part no. XY12-ABCD-EFGH-IJKL",
+        "De89 3704 0044 0532 0130 01",  # bad check digits
+    ],
+)
+def test_iban_shaped_text_that_fails_the_check_is_left_alone(text: str) -> None:
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tracking 9400 1000 0000 0000 0000 00",
+        "Tracking 9400 1111 2222 3333 4444",
+        "cc: bob, order 12345678901234",
+        "Pan-fried, order no 1234567890123",
+        "Discover our deals: invoice 2026120712304",
+        "Visa appointment ref 2026120700001234",
+        "my credit score; phone 0049 1512 3456 789",
+        "Card table delivery, tracking 1Z9999999999999999",
+    ],
+)
+def test_everyday_words_and_long_grouped_numbers_are_not_cards(text: str) -> None:
+    """#464 review: false positives of the first version."""
+    assert redact_text(text) == text
+
+
+def test_a_redacted_card_is_not_card_context_on_the_second_pass() -> None:
+    """#464 review: "[REDACTED:CARD]" contains the word CARD; the number after
+    it must not become a card on the executor's recheck."""
+    once = redact_text("Paid with 4111111111111111, order 1234567890123 shipped")
+    assert once == "Paid with [REDACTED:CARD], order 1234567890123 shipped"
+    assert redact(once, recheck=True).findings == ()
+    assert redact(once).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssn 123-45-6789 1234 5678 9012 3456",
+        "DE89 3704 0044 0532 0130 00 1234 5678 9012 3456",
+        "amex GB82 WEST 1234 5698 7654 32 - 1234567890123",
+        "Your card [REDACTED:CARD]s 1234567890123",
+    ],
+)
+def test_card_checks_agree_on_both_passes(text: str) -> None:
+    """#464 re-review: a marker where the first pass saw digits (next to a
+    grouped number, or between a card word and a number) gives the same
+    answer on the recheck."""
+    once = redact_text(text)
+    assert redact(once, recheck=True).findings == ()
