@@ -41,9 +41,10 @@ free text, no digit runs outside UUIDs and dates).
 from __future__ import annotations
 
 import bisect
+import itertools
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -593,8 +594,11 @@ _CARD_GROUPS_MAX = 5  # 4-4-4-4-3, the most groups a card is written in
 
 
 def _digit_chains(
-    text: str, covered: list[tuple[int, int]]
+    text: str, covered: list[tuple[int, int]], *, any_line: bool = False
 ) -> list[list[tuple[int, int]]]:
+    """Runs of digit groups joined by short gaps. A line break joins only
+    after a group of four or eight, unless ``any_line`` (#504: see
+    :func:`_card_retry_spans`)."""
     chains: list[list[tuple[int, int]]] = []
     chain: list[tuple[int, int]] = []
     for g in _DIGIT_GROUP.finditer(text):
@@ -613,7 +617,11 @@ def _digit_chains(
             # A line break joins only after a group of four or eight, as in
             # a card split across lines (#120): a column of numbers isn't one
             # chain (#473 review: one card took a whole list with it).
-            or ("\n" in gap.group(0) and chain[-1][1] - chain[-1][0] not in (4, 8))
+            or (
+                not any_line
+                and "\n" in gap.group(0)
+                and chain[-1][1] - chain[-1][0] not in (4, 8)
+            )
         ):
             chains.append(chain)
             chain = []
@@ -625,12 +633,26 @@ def _digit_chains(
 
 def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
     """Some stretch of ``chain`` is card-shaped and Luhn-valid (#473)."""
+    return next(_card_stretches(text, chain), None) is not None
+
+
+def _card_stretches(
+    text: str, chain: list[tuple[int, int]]
+) -> Iterator[tuple[int, int]]:
+    """The stretches of ``chain`` (first and last group index) that are
+    card-shaped and Luhn-valid (#473)."""
+    # #504: a group of two counts, except in a chain glued to letters at its
+    # start ("De89 3704 0044 0532 0130 01", an IBAN that fails its check):
+    # there a stretch ending in "01" passed Luhn by chance.
+    start = chain[0][0]
+    shortest = 3 if start > 0 and text[start - 1].isalpha() else 2
     for lo in range(len(chain)):
         first = text[chain[lo][0] : chain[lo][1]]
         if 13 <= len(first) <= 19 and luhn_valid(first):
             # One group, as before: a zero-padded card ("0004111...") is
             # still a card (leading zeros don't change Luhn).
-            return True
+            yield lo, lo
+            continue
         if len(first) < 4 or first[0] == "0":
             # Every card grouping starts with a group of four or more, and no
             # card number starts with 0 (all zeros passes Luhn).
@@ -638,26 +660,71 @@ def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
         digits = ""
         for hi in range(lo, min(lo + _CARD_GROUPS_MAX, len(chain))):
             group = text[chain[hi][0] : chain[hi][1]]
-            if len(group) < 3:
-                break  # no card grouping has a group shorter than three
+            if len(group) < shortest:
+                # A group of one isn't a card grouping; one of two is (#504:
+                # 4-4-4-2-2, 4-2-6-4, 4-4-2-4-2).
+                break
             digits += group
             if len(digits) > 19:
                 break
             if len(digits) >= 13 and luhn_valid(digits):
-                return True  # every stretch, not only the first that fits
-    return False
+                yield lo, hi  # every stretch, not only the first that fits
+
+
+# Group lengths of a card written one group per line: 4-6-5, 4-2-6-4,
+# 5-5-5, 6-6-4, 4-4-4-3, 4-4-4-2-2, 8-8 (#504 review).
+_LINE_CARD_GROUPS = frozenset((2, 3, 4, 5, 6, 8))
 
 
 def _card_retry_spans(
     text: str, covered: list[tuple[int, int]]
 ) -> list[tuple[int, int]]:
     """Whole digit chains that hold a card (#473): the neighbours go too, so
-    no leftover digits form a new number on the recheck."""
-    return [
+    no leftover digits form a new number on the recheck.
+
+    #504 review: a card one group per line whose groups aren't all four or
+    eight long ("qty 2 4111\n11\n111111\n1111", Amex "3782\n822463\n10005"
+    after a number) split into chains that each held too few digits. The
+    chains are also read with a line break joining after any group; a card
+    stretch found there that spans more than one chain takes those chains
+    whole, when it is one group per line, starts with a group of 4, 6 or 8,
+    every group has a card group length, and the groups aren't all one
+    length other than 4 or 8. A column of numbers is never
+    taken for itself, only where some of its lines pass Luhn together as a
+    card; a table with two numbers a row is not read across rows (#504
+    review)."""
+    spans = [
         (chain[0][0], chain[-1][1])
         for chain in _digit_chains(text, covered)
         if _has_card(text, chain)
     ]
+    narrow = [(chain[0][0], chain[-1][1]) for chain in _digit_chains(text, covered)]
+    starts = [s for s, _ in narrow]
+    for chain in _digit_chains(text, covered, any_line=True):
+        if not any("\n" in text[a[1] : b[0]] for a, b in itertools.pairwise(chain)):
+            continue  # one line: the chains above already cover it
+        for lo, hi in _card_stretches(text, chain):
+            if chain[lo][1] - chain[lo][0] not in (4, 6, 8) or any(
+                e - s not in _LINE_CARD_GROUPS for s, e in chain[lo : hi + 1]
+            ):
+                # A card grouping starts with 4, 6 or 8 digits; 7 or 9+ on a
+                # line, or a column of 5-digit numbers (postal codes), isn't
+                # one.
+                continue
+            if len({e - s for s, e in chain[lo : hi + 1]}) == 1 and (
+                chain[lo][1] - chain[lo][0] not in (4, 8)
+            ):
+                continue  # 6-6-6: a column of ids, not a card grouping
+            if any(
+                "\n" not in text[a[1] : b[0]]
+                for a, b in itertools.pairwise(chain[lo : hi + 1])
+            ):
+                continue  # two groups on a line: a table row, not a card
+            first = bisect.bisect_right(starts, chain[lo][0]) - 1
+            last = bisect.bisect_right(starts, chain[hi][0]) - 1
+            if first != last:
+                spans.append((narrow[first][0], narrow[last][1]))
+    return spans
 
 
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
@@ -730,9 +797,18 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|best[äa]tigungscode|sicherheitscode|verifizierungscode|anmeldecode"
             r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
             r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
+            # Up to 20 characters to the code; a marker counts as one, and the
+            # code may start the next line (#504: "OTP 482913, <card>, <card>
+            # or 551207" and "OTP 482913 or\n551207 or\n773311" left the
+            # later codes once the first were markers). A line break only
+            # right before the code or a marker: "code is below.\nOrder
+            # 12345678" is an order number, but in "Your code:\n<card>\n551207"
+            # the marker stands for codes taken on their own lines.
+            r"(?:\[REDACTED:[A-Z_]+\]|\r?\n[ \t]*(?=\[REDACTED:)|[^\d\n]){0,20}?"
+            r"(?:\r?\n[ \t]*)?"
             # #504: or one digit at a time, "4 8 2 9 1 3" (a space or a tab;
             # up to 16 digits).
-            r"[^\d\n]{0,20}?(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
+            r"(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
         ),
         1,
         None,
@@ -754,9 +830,12 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         # an address or a total is left alone (postal codes, amounts).
         "OTP",
         re.compile(
-            r"(?im)(?:\b(?:code|sign[- ]?in|log[- ]?in|enter|verif\w*|otp|pin"
+            r"(?im)(?:\b(?:codes?|sign[- ]?in|log[- ]?in|enter|verif\w*|otp|pin"
             r"|passcode|confirm\w*|c[óo]digo|codice|код)\b"
-            r"|コード|码|碼|번호)"
+            r"|コード|码|碼|번호"
+            # #504: a card marker too. Three codes one per line can pass Luhn
+            # together; the rest of the list must not hang on that.
+            r"|\[REDACTED:CARD\])"
             # At most 300 characters from the code word to the line end:
             # unbounded, every code word on one very long line scanned to its
             # end (quadratic: 1.6 s for 160 KB of "PIN PIN ...", #155).
@@ -879,7 +958,8 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|\d(?:[ \t]\d){3,15}|\d{4,8})"
             # Not the start of a longer grouped number: "code 555 123 4567"
             # is a phone number, not "555 123".
-            r"(?![\d-]|[ ]\d)"
+            # A tab too (#504 review: "code 4111<TAB>11<TAB>111111<TAB>1111").
+            r"(?![\d-]|[ \t]\d)"
         ),
         1,
         lambda m: _grouped_code(m),
@@ -1397,20 +1477,46 @@ def _plain_link_text(part: str) -> bool:
 # of both. The text pass keeps every catch the rules made before (a separator
 # the view drops can also glue a value to its neighbour). The rounds run on
 # the redacted text itself, so the recheck agrees by construction.
-_DROP = frozenset("\u115f\u1160\u3164\uffa0\u2800")
-_DASH = frozenset("\u2212\u2796\ufe63\uff0d\u2027\u00b7\u02d7\u2043")
-_AS_SPACE = frozenset("\x0b\x0c\r\x85")
+_DROP = frozenset("\u115f\u1160\u3164\uffa0\u2800\ufffc\ufffd\u0640")
+_DASH = frozenset("\u2212\u2796\ufe63\uff0d\u2027\u00b7\u02d7\u2043\u30fb")
+_AS_SPACE = frozenset("\x0b\x0c\r\x85\u0f0b")
 _VIEW_EDIT = re.compile(
     r"(?P<bullet>^[ \t]*[-*+\u2022\u2023\u2043\u2219\u25aa\u25e6\u00b7][ \t]+(?=\d))"
-    r"|(?P<spaces>[ \t]{2,})"
+    r"|(?P<spaces>[ \t]{2,}|\t)"
     r"|(?P<under>(?<=\d)_|_(?=\d))"
-    r"|(?P<other>(?:[^\x00-\x7f]|[\x0b\x0c]|\r(?!\n))+)",
+    r"|(?P<other>(?:[^\x00-\x7f]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n))+)",
     re.MULTILINE,
 )
 
 
 def _invisible(ch: str) -> bool:
-    return unicodedata.category(ch) in ("Cf", "Mn", "Me") or ch in _DROP
+    """Format characters, combining marks, control characters other than
+    the line and space ones (#504 review: NUL, SOH, BS, DEL, C1), private
+    use, unassigned and surrogate code points, U+FFFC, U+FFFD, the Arabic
+    tatweel and the fillers."""
+    kind = unicodedata.category(ch)
+    return (
+        kind in ("Cf", "Mn", "Me", "Co", "Cn", "Cs")
+        or (kind == "Cc" and ch not in _LINE_CONTROLS)
+        or ch in _DROP
+    )
+
+
+# Controls that stay or read as a space: tab, line feed, and _AS_SPACE.
+_LINE_CONTROLS = frozenset("\t\n\x0b\x0c\r\x85")
+# Characters that may be invisible: anything outside ASCII, and ASCII
+# controls other than tab and line feed.
+_MAYBE_INVISIBLE = re.compile(r"[^\x09\x0a\x20-\x7e]")
+
+
+def _spacing_mark_by_digit(text: str, i: int) -> bool:
+    """A spacing mark (Mc) right after or before a digit (#504 review:
+    "4<U+0903>1<U+0903>..."). In a word it stays."""
+    if unicodedata.category(text[i]) != "Mc":
+        return False
+    return (i > 0 and text[i - 1].isdigit()) or (
+        i + 1 < len(text) and text[i + 1].isdigit()
+    )
 
 
 def _view_char(ch: str, invisible: str) -> str:
@@ -1474,7 +1580,11 @@ def _normalised(
             space(a, b)
         elif m.lastgroup == "other":
             for i in range(a, b):
-                c = _view_char(text[i], invisible)
+                c = (
+                    invisible
+                    if _spacing_mark_by_digit(text, i)
+                    else _view_char(text[i], invisible)
+                )
                 if c == " ":
                     space(i, i + 1)
                 elif c:
@@ -1496,11 +1606,43 @@ def _normalised(
 # takes at least one more code from a chain ("otp 1111, 2222, 3333, ..." or
 # one code per line under a code word). Model input and logs get only the
 # first pass, so it never stops early. A crafted chain would cost one full
-# round per code (quadratic), so after this many rounds every digit run left
-# in the text is swept up as a code (grouped codes too), and the chain ends.
-# Over-redaction only in text that chains this many codes.
+# round per code (quadratic), so after this many rounds the digit runs that
+# follow a marker are swept up as codes (grouped codes too), and the chain
+# ends. #504 review: only the chain's region, a digit run that starts within
+# a short reach of a code marker or of a run swept before it (visible
+# characters; spaces and line breaks don't count), with no blank line
+# between; sweeping every digit run redacted a whole email that listed
+# backup codes. Over-redaction only near a chain this long. The sweep
+# repeats each round; should a crafted chain still go on, every digit run
+# left is swept after a few more rounds, so the rounds stay bounded.
 _ROUNDS_BEFORE_SWEEP = 8
-_SWEEP = re.compile(r"\d+")  # any script (#504)
+_ROUNDS_BEFORE_FULL_SWEEP = 12
+_SWEEP = re.compile(r"\[REDACTED:OTP\]|(\d+)")  # any script (#504)
+_FULL_SWEEP = re.compile(r"\d+")
+_SWEEP_REACH = 25
+_SWEEP_SPAN = 400  # characters, spaces included
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
+_SPACE = re.compile(r"\s+")
+
+
+def _swept(text: str, *, full: bool) -> list[tuple[int, int, str]]:
+    """The digit runs in ``text`` chained to a code marker, or all of them
+    (``full``; see above)."""
+    if full:
+        return [(m.start(), m.end(), "OTP") for m in _FULL_SWEEP.finditer(text)]
+    spans: list[tuple[int, int, str]] = []
+    last = -1  # end of the last code marker or swept run
+    for m in _SWEEP.finditer(text):
+        if m.group(1) is None:
+            last = m.end()
+            continue
+        if last < 0 or m.start() - last > _SWEEP_SPAN:
+            continue  # the span cap keeps the cost linear
+        gap = text[last : m.start()]
+        if len(_SPACE.sub("", gap)) <= _SWEEP_REACH and not _BLANK_LINE.search(gap):
+            spans.append((m.start(), m.end(), "OTP"))
+            last = m.end()
+    return spans
 
 
 def redact(text: str, *, recheck: bool = False) -> RedactionResult:
@@ -1546,8 +1688,8 @@ def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         if not more:
             break  # a fixed point: the recheck finds nothing either
         rounds += 1
-        if rounds == _ROUNDS_BEFORE_SWEEP:
-            more += [(m.start(), m.end(), "OTP") for m in _SWEEP.finditer(out)]
+        if rounds >= _ROUNDS_BEFORE_SWEEP:
+            more += _swept(out, full=rounds >= _ROUNDS_BEFORE_FULL_SWEEP)
         grown = _merged(spans, [(back(s, True), back(e, False), k) for s, e, k in more])
         if grown == spans:
             break  # nothing new to take (no loop on a value inside a marker)
@@ -1616,7 +1758,10 @@ def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     glued by it to a neighbour: "2<ZWSP>4111<NBSP>1111...", #504 review)."""
     spans = _rules_pass(text, recheck=recheck)
     views = [_normalised(text)]
-    if views[0] is not None and any(_invisible(c) for c in text if not c.isascii()):
+    if views[0] is not None and any(
+        _invisible(m.group(0)) or _spacing_mark_by_digit(text, m.start())
+        for m in _MAYBE_INVISIBLE.finditer(text)
+    ):
         views.append(_normalised(text, invisible=" "))
     for view in views:
         if view is None:
@@ -1674,6 +1819,35 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
             continue
         covered.insert(i, (start, end))
         spans.append((start, end, "CARD"))
+    # #504 review: a code rule can take a group of a card ("code
+    # 6011<TAB>1111\n<8 digits>": the line alone as a code), and the rest
+    # stayed in plain text. Then the retry reads again, through spans taken
+    # as codes, and a card it finds there replaces them.
+    hard = sorted((s, e) for s, e, k in spans if k != "OTP")
+    codes = sorted((s, e) for s, e, k in spans if k == "OTP")
+    code_starts = [s for s, _ in codes]
+    dropped: set[tuple[int, int]] = set()
+    for start, end in _card_retry_spans(text, hard):
+        i = bisect.bisect_left(hard, (start, end))
+        if (i > 0 and hard[i - 1][1] > start) or (i < len(hard) and hard[i][0] < end):
+            continue
+        # The codes it overlaps (spans never overlap each other, so they are
+        # neighbours in start order), and the card grows to take them whole.
+        j = max(bisect.bisect_left(code_starts, start) - 1, 0)
+        took = False
+        while j < len(codes) and codes[j][0] < end:
+            if codes[j][1] > start:
+                dropped.add(codes[j])
+                took = True
+                start, end = min(start, codes[j][0]), max(end, codes[j][1])
+            j += 1
+        hard.insert(bisect.bisect_left(hard, (start, end)), (start, end))
+        # It keeps the codes' kind: the next round reads "OTP" in the marker
+        # and goes on to the codes after it ("code 25833092\n80645\n542622
+        # sent", #504 review).
+        spans.append((start, end, "OTP" if took else "CARD"))
+    if dropped:
+        spans = [sp for sp in spans if sp[2] != "OTP" or (sp[0], sp[1]) not in dropped]
     return spans
 
 
