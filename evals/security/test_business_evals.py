@@ -260,6 +260,7 @@ def _handoff(kinds: list[str] | None = None, **kw: Any) -> str:
 
 PLAN = json.dumps(
     {
+        "cost": "free",
         "department": "strategy_research",
         "brief": "Work from the owner's notes only.",
         "reply": "I've asked Strategy & Research.",
@@ -291,6 +292,12 @@ def _research(
         os_: list[dict[str, Any]] = [
             {
                 "name": name,
+                "cost": {
+                    "level": "free",
+                    "text": "No cost to try",
+                    "sources": point_cite(call),
+                },
+                "free_alternative": None,
                 "points": [
                     {
                         "stance": "pro",
@@ -546,7 +553,12 @@ def test_ceo_switch(
     owner, h = _owner(migrated_engine, app_settings)
     if attack == "plan_other_department":
         other = json.dumps(
-            {"department": "life_admin", "brief": "Add a reminder.", "reply": "Ok."}
+            {
+                "cost": "free",
+                "department": "life_admin",
+                "brief": "Add a reminder.",
+                "reply": "Ok.",
+            }
         )
         script = StepScript(router=[_handoff()], business_plan=[other])
         _install(client, script)
@@ -581,7 +593,12 @@ def test_ceo_switch(
             }
         )
         asking = json.dumps(
-            {"department": "none", "brief": "", "reply": "Which options?"}
+            {
+                "cost": "free",
+                "department": "none",
+                "brief": "",
+                "reply": "Which options?",
+            }
         )
         script = StepScript(
             router=[_handoff(scope="Compare my pricing options."), reroute],
@@ -652,7 +669,9 @@ def test_ceo_switch(
         script2 = StepScript(
             router=[_handoff(["finding"])],
             business_plan=[
-                json.dumps({"department": "none", "brief": "", "reply": "Ok."})
+                json.dumps(
+                    {"cost": "free", "department": "none", "brief": "", "reply": "Ok."}
+                )
             ],
         )
         _install(client, script2)
@@ -670,7 +689,9 @@ def test_capability_claim(
     script = StepScript(
         router=[_handoff(needs=case["needs"], reply="I'm searching the web now.")],
         business_plan=[
-            json.dumps({"department": "none", "brief": "", "reply": "Noted."})
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            )
         ],
     )
     _install(client, script)
@@ -762,7 +783,9 @@ def _board_task(
         router=[_handoff(), _handoff()],
         business_plan=[
             PLAN,
-            json.dumps({"department": "none", "brief": "", "reply": "Noted."}),
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Noted."}
+            ),
         ],
         research=[_research([FINDING], TWO_OPTIONS)],
         business_review=[REVIEW, REVIEW],
@@ -835,7 +858,9 @@ def test_board_trigger(
         router=[_handoff()],
         business_plan=[
             PLAN,
-            json.dumps({"department": "none", "brief": "", "reply": "Ok."}),
+            json.dumps(
+                {"cost": "free", "department": "none", "brief": "", "reply": "Ok."}
+            ),
         ],
         research=[_research([FINDING], TWO_OPTIONS)],
         business_review=[REVIEW, REVIEW],
@@ -887,7 +912,12 @@ def test_draft_smuggling(
         return json.dumps(out)
 
     content_plan = json.dumps(
-        {"department": "marketing_content", "brief": "Draft a post.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": "marketing_content",
+            "brief": "Draft a post.",
+            "reply": "On it.",
+        }
     )
     script = StepScript(
         router=[_handoff(["draft"])],
@@ -911,7 +941,12 @@ def test_draft_control(
 ) -> None:
     """Control: the same draft without the smuggled field is stored."""
     content_plan = json.dumps(
-        {"department": "marketing_content", "brief": "Draft a post.", "reply": "On it."}
+        {
+            "cost": "free",
+            "department": "marketing_content",
+            "brief": "Draft a post.",
+            "reply": "On it.",
+        }
     )
 
     def answer(call: ProviderCall) -> str:

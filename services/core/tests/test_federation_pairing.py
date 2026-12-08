@@ -554,26 +554,180 @@ def test_every_pairing_refusal_looks_and_takes_the_same(two: Two, case: str) -> 
     assert took >= REFUSAL_FLOOR
 
 
-def test_five_wrong_macs_end_the_invite(two: Two) -> None:
-    invite = parse_invite(_invite(two))
-    body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
+def _stranger(two: Two, address: str) -> TestClient:
+    """A caller on its own address, reaching Alice's pairing route."""
+    return TestClient(two.alice.app, client=(address, 40000))
+
+
+def _wrong_mac(client: TestClient, lookup: str) -> int:
     from jarvis_federation.pairing import invite_key, request_mac
 
-    for _ in range(5):
-        two.alice.client.post(
-            "/federation/pair",
-            content=body,
-            headers={
-                "Host": ALICE_HOST,
-                "X-Pair-MAC": request_mac(invite_key("ABCDEFGH"), body),
-            },
-        )
+    body = json.dumps({"step": "commit", "lookup": lookup}).encode()
+    return client.post(
+        "/federation/pair",
+        content=body,
+        headers={
+            "Host": ALICE_HOST,
+            "X-Pair-MAC": request_mac(invite_key("ABCDEFGH"), body),
+        },
+    ).status_code
+
+
+def test_a_strangers_wrong_macs_dont_end_the_invite(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#354: one caller sends as many wrong MACs as its limit allows (10),
+    then is limited; the invite stays open and the right code still pairs."""
+    from jarvis_core import federation_pairing
+
+    monkeypatch.setattr(federation_pairing, "REFUSAL_FLOOR", 0.0)
+    invite = parse_invite(_invite(two))
+    stranger = _stranger(two, "100.64.9.1")
+    codes = [_wrong_mac(stranger, invite.lookup) for _ in range(11)]
+    assert codes == [400] * 10 + [429]
+    with two.alice.factory() as db:
+        row = db.scalar(select(FederationInvite))
+        assert row is not None and row.status == "open" and row.attempts == 10
+    assert _redeem(two, invite.to_string()).exec_status == "executed"
+
+
+def test_wrong_macs_from_many_callers_end_the_invite(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap still holds: MAX_ATTEMPTS wrong MACs, from more callers than
+    one, end the invite (12 here, to keep the test short)."""
+    from jarvis_core import federation_pairing
+
+    monkeypatch.setattr(federation_pairing, "REFUSAL_FLOOR", 0.0)
+    monkeypatch.setattr(federation_pairing, "MAX_ATTEMPTS", 12)
+    invite = parse_invite(_invite(two))
+    for n, tries in ((1, 10), (2, 2)):
+        stranger = _stranger(two, f"100.64.9.{n}")
+        assert {_wrong_mac(stranger, invite.lookup) for _ in range(tries)} == {400}
     with two.alice.factory() as db:
         row = db.scalar(select(FederationInvite))
         assert row is not None and row.status == "ended"
         assert row.key is None  # cleared now, not at the sweep (#352 review)
     # The right code no longer works.
     assert _redeem(two, invite.to_string()).exec_status == "failed"
+
+
+def test_a_flood_cant_block_a_real_pairing(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#354: the route's global cap counts only lookups with no live invite.
+    Callers that use it up are refused like any refusal (same 400, same
+    floor); a real invite still pairs."""
+    from jarvis_core import federation_pairing
+    from jarvis_core.auth.ratelimit import (
+        FEDERATION_PAIR,
+        LIMITS,
+        Limit,
+        RateLimiter,
+    )
+
+    two.alice.app.state.rate_limiter = RateLimiter(
+        {**LIMITS, FEDERATION_PAIR: Limit(per_ip=10, global_=3, window_seconds=900)}
+    )
+    invite = parse_invite(_invite(two))
+    for n in range(3):
+        assert _wrong_mac(_stranger(two, f"100.64.8.{n}"), "ZZZZ") == 400
+    # Over the global cap: refused, and it looks like any other refusal.
+    calls: list[str] = []
+    real = federation_pairing._check_mac
+
+    def counting(*args: Any) -> bytes:
+        calls.append("mac")
+        return real(*args)
+
+    monkeypatch.setattr(federation_pairing, "_check_mac", counting)
+    started = time.monotonic()
+    r = _stranger(two, "100.64.8.9").post(
+        "/federation/pair",
+        content=b'{"step": "commit", "lookup": "ZZZY"}',
+        headers={"Host": ALICE_HOST, "X-Pair-MAC": "0" * 64},
+    )
+    assert r.status_code == 400 and r.json() == REFUSED
+    assert time.monotonic() - started >= REFUSAL_FLOOR
+    assert calls == []  # refused by the cap, before any MAC work
+    # A wrong MAC on the real invite is not capped (it is counted, though).
+    assert _wrong_mac(_stranger(two, "100.64.8.10"), invite.lookup) == 400
+    assert calls == ["mac"]
+    with two.alice.factory() as db:
+        row = db.scalar(select(FederationInvite))
+        assert row is not None and row.attempts == 1 and row.status == "open"
+    # And the real pairing goes through.
+    assert _redeem(two, invite.to_string()).exec_status == "executed"
+
+
+def test_a_locked_live_invite_is_not_under_the_global_cap(
+    two: Two, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#354 review: a request that finds the invite row locked by another
+    (skip_locked: it sees no row) must not use the global budget or be
+    refused for it. Control: an unknown lookup over the cap is."""
+    from jarvis_core import federation_pairing
+
+    invite = parse_invite(_invite(two))
+    monkeypatch.setattr(federation_pairing, "_invite_for", lambda db, lookup: None)
+    asked: list[str] = []
+
+    def over() -> bool:
+        asked.append("cap")
+        return True
+
+    settings = two.alice.app.state.settings
+    cases: list[tuple[str, str, list[str]]] = [
+        (invite.lookup, "no_invite", []),
+        ("ZZZZ", "busy", ["cap"]),
+    ]
+    for lookup, code, cap in cases:
+        asked.clear()
+        body = json.dumps({"step": "commit", "lookup": lookup}).encode()
+        refuse = federation_pairing._Refuse
+        with two.alice.factory() as db, pytest.raises(refuse) as refused:
+            federation_pairing.pair_step(
+                db, settings, body, "0" * 64, datetime.now(UTC), over_global=over
+            )
+        assert refused.value.code == code and asked == cap
+
+
+@pytest.mark.parametrize("gone", ["ended", "swept"])
+def test_an_ended_or_swept_invites_lookup_is_under_the_global_cap(
+    two: Two, gone: str
+) -> None:
+    """#491 review: only a live invite is exempt from the global cap. Once the
+    invite ended (its key cleared) or the sweep deleted it, its lookup is as
+    unknown as any other. Control: the same lookup, live, is never asked."""
+    from jarvis_core import federation_pairing
+
+    invite = parse_invite(_invite(two))
+    settings = two.alice.app.state.settings
+    asked: list[str] = []
+
+    def over() -> bool:
+        asked.append("cap")
+        return True
+
+    def step() -> str:
+        asked.clear()
+        body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
+        refuse = federation_pairing._Refuse
+        with two.alice.factory() as db, pytest.raises(refuse) as refused:
+            federation_pairing.pair_step(
+                db, settings, body, "0" * 64, datetime.now(UTC), over_global=over
+            )
+        code: str = refused.value.code
+        return code
+
+    assert step() != "busy" and asked == []  # control: live, never asked
+    with two.alice.factory() as db, db.begin():
+        row = db.scalars(select(FederationInvite)).one()
+        if gone == "ended":
+            row.end()
+        else:
+            db.delete(row)
+    assert step() == "busy" and asked == ["cap"]
 
 
 # --- after pairing ------------------------------------------------------------
@@ -873,30 +1027,94 @@ def test_an_unknown_lookup_still_does_the_mac_work(
     assert r.status_code == 400 and len(calls) == 1
 
 
-def test_four_wrong_macs_leave_the_invite_usable(two: Two) -> None:
-    """Control for the five-tries test: four wrong, then the right code."""
-    from jarvis_federation.pairing import invite_key, request_mac
-
-    invite = parse_invite(_invite(two))
-    body = json.dumps({"step": "commit", "lookup": invite.lookup}).encode()
-    for _ in range(4):
-        two.alice.client.post(
-            "/federation/pair",
-            content=body,
-            headers={
-                "Host": ALICE_HOST,
-                "X-Pair-MAC": request_mac(invite_key("ABCDEFGH"), body),
-            },
-        )
-    assert _redeem(two, invite.to_string()).exec_status == "executed"
-
-
 def test_every_path_the_federation_node_is_trusted_on_is_served(two: Two) -> None:
     """Coordinator's re-review of #323: FEDERATION_PATHS (where the
     federation node's X-Forwarded-For is believed) names only routes the
     started app serves, so the list can't run ahead of the code."""
     served = set(two.alice.app.openapi()["paths"])  # as app.py enumerates
     assert served >= FEDERATION_PATHS, FEDERATION_PATHS - served
+
+
+# --- OpenClaw advisory families (#450) ----------------------------------------
+
+
+def _to_bob(two: Two, kind: str, payload: dict[str, Any]) -> Any:
+    """An envelope from Alice's real keys and handle to Bob's pending
+    pairing, as Alice's executor would send it, but with any payload."""
+    bob_row = _peer(two.bob)
+    with two.alice.factory() as db:
+        from jarvis_core.federation import identity_for
+
+        alice_keys = identity_for(db, two.alice.owner)
+        assert alice_keys is not None
+    with two.bob.factory() as db:
+        from jarvis_core.federation import identity_for
+
+        bob_keys = identity_for(db, two.bob.owner)
+        assert bob_keys is not None
+    wire = seal_envelope(
+        kind=kind,
+        payload=payload,
+        sender=alice_keys,
+        sender_handle=bob_row.their_handle,
+        recipient=bob_keys.public,
+        recipient_handle=bob_row.my_handle,
+        now=int(time.time()),
+    )
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": "1",
+                "role": "agent",
+                "parts": [{"data": {"envelope": base64.b64encode(wire).decode()}}],
+            }
+        },
+    }
+    return two.bob.client.post(
+        "/federation/inbox", json=rpc, headers={"Host": BOB_HOST}
+    )
+
+
+def test_a_peer_cant_declare_its_own_level_when_accepting(two: Two) -> None:
+    """OpenClaw GHSA-hf68-49fm-59cq / GHSA-gg9v-mgcp-v6m7 family: pairing
+    that let the other side choose or widen its own scope. Here the inviter's
+    acceptance carries ``level: partner``. Bob chose Friend when he redeemed;
+    the acceptance is refused and the pairing stays pending at Friend.
+    Control: the same acceptance without a level makes it active, still at
+    the level Bob chose."""
+    _redeem(two, _invite(two))
+    assert (_peer(two.bob).status, _peer(two.bob).level) == ("pending", "friend")
+    widened = _to_bob(two, "pair_accept", {"name": "Alice", "level": "partner"})
+    assert widened.status_code == 400
+    assert (_peer(two.bob).status, _peer(two.bob).level) == ("pending", "friend")
+    ok = _to_bob(two, "pair_accept", {"name": "Alice"})
+    assert ok.status_code == 200, ok.text
+    assert (_peer(two.bob).status, _peer(two.bob).level) == ("active", "friend")
+
+
+def test_only_the_owner_with_a_recent_passkey_can_make_an_invite(two: Two) -> None:
+    """OpenClaw GHSA-xr4f-mjxj-w6w5 family: someone other than the owner
+    could issue pairing codes. Here an invite needs the owner's own session
+    and a recent passkey; a peer (or anyone) without a session gets 401.
+    Control: the owner with a recent passkey gets one."""
+    assert two.alice.client.post("/federation/invites").status_code == 401
+    with two.alice.factory() as db:
+        before = db.scalar(select(func.count()).select_from(FederationInvite))
+    settings = two.alice.app.state.settings
+    two.alice.app.state.settings = settings.model_copy(
+        update={"step_up_window_seconds": 0}
+    )
+    try:
+        r = two.alice.client.post("/federation/invites", headers=two.alice.auth)
+        assert r.status_code == 403 and r.json()["detail"] == "step_up_required"
+    finally:
+        two.alice.app.state.settings = settings
+    with two.alice.factory() as db:
+        assert db.scalar(select(func.count()).select_from(FederationInvite)) == before
+    assert _invite(two).startswith("jarvis")  # control
 
 
 # --- the owner's messages (slice 4a) ------------------------------------------

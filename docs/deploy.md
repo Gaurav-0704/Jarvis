@@ -45,6 +45,7 @@ Windows note: the SDK checks the CLI version by running `$_`. That fails under G
 | Name | Secret | Example / format | Notes |
 |---|---|---|---|
 | `JARVIS_ENVIRONMENT` | no | `staging` | Staging (and later production) refuses to start without the two required secrets below, or with a `localhost` RP id or non-https origins |
+| `JARVIS_DEVELOPER_TOOLS` | no | `false` | `true` on staging only when you want Settings → Verifier eval (#378). It spends model budget, so it is hidden and refused unless the environment is `staging` and this is on |
 | `JARVIS_DATABASE_URL` | **yes** | `postgresql://jarvis:${{pgvector.POSTGRES_PASSWORD}}@${{pgvector.RAILWAY_PRIVATE_DOMAIN}}:5432/jarvis` | Use Railway reference variables so the value is never copied by hand. Required |
 | `JARVIS_ENCRYPTION_KEYS` | **yes** | `k1:<key>` | Generate with `python -m jarvis_guardian.crypto generate`. Use **different keys** for staging and production. Required. See [security/encryption.md](security/encryption.md) |
 | `JARVIS_NAME_HASH_KEYS` | **yes** | `n1:<key>` | Keys for the keyed name hash on people cards (ADR 0009). Same format and generator as `JARVIS_ENCRYPTION_KEYS`, but **different keys**. Required from Phase 2 (#65): staging refuses to start without it, and migration 0013 needs it. |

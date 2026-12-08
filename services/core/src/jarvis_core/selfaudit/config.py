@@ -371,6 +371,233 @@ def check_telephony(settings: Settings, env: Mapping[str, str]) -> Result:
     return passed(name, "The phone provider (Twilio) is configured.")
 
 
+# --- from OpenClaw's audit-check catalogue (#449) ---------------------------------
+# Ideas only (docs/gateway/security/audit-checks.md, MIT); the checks are ours.
+
+
+def check_client_ip(settings: Settings, env: Mapping[str, str]) -> Result:
+    """Rate limits key on an address a client can't choose (ADR 0013).
+
+    Uvicorn rewrites the socket address from ``X-Forwarded-For`` for every
+    peer in ``FORWARDED_ALLOW_IPS``. With ``*`` that is every client, so
+    where the limits read the socket address (the laptop host) a client
+    picks its own and gets a fresh limit per request. On Railway the limits
+    read ``X-Real-IP``, which its edge overwrites (OpenClaw:
+    ``gateway.real_ip_fallback_enabled``, ``gateway.trusted_proxies_missing``).
+    """
+    name = "config.client_ip"
+    trusted = {part.strip() for part in env.get("FORWARDED_ALLOW_IPS", "").split(",")}
+    header = settings.client_ip_header()
+    if header is None and any(_everyone(part) for part in trusted):
+        return fail(
+            name,
+            "FORWARDED_ALLOW_IPS is * while rate limits use the socket address: "
+            "any client can set its own address and get around the limits.",
+            "Unset FORWARDED_ALLOW_IPS, or set it to the proxy's exact address.",
+        )
+    networks = sorted(part for part in trusted if _network(part))
+    if header is None and networks:
+        return warn(
+            name,
+            "FORWARDED_ALLOW_IPS trusts whole networks while rate limits use "
+            "the socket address: any client in them can set its own address.",
+            "List the proxy's exact addresses, as JARVIS_TRUSTED_PROXIES requires.",
+        )
+    if header is not None and not _on_railway(env):
+        return warn(
+            name,
+            "Rate limits read X-Real-IP outside Railway: safe only behind a "
+            "proxy that overwrites it on every request.",
+            "Set JARVIS_CLIENT_IP_SOURCE to peer, or proxy with "
+            "JARVIS_TRUSTED_PROXIES (ADR 0031, infra/laptop/compose.yaml).",
+        )
+    return passed(name, "Rate limits key on an address the client can't set.")
+
+
+def _network(entry: str) -> bool:
+    """A network wider than one address ("10.0.0.0/8", "100.64.0.0/10"), as
+    ``Settings._check_trusted_proxies`` refuses for JARVIS_TRUSTED_PROXIES."""
+    if "/" not in entry:
+        return False
+    try:
+        net = ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return False
+    return net.num_addresses > 1
+
+
+def _everyone(entry: str) -> bool:
+    """``*``, or a network that holds every address (``0.0.0.0/0``, ``::/0``)."""
+    if entry == "*":
+        return True
+    try:
+        return ipaddress.ip_network(entry, strict=False).prefixlen == 0
+    except ValueError:
+        return False
+
+
+# Values that are someone's example, not a secret (OpenClaw:
+# ``gateway.token_placeholder_value``, ``gateway.password_placeholder_value``).
+_PLACEHOLDERS = frozenset(
+    {"undefined", "null", "none", "secret", "password", "token", "test", "xxx"}
+)
+_PLACEHOLDER_START = ("change-me", "changeme", "replace", "your-", "your_", "example")
+_SHORT = 24  # characters; a shared secret shorter than this is guessable
+_SHORT_DB = 16  # characters, for a database password (coordinator, #469)
+# Passwords from tutorials and default images, not secrets.
+_DB_DEFAULTS = frozenset({"postgres", "jarvis", "password", "admin", "root"})
+_SECRETS = {
+    "bootstrap_token": "JARVIS_BOOTSTRAP_TOKEN",
+    "redactor_token": "JARVIS_REDACTOR_TOKEN",
+    "app_role_password": "JARVIS_APP_ROLE_PASSWORD",
+    "github_token": "JARVIS_GITHUB_TOKEN",
+    "google_client_secret": "JARVIS_GOOGLE_CLIENT_SECRET",
+    "twilio_api_key_secret": "JARVIS_TWILIO_API_KEY_SECRET",
+}
+# Ours to choose, so a length is required (the others are issued by Google,
+# GitHub or Twilio in their own formats).
+_CHOSEN = ("bootstrap_token", "redactor_token", "app_role_password")
+
+
+# "<your token>", "<APP_ROLE_PASSWORD>": a template's blank, not a generated
+# value with symbols (which may start with < and end with >).
+_BRACKETED = re.compile(r"<[A-Za-z][A-Za-z0-9 _:.-]*>")
+
+
+def _placeholder(value: str) -> bool:
+    low = value.strip().lower().strip("<>\"'")
+    bracketed = _BRACKETED.fullmatch(value.strip()) is not None
+    return low in _PLACEHOLDERS or low.startswith(_PLACEHOLDER_START) or bracketed
+
+
+def _secret_values(settings: Settings) -> dict[str, str]:
+    """Each set secret by its variable name; the database password too."""
+    values: dict[str, str] = {}
+    for field, variable in _SECRETS.items():
+        secret = getattr(settings, field)
+        if secret is not None:
+            values[variable] = secret.get_secret_value()
+    for field, variable in (
+        ("database_url", "JARVIS_DATABASE_URL"),
+        ("migration_database_url", "JARVIS_MIGRATION_DATABASE_URL"),
+    ):
+        url = getattr(settings, field)
+        try:
+            password = urlsplit(url.get_secret_value()).password if url else None
+        except ValueError:  # an unencoded [ or ] in the password
+            password = None
+        if password:
+            values[f"the password in {variable}"] = password
+    return values
+
+
+def _one_per_job(settings: Settings) -> dict[str, str]:
+    """The secrets, with the ones that must be equal counted once.
+
+    The app connects as the app role, so the password in
+    JARVIS_DATABASE_URL is JARVIS_APP_ROLE_PASSWORD by design; and two
+    database URLs for one role (``config.database_roles`` reports that)
+    share a password by design too.
+    """
+    values = _secret_values(settings)
+    app = "the password in JARVIS_DATABASE_URL"
+    migration = "the password in JARVIS_MIGRATION_DATABASE_URL"
+    if app in values and values[app] == values.get("JARVIS_APP_ROLE_PASSWORD"):
+        del values[app]
+    urls = (settings.database_url, settings.migration_database_url)
+    if migration in values and all(urls):
+        try:
+            users = {urlsplit(u.get_secret_value()).username for u in urls if u}
+        except ValueError:
+            users = set()
+        if len(users) == 1:
+            values.pop(migration)
+    return values
+
+
+def check_secrets(settings: Settings, env: Mapping[str, str]) -> Result:
+    """No secret is a placeholder ("change-me", "<token>", "null") or a
+    default database password ("postgres", "jarvis"); where we choose it, no
+    token is shorter than 24 characters and no database password shorter
+    than 16. Names only, never values."""
+    name = "config.secrets"
+    values = _secret_values(settings)
+    db = {v for v in values if v.startswith("the password in ")}
+    placeholders = sorted(
+        v
+        for v, s in values.items()
+        if _placeholder(s) or (v in db and s.lower() in _DB_DEFAULTS)
+    )
+    short = sorted(
+        _SECRETS[f]
+        for f in _CHOSEN
+        if _SECRETS[f] in values
+        and not _placeholder(values[_SECRETS[f]])
+        and len(values[_SECRETS[f]]) < _SHORT
+    ) + sorted(v for v in db if v not in placeholders and len(values[v]) < _SHORT_DB)
+    if placeholders:
+        reason = "Placeholder values, not secrets: " + ", ".join(placeholders) + "."
+        fix = "Generate real values (docs/OWNER_ACTIONS.md)."
+        deployed = _deployed(settings, env)
+        return fail(name, reason, fix) if deployed else warn(name, reason, fix)
+    if short:
+        return warn(
+            name,
+            f"Too short ({_SHORT} characters for a token, {_SHORT_DB} for a "
+            "database password): " + ", ".join(short) + ".",
+            'Generate longer values (python -c "import secrets; '
+            'print(secrets.token_urlsafe(32))").',
+        )
+    return passed(name, "No secret is a placeholder or too short.")
+
+
+def check_key_reuse(settings: Settings, env: Mapping[str, str]) -> Result:
+    """Each key and secret does one job. The same key in two keyrings (say
+    encryption and audit) or one token reused for another, and leaking one
+    gives away both (OpenClaw: ``hooks.token_reuse_gateway_token``).
+    Malformed keyrings are reported by their own checks and skipped here."""
+    name = "config.key_reuse"
+    seen: dict[bytes, str] = {}
+    shared: set[str] = set()
+    rings = (
+        (
+            "JARVIS_ENCRYPTION_KEYS",
+            settings.keyring if settings.encryption_keys else None,
+        ),
+        (
+            "JARVIS_NAME_HASH_KEYS",
+            settings.name_hash_keyring if settings.name_hash_keys else None,
+        ),
+        ("JARVIS_AUDIT_KEYS", settings.audit_keyring),
+    )
+    for variable, load in rings:
+        if load is None:
+            continue
+        try:
+            ring = load()
+        except (CryptoError, RuntimeError, ValueError):
+            continue
+        if ring is None:
+            continue
+        for key in set(ring.keys.values()):
+            if key in seen and seen[key] != variable:
+                shared |= {seen[key], variable}
+            seen.setdefault(key, variable)
+    secrets_seen: dict[str, str] = {}
+    for variable, value in _one_per_job(settings).items():
+        if value in secrets_seen:
+            shared |= {secrets_seen[value], variable}
+        secrets_seen.setdefault(value, variable)
+    if shared:
+        return fail(
+            name,
+            "The same key or secret does two jobs: " + ", ".join(sorted(shared)) + ".",
+            "Give each its own value (docs/OWNER_ACTIONS.md); rotate the one that "
+            "was copied.",
+        )
+    return passed(name, "Every key and secret does one job.")
+
+
 def check_budget(settings: Settings, env: Mapping[str, str]) -> Result:
     """The daily cap can't exceed the monthly one (ADR 0010)."""
     name = "config.budget"
@@ -455,4 +682,7 @@ CHECKS: tuple[Callable[[Settings, Mapping[str, str]], Result], ...] = (
     check_budget,
     check_backups,
     check_telephony,
+    check_client_ip,
+    check_secrets,
+    check_key_reuse,
 )

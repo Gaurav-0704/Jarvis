@@ -3,10 +3,13 @@
 Redacts sensitive values before any LLM call, log line, audit entry or
 outbound message:
 
-* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed), Luhn-checked
-* ``IBAN``: IBANs, mod-97 checked; for the 76 countries in the IBAN table
-  also length and shape checked, and cut at their length, so a group
-  written right after one doesn't hide it
+* ``CARD``: 13-19 digit card numbers (spaces/dashes allowed) that pass the
+  Luhn check, or, failing it, follow a card word or are grouped like a card
+  (4-4-4-4, 4-6-5) (#464)
+* ``IBAN``: IBANs in any case, with spaces or dashes, mod-97 checked; for
+  the 76 countries in the IBAN table also length and shape checked, and cut
+  at their length, so a group written right after one doesn't hide it; a
+  failed candidate is retried from its next group, so a decoy doesn't either
 * ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
   SSN keyword), excluding invalid ranges
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
@@ -37,6 +40,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _NAME = r"[a-z][a-z_]{0,63}"
@@ -238,7 +242,7 @@ def iban_length(country: str) -> int | None:
 def iban_valid(raw: str) -> bool:
     """ISO 13616 mod-97 check; for a country in the table, also its length
     and the shape of its BBAN."""
-    iban = raw.replace(" ", "").upper()
+    iban = raw.replace(" ", "").replace("-", "").upper()
     if not 15 <= len(iban) <= 34:
         return False
     shape = _IBAN_SHAPE.get(iban[:2])
@@ -512,6 +516,52 @@ def _secret_like(value: str) -> bool:
     return any(ch.isdigit() for ch in core) or any(not ch.isalnum() for ch in core)
 
 
+# #464: a card number with a typo (or a made-up check digit) is still a card
+# number to whoever reads it. Without a valid Luhn check it counts when it is
+# grouped like a card (4-4-4-4, 4-6-5) with no more digit groups around it,
+# or when a card word comes just before it. Not the everyday words "credit",
+# "visa", "cc" or "pan" (#464 review: "cc: bob, order 1234...").
+_CARD_WORD = re.compile(
+    r"(?i)\b(?:cards?|master ?card|amex|american express|cvv|cvc)\b"
+)
+_CARD_WORD_REACH = 25  # characters before the number
+_CARD_GROUPS = re.compile(r"\d{4}([ -])\d{4}\1\d{4}\1\d{4}|\d{4}([ -])\d{6}\2\d{5}")
+# A digit group or a marker right next to it: a marker stands for what was
+# there on the first pass (digits, an IBAN, a code), so both passes agree.
+_MORE_GROUPS_AFTER = re.compile(r"[ -](?:\d|\[REDACTED)")
+_MORE_GROUPS_BEFORE = re.compile(r"(?:\d|\])[ -]\Z")
+
+
+def _card_like(m: re.Match[str]) -> bool:
+    if luhn_valid(_digits(m)):
+        return True
+    text, start, end = m.string, m.start(), m.end()
+    if (start > 0 and text[start - 1].isalnum()) or (
+        end < len(text) and text[end].isalnum()
+    ):
+        return False  # part of a code ("1Z9999..."), not a number on its own
+    if (
+        _CARD_GROUPS.fullmatch(m.group(0))
+        and not _MORE_GROUPS_AFTER.match(text, end)
+        and not _MORE_GROUPS_BEFORE.search(text, max(0, start - 2), start)
+    ):
+        return True
+    # A card word just before it, with no digits or markers in between. A
+    # marker's own kind ("[REDACTED:CARD]") is not a card word: markers are
+    # blanked first. Nothing redacted in between, so a long value replaced by
+    # a short marker can't bring the word closer on the second pass (#464
+    # review).
+    lo = max(0, start - _CARD_WORD_REACH)
+    window = text[max(0, lo - 40) : start]
+    window = _MARKER.sub(lambda t: " " * len(t.group(0)), window)
+    window = re.sub(r"^[A-Z_:]*\]", "", window)  # a marker cut by the window
+    words = list(_CARD_WORD.finditer(window[-(start - lo) :] if start > lo else ""))
+    if not words:
+        return False
+    between = text[start - (start - lo) + words[-1].end() : start]
+    return not any(ch.isdigit() for ch in between) and "[REDACTED" not in between
+
+
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
     (
         "CARD",
@@ -527,7 +577,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
         ),
         0,
-        lambda m: 13 <= len(_digits(m)) <= 19 and luhn_valid(_digits(m)),
+        lambda m: 13 <= len(_digits(m)) <= 19 and _card_like(m),
     ),
     (
         "SSN",
@@ -918,37 +968,6 @@ _TOKEN_PATH = re.compile(
 _TOKEN_SEGMENT = re.compile(r"^[A-Za-z0-9_\-.~=%+]{12,}$")
 _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
-# #178: the keyword and the token in one segment ("/magic-<token>",
-# "/reset_<token>"): the part after the keyword's dash or underscore.
-_GLUED_TOKEN = re.compile(
-    r"(?i)^(?:[a-z]+[-_])*?(?:reset|magic|verify|verification|confirm|activate"
-    r"|activation|login|signin|token|auth|invite|unlock|recover)[-_]"
-    r"(?:(?:password|pass|link|token|code|email|account)[-_])?"
-)
-# #178: a whole URL, percent-encoded, as a parameter value
-# ("continue=https%3A%2F%2Fexample.com%2Freset%3Ftoken%3D...").
-_ENCODED_URL = re.compile(r"(?i)^(?:https?|www)(?:%3A%2F%2F|\.)")
-_PERCENT = re.compile(r"%([0-7][0-9A-Fa-f])")
-
-
-def _decode_once(value: str) -> tuple[str, list[int]]:
-    """``value`` with ASCII ``%XX`` escapes decoded once, and for each
-    decoded character where it starts in ``value`` (plus the end)."""
-    out: list[str] = []
-    starts: list[int] = []
-    i = 0
-    while i < len(value):
-        m = _PERCENT.match(value, i)
-        if m is not None:
-            out.append(chr(int(m.group(1), 16)))
-            starts.append(i)
-            i = m.end()
-        else:
-            out.append(value[i])
-            starts.append(i)
-            i += 1
-    starts.append(len(value))
-    return "".join(out), starts
 
 
 def _token_len(segment: str) -> bool:
@@ -957,17 +976,10 @@ def _token_len(segment: str) -> bool:
     )
 
 
-def _glued_token(rest: str) -> bool:
-    """The part after a glued keyword is a token, not a slug: token-shaped,
-    with one run of 12+ characters between dashes or underscores, so
-    "/auth-best-practices-for-2026" stays."""
-    return _token_len(rest) and any(len(p) >= 12 for p in re.split(r"[-_]", rest))
-
-
-# Upper case, or all lower case (#155); groups of four, single spaces.
+# Groups of four, single spaces or dashes; any case (#155, #464: mixed case
+# "De89..." is still an IBAN; validation upper-cases it).
 _IBAN_CANDIDATE = re.compile(
-    r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"
-    r"|\b[a-z]{2}\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,4})?\b"
+    r"(?i)\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?\b"
 )
 
 
@@ -975,30 +987,140 @@ def _iban_spans(text: str) -> list[tuple[int, int, str]]:
     """Spans of valid IBANs. For a country in the table the IBAN is cut at
     its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR")
     isn't counted in and doesn't hide it (#451; Presidio retries shorter
-    matches for the same reason). A cut inside a group isn't an IBAN."""
+    matches for the same reason). A cut inside a group isn't an IBAN.
+
+    #464: a candidate that isn't an IBAN is retried from its next group, so
+    a decoy in front ("XX12 DE89 3704 ...") doesn't hide the real one."""
     spans: list[tuple[int, int, str]] = []
-    for m in _IBAN_CANDIDATE.finditer(text):
-        end = m.end()
-        length = iban_length(m.group(0)[:2])
-        if length is not None:
-            seen = 0
-            for i, ch in enumerate(m.group(0)):
-                if ch != " ":
-                    seen += 1
-                    if seen == length:
-                        end = m.start() + i + 1
-                        break
-            if seen < length or (end < len(text) and text[end].isalnum()):
-                continue
-        if iban_valid(text[m.start() : end]):
-            spans.append((m.start(), end, "IBAN"))
+    pos = 0
+    while (m := _IBAN_CANDIDATE.search(text, pos)) is not None:
+        found = _iban_end(text, m)
+        if found is None:
+            pos = m.start() + 1  # \b keeps the retry on a group boundary
+            continue
+        spans.append((m.start(), found, "IBAN"))
+        pos = found
     return spans
 
 
-def _url_token_spans(text: str, depth: int = 0) -> list[tuple[int, int, str]]:
-    """Spans of one-time tokens inside URLs in ``text``. A parameter whose
-    value is a percent-encoded URL is decoded once and searched too (#178);
-    ``depth`` stops that at one level."""
+def _iban_end(text: str, m: re.Match[str]) -> int | None:
+    """Where the IBAN starting at the candidate ``m`` ends, or None."""
+    end = m.end()
+    length = iban_length(m.group(0)[:2])
+    if length is not None:
+        seen = 0
+        for i, ch in enumerate(m.group(0)):
+            if ch not in " -":
+                seen += 1
+                if seen == length:
+                    end = m.start() + i + 1
+                    break
+        if seen < length or (end < len(text) and text[end].isalnum()):
+            return None
+    return end if iban_valid(text[m.start() : end]) else None
+
+
+_GLUE = re.compile(r"[-_.~:+]")
+_HEXISH = re.compile(r"[0-9a-f]{4,}")
+_MAX_NEST = 3  # links inside links inside links, decoded this many times
+
+
+def _strong_part(part: str) -> bool:
+    """A part that is a token on its own: letters and digits mixed, or long
+    and not a plain lower-case word."""
+    if len(part) >= 10 and any(c.isdigit() for c in part):
+        return any(c.isalpha() for c in part)
+    return len(part) >= 20 and not (part.isalpha() and part.islower())
+
+
+def _random_part(part: str) -> bool:
+    """A part that reads as more of a token, not a word (``v2``, ``AbCd``)."""
+    return (
+        any(c.isdigit() or c.isupper() for c in part)
+        or bool(_HEXISH.fullmatch(part))
+        or _strong_part(part)
+    )
+
+
+def _token_run(run: str) -> bool:
+    """Short random parts that together make a token: 12+ characters with
+    at least three letters and three digits."""
+    letters = sum(c.isalpha() for c in run)
+    digits = sum(c.isdigit() for c in run)
+    return len(run) >= 12 and letters >= 3 and digits >= 3
+
+
+def _glued_token(segment: str) -> int | None:
+    """Where a token glued to its keyword starts in one path segment
+    (``magic-<token>``, ``reset_password_<token>``, ``magic<token>``, #178).
+
+    The token is the run of random-looking parts at the end, back to a
+    keyword or a plain word, if one part is a token on its own or the run
+    as a whole is (``q8Zt-3vLx_Wm9kP2r-Ab``). A slug ending in a word
+    (``login-tips-2024-edition``) or a date (``v2-2024-08-15``) stays whole."""
+    bounds = []
+    pos = 0
+    for m in _GLUE.finditer(segment):
+        bounds.append((pos, m.start()))
+        pos = m.end()
+    bounds.append((pos, len(segment)))
+    bounds = [(a, b) for a, b in bounds if b > a]
+    if not bounds:
+        return None
+    parts = [segment[a:b] for a, b in bounds]
+    # The run of random-looking parts at the end (a base64url token may end
+    # in a short part: ``-Rn4Wc8Ys1Hd_Jf``), back to a keyword or a word.
+    i = len(parts)
+    while i > 0 and not _TOKEN_PATH.search(parts[i - 1]) and _random_part(parts[i - 1]):
+        i -= 1
+    if (
+        i < len(parts)
+        and (
+            any(_strong_part(p) for p in parts[i:])
+            or _token_run(segment[bounds[i][0] :])
+        )
+        and _TOKEN_PATH.search(segment[: bounds[i][0]])
+    ):
+        # From the separator on, so "reset-password-" never ends right before
+        # the marker: a second pass would read "-[REDACTED:...]" as the
+        # password's value.
+        return bounds[i][0] - 1
+    # The keyword written straight onto the token: ``magic<token>``. The
+    # keyword goes too: left against the marker, a word like "login" would
+    # read as a credential label on a second pass.
+    if i > 0:
+        a, b = bounds[i - 1]
+        keyword = _TOKEN_PATH.match(segment, a)
+        if keyword is not None and _strong_part(segment[keyword.end() : b]):
+            return a
+    return None
+
+
+def _nested_url_has_token(value: str, depth: int) -> bool:
+    """Whether a percent-encoded link inside a query value or path segment
+    carries a token (``continue=https%3A%2F%2F...%3Ftoken%3D...``, #178).
+    Decoded up to three times (double encoding); a link that starts with
+    ``//`` or ``/`` is read on a placeholder host."""
+    current = value
+    for _ in range(_MAX_NEST):
+        if "%" not in current:
+            return False
+        decoded = unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+        probe = current.lstrip()
+        if probe.startswith("//"):
+            probe = "https:" + probe
+        elif probe.startswith("/"):
+            probe = "https://link.invalid" + probe
+        if _url_token_spans(probe, depth=depth + 1):
+            return True
+    return False
+
+
+def _url_token_spans(text: str, *, depth: int = 0) -> list[tuple[int, int, str]]:
+    """Spans of one-time tokens inside URLs in ``text``."""
     spans: list[tuple[int, int, str]] = []
     for m in _URL.finditer(text):
         url = m.group(0)
@@ -1025,16 +1147,19 @@ def _url_token_spans(text: str, depth: int = 0) -> list[tuple[int, int, str]]:
             seen_keyword = False
             pos = start
             for segment in url[start:stop].split("/"):
-                glued = _GLUED_TOKEN.match(segment)
                 if seen_keyword and _token_len(segment):
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
-                elif glued is not None and _glued_token(segment[glued.end() :]):
-                    # From the separator on, so "reset-password-" never
-                    # ends right before the marker: a second pass would
-                    # read "-[REDACTED:...]" as the password's value.
-                    at = base + pos + glued.end() - 1
-                    spans.append((at, base + pos + len(segment), "URL_TOKEN"))
-                elif _TOKEN_PATH.search(segment):
+                elif depth < _MAX_NEST and _nested_url_has_token(segment, depth):
+                    # A whole link encoded into one segment (a tracker's path).
+                    spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
+                elif _TOKEN_PATH.search(_MARKER.sub("", segment)):
+                    # A marker's own name ("URL_TOKEN") is not a keyword, so a
+                    # second pass reads the segment as the first one did.
+                    glued = None if _MARKER.search(segment) else _glued_token(segment)
+                    if glued is not None:
+                        spans.append(
+                            (base + pos + glued, base + pos + len(segment), "URL_TOKEN")
+                        )
                     seen_keyword = True
                 pos += len(segment) + 1
         for p in _PARAM.finditer(url, cut):
@@ -1043,11 +1168,10 @@ def _url_token_spans(text: str, depth: int = 0) -> list[tuple[int, int, str]]:
                 continue  # exactly a marker: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
-            elif depth == 0 and _ENCODED_URL.match(value):
-                decoded, starts = _decode_once(value)
-                at = base + p.start(3)
-                for s, e, kind in _url_token_spans(decoded, depth + 1):
-                    spans.append((at + starts[s], at + starts[e], kind))
+            elif depth < _MAX_NEST and _nested_url_has_token(value, depth):
+                # The whole encoded link goes: mapping the token's place back
+                # through the encoding isn't worth the risk of missing it.
+                spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
     return spans
 
 

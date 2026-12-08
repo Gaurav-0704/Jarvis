@@ -1,5 +1,16 @@
 import { type Block, parseInline, parseMarkdown } from '@/text/SafeMarkdown';
 
+/** The fastest of three parses of `src`, in ms. */
+function fastest(src: string): number {
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now();
+    parseMarkdown(src);
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
 /** All the text a reader would see, joined. */
 const shown = (blocks: Block[]) =>
   blocks.map((b) => (b.kind === 'code' ? b.text : b.parts.map((p) => p.text).join(''))).join('\n');
@@ -128,25 +139,31 @@ describe('parseMarkdown: hostile and tricky input (#364 review)', () => {
   });
 
   // ReDoS: every one of these took seconds with the first regex version.
-  it.each([
-    ['a heading full of spaces', `# a${' '.repeat(50_000)}x`],
-    ['a heading full of spaces and hashes', `# ${' #'.repeat(20_000)}x`],
-    ['repeated unclosed tags', '<a'.repeat(50_000)],
-    ['repeated open tags with spaces', '<a '.repeat(30_000)],
-    ['repeated open brackets', '['.repeat(50_000)],
-    ['repeated link starts', '[x]('.repeat(20_000)],
-    ['repeated bold markers', '**a'.repeat(30_000)],
-    ['repeated underscores', '__a'.repeat(30_000)],
-    ['repeated backticks', '`a'.repeat(30_000)],
-    ['repeated rules', '- - -x'.repeat(20_000)],
-    ['a long list line', `- ${'- '.repeat(30_000)}`],
-    ['repeated comment starts', '<!--'.repeat(30_000)],
-    ['deeply nested link text', `${'['.repeat(400)}x${']'.repeat(400)}(u)`],
-    ['links with code in their text', '[a `b` c](u) '.repeat(10_000)],
-    ['repeated empty reference definitions', '[x]:\n'.repeat(20_000)],
-  ])('parses %s quickly', (_name, src) => {
-    const started = Date.now();
-    parseMarkdown(src);
-    expect(Date.now() - started).toBeLessThan(500);
+  // Each input is built at a size `n`; the check is on growth, not on wall
+  // time, so a busy machine can't fail it (#463): parsing 4x the input must
+  // take under 10x as long (linear is ~4x, quadratic ~16x), or under 100 ms
+  // when both are too quick to compare. The nested link text is quadratic on
+  // purpose (each level parses its inner text) but tiny: it meets the 100 ms.
+  it.each<[string, (n: number) => string, number]>([
+    ['a heading full of spaces', (n) => `# a${' '.repeat(n)}x`, 50_000],
+    ['a heading full of spaces and hashes', (n) => `# ${' #'.repeat(n)}x`, 20_000],
+    ['repeated unclosed tags', (n) => '<a'.repeat(n), 50_000],
+    ['repeated open tags with spaces', (n) => '<a '.repeat(n), 30_000],
+    ['repeated open brackets', (n) => '['.repeat(n), 50_000],
+    ['repeated link starts', (n) => '[x]('.repeat(n), 20_000],
+    ['repeated bold markers', (n) => '**a'.repeat(n), 30_000],
+    ['repeated underscores', (n) => '__a'.repeat(n), 30_000],
+    ['repeated backticks', (n) => '`a'.repeat(n), 30_000],
+    ['repeated rules', (n) => '- - -x'.repeat(n), 20_000],
+    ['a long list line', (n) => `- ${'- '.repeat(n)}`, 30_000],
+    ['repeated comment starts', (n) => '<!--'.repeat(n), 30_000],
+    ['deeply nested link text', (n) => `${'['.repeat(n)}x${']'.repeat(n)}(u)`, 400],
+    ['links with code in their text', (n) => '[a `b` c](u) '.repeat(n), 10_000],
+    ['repeated empty reference definitions', (n) => '[x]:\n'.repeat(n), 20_000],
+  ])('parses %s in linear time', (_name, make, n) => {
+    parseMarkdown(make(n / 4)); // warm up, untimed
+    const small = fastest(make(n / 4));
+    const big = fastest(make(n));
+    expect(big).toBeLessThan(Math.max(10 * small, 100));
   });
 });

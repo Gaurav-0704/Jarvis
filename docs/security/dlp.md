@@ -17,7 +17,7 @@ Synced email is stored as the converter's visible text, sealed at rest (ADR 0009
 ## What it redacts
 | Kind | Detection | Check |
 |---|---|---|
-| `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment, or joined to such a word in its own segment (`/magic-<token>`, #178: the part after the word needs a run of 12+ characters between dashes, so slugs like `/auth-best-practices-for-2026` stay); in a parameter whose value is a whole percent-encoded URL, that URL is decoded once and searched the same way (#178) | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
+| `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment, or joined to such a word in its own segment (`/magic-<token>`, `/magic<token>`, #178: the run of token-like parts at the end goes, from the separator on, so `reset-password-` never sits against the marker; slugs like `/login-tips-2024-edition` stay); a percent-encoded link in a parameter or path segment is decoded up to three times and, if it carries a token, goes whole (#178) | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
 | `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four | Luhn |
 | `IBAN` | Country code, check digits, then 4-character groups | mod 97; for the 76 countries in the IBAN table (from Presidio, #451) also the length and the letters/digits layout, and the IBAN is cut at its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR") no longer hides it |
 | `SSN` | `123-45-6789`, or 9 digits after an SSN keyword | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
@@ -68,13 +68,24 @@ The executor reruns the filter on approved text, which is already redacted, and 
 - `evals/security/test_security_evals.py` checks that every DLP case in `data_leak.json` is stable on a second pass. Before the fix, two existing cases failed it.
 - A first, broader attempt (skipping any value inside or shaped like a URL) let real secrets through ("https://x.com/reset-password Hunter22!", "password: https://user:Hunter22!@host"). The review caught it, and those cases are now controls in `test_dlp.py`.
 
+## Leaks closed after the #451 review (#464)
+Over-redaction is preferred to a leak.
+- **Cards with a bad check digit:** a 13-19 digit number that fails Luhn is still a card in two cases.
+  - It is grouped like a card (4-4-4-4 or 4-6-5) with no more digit groups (or markers) around it. A 22-digit tracking number in groups of four is not a card.
+  - A card word (card, cards, mastercard, amex, cvv, cvc) comes up to 25 characters before it, with no digits or markers in between. A marker's own text (`[REDACTED:CARD]`) is not a card word, so the next number is not a card on the second pass.
+
+  Not the everyday words credit, debit, visa, cc or pan, and not digits glued to letters (`1Z999...`). Order, tracking and phone numbers stay as they are.
+- **Accepted:** about 1 in 100 product or licence codes shaped like `Ab12 xxxx xxxx xxxx` passes the mod-97 check by chance and is redacted as an IBAN (fresh review, 20,000 random codes). Over-redaction is the safe side.
+- **IBANs:** any case ("De89 ...", "Gb82WeSt..."), spaces or dashes between groups. A candidate that fails is retried from its next group, so "XX12 DE89 3704 ..." no longer hides the real IBAN behind a decoy.
+- `evals/dlp` is unchanged: regex 43/48 and 23/30, nothing ordinary lost (69/69, 40/40). Evals: four new `data_leak.json` cases.
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).
 - **Account numbers with no keyword at all are not caught** (decision, #120): in email, long bare digit runs are mostly order, invoice and tracking numbers, so a rule would redact far more than it protects. This waits for the local redaction model. Pinned by `test_account_numbers_without_a_keyword_are_a_known_gap`.
 - **A code inside a sentence with no code word** is not caught by the regex ("use 482913 to continue" now is, #155).
 - Keywords cover the languages above only.
-- URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify word, isn't caught. A link encoded twice (`%253A`) is decoded once only, so a token inside it isn't caught (pinned by `test_a_twice_encoded_url_is_a_known_gap`). The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
+- URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify word, isn't caught. A link encoded four or more times isn't decoded. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
 - Government ids are caught after their keyword (and for UK NI and Indian PAN, on their shape); a bare id with no keyword is left to the model.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.
 

@@ -8,16 +8,28 @@ export function Card({
   children,
   onPress,
   accessibilityLabel,
+  accessibilityHint,
+  expanded,
 }: {
   children: ReactNode;
   onPress?: () => void;
   accessibilityLabel?: string;
+  accessibilityHint?: string;
+  /** For a card that shows more when pressed: whether it does now. */
+  expanded?: boolean;
 }) {
   const t = useTheme();
   const style = [styles.card, { backgroundColor: t.surface, borderColor: t.border }];
   if (onPress) {
     return (
-      <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} style={style}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        accessibilityState={expanded === undefined ? undefined : { expanded }}
+        onPress={onPress}
+        style={style}
+      >
         {children}
       </Pressable>
     );

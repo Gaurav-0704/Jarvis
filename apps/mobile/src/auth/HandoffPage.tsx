@@ -63,11 +63,7 @@ export function returnUrl(code: string, state: string, scheme = appScheme()): st
   return `${scheme}://handoff?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
 }
 
-/** True when this page is the hand-off route (web only). */
-export function isHandoffPath(): boolean {
-  if (typeof window === 'undefined' || !window.location?.pathname) return false;
-  return /\/handoff\/?$/.test(window.location.pathname);
-}
+export { isHandoffPath } from './handoffPath';
 
 const STARTED_IN_APP = 'Only continue if you started this in the app on your phone.';
 

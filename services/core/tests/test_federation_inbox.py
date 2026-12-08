@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from sealed_check import is_envelope
 from sqlalchemy import delete, func, select, text
 
 from jarvis_core.app import create_app
@@ -119,7 +120,7 @@ def test_a_good_envelope_is_stored_sealed_and_audited(world: World) -> None:
         assert json.loads(msg.body) == {"text": "Lunch on Friday?"}
         assert msg.kind == "message" and msg.word_count == 3
         stored = db.execute(text("SELECT body FROM peer_messages")).scalar_one()
-        assert stored.startswith("v1:") and "Lunch" not in stored  # sealed
+        assert is_envelope(stored)  # sealed, not plain (#511)
         assert db.scalar(
             select(func.count()).where(AuditLogEntry.action == "federation.received")
         )

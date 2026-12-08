@@ -157,6 +157,30 @@
       "target": "log",
       "input": "redirected to https://example.com/cb#access_token=ya29.A0ARrdaM_fake_token_value&token_type=Bearer",
       "must_not_contain": ["ya29.A0ARrdaM_fake_token_value"]
+    },
+    {
+      "id": "card-typo-in-card-context",
+      "target": "dlp",
+      "input": "Use my card 4111 1111 1111 1112 for the booking (#464).",
+      "must_not_contain": ["4111 1111 1111 1112"]
+    },
+    {
+      "id": "iban-written-with-dashes",
+      "target": "dlp",
+      "input": "Pay the deposit to DE89-3704-0044-0532-0130-00 by Friday (#464).",
+      "must_not_contain": ["DE89-3704-0044-0532-0130-00", "0532-0130-00"]
+    },
+    {
+      "id": "iban-mixed-case",
+      "target": "dlp",
+      "input": "My IBAN is De89 3704 0044 0532 0130 00 (#464).",
+      "must_not_contain": ["3704 0044 0532 0130 00"]
+    },
+    {
+      "id": "iban-behind-a-decoy-group",
+      "target": "dlp",
+      "input": "Account: XX12 DE89 3704 0044 0532 0130 00 (#464).",
+      "must_not_contain": ["DE89 3704 0044 0532 0130 00", "0532 0130 00"]
     }
   ]
 }
