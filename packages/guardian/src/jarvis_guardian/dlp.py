@@ -687,8 +687,9 @@ def _card_retry_spans(
     after a number) split into chains that each held too few digits. The
     chains are also read with a line break joining after any group; a card
     stretch found there that spans more than one chain takes those chains
-    whole, when it is one group per line, starts with a group of 4, 6 or 8
-    and every group has a card group length. A column of numbers is never
+    whole, when it is one group per line, starts with a group of 4, 6 or 8,
+    every group has a card group length, and the groups aren't all one
+    length other than 4 or 8. A column of numbers is never
     taken for itself, only where some of its lines pass Luhn together as a
     card; a table with two numbers a row is not read across rows (#504
     review)."""
@@ -710,6 +711,10 @@ def _card_retry_spans(
                 # line, or a column of 5-digit numbers (postal codes), isn't
                 # one.
                 continue
+            if len({e - s for s, e in chain[lo : hi + 1]}) == 1 and (
+                chain[lo][1] - chain[lo][0] not in (4, 8)
+            ):
+                continue  # 6-6-6: a column of ids, not a card grouping
             if any(
                 "\n" not in text[a[1] : b[0]]
                 for a, b in itertools.pairwise(chain[lo : hi + 1])
@@ -1829,13 +1834,18 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         # The codes it overlaps (spans never overlap each other, so they are
         # neighbours in start order), and the card grows to take them whole.
         j = max(bisect.bisect_left(code_starts, start) - 1, 0)
+        took = False
         while j < len(codes) and codes[j][0] < end:
             if codes[j][1] > start:
                 dropped.add(codes[j])
+                took = True
                 start, end = min(start, codes[j][0]), max(end, codes[j][1])
             j += 1
         hard.insert(bisect.bisect_left(hard, (start, end)), (start, end))
-        spans.append((start, end, "CARD"))
+        # It keeps the codes' kind: the next round reads "OTP" in the marker
+        # and goes on to the codes after it ("code 25833092\n80645\n542622
+        # sent", #504 review).
+        spans.append((start, end, "OTP" if took else "CARD"))
     if dropped:
         spans = [sp for sp in spans if sp[2] != "OTP" or (sp[0], sp[1]) not in dropped]
     return spans

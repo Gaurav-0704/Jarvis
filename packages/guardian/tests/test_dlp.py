@@ -1917,3 +1917,26 @@ def test_number_tables_are_not_read_across_rows() -> None:
         redact("54\t74263\n33\t79667\n93\t17025\n12\t33916\n31\t92162").findings == ()
     )
     assert redact("10001\n94103\n60614\n30301").findings == ()
+
+
+@pytest.mark.parametrize(
+    "text", ["code 25833092\n80645\n542622 sent", "code 25833092\n80645\n5426"]
+)
+def test_codes_after_a_card_read_through_codes_are_still_taken(text: str) -> None:
+    """#504 review: a card found through code spans became a CARD marker,
+    and the code after it lost the "OTP" the next round reads."""
+    out = _stable(text)
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_a_column_of_six_digit_ids_is_not_read_as_a_card() -> None:
+    """#504 review: three 6-digit lines that pass Luhn together (6-6-6) are
+    a column of ids, not a card grouping, when the line-joining read finds
+    them (lines 2-4 here; the CARD rule reads only the first three)."""
+    head = "100001" + "110002" + "12000"
+    last = next("12000" + d for d in "0123456789" if luhn_valid(head + d))
+    first = next(
+        f"20000{d}" for d in "0123456789" if not luhn_valid(f"20000{d}100001110002")
+    )
+    ids = [first, "100001", "110002", last]
+    assert redact("\n".join(ids)).findings == ()
