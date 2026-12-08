@@ -30,9 +30,7 @@ concurrency:
 jobs:
   backup-restore:
     name: Backup, wipe and restore (test-laptop-stack.sh)
-    # Never on the laptop for Dependabot or fork PRs (ADR 0042).
-    if: github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, linux, x64, jarvis-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
