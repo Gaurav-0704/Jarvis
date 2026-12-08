@@ -101,6 +101,14 @@ export type EmailView = {
   }[];
 };
 
+/** The caller gave up waiting (its AbortSignal fired); the server may still have acted. */
+export class RequestTimeoutError extends Error {
+  constructor() {
+    super('The request took too long.');
+    this.name = 'RequestTimeoutError';
+  }
+}
+
 /** One row of the Inbox (#391): no sender address and no body. */
 export type InboxEmail = {
   id: string;
@@ -289,17 +297,24 @@ export class ApiClient {
    *
    * A plain GET already in flight for the same path and session is shared
    * rather than sent twice (#384: Settings asked for `/push/config` twice
-   * on open). Writes and GETs with extra headers are always sent. */
+   * on open). Writes, GETs with extra headers and requests with an abort
+   * signal (one caller giving up must not cancel another) are always sent. */
   request<T>(
     method: string,
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<T> {
-    if (method !== 'GET' || body !== undefined || Object.keys(headers).length > 0) {
+    if (
+      method !== 'GET' ||
+      body !== undefined ||
+      Object.keys(headers).length > 0 ||
+      signal !== undefined
+    ) {
       // A push write may change what the push config says about this device.
       if (method !== 'GET' && path.startsWith('/push')) this.recentPushConfig = null;
-      return this.sendOnce<T>(method, path, body, headers);
+      return this.sendOnce<T>(method, path, body, headers, signal);
     }
     const key = `${this.token ?? ''} ${path}`;
     const pending = this.inflight.get(key);
@@ -317,9 +332,10 @@ export class ApiClient {
     path: string,
     body: unknown,
     headers: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<T> {
     try {
-      return await this.send<T>(method, path, body, headers);
+      return await this.send<T>(method, path, body, headers, signal);
     } catch (err) {
       // The core refuses a proof before it does anything else, so a request
       // refused for the clock alone is safe to send again (#113).
@@ -328,7 +344,7 @@ export class ApiClient {
       if (!Number.isFinite(serverSeconds)) throw new ClockSkewError();
       this.prover.syncClock(serverSeconds);
       try {
-        return await this.send<T>(method, path, body, headers);
+        return await this.send<T>(method, path, body, headers, signal);
       } catch (again) {
         if (again instanceof ClockSkewError) throw new ClockSkewError();
         throw again;
@@ -341,6 +357,7 @@ export class ApiClient {
     path: string,
     body: unknown,
     headers: Record<string, string>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const h: Record<string, string> = { Accept: 'application/json', ...headers };
     const url = this.baseUrl + path;
@@ -357,8 +374,10 @@ export class ApiClient {
         method,
         headers: h,
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       });
     } catch (err) {
+      if (signal?.aborted) throw new RequestTimeoutError(); // gave up, not unreachable
       markUnreachable(); // the laptop may be asleep (#145)
       throw err;
     }
@@ -375,7 +394,12 @@ export class ApiClient {
       throw new ApiError(res.status, detail);
     }
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    try {
+      return (await res.json()) as T;
+    } catch (err) {
+      if (signal?.aborted) throw new RequestTimeoutError(); // gave up mid-body
+      throw err;
+    }
   }
 
   // Passkey ceremonies (public routes). The bootstrap token is sent only here.
@@ -542,11 +566,13 @@ export class ApiClient {
   }
 
   /** Finish connecting with what Google put on the callback URL. */
-  googleCallback(code: string, state: string) {
+  googleCallback(code: string, state: string, signal?: AbortSignal) {
     return this.request<{ connected: boolean; account: string; reconnected: boolean }>(
       'POST',
       '/google/callback',
       { code, state },
+      {},
+      signal,
     );
   }
 

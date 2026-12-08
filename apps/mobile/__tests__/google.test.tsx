@@ -1,16 +1,17 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { Platform, Text } from 'react-native';
+import { StrictMode } from 'react';
 import type { ReactElement } from 'react';
 
-import { ApiError, StepUpRequiredError } from '@/api/client';
+import { ApiError, RequestTimeoutError, StepUpRequiredError, UnauthorizedError } from '@/api/client';
 import type { ApiClient, DeletionReceipt, EmailView, GoogleStatus, Me } from '@/api/client';
-import { AuthProvider } from '@/auth/AuthContext';
+import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { GoogleSettings, isGoogleConsentUrl, receiptSummary } from '@/google/GoogleSettings';
 import { routeFor, sourceLabel } from '@/sources';
 
 import EmailScreen, { itemLine } from '../app/email/[id]';
-import GoogleCallbackScreen, { callbackParams } from '../app/google-callback';
+import GoogleCallbackScreen, { callbackParams, forgetCallbackParams, REDEEM_TIMEOUT_MS } from '../app/google-callback';
 
 const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
@@ -61,12 +62,16 @@ async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
-  await render(
+  const view = await render(
     <AuthProvider store={store} makeClient={() => client as unknown as ApiClient} passkeys={passkeys}>
       {ui}
     </AuthProvider>,
   );
-  return { client, passkeys };
+  return { client, passkeys, view, wrap: (child: ReactElement) => (
+    <AuthProvider store={store} makeClient={() => client as unknown as ApiClient} passkeys={passkeys}>
+      {child}
+    </AuthProvider>
+  ) };
 }
 
 describe('consent URL check', () => {
@@ -157,13 +162,15 @@ describe('GoogleSettings', () => {
   });
 });
 
-/** The browser's address bar, for the native test environment. */
+/** The browser's address bar, for the native test environment: a new page
+ * load at this URL. Clearing it empties the search, as a browser does. */
 function atUrl(search: string): jest.Mock {
-  const replaceState = jest.fn();
-  Object.assign(window, {
-    location: { search, pathname: '/app/google-callback' },
-    history: { replaceState },
+  forgetCallbackParams();
+  const location = { search, pathname: '/app/google-callback' };
+  const replaceState = jest.fn(() => {
+    location.search = '';
   });
+  Object.assign(window, { location, history: { replaceState } });
   return replaceState;
 }
 
@@ -184,8 +191,143 @@ describe('Google callback page', () => {
     await mount(<GoogleCallbackScreen />, { googleCallback });
     await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
     expect(googleCallback).toHaveBeenCalledTimes(1);
-    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8');
+    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8', expect.anything());
     expect(replaceState).toHaveBeenCalledWith(null, '', '/app/google-callback');
+  });
+
+  const connected = () =>
+    jest.fn(async () => ({ connected: true, account: 'owner@example.com', reconnected: false }));
+  const tick = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+  it('a remount on the same page load redeems the code once and shows the result (#367)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = connected();
+    const { view, wrap } = await mount(<GoogleCallbackScreen key="first" />, { googleCallback });
+    // A real unmount and mount (the sign-in gate re-rendering the route).
+    await view.rerender(wrap(<GoogleCallbackScreen key="second" />));
+    await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+    expect(googleCallback).toHaveBeenCalledWith('4/abc', 'st8', expect.anything());
+    expect(screen.queryByText(/link is incomplete/)).toBeNull();
+  });
+
+  it('under React StrictMode the code is redeemed once', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = connected();
+    await mount(
+      <StrictMode>
+        <GoogleCallbackScreen />
+      </StrictMode>,
+      { googleCallback },
+    );
+    await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('a link without a code says so and sends nothing', async () => {
+    atUrl('?state=st8');
+    const googleCallback = connected();
+    await mount(<GoogleCallbackScreen />, { googleCallback });
+    expect(await screen.findByText('The link is incomplete. Start again from Settings.')).toBeTruthy();
+    expect(googleCallback).not.toHaveBeenCalled();
+  });
+
+  it('after the page is left, coming back in-app never resends the old code', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = connected();
+    const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    window.location.pathname = '/app/settings';
+    await view.rerender(wrap(<Text>Settings</Text>)); // left
+    await tick();
+    window.location.pathname = '/app/google-callback';
+    await view.rerender(wrap(<GoogleCallbackScreen />)); // back, address bar already cleared
+    expect(await screen.findByText(/link is incomplete/)).toBeTruthy();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('a gate swap longer than a tick, mid-redemption, still shows the result', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    type Done = { connected: boolean; account: string; reconnected: boolean };
+    let finish: (v: Done) => void = () => undefined;
+    const googleCallback = jest.fn(() => new Promise<Done>((resolve) => (finish = resolve)));
+    const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    await view.rerender(wrap(<Text>Loading</Text>)); // the gate swaps the screen out, same address
+    await tick();
+    await tick();
+    await act(async () => finish({ connected: true, account: 'owner@example.com', reconnected: false }));
+    await tick();
+    await view.rerender(wrap(<GoogleCallbackScreen />)); // the gate brings it back
+    expect(await screen.findByText('Connected owner@example.com (read-only).')).toBeTruthy();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('a redemption that hangs ends in an error after the deadline', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    jest.useFakeTimers();
+    try {
+      const googleCallback = jest.fn(
+        (_code: string, _state: string, signal?: AbortSignal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new RequestTimeoutError()));
+          }),
+      );
+      await mount(<GoogleCallbackScreen />, { googleCallback });
+      expect(screen.getByText('Connecting Gmail…')).toBeTruthy();
+      await act(async () => {
+        jest.advanceTimersByTime(REDEEM_TIMEOUT_MS);
+      });
+      expect(await screen.findByText(/Connecting took too long/)).toBeTruthy();
+      expect(googleCallback).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a redeem refused as signed out leaves nothing for the next sign-in', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = jest.fn(async () => {
+      throw new UnauthorizedError(401, 'unauthorized');
+    });
+    const { view, wrap } = await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(googleCallback).toHaveBeenCalledTimes(1));
+    await tick();
+    // Same tab, same address: the gate swaps the screen back after a sign-in.
+    await view.rerender(wrap(<GoogleCallbackScreen key="next-sign-in" />));
+    expect(await screen.findByText('The link is incomplete. Start again from Settings.')).toBeTruthy();
+    expect(screen.queryByText(/(401)/)).toBeNull();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('after sign-out, the next owner never sees the last result', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    let signOut: () => Promise<void> = async () => undefined;
+    function Probe() {
+      signOut = useAuth().signOut;
+      return null;
+    }
+    const googleCallback = connected();
+    const { view, wrap } = await mount(
+      <>
+        <Probe />
+        <GoogleCallbackScreen />
+      </>,
+      { googleCallback, logout: jest.fn(async () => undefined) },
+    );
+    expect(await screen.findByText('Connected owner@example.com (read-only).')).toBeTruthy();
+    await act(async () => signOut());
+    await view.rerender(
+      wrap(
+        <>
+          <Probe />
+          <GoogleCallbackScreen key="owner-b" />
+        </>,
+      ),
+    );
+    expect(await screen.findByText('The link is incomplete. Start again from Settings.')).toBeTruthy();
+    expect(screen.queryByText(/owner@example.com/)).toBeNull();
+    expect(googleCallback).toHaveBeenCalledTimes(1);
   });
 
   it('explains a refused grant', async () => {
