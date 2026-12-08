@@ -56,10 +56,27 @@ jobs:
             echo "::error::No successful CI run for ${GITHUB_SHA}."
             exit 1
           fi
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      - name: Deploy (railway up, pinned CLI)
+      # #430: the CLI is the release's own static binary, checked against a
+      # pinned SHA-256 before it runs, and installed before the production
+      # token is in any step's environment. Not npm: @railway/cli's
+      # postinstall downloads this same binary with no checksum check, and
+      # npx would also run unlocked dependencies (tar, node-fetch).
+      - name: Install the Railway CLI (checksum verified)
+        env:
+          RAILWAY_CLI_VERSION: "5.75.0"
+          # sha256 of railway-v5.75.0-x86_64-unknown-linux-musl.tar.gz, as
+          # GitHub lists it for the release asset (checked against a download).
+          RAILWAY_CLI_SHA256: "ba5d9fb5dce1c59789f4216e6b754becd75025ed740388452be55aae83720400"
+        run: |
+          set -euo pipefail
+          tarball="railway-v${RAILWAY_CLI_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          url="https://github.com/railwayapp/cli/releases/download/v${RAILWAY_CLI_VERSION}/${tarball}"
+          curl -sSfL --proto '=https' -o "${RUNNER_TEMP}/${tarball}" "${url}"
+          echo "${RAILWAY_CLI_SHA256}  ${RUNNER_TEMP}/${tarball}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/railway-cli"
+          tar -xzf "${RUNNER_TEMP}/${tarball}" -C "${RUNNER_TEMP}/railway-cli" railway
+          echo "${RUNNER_TEMP}/railway-cli" >> "${GITHUB_PATH}"
+      - name: Deploy (railway up, pinned and checksummed CLI)
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_PRODUCTION_TOKEN }}
         run: |
@@ -67,4 +84,4 @@ jobs:
             echo "::error::Production is not set up yet (RAILWAY_PRODUCTION_TOKEN missing). See docs/deploy.md."
             exit 1
           fi
-          npx --yes @railway/cli@5.75.0 up --ci --service Jarvis --environment production
+          railway up --ci --service Jarvis --environment production
