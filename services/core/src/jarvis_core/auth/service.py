@@ -27,6 +27,7 @@ it creates any account, device or session state.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -709,10 +710,20 @@ def list_devices(db: Session, principal: Principal) -> list[Device]:
     )
 
 
+def lock_link_starts(db: Session, owner_id: uuid.UUID) -> None:
+    """Hold this owner's link-start lock until the transaction ends (#45).
+    Link starts take it, and so do device revokes, before anything else:
+    a start never races a revoke of its own device (#240 review)."""
+    digest = hashlib.sha256(b"jarvis link start:" + owner_id.bytes).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    db.execute(select(func.pg_advisory_xact_lock(key)))
+
+
 def revoke_device(
     db: Session, settings: Settings, principal: Principal, device_id: uuid.UUID
 ) -> bool:
-    """Revoke one of the owner's devices and all its sessions.
+    """Revoke one of the owner's devices, all its sessions and the links it
+    started that still wait (#240).
 
     Needs a recent passkey proof (step-up). Refuses to revoke the last active
     device (:class:`LastDeviceError`), which would lock the owner out.
@@ -720,6 +731,8 @@ def revoke_device(
     (callers answer 404 either way, so ids of other owners don't leak).
     """
     require_recent_auth(settings, principal)
+    # First, like a link start: the two then lock in the same order.
+    lock_link_starts(db, principal.user_id)
     # Lock every device of this owner, always in id order, before counting:
     # two concurrent revokes can't both see "2 active" and remove the last
     # one, and can't deadlock by locking their targets first.
@@ -746,6 +759,13 @@ def revoke_device(
     )
     # A revoked device must stop receiving notifications (#32).
     db.execute(delete(PushSubscription).where(PushSubscription.device_id == device.id))
+    # ...and the links it started end with it (#240). Before any audit entry:
+    # link routes lock a link row and then the owner's audit lock, so taking
+    # the audit lock first here could deadlock with them (#495 review).
+    # Imported here: the link module builds on this one.
+    from jarvis_core.auth.link import cancel_started_by
+
+    cancel_started_by(db, principal.user_id, device.id, principal.actor)
     audit.append(
         db,
         owner_id=principal.user_id,

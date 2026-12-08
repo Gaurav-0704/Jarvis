@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from jarvis_core import audit
@@ -49,6 +49,7 @@ from jarvis_core.auth.service import (
     _registration_options,
     _store_challenge,
     _verify_registration,
+    lock_link_starts,
     require_recent_auth,
 )
 from jarvis_core.db.models import Device, DeviceLink, User
@@ -157,12 +158,6 @@ def _secret_matches(raw: str, stored: bytes) -> bool:
     return hmac.compare_digest(_secret_hash(raw[LOOKUP_LEN:], salt), stored)
 
 
-def _owner_lock(owner_id: uuid.UUID) -> int:
-    """A 64-bit advisory lock key for this owner's link starts."""
-    digest = hashlib.sha256(b"jarvis link start:" + owner_id.bytes).digest()
-    return int.from_bytes(digest[:8], "big", signed=True)
-
-
 def _new_match() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
@@ -194,7 +189,14 @@ def start(db: Session, settings: Settings, principal: Principal) -> StartedLink:
     require_recent_auth(settings, principal)
     # One start at a time per owner, so two concurrent starts can't both
     # leave an open code: the second waits, then cancels the first.
-    db.execute(select(func.pg_advisory_xact_lock(_owner_lock(principal.user_id))))
+    lock_link_starts(db, principal.user_id)
+    # A revoke that committed after this request was authenticated ended the
+    # device's links already; don't start a new one from it (#240 review).
+    # Read from the database, not the session: authentication loaded this
+    # device into it before the revoke committed (#495 review).
+    starter = db.get(Device, principal.device_id, populate_existing=True)
+    if starter is None or starter.revoked_at is not None:
+        raise AuthError("the device that started the link is revoked")
     now = _now()
     for old in db.scalars(
         select(DeviceLink)
@@ -228,6 +230,39 @@ def start(db: Session, settings: Settings, principal: Principal) -> StartedLink:
     return StartedLink(
         link_id=link.id, code=format_code(raw), expires_at=link.expires_at
     )
+
+
+def cancel_started_by(
+    db: Session, owner_id: uuid.UUID, device_id: uuid.UUID, actor: str
+) -> int:
+    """End the links ``device_id`` started that still wait (#240): called when
+    that device is revoked, in the same transaction. A confirmed link already
+    added its device and is left alone (its claim ends on its own if that
+    device is revoked). The caller holds :func:`lock_link_starts`, so no new
+    link from this device can appear meanwhile. Every row is locked before
+    the first audit entry takes the owner's audit lock: link routes lock in
+    that order too (#495 review). Returns how many links ended."""
+    rows = db.scalars(
+        select(DeviceLink)
+        .where(
+            DeviceLink.owner_id == owner_id,
+            DeviceLink.created_by_device_id == device_id,
+            DeviceLink.status.in_(WAITING),
+        )
+        .order_by(DeviceLink.id)
+        .with_for_update()
+    ).all()
+    for waiting in rows:
+        waiting.status = "cancelled"
+        _audit(
+            db,
+            waiting,
+            "auth.link.cancel",
+            actor,
+            reason="device_revoked",
+            device=Ref.of("device", device_id),
+        )
+    return len(rows)
 
 
 def _owned(db: Session, principal: Principal, link_id: uuid.UUID) -> DeviceLink:

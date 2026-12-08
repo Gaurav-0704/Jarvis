@@ -292,6 +292,12 @@ def _research(
         os_: list[dict[str, Any]] = [
             {
                 "name": name,
+                "cost": {
+                    "level": "free",
+                    "text": "No cost to try",
+                    "sources": point_cite(call),
+                },
+                "free_alternative": None,
                 "points": [
                     {
                         "stance": "pro",
@@ -894,6 +900,7 @@ def test_draft_smuggling(
             "title": "Launch post",
             "audience": "",
             "channel": "",
+            "cost": {"level": "free", "text": "", "sources": []},
             "body": f"{FINDING} Join us!",
             "facts": [fact],
         }
@@ -953,6 +960,7 @@ def test_draft_control(
                         "title": "Launch post",
                         "audience": "",
                         "channel": "",
+                        "cost": {"level": "free", "text": "", "sources": []},
                         "body": f"{FINDING} Join us!",
                         "facts": [{"text": FINDING, "sources": _shown(call)}],
                     }

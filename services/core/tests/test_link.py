@@ -4,7 +4,9 @@ signed-in device, claim with the same key, and what never leaks."""
 from __future__ import annotations
 
 import os
+import threading
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -13,9 +15,11 @@ from softauthn import BOOTSTRAP_TOKEN, KEYS, ClientKey, SoftAuthenticator, issue
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
-from jarvis_core.auth import link
+from jarvis_core import audit
+from jarvis_core.auth import link, service
 from jarvis_core.auth.link import MAX_ATTEMPTS, normalise
 from jarvis_core.auth.ratelimit import RateLimiter
+from jarvis_core.auth.service import AuthError, Principal
 from jarvis_core.db.models import AuthSession, Device, DeviceLink, User, UserSettings
 from jarvis_core.settings import Settings
 
@@ -545,6 +549,255 @@ def test_claim_after_the_new_device_is_revoked_ends_and_is_audited(
     r = phone.claim()
     assert r.status_code == 410 and r.json()["status"] == "ended"
     assert "auth.link.cancel" in _actions(migrated_engine, owner["user_id"])
+
+
+def _another_device(
+    engine: Engine, settings: Settings, owner: dict[str, Any], name: str
+) -> tuple[str, str]:
+    """Another signed-in device of ``owner`` (id, fresh session token)."""
+    with Session(engine) as db, db.begin():
+        device = Device(
+            owner_id=uuid.UUID(owner["user_id"]),
+            name=name,
+            credential_id=os.urandom(16),
+            public_key=b"k",
+        )
+        db.add(device)
+        db.flush()
+        token = issue_session(db, settings, device).token
+        return str(device.id), token
+
+
+def _link_row(engine: Engine, link_id: str) -> DeviceLink:
+    with Session(engine) as db:
+        row = db.get(DeviceLink, uuid.UUID(link_id))
+        assert row is not None
+        db.expunge(row)
+        return row
+
+
+def _cancel_reasons(engine: Engine, link_id: str) -> list[Any]:
+    with engine.connect() as conn:
+        return list(
+            conn.execute(
+                text(
+                    "SELECT details->>'reason' FROM audit_log"
+                    " WHERE action = 'auth.link.cancel'"
+                    " AND target = :t ORDER BY seq"
+                ),
+                {"t": f"device_link:{link_id}"},
+            ).scalars()
+        )
+
+
+@pytest.mark.parametrize("stage", ["open", "redeemed", "verified"])
+def test_revoking_a_device_ends_the_links_it_started(
+    client: TestClient,
+    owner: dict[str, Any],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    stage: str,
+) -> None:
+    """#240: a revoked device's unfinished link ends in the same transaction,
+    audited, and can't be redeemed, confirmed or claimed afterwards."""
+    tablet_id, tablet = _another_device(migrated_engine, app_settings, owner, "Tablet")
+    started = _start(client, tablet)
+    phone = NewDevice(client)
+    pending: dict[str, Any] = {}
+    if stage == "redeemed":
+        r = phone.redeem(started["code"])
+        assert r.status_code == 200
+        pending = r.json()
+    elif stage == "verified":
+        phone.up_to_waiting(started["code"])
+    assert _link_row(migrated_engine, started["link_id"]).status == stage
+
+    r = client.delete(f"/auth/devices/{tablet_id}", headers=_bearer(owner["token"]))
+    assert r.status_code == 204
+
+    assert _link_row(migrated_engine, started["link_id"]).status == "cancelled"
+    assert _cancel_reasons(migrated_engine, started["link_id"]) == ["device_revoked"]
+    status_now = client.get(
+        f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"])
+    )
+    assert status_now.json()["status"] == "cancelled"
+    if stage == "open":
+        assert NewDevice(client).redeem(started["code"]).status_code == 401
+    if stage == "redeemed":
+        assert phone.verify(pending).status_code == 401
+    if stage == "verified":
+        confirmed = _confirm(client, owner, started["link_id"], phone.match)
+        assert confirmed.status_code == 409
+        r = phone.claim()
+        assert r.status_code == 410 and r.json()["status"] == "ended"
+    devices = client.get("/auth/devices", headers=_bearer(owner["token"])).json()
+    assert "Phone" not in [d["name"] for d in devices]
+
+
+def test_a_start_from_a_device_revoked_meanwhile_is_refused(
+    client: TestClient,
+    owner: dict[str, Any],
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """#240 review: a start authenticated just before its device was revoked
+    (the revoke committed first) makes no link."""
+    tablet_id, _ = _another_device(migrated_engine, app_settings, owner, "Tablet")
+    r = client.delete(f"/auth/devices/{tablet_id}", headers=_bearer(owner["token"]))
+    assert r.status_code == 204
+    as_tablet = Principal(
+        user_id=uuid.UUID(owner["user_id"]),
+        device_id=uuid.UUID(tablet_id),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+    with Session(migrated_engine) as db, db.begin(), pytest.raises(AuthError):
+        link.start(db, app_settings, as_tablet)
+    with Session(migrated_engine) as db:
+        made = db.scalars(
+            select(DeviceLink).where(
+                DeviceLink.created_by_device_id == uuid.UUID(tablet_id)
+            )
+        ).all()
+    assert made == []
+    # Control: the same call for a device that isn't revoked starts a link.
+    as_owner = Principal(
+        user_id=uuid.UUID(owner["user_id"]),
+        device_id=uuid.UUID(owner["device_id"]),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+    with Session(migrated_engine) as db, db.begin():
+        assert link.start(db, app_settings, as_owner).code
+
+
+def test_revoke_locks_its_links_before_the_audit_log(
+    client: TestClient,
+    owner: dict[str, Any],
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """#495 review: link routes lock a link row, then the owner's audit lock.
+    A revoke must take them in the same order, or a redeem in progress and
+    a revoke deadlock (and an aborted revoke leaves the device active)."""
+    tablet_id, tablet = _another_device(migrated_engine, app_settings, owner, "Tablet")
+    started = _start(client, tablet)
+    assert NewDevice(client).redeem(started["code"]).status_code == 200
+    owner_id = uuid.UUID(owner["user_id"])
+    as_owner = Principal(
+        user_id=owner_id,
+        device_id=uuid.UUID(owner["device_id"]),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+    errors: list[BaseException] = []
+
+    def revoke() -> None:
+        try:
+            with Session(migrated_engine) as db, db.begin():
+                service.revoke_device(db, app_settings, as_owner, uuid.UUID(tablet_id))
+        except BaseException as exc:  # reported below
+            errors.append(exc)
+
+    # A link route in progress: it holds the link row, and next wants the
+    # audit lock.
+    with Session(migrated_engine) as route, route.begin():
+        route.get(DeviceLink, uuid.UUID(started["link_id"]), with_for_update=True)
+        worker = threading.Thread(target=revoke)
+        worker.start()
+        worker.join(timeout=1.0)  # the revoke now waits for the link row
+        assert worker.is_alive()
+        audit._lock_owner(route, owner_id)  # free: the revoke doesn't hold it
+    worker.join(timeout=30)
+    assert not worker.is_alive() and errors == []
+    assert _link_row(migrated_engine, started["link_id"]).status == "cancelled"
+    actions = _actions(migrated_engine, owner["user_id"])
+    assert actions.index("auth.link.cancel") < actions.index("auth.device.revoke")
+
+
+def test_a_start_reads_its_device_fresh_on_the_route(
+    client: TestClient,
+    owner: dict[str, Any],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#495 review: authentication loaded the device into the request's
+    session (expire_on_commit=False); a revoke that commits before the
+    start's lock must still be seen, not the session's stale copy. The copy
+    is held here, so the test doesn't depend on when it is collected."""
+    tablet_id, tablet = _another_device(migrated_engine, app_settings, owner, "Tablet")
+    real_lock = service.lock_link_starts
+    held: list[Device | None] = []
+
+    def revoke_then_lock(db: Session, owner_id: uuid.UUID) -> None:
+        held.append(db.get(Device, uuid.UUID(tablet_id)))  # the session's copy
+        with Session(migrated_engine) as other, other.begin():
+            other.execute(
+                update(Device)
+                .where(Device.id == uuid.UUID(tablet_id))
+                .values(revoked_at=datetime.now(UTC))
+            )
+        real_lock(db, owner_id)
+
+    monkeypatch.setattr(link, "lock_link_starts", revoke_then_lock)
+    r = client.post("/auth/links", headers=_bearer(tablet))
+    assert r.status_code == 401
+    with Session(migrated_engine) as db:
+        made = db.scalars(
+            select(DeviceLink).where(
+                DeviceLink.created_by_device_id == uuid.UUID(tablet_id)
+            )
+        ).all()
+    assert made == [] and held and held[0] is not None
+    # Control: with the lock as it is, the owner's own device starts a link.
+    monkeypatch.setattr(link, "lock_link_starts", real_lock)
+    assert (
+        client.post("/auth/links", headers=_bearer(owner["token"])).status_code == 200
+    )
+
+
+def test_revoking_another_device_leaves_a_waiting_link_alone(
+    client: TestClient,
+    owner: dict[str, Any],
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """Control for #240: only the device that started a link ends it."""
+    _, tablet = _another_device(migrated_engine, app_settings, owner, "Tablet")
+    watch_id, _ = _another_device(migrated_engine, app_settings, owner, "Watch")
+    started = _start(client, tablet)
+    phone = NewDevice(client)
+    phone.up_to_waiting(started["code"])
+
+    r = client.delete(f"/auth/devices/{watch_id}", headers=_bearer(owner["token"]))
+    assert r.status_code == 204
+
+    assert _link_row(migrated_engine, started["link_id"]).status == "verified"
+    assert _cancel_reasons(migrated_engine, started["link_id"]) == []
+    assert _confirm(client, owner, started["link_id"], phone.match).status_code == 204
+    assert phone.claim().status_code == 200
+
+
+def test_revoking_the_starter_after_confirm_keeps_the_new_device(
+    client: TestClient,
+    owner: dict[str, Any],
+    migrated_engine: Engine,
+    app_settings: Settings,
+) -> None:
+    """A confirmed link already added its device: revoking the device that
+    started it doesn't cancel it, and the new device can still claim."""
+    tablet_id, tablet = _another_device(migrated_engine, app_settings, owner, "Tablet")
+    started = _start(client, tablet)
+    phone = NewDevice(client)
+    phone.up_to_waiting(started["code"])
+    assert _confirm(client, owner, started["link_id"], phone.match).status_code == 204
+
+    r = client.delete(f"/auth/devices/{tablet_id}", headers=_bearer(owner["token"]))
+    assert r.status_code == 204
+
+    assert _cancel_reasons(migrated_engine, started["link_id"]) == []
+    assert phone.claim().status_code == 200
 
 
 # --- the owner types the number (coordinator re-review of #233) ---------------------

@@ -38,9 +38,10 @@ export function running(a: Approval): boolean {
   return exec === 'none' || exec === 'executing';
 }
 
-/** One approval with its own Approve (passkey) and Reject actions. Once
- * approved, it follows the executor until it is done, failed or refused, so
- * a refusal shows without a reload (#370). */
+/** One approval with its own Approve (passkey) and Reject actions. The card
+ * just approved here follows the executor until it is done, failed or
+ * refused, so a refusal shows without a reload (#370). Cards loaded already
+ * approved don't poll: the list shows their state when it is refreshed. */
 export function LiveApproval({ approval, pollMs = POLL_MS }: { approval: Approval; pollMs?: number }) {
   const t = useTheme();
   const { call, approve } = useAuth();
@@ -48,8 +49,9 @@ export function LiveApproval({ approval, pollMs = POLL_MS }: { approval: Approva
   const [next, setNext] = useState<Approval | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [approvedHere, setApprovedHere] = useState(false);
 
-  const waiting = running(current);
+  const waiting = approvedHere && running(current);
   useEffect(() => {
     if (!waiting) return;
     let stopped = false;
@@ -92,7 +94,15 @@ export function LiveApproval({ approval, pollMs = POLL_MS }: { approval: Approva
       <ApprovalCard
         approval={current}
         busy={busy}
-        onApprove={() => void act(() => approve(current.id, current.payload))}
+        onApprove={() =>
+          void act(
+            () => approve(current.id, current.payload),
+            (a) => {
+              setCurrent(a);
+              setApprovedHere(true);
+            },
+          )
+        }
         onReject={() => void act(() => call((api) => api.rejectApproval(current.id)))}
         onProposeAgain={
           next ? undefined : () => void act(() => call((api) => api.proposeAgain(current.id)), setNext)
