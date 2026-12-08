@@ -61,6 +61,8 @@ def test_a_bad_probe_url_is_refused() -> None:
         ("192.168.1.20", True),
         ("169.254.169.254", False),  # never a cloud metadata service
         ("::ffff:169.254.169.254", False),
+        ("2002:a9fe:a9fe::1", False),  # 6to4 of the metadata address (#181)
+        ("2002:6464:64c8::1", False),  # 6to4 of Alibaba's 100.100.100.200
         ("fd00:ec2::254", False),
         ("100.100.100.200", False),  # Alibaba Cloud metadata
         ("fd20:ce::254", False),  # Google Cloud metadata (IPv6)

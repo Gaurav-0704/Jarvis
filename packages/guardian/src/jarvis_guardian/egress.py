@@ -333,6 +333,11 @@ def address_allowed(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _6TO4:
+            # A 6to4 relay sends the packet to the IPv4 address inside, and
+            # Python releases disagree on whether 2002::/16 is global, so
+            # none is allowed whatever the stdlib says (#181).
+            return False
         embedded = _embedded_ipv4(ip)
         if embedded is not None:
             # Judge the IPv4 address the packet really reaches: a mapped,
@@ -344,14 +349,17 @@ def address_allowed(address: str) -> bool:
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 _V4_COMPAT = ipaddress.IPv6Network("::/96")
+_6TO4 = ipaddress.IPv6Network("2002::/16")
 
 
 def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     """The IPv4 address inside an IPv4-mapped (``::ffff:a.b.c.d``), NAT64
-    well-known prefix (``64:ff9b::a.b.c.d``) or deprecated IPv4-compatible
-    (``::a.b.c.d``) address."""
+    well-known prefix (``64:ff9b::a.b.c.d``), 6to4 (``2002:aabb:ccdd::``, #181)
+    or deprecated IPv4-compatible (``::a.b.c.d``) address."""
     if ip.ipv4_mapped is not None:
         return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
     if ip in _NAT64 or ip in _V4_COMPAT:
         return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return None
