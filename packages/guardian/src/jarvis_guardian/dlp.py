@@ -1284,11 +1284,16 @@ def _plain_link_text(part: str) -> bool:
     )
 
 
-# #473 re-review: how many more rounds the first pass runs on its own output.
-# A round runs only when the one before redacted something; each further
-# round takes one more code from a chain ("otp 1111 2222 3333 ..."). Past
-# the limit the leftover is still found by the recheck, which refuses.
-_MORE_ROUNDS = 8
+# #473 re-review: the first pass reruns on its own output until a round finds
+# nothing. A round runs only when the one before redacted something; each
+# takes at least one more code from a chain ("otp 1111, 2222, 3333, ..." or
+# one code per line under a code word). Model input and logs get only the
+# first pass, so it never stops early. A crafted chain would cost one full
+# round per code (quadratic), so after this many rounds every digit run left
+# in the text is swept up as a code (grouped codes too), and the chain ends.
+# Over-redaction only in text that chains this many codes.
+_ROUNDS_BEFORE_SWEEP = 8
+_SWEEP = re.compile(r"[0-9]+")
 
 
 def redact(text: str, *, recheck: bool = False) -> RedactionResult:
@@ -1311,17 +1316,19 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     first round already saw the raw text.
     """
     spans = _one_pass(text, recheck=recheck)
-    if not recheck:
-        for _ in range(_MORE_ROUNDS):
-            if not spans:
-                break
-            out, back = _rebuilt(text, spans)
-            more = _one_pass(out, recheck=True)
-            if not more:
-                break
-            spans = _merged(
-                spans, [(back(s, True), back(e, False), k) for s, e, k in more]
-            )
+    rounds = 0
+    while spans and not recheck:
+        out, back = _rebuilt(text, spans)
+        more = _one_pass(out, recheck=True)
+        if not more:
+            break  # a fixed point: the recheck finds nothing either
+        rounds += 1
+        if rounds == _ROUNDS_BEFORE_SWEEP:
+            more += [(m.start(), m.end(), "OTP") for m in _SWEEP.finditer(out)]
+        grown = _merged(spans, [(back(s, True), back(e, False), k) for s, e, k in more])
+        if grown == spans:
+            break  # nothing new to take (no loop on a value inside a marker)
+        spans = grown
     if not spans:
         return RedactionResult(text=text, findings=())
     out, _ = _rebuilt(text, spans)

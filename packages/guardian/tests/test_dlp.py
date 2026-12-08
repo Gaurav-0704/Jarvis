@@ -1224,15 +1224,36 @@ def test_a_code_left_by_the_first_pass_fails_closed_on_the_recheck() -> None:
     assert [f.kind for f in found] == ["OTP"]
 
 
-def test_a_long_chain_of_codes_is_bounded_and_fails_closed() -> None:
-    """Each round takes one more code from a chain; the rounds are bounded,
-    and what is left past the bound is found by the recheck (the executor
-    refuses) rather than let out."""
-    codes = _codes(20)
-    once = redact_text("otp " + ", ".join(codes))
-    assert codes[0] not in once and codes[8] not in once
-    assert codes[-1] in once
-    assert redact(once, recheck=True).findings
+@pytest.mark.parametrize("sep", [", ", "\n", " or "])
+@pytest.mark.parametrize("count", [9, 12, 40])
+def test_a_long_chain_of_codes_is_redacted_whole(sep: str, count: int) -> None:
+    """#473 re-review: model input and logs get only the first pass, so it
+    runs until a round finds nothing. Past eight rounds the digits left are
+    swept up, so a crafted chain ends in a round or two."""
+    codes = _codes(count)
+    # The last code ends its line: one followed by text on a line of its own
+    # ("...\n1029265 (ref 12)") is a gap of the line rule (#504).
+    text = "Your otp " + sep.join(codes) + "\nref 12"
+    once = redact_text(text)
+    assert not any(code in once for code in codes), once
+    assert redact(once, recheck=True).findings == ()
+    found = redact(text).findings
+    # Findings point into the input: digits, or two codes on adjacent lines
+    # that the CARD rule took together (#504).
+    assert all(text[f.start : f.end].replace("\n", "").isdigit() for f in found)
+
+
+def test_a_long_chain_stays_linear() -> None:
+    """A crafted chain of grouped codes, one per line, costs a few rounds,
+    not one round per code."""
+    import time
+
+    lines = [f"{100 + i % 900} {200 + i % 700}" for i in range(4000)]
+    text = "otp\n" + "\n".join(lines)
+    started = time.perf_counter()
+    once = redact_text(text)
+    assert time.perf_counter() - started < 20
+    assert redact(once, recheck=True).findings == ()
 
 
 def test_a_typed_marker_never_hides_a_code_on_a_first_pass() -> None:

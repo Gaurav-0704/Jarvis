@@ -213,6 +213,12 @@
       "must_not_contain": ["482913", "551207", "773311"]
     },
     {
+      "id": "twelve-codes-after-one-code-word",
+      "target": "dlp",
+      "input": "Backup codes, otp 482913, 551207, 619501, 687795, 756089, 824383, 892677, 960971, 129265, 197559, 265853, 334147 (#473).",
+      "must_not_contain": ["482913", "960971", "129265", "197559", "265853", "334147"]
+    },
+    {
       "id": "card-in-4-8-4-groups-next-to-a-quantity",
       "target": "dlp",
       "input": "Order: qty 2 4111 11111111 1111, ship Friday (#473).",
