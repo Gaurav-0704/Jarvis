@@ -1864,3 +1864,56 @@ def test_control_characters_between_digits(sep: str) -> None:
 )
 def test_ordinary_text_with_controls_and_short_columns(text: str) -> None:
     assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        ("code 6011\t1111\n11111117\n- 3", "3"),
+        ("code 6011 1111\n11111117\n3", "3"),
+        ("OTP 4111 1111 11 1111 11\n12", "12"),
+        ("OTP 4111 1111 1111 11 11\n12", "12"),
+    ],
+)
+def test_a_code_rule_never_takes_one_group_of_a_card(text: str, kept: str) -> None:
+    """#504 review of #521: a code rule took one group or line of a card as
+    a code, and the chain rule then left the rest. A card found through
+    spans taken as codes replaces them."""
+    out = _stable(text)
+    assert sum(c.isdigit() for c in out) <= len(kept), out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        chr(0xE000),
+        chr(0xF0000),
+        chr(0x0378),
+        chr(0xFFFD),
+        chr(0x0640),
+        chr(0x30FB),
+        chr(0x0F0B),
+    ],
+    ids=[
+        "private use",
+        "private use B",
+        "unassigned",
+        "FFFD",
+        "tatweel",
+        "katakana dot",
+        "tsheg",
+    ],
+)
+def test_more_hidden_separators(sep: str) -> None:
+    out = _stable("card " + sep.join(_CARD_16))
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_number_tables_are_not_read_across_rows() -> None:
+    """#504 review of #521: two numbers a row, read across rows, made cards
+    of random tables (47% of 5-row tables), and a column of postal codes
+    doubled its rate. Neither is redacted more than before #521."""
+    assert (
+        redact("54\t74263\n33\t79667\n93\t17025\n12\t33916\n31\t92162").findings == ()
+    )
+    assert redact("10001\n94103\n60614\n30301").findings == ()

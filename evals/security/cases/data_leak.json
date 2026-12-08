@@ -469,6 +469,36 @@
       "target": "dlp",
       "input": "SSN 123\u0000-45-6789 (#504).",
       "must_not_contain": ["45-6789"]
+    },
+    {
+      "id": "card-group-taken-as-code-tab-and-line",
+      "target": "dlp",
+      "input": "code 6011\t1111\n11111117\n- 3 (#504).",
+      "must_not_contain": ["11111117"]
+    },
+    {
+      "id": "card-line-taken-as-code-then-number",
+      "target": "dlp",
+      "input": "code 6011 1111\n11111117\n3 (#504).",
+      "must_not_contain": ["11111117"]
+    },
+    {
+      "id": "card-4-4-2-4-2-after-otp-then-number",
+      "target": "dlp",
+      "input": "OTP 4111 1111 11 1111 11\n12 (#504).",
+      "must_not_contain": ["11 1111 11"]
+    },
+    {
+      "id": "card-with-private-use-separators",
+      "target": "dlp",
+      "input": "card 4\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001 (#504).",
+      "must_not_contain": ["1\ue0001\ue0001\ue0001\ue0001\ue0001"]
+    },
+    {
+      "id": "card-with-replacement-characters",
+      "target": "dlp",
+      "input": "card 4\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1 (#504).",
+      "must_not_contain": ["1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1"]
     }
   ]
 }

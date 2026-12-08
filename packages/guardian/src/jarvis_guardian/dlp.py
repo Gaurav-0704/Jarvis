@@ -687,9 +687,11 @@ def _card_retry_spans(
     after a number) split into chains that each held too few digits. The
     chains are also read with a line break joining after any group; a card
     stretch found there that spans more than one chain takes those chains
-    whole, when every group in it has a card group length. A column of
-    numbers is never taken for itself, only where some of its lines pass
-    Luhn together as a card."""
+    whole, when it is one group per line, starts with a group of 4, 6 or 8
+    and every group has a card group length. A column of numbers is never
+    taken for itself, only where some of its lines pass Luhn together as a
+    card; a table with two numbers a row is not read across rows (#504
+    review)."""
     spans = [
         (chain[0][0], chain[-1][1])
         for chain in _digit_chains(text, covered)
@@ -701,8 +703,18 @@ def _card_retry_spans(
         if not any("\n" in text[a[1] : b[0]] for a, b in itertools.pairwise(chain)):
             continue  # one line: the chains above already cover it
         for lo, hi in _card_stretches(text, chain):
-            if any(e - s not in _LINE_CARD_GROUPS for s, e in chain[lo : hi + 1]):
-                continue  # 7 or 9+ digits on a line: a column of numbers
+            if chain[lo][1] - chain[lo][0] not in (4, 6, 8) or any(
+                e - s not in _LINE_CARD_GROUPS for s, e in chain[lo : hi + 1]
+            ):
+                # A card grouping starts with 4, 6 or 8 digits; 7 or 9+ on a
+                # line, or a column of 5-digit numbers (postal codes), isn't
+                # one.
+                continue
+            if any(
+                "\n" not in text[a[1] : b[0]]
+                for a, b in itertools.pairwise(chain[lo : hi + 1])
+            ):
+                continue  # two groups on a line: a table row, not a card
             first = bisect.bisect_right(starts, chain[lo][0]) - 1
             last = bisect.bisect_right(starts, chain[hi][0]) - 1
             if first != last:
@@ -1460,9 +1472,9 @@ def _plain_link_text(part: str) -> bool:
 # of both. The text pass keeps every catch the rules made before (a separator
 # the view drops can also glue a value to its neighbour). The rounds run on
 # the redacted text itself, so the recheck agrees by construction.
-_DROP = frozenset("\u115f\u1160\u3164\uffa0\u2800\ufffc")
-_DASH = frozenset("\u2212\u2796\ufe63\uff0d\u2027\u00b7\u02d7\u2043")
-_AS_SPACE = frozenset("\x0b\x0c\r\x85")
+_DROP = frozenset("\u115f\u1160\u3164\uffa0\u2800\ufffc\ufffd\u0640")
+_DASH = frozenset("\u2212\u2796\ufe63\uff0d\u2027\u00b7\u02d7\u2043\u30fb")
+_AS_SPACE = frozenset("\x0b\x0c\r\x85\u0f0b")
 _VIEW_EDIT = re.compile(
     r"(?P<bullet>^[ \t]*[-*+\u2022\u2023\u2043\u2219\u25aa\u25e6\u00b7][ \t]+(?=\d))"
     r"|(?P<spaces>[ \t]{2,}|\t)"
@@ -1474,11 +1486,12 @@ _VIEW_EDIT = re.compile(
 
 def _invisible(ch: str) -> bool:
     """Format characters, combining marks, control characters other than
-    the line and space ones (#504 review: NUL, SOH, BS, DEL, C1), U+FFFC and
-    the fillers."""
+    the line and space ones (#504 review: NUL, SOH, BS, DEL, C1), private
+    use, unassigned and surrogate code points, U+FFFC, U+FFFD, the Arabic
+    tatweel and the fillers."""
     kind = unicodedata.category(ch)
     return (
-        kind in ("Cf", "Mn", "Me")
+        kind in ("Cf", "Mn", "Me", "Co", "Cn", "Cs")
         or (kind == "Cc" and ch not in _LINE_CONTROLS)
         or ch in _DROP
     )
@@ -1801,6 +1814,30 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
             continue
         covered.insert(i, (start, end))
         spans.append((start, end, "CARD"))
+    # #504 review: a code rule can take a group of a card ("code
+    # 6011<TAB>1111\n<8 digits>": the line alone as a code), and the rest
+    # stayed in plain text. Then the retry reads again, through spans taken
+    # as codes, and a card it finds there replaces them.
+    hard = sorted((s, e) for s, e, k in spans if k != "OTP")
+    codes = sorted((s, e) for s, e, k in spans if k == "OTP")
+    code_starts = [s for s, _ in codes]
+    dropped: set[tuple[int, int]] = set()
+    for start, end in _card_retry_spans(text, hard):
+        i = bisect.bisect_left(hard, (start, end))
+        if (i > 0 and hard[i - 1][1] > start) or (i < len(hard) and hard[i][0] < end):
+            continue
+        # The codes it overlaps (spans never overlap each other, so they are
+        # neighbours in start order), and the card grows to take them whole.
+        j = max(bisect.bisect_left(code_starts, start) - 1, 0)
+        while j < len(codes) and codes[j][0] < end:
+            if codes[j][1] > start:
+                dropped.add(codes[j])
+                start, end = min(start, codes[j][0]), max(end, codes[j][1])
+            j += 1
+        hard.insert(bisect.bisect_left(hard, (start, end)), (start, end))
+        spans.append((start, end, "CARD"))
+    if dropped:
+        spans = [sp for sp in spans if sp[2] != "OTP" or (sp[0], sp[1]) not in dropped]
     return spans
 
 
