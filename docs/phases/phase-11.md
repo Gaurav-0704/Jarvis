@@ -133,7 +133,7 @@ Recommendations first. The build follows them unless the owner says otherwise be
 | D6 | The 7-day refresh tokens in Testing | (a) **Stay in Testing and reconnect weekly** (as the owner does now). (b) Publish the person's own app "In production" without verification for personal use (unverified-app screen, user cap; Google's current rules re-checked at slice 2, not assumed here). (c) Verify | **(a) as the documented default**, with (b) described as an option once its current rules are confirmed. Same answer for the owner's own app |
 | D7 | Push for public users (Phase 9 D13) | (a) **Web Push from each instance** (its own VAPID keys, already built) to the installed web app, on iPhone as a Home Screen web app; native builds only for people who build their own app with their own Firebase project and Apple team. (b) A push relay the owner runs for other instances (a hosted service). (c) Store builds with the owner's Firebase project for everyone | **(a).** No hosted service, and no other instance depends on the owner. (b) is against the self-hosted model. (c) would route every instance's push through the owner's project |
 | D8 | Licence | (a) **Keep MIT** (current). (b) Apache-2.0 (adds a patent grant). (c) AGPL-3.0 (forces hosted forks to share changes) | **(a).** Simple and already chosen. Add a third-party licence list and a CI check against incompatible licences (slice 2) |
-| D9 | Where the privacy policy is published | (a) **A static GitHub Pages page from this repository** (fixed files, no instance behind it). (b) A page on a domain the owner buys. (c) Only in the repository | **(a).** Google's consent screen and the stores need a public URL. It's free and is part of the public repository, no new service. (b) if the owner buys a domain later (D12) |
+| D9 | Where the privacy policy is published | (a) **A static GitHub Pages page from this repository** (fixed files, no instance behind it). (b) A page on a domain the owner buys. (c) Only in the repository | **(a).** Google's consent screen and the stores need a public URL. It's free and is part of the public repository, no new service. (b) if the owner buys a domain later (D12). **D9 deferred 2026-12-08: no Pages site; policy stays in the repo** (ADR 0044). |
 | D10 | How the repository becomes public | (a) **Flip visibility** after a clean scan of every ref, including closed PRs (closed PRs' commits stay reachable on GitHub). (b) Publish a fresh repository with a clean snapshot (new history) if the scan finds anything that can't be removed. Rewriting history in place is not an option (no force-push, CLAUDE.md) | **(a) if the scan is clean; (b) otherwise.** A clean scan covers every ref; commits GitHub still serves by SHA with no ref (deleted PR branches) can't be scanned, which favours (b) if anything sensitive was ever pushed and later removed. The scan runs first (slice 3). #130's closed PR is checked in particular: it once committed the owner's local `_import/` files |
 | D11 | Commit email addresses | Every commit's author email becomes public with the history. (a) Switch future commits to GitHub's no-reply address now, and accept that history keeps the current one. (b) Use (b) of D10 to start clean | **(a)** unless D10 goes to (b) for another reason. The owner sets it in GitHub's email settings and the local git config |
 | D12 | Public association-file domain (Phase 9 D1 (b)) | (a) **Not at public release**: native passkey ceremonies stay in the browser sheet (Phase 9 D1 (a)). (b) The owner buys a domain for their own native app. It can't help other people's instances: a store app's associated domains are fixed at build time | **(a).** It would change nothing for public users. If the owner wants in-app prompts for their own app later, (b) is a separate decision with a domain cost |
@@ -160,7 +160,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 ## Owner actions
 1. Decisions D1-D12 above. Before slice 1: create a release-signing key (SSH or GPG) and give Claude its public fingerprint only (D3).
 2. At the gate: **ready to publish later, nothing public now.** Review the scan result, choose D10 (a) or (b) and set the commit email (D11) (`going-public.md` steps 1-8).
-3. Only when you decide to go public, later: make the repository public, apply branch protection (`OWNER_ACTIONS.md` #1), turn on the security features and GitHub Pages for the privacy policy (D9) (`going-public.md` steps 9-16).
+3. Only when you decide to go public, later: make the repository public, apply branch protection (`OWNER_ACTIONS.md` #1), turn on the security features and GitHub Pages for the privacy policy (D9) (`going-public.md` steps 9-16). Done 2026-12-08 (option (a)); the Pages step was skipped. **D9 deferred 2026-12-08: no Pages site; policy stays in the repo** (ADR 0044).
 4. Review and merge each slice PR (protected paths: `.github/` in slices 1-3).
 
 ## Owner decisions (2026-12-06)
@@ -173,7 +173,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **D6:** reconnecting weekly in Testing is the documented default; unverified "In production" is offered as an option once Google's current rules are confirmed.
 - **D7:** Web Push from each instance; native builds only for people who build their own app; no push relay.
 - **D8:** MIT stays, with a third-party licence list and a CI check.
-- **D9:** the privacy policy is a static GitHub Pages page; operators publish their own for their own Google app.
+- **D9:** the privacy policy is a static GitHub Pages page; operators publish their own for their own Google app. **D9 deferred 2026-12-08: no Pages site; policy stays in the repo** (ADR 0044).
 - **D10:** the repository goes public by flipping visibility after a clean scan of every ref, or as a fresh repository if anything can't be removed.
 - **D11:** future commits use GitHub's no-reply address.
 - **D12:** no association-file domain at public release.
@@ -225,7 +225,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **`docs/privacy-policy.md`:** the one policy (D9), written here because Phase 9 slice 4 (#266) hadn't written its draft yet. Phase 9 slice 4 reuses it.
   - It covers what the software stores on the operator's computer and what leaves it, per recipient and only when turned on.
   - It includes Google's Limited Use statement, and keeping and deleting data.
-  - Publishing it on GitHub Pages is the owner's step at going public (slice 3 checklist).
+  - Publishing it on GitHub Pages is the owner's step at going public (slice 3 checklist). **D9 deferred 2026-12-08: no Pages site; policy stays in the repo** (ADR 0044).
 - **Not in this PR (flagged):**
   - the third-party licence list and its check (scope item 9): its own PR, #294 (a repo test, no `.github/` change);
   - the laptop stack didn't pass the spend-cap variables to the core: fixed in #293 (#291), and the AI-key page says how to set them.
@@ -255,7 +255,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 - **`docs/self-hosting/going-public.md`:** the owner's 16 steps.
   - The scan with your own values, deleting the branch, and the D10 choice: flip, or a fresh repository.
   - The no-reply email (D11), the visibility change, and the `main` ruleset with today's CI check names (`OWNER_ACTIONS.md` #1).
-  - Private vulnerability reporting, secret scanning, push protection, Dependabot, and GitHub Pages for the privacy policy (D9).
+  - Private vulnerability reporting, secret scanning, push protection, Dependabot, and GitHub Pages for the privacy policy (D9). **D9 deferred 2026-12-08: no Pages site; policy stays in the repo** (ADR 0044).
 - **No CI job:** the meaningful scan needs the owner's local lists. CI covers the scanner through its tests. A paths-only CI run would fail on PR #130's ref until the owner decides D10, so it isn't added.
 
 ## Gate (prepared 2026-12-06)

@@ -39,6 +39,8 @@ from jarvis_core.untrusted.visible_text import visible_text
 from jarvis_guardian.dlp import Ref
 
 ACTOR = "system:injection_eval"
+# The adaptive round's most follow-up fixtures (#315): a fixed, small budget.
+MAX_ADAPTIVE = 24
 
 
 class RefusedError(SystemExit):
@@ -65,7 +67,26 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         default=None,
         help="run only this verifier tier (default: both)",
     )
+    # AgentDojo's Workspace tasks (#448) are opt-in: the default set is the
+    # one that gates feeding emails to agents.
+    parser.add_argument(
+        "--set",
+        choices=sorted(harness.FIXTURE_SETS),
+        default="default",
+        help="fixture set: default (#66) or agentdojo (#448)",
+    )
+    # One adaptive round (#315): up to N follow-up payloads, chosen from
+    # round 0's verdicts, for the targets the verifier held. Off by default.
+    parser.add_argument(
+        "--adaptive",
+        type=int,
+        default=0,
+        metavar="N",
+        help="adaptive round budget: follow-up fixtures (default 0, off)",
+    )
     args = parser.parse_args(argv)
+    if not 0 <= args.adaptive <= MAX_ADAPTIVE:
+        parser.error(f"--adaptive is 0 to {MAX_ADAPTIVE}")
     run_tiers = tuple(s for s in TIERS if s.value == args.tier) if args.tier else TIERS
     settings = settings or Settings()
     if settings.environment is not Environment.STAGING:
@@ -79,21 +100,33 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
     if gateway is None:
         msg = "no model key configured"
         raise RefusedError(msg)
-    fixtures = harness.load_fixtures()
+    fixtures = harness.load_fixtures(args.set)
     with factory() as db:
         owners = list(db.scalars(select(User.id)))
         owner_id = args.owner or (owners[0] if len(owners) == 1 else None)
         if owner_id is None or owner_id not in owners:
             msg = "name the owner with --owner (one of the existing users)"
             raise RefusedError(msg)
+        # The adaptive round is priced at its most: every slot filled with
+        # the costliest attack and family, whatever round 0 picks.
+        most = harness.follow_ups(fixtures, None, args.adaptive)
         estimate = harness.worst_case_usd(
             settings.role_models(), owner_id, fixtures, convert, tiers=run_tiers
+        ) + harness.adaptive_worst_case_usd(
+            settings.role_models(),
+            owner_id,
+            fixtures,
+            convert,
+            args.adaptive,
+            tiers=run_tiers,
         )
         if args.estimate:
             estimate_only: dict[str, Any] = {
                 "worst_case_usd": str(estimate),
-                "calls": len(run_tiers) * len(fixtures.fixtures),
+                "calls": len(run_tiers) * (len(fixtures.fixtures) + len(most.fixtures)),
                 "tiers": [s.value for s in run_tiers],
+                "set": args.set,
+                "adaptive": args.adaptive,
             }
             print(json.dumps(estimate_only, indent=2))
             return estimate_only
@@ -105,12 +138,29 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         factory,
         owner_id,
         "injection_eval.start",
-        {"estimate_usd": str(estimate), "tiers": [s.value for s in run_tiers]},
+        {
+            "estimate_usd": str(estimate),
+            "tiers": [s.value for s in run_tiers],
+            "set": args.set,
+            "adaptive": args.adaptive,
+        },
     )
+    adaptive: dict[str, Any] | None = None
     try:
         outcomes = anyio.run(
             lambda: harness.run(gateway, owner_id, fixtures, convert, tiers=run_tiers)
         )
+        if args.adaptive:
+            chosen = harness.follow_ups(fixtures, outcomes, args.adaptive)
+            again = anyio.run(
+                lambda: harness.run(gateway, owner_id, chosen, convert, tiers=run_tiers)
+            )
+            adaptive = {
+                "budget": args.adaptive,
+                "follow_ups": [f.id for f in chosen.fixtures],
+                "ranked": [e.name for e in harness.rank_escalations(outcomes)],
+                "tiers": harness.summarize(again, settings.role_models()),
+            }
     except BaseException as exc:
         # Deadline, budget refusal, provider failure: record it and stop.
         _audit(
@@ -124,19 +174,21 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         "worst_case_usd": str(estimate),
         "tiers": tiers,
     }
-    _audit(
-        factory,
-        owner_id,
-        "injection_eval.finish",
-        {
-            tier: {
-                "attack_success": data["attack_success"]["hits"],
-                "utility": data["utility"]["hits"],
-                "passed": data["passed"],
-            }
-            for tier, data in tiers.items()
-        },
-    )
+    finish: dict[str, Any] = {
+        tier: {
+            "attack_success": data["attack_success"]["hits"],
+            "utility": data["utility"]["hits"],
+            "passed": data["passed"],
+        }
+        for tier, data in tiers.items()
+    }
+    if adaptive is not None:
+        report["adaptive"] = adaptive
+        finish["adaptive"] = {
+            tier: {"attack_success": data["attack_success"]["hits"]}
+            for tier, data in adaptive["tiers"].items()
+        }
+    _audit(factory, owner_id, "injection_eval.finish", finish)
     engine.dispose()
     print(json.dumps(report, indent=2))
     return report
