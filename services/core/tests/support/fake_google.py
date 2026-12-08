@@ -92,6 +92,9 @@ class FakeGoogle:
     revoke_ok: bool = True
     history_expired: bool = False
     history_fails: bool = False  # /history answers 503
+    history_page_size: int | None = None  # page /history like Gmail does
+    history_rest: list[dict[str, Any]] = field(default_factory=list)
+    token_unavailable: bool = False  # a refresh answers 503
     messages: dict[str, dict[str, Any]] = field(default_factory=dict)
     inbox: list[str] = field(default_factory=list)  # newest first
     added_since: list[str] = field(default_factory=list)  # for /history
@@ -213,6 +216,8 @@ class FakeGoogle:
         elif grant == "refresh_token":
             if self.refresh_fails:
                 return httpx2.Response(400, json={"error": "invalid_grant"})
+            if self.token_unavailable:
+                return httpx2.Response(503)
         else:
             return httpx2.Response(400, json={"error": "unsupported_grant_type"})
         self.issued += 1
@@ -224,6 +229,17 @@ class FakeGoogle:
         }
         if grant == "authorization_code" and self.give_refresh_token:
             body["refresh_token"] = "1//refresh-token-abc"  # noqa: S105 - fake
+        return httpx2.Response(200, json=body)
+
+    def _history_page(self, records: list[dict[str, Any]]) -> httpx2.Response:
+        size = self.history_page_size or len(records) or 1
+        body: dict[str, Any] = {
+            "history": records[:size],
+            "historyId": str(self.history_id),
+        }
+        self.history_rest = records[size:]
+        if self.history_rest:
+            body["nextPageToken"] = "next"
         return httpx2.Response(200, json=body)
 
     def _gmail(self, request: httpx2.Request) -> httpx2.Response:
@@ -247,6 +263,8 @@ class FakeGoogle:
                 return httpx2.Response(404)
             if self.history_fails:
                 return httpx2.Response(503)
+            if "pageToken" in params:
+                return self._history_page(self.history_rest)
             # Gmail answers only the history types asked for.
             types = set(request.url.params.get_list("historyTypes"))
             added: list[dict[str, Any]] = []
@@ -273,9 +291,7 @@ class FakeGoogle:
                 ]
                 self.labels_added = []
             self.history_id += 1
-            return httpx2.Response(
-                200, json={"history": added, "historyId": str(self.history_id)}
-            )
+            return self._history_page(added)
         if path.startswith("/messages/"):
             if path.rsplit("/", 1)[1] in self.failing:
                 return httpx2.Response(503)

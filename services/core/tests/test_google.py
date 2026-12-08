@@ -1183,6 +1183,48 @@ def test_a_google_error_while_listing_is_recorded_on_the_connection(
         assert db.scalars(select(GoogleConnection)).one().last_sync_outcome == "ok"
 
 
+def test_one_message_moved_in_again_and_again_doesnt_read_as_truncated(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """Review of #188: the same id repeated across history records counts
+    once toward the pass limit, so paging goes on instead of a resync."""
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())  # first sync, empty
+    small = g_settings.model_copy(update={"gmail_initial_max": 2})
+    fake.history_page_size = 3
+    message = gmail_message("f6", plain="Archived, back, archived, back")
+    for _ in range(3):
+        fake.move_to_inbox(message)
+    fake.move_to_inbox(gmail_message("f7", plain="Also back"))
+    result = sync(factory, small, owner, fake.client())
+    assert (result.mode, result.stored) == ("incremental", 2)
+
+
+def test_a_failed_token_refresh_is_recorded_on_the_connection(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    """Review of #177: a 503 from the token endpoint is not a reconnect, but
+    Settings must not keep saying the last sync was fine."""
+    from jarvis_core.google.client import GoogleError
+
+    owner = _owner(factory)
+    _connection(factory, owner)
+    sync(factory, g_settings, owner, fake.client())
+    with factory() as db, db.begin():
+        db.execute(update(GoogleConnection).values(access_expires_at=None))
+    fake.token_unavailable = True
+    with pytest.raises(GoogleError):
+        sync(factory, g_settings, owner, fake.client())
+    with factory() as db:
+        conn = db.scalars(select(GoogleConnection)).one()
+        assert (conn.status, conn.last_sync_outcome) == ("active", "error")
+
+
 def test_a_failed_fetch_on_the_first_sync_stays_a_first_sync(
     factory: sessionmaker[Session],
     g_settings: Settings,

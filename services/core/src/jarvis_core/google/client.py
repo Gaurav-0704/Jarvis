@@ -281,7 +281,7 @@ class GoogleClient:
             if _HISTORY_ID.fullmatch(new) and int(new) > int(latest):
                 latest = new
             token = _page_token(data.get("nextPageToken"))
-            if token is None or len(ids) >= limit:
+            if token is None or len(set(ids)) >= limit:  # an id may repeat
                 break
         if token is not None or len(set(ids)) > limit:
             # Truncated: the response's historyId is the mailbox's current one,

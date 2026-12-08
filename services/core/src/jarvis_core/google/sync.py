@@ -101,14 +101,20 @@ def _list(
 
 
 def _record_error(
-    factory: sessionmaker[Session], owner_id: uuid.UUID, connection_id: uuid.UUID
+    factory: sessionmaker[Session],
+    owner_id: uuid.UUID,
+    connection_id: uuid.UUID | None,
 ) -> None:
     """The pass failed before anything was fetched: say so on the connection,
-    and change nothing else (the history id stays, so nothing is skipped)."""
-    with factory() as db, db.begin():
-        row = lock_connection(db, owner_id, connection_id)
-        if row is not None and row.status == "active":
-            row.last_sync_outcome = "error"
+    and change nothing else (the history id stays, so nothing is skipped).
+    Best effort: the Google error, not this write, is what the job reports."""
+    try:
+        with factory() as db, db.begin():
+            row = lock_connection(db, owner_id, connection_id)
+            if row is not None and row.status == "active":
+                row.last_sync_outcome = "error"
+    except Exception:  # the caller re-raises the Google error
+        logger.exception("could not record the failed Gmail sync")
 
 
 def sync(
@@ -123,9 +129,15 @@ def sync(
     """One sync pass for one owner. Raises ``NotConnectedError`` or
     ``GoogleAuthError`` (the connection is then marked) to the caller."""
     with egress.acting_for(owner_id):
-        access = access_token(
-            factory, settings, owner_id, client, notify=notify, now=now
-        )
+        try:
+            access = access_token(
+                factory, settings, owner_id, client, notify=notify, now=now
+            )
+        except GoogleAuthError:
+            raise
+        except GoogleError:
+            _record_error(factory, owner_id, None)  # the token endpoint failed
+            raise
         with factory() as db, db.begin():
             row = db.get(GoogleConnection, access.connection_id)
             if row is None:
