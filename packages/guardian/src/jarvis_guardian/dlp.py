@@ -561,6 +561,60 @@ def _card_like(m: re.Match[str]) -> bool:
     return not any(ch.isdigit() for ch in between) and "[REDACTED" not in between
 
 
+# #473: a Luhn-valid card next to a short number ("qty 2 4111 1111 1111 1111",
+# "Visa 4111111111111111 05 2027", "DE89 4111 1111 1111 1111") is one long
+# digit run to the CARD rule, which fails Luhn on the whole run. After the
+# rules, each run of digit groups is retried without one short group (one or
+# two digits) at either end, or a trailing expiry ("05 2027"). What is left
+# must be card-shaped and Luhn-valid. A dash before the run is a break here
+# ("ref-4111111111111111"), which the CARD rule doesn't allow.
+_GROUPED_DIGITS = re.compile(r"[0-9]+(?:[ -][0-9]+)*")
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+_CARD_SHAPES = {(4, 4, 4, 4), (4, 6, 5), (4, 4, 4, 4, 3)}
+_EXPIRY_MONTH = re.compile(r"0[1-9]|1[0-2]")
+
+
+def _card_shaped(lengths: list[int]) -> bool:
+    if len(lengths) == 1:
+        return 13 <= lengths[0] <= 19
+    return tuple(lengths) in _CARD_SHAPES
+
+
+def _card_retry_spans(text: str) -> list[tuple[int, int]]:
+    """Card spans inside digit runs, with a short number dropped (#473)."""
+    found: list[tuple[int, int]] = []
+    for run in _GROUPED_DIGITS.finditer(text):
+        base = run.start()
+        groups = [g.span() for g in _DIGIT_GROUP.finditer(run.group(0))]
+        n = len(groups)
+        sizes = [e - s for s, e in groups]
+        lefts = [0] + ([1] if n > 1 and sizes[0] <= 2 else [])
+        rights = [0] + ([1] if n > 1 and sizes[-1] <= 2 else [])
+        if (
+            n > 2
+            and sizes[-1] in (2, 4)
+            and _EXPIRY_MONTH.fullmatch(run.group(0)[groups[-2][0] : groups[-2][1]])
+        ):
+            rights.append(2)
+        options = sorted(
+            ((left, right) for left in lefts for right in rights if left + right < n),
+            key=sum,
+        )
+        for left, right in options:
+            part = groups[left : n - right]
+            if not _card_shaped([e - s for s, e in part]):
+                continue
+            start, end = base + part[0][0], base + part[-1][1]
+            if left == 0 and start > 0 and text[start - 1].isalnum():
+                continue  # part of a code, not a number on its own
+            if right == 0 and end < len(text) and text[end].isalnum():
+                continue
+            if luhn_valid(re.sub(r"[^0-9]", "", text[start:end])):
+                found.append((start, end))
+                break
+    return found
+
+
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
     (
         "CARD",
@@ -1196,6 +1250,18 @@ def _plain_link_text(part: str) -> bool:
     )
 
 
+def _marker_between(text: str) -> Callable[[int, int], bool]:
+    """``between(lo, hi)``: a marker overlaps ``text[lo:hi]`` (#473)."""
+    marks = [mk.span() for mk in _MARKER.finditer(text)]
+    ends = [e for _, e in marks]
+
+    def between(lo: int, hi: int) -> bool:
+        i = bisect.bisect_right(ends, lo)  # the first marker ending after lo
+        return i < len(marks) and marks[i][0] < hi
+
+    return between
+
+
 def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     """Return ``text`` with sensitive values replaced by markers.
 
@@ -1227,6 +1293,7 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     # thousands of findings stays linear-ish, not quadratic).
     covered = sorted((s, e) for s, e, _ in spans)
     in_link = _redacted_link_values(text) if recheck else _never
+    after_marker = _marker_between(text) if recheck else _never
     for kind, pattern, group, validate in _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):
@@ -1234,6 +1301,12 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
             start, end = m.span(group)
             if kind == "PASSWORD" and in_link(start, end):
                 continue  # #458: the first pass skipped it as well
+            if kind == "OTP" and after_marker(m.start(), start):
+                # #473: a marker between the code word and this value (or
+                # the word inside a marker, "[REDACTED:OTP] 1234") stands for
+                # the value the first pass took; it stopped there, so the
+                # recheck does too.
+                continue
             i = bisect.bisect_left(covered, (start, end))
             if (i > 0 and covered[i - 1][1] > start) or (
                 i < len(covered) and covered[i][0] < end
@@ -1241,6 +1314,14 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
                 continue  # already covered by an earlier (stronger) rule
             covered.insert(i, (start, end))
             spans.append((start, end, kind))
+    for start, end in _card_retry_spans(text):  # #473, after every rule
+        i = bisect.bisect_left(covered, (start, end))
+        if (i > 0 and covered[i - 1][1] > start) or (
+            i < len(covered) and covered[i][0] < end
+        ):
+            continue
+        covered.insert(i, (start, end))
+        spans.append((start, end, "CARD"))
     if not spans:
         return RedactionResult(text=text, findings=())
     spans.sort()

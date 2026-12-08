@@ -1093,3 +1093,70 @@ def test_card_checks_agree_on_both_passes(text: str) -> None:
     answer on the recheck."""
     once = redact_text(text)
     assert redact(once, recheck=True).findings == ()
+
+
+# --- #473: a card next to a short number; OTP stable on the second pass ------
+
+_CARD = "4111" + "1111" * 3
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("qty 2 4111 1111 1111 1111", "qty 2 [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05 2027", "Visa [REDACTED:CARD] 05 2027"),
+        (f"Visa {_CARD} 05/27", "Visa [REDACTED:CARD] 05/27"),
+        ("DE89 4111 1111 1111 1111", "DE89 [REDACTED:CARD]"),
+        (f"ref-{_CARD}", "ref-[REDACTED:CARD]"),
+        ("12 4111 1111 1111 1111 05 2027", "12 [REDACTED:CARD] 05 2027"),
+        ("Card 4111 1111 1111 1111 12 27", "Card [REDACTED:CARD] 27"),  # #464
+    ],
+)
+def test_a_card_next_to_a_short_number_is_redacted(text: str, expected: str) -> None:
+    """#473: the CARD rule's run takes in the short number and fails Luhn;
+    the retry drops it. Stable on the executor's recheck."""
+    once = redact_text(text)
+    assert once == expected
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tracking 1234 5678 9012 3456 7890 12",
+        "4111 1111 1111 1112 05",  # bad check digit, no card word
+        "order 2 of 3, total 1234",
+        "call 555-123-4567 ext 12",
+        "2026-12-08 10:30",
+        "qty 2 1234 5678",
+    ],
+)
+def test_short_numbers_and_long_runs_stay(text: str) -> None:
+    """Controls for the retry: only a Luhn-valid, card-shaped remainder
+    counts."""
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "otp 123456 1234",
+        "code is 354760 then 8237",
+        "Your OTP: 482913, order 5521",
+        "verification code 123456 or 7890",
+    ],
+)
+def test_otp_is_stable_on_the_second_pass(text: str) -> None:
+    """#473: on the recheck, a value after a marker (or after the code word
+    inside a marker, "[REDACTED:OTP] 1234") is not a new code: the first
+    pass took the value before it."""
+    once = redact_text(text)
+    assert "[REDACTED:OTP]" in once
+    assert redact(once, recheck=True).text == once
+
+
+def test_a_typed_marker_never_hides_a_code_on_a_first_pass() -> None:
+    """The OTP skip is the recheck's only (as #468): on a first pass a typed
+    marker hides nothing."""
+    assert "123456" not in redact_text("otp [REDACTED] 123456")
+    assert "123456" not in redact_text("otp [REDACTED:OTP] 123456")

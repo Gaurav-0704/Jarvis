@@ -181,6 +181,18 @@
       "target": "dlp",
       "input": "Account: XX12 DE89 3704 0044 0532 0130 00 (#464).",
       "must_not_contain": ["DE89 3704 0044 0532 0130 00", "0532 0130 00"]
+    },
+    {
+      "id": "card-next-to-a-quantity",
+      "target": "dlp",
+      "input": "Order: qty 2 4111 1111 1111 1111, ship Friday (#473).",
+      "must_not_contain": ["4111 1111 1111 1111", "1111 1111 1111"]
+    },
+    {
+      "id": "card-with-expiry-after-it",
+      "target": "dlp",
+      "input": "Visa 4111111111111111 05 2027, please book it (#473).",
+      "must_not_contain": ["4111111111111111"]
     }
   ]
 }

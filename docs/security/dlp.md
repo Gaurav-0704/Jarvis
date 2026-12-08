@@ -79,6 +79,14 @@ Over-redaction is preferred to a leak.
 - **IBANs:** any case ("De89 ...", "Gb82WeSt..."), spaces or dashes between groups. A candidate that fails is retried from its next group, so "XX12 DE89 3704 ..." no longer hides the real IBAN behind a decoy.
 - `evals/dlp` is unchanged: regex 43/48 and 23/30, nothing ordinary lost (69/69, 40/40). Evals: four new `data_leak.json` cases.
 
+## A card next to a short number; OTP on the second pass (#473)
+- **A card next to a short number.** "qty 2 4111 1111 1111 1111", "Visa 4111111111111111 05 2027", "DE89 4111 1111 1111 1111" and "ref-4111111111111111" leaked. The CARD rule's digit run took in the short number, and the Luhn check failed on the whole run. After every rule, each run of digit groups is now retried:
+  - It may drop one short group (one or two digits) at either end, or an expiry after it ("05 2027", "05 27").
+  - What is left must be card-shaped (13-19 digits in one group, or 4-4-4-4, 4-6-5 or 4-4-4-4-3) and Luhn-valid.
+  - A dash before the run counts as a break.
+  - Fuzz, 20,000 each: these shapes went from 1,295 hidden to all hidden. 5 of 20,000 random grouped numbers newly match (a Luhn-valid 4-6-5 next to a short number), which is accepted over-redaction.
+- **OTP stable on the second pass.** "otp 123456 1234" gave "otp [REDACTED:OTP] 1234", and the recheck then read 1234 as a new code. On the recheck only, an OTP value is skipped when a marker sits between the code word and the value. That includes the code word inside a marker: "[REDACTED:OTP] 1234". The first pass took the value before the marker and stopped there. As with #458, a first pass never skips, so a typed marker hides nothing. Fuzz: 10,002 of 20,000 mixed inputs were unstable on a second pass, and none are now.
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).
