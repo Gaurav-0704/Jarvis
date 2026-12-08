@@ -10,6 +10,8 @@ import pytest
 
 from jarvis_guardian.dlp import (
     Ref,
+    aba_valid,
+    iban_length,
     iban_valid,
     luhn_valid,
     marker,
@@ -615,3 +617,253 @@ def test_long_adversarial_text_stays_fast(text: str) -> None:
     start = time.perf_counter()
     redact(text)
     assert time.perf_counter() - start < 3.0
+
+
+# --- ported from Presidio (#451) and URL tokens (#178) ------------------------------
+
+
+def _with_check_digits(country: str, bban: str) -> str:
+    """An IBAN with correct mod-97 check digits (for shapes that are wrong)."""
+    numeric = "".join(str(int(c, 36)) for c in bban + country + "00")
+    return f"{country}{98 - int(numeric) % 97:02d}{bban}"
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        # Belgium and Austria end on a group of four, so the next group was
+        # read as part of the IBAN and the mod-97 check failed.
+        ("Pay to BE68 5390 0754 7034 1500 EUR today", "BE68 5390 0754 7034"),
+        ("Pay to BE68 5390 0754 7034 SENT", "BE68 5390 0754 7034"),
+        ("IBAN AT61 1904 3002 3457 3201 2026", "AT61 1904 3002 3457 3201"),
+        ("iban at61 1904 3002 3457 3201 2026", "at61 1904 3002 3457 3201"),
+    ],
+)
+def test_an_iban_followed_by_a_group_is_still_found(text: str, secret: str) -> None:
+    result = redact(text)
+    assert secret not in result.text
+    assert [f.kind for f in result.findings] == ["IBAN"]
+    assert result.text.endswith(text[text.index(secret) + len(secret) :])  # rest kept
+
+
+# The IBAN registry's example per country (public documentation numbers).
+REGISTRY_EXAMPLES = [
+    "AD1200012030200359100100",
+    "AE070331234567890123456",
+    "AL47212110090000000235698741",
+    "AT611904300234573201",
+    "AZ21NABZ00000000137010001944",
+    "BA391290079401028494",
+    "BE68539007547034",
+    "BG80BNBG96611020345678",
+    "BH67BMAG00001299123456",
+    "BR1800360305000010009795493C1",
+    "BY13NBRB3600900000002Z00AB00",
+    "CH9300762011623852957",
+    "CR05015202001026284066",
+    "CY17002001280000001200527600",
+    "CZ6508000000192000145399",
+    "DE89370400440532013000",
+    "DK5000400440116243",
+    "DO28BAGR00000001212453611324",
+    "EE382200221020145685",
+    "EG380019000500000000263180002",
+    "ES9121000418450200051332",
+    "FI2112345600000785",
+    "FO6264600001631634",
+    "FR1420041010050500013M02606",
+    "GB29NWBK60161331926819",
+    "GE29NB0000000101904917",
+    "GI75NWBK000000007099453",
+    "GL8964710001000206",
+    "GR1601101250000000012300695",
+    "GT82TRAJ01020000001210029690",
+    "HR1210010051863000160",
+    "HU42117730161111101800000000",
+    "IE29AIBK93115212345678",
+    "IL620108000000099999999",
+    "IQ98NBIQ850123456789012",
+    "IS140159260076545510730339",
+    "IT60X0542811101000000123456",
+    "JO94CBJO0010000000000131000302",
+    "KW81CBKU0000000000001234560101",
+    "KZ86125KZT5004100100",
+    "LB62099900000001001901229114",
+    "LC55HEMM000100010012001200023015",
+    "LI21088100002324013AA",
+    "LT121000011101001000",
+    "LU280019400644750000",
+    "LV80BANK0000435195001",
+    "LY83002048000020100120361",
+    "MC5811222000010123456789030",
+    "MD24AG000225100013104168",
+    "ME25505000012345678951",
+    "MK07250120000058984",
+    "MR1300020001010000123456753",
+    "MT84MALT011000012345MTLCAST001S",
+    "MU17BOMM0101101030300200000MUR",
+    "NL91ABNA0417164300",
+    "NO9386011117947",
+    "PK36SCBL0000001123456702",
+    "PL61109010140000071219812874",
+    "PS92PALS000000000400123456702",
+    "PT50000201231234567890154",
+    "QA58DOHB00001234567890ABCDEFG",
+    "RO49AAAA1B31007593840000",
+    "RS35260005601001611379",
+    "SA0380000000608010167519",
+    "SC18SSCB11010000000000001497USD",
+    "SE4550000000058398257466",
+    "SI56263300012039086",
+    "SK3112000000198742637541",
+    "SM86U0322509800000000270100",
+    "TL380080012345678910157",
+    "TN5910006035183598478831",
+    "TR330006100519786457841326",
+    "UA213223130000026007233566001",
+    "VA59001123000012345678",
+    "VG96VPVG0000012345678901",
+    "XK051212012345678906",
+]
+
+
+def _grouped(iban: str) -> str:
+    return " ".join(iban[i : i + 4] for i in range(0, len(iban), 4))
+
+
+@pytest.mark.parametrize("iban", REGISTRY_EXAMPLES, ids=lambda e: e[:2])
+def test_every_registry_example_is_redacted_in_every_form(iban: str) -> None:
+    """One example per country in the table (and XK, BR, ... outside it):
+    plain, grouped, lower case. Four of Presidio's entries were short of the
+    registry (MU, PS, PT, QA); this would have caught them."""
+    length = iban_length(iban[:2])
+    assert length is None or length == len(iban)
+    for form in (iban, _grouped(iban), iban.lower(), _grouped(iban).lower()):
+        result = redact(f"Pay {form} now")
+        assert [f.kind for f in result.findings] == ["IBAN"], form
+        assert result.text == f"Pay {marker('IBAN')} now"
+
+
+def test_iban_length_and_shape_per_country() -> None:
+    assert iban_length("DE") == 22
+    assert iban_length("gb") == 22
+    assert iban_length("XX") is None
+    # Control: a well-formed GB IBAN made by the helper is valid.
+    assert iban_valid(_with_check_digits("GB", "WEST12345698765432"))
+    # mod-97 right, shape wrong: digits where GB has its bank letters, or
+    # one character too many.
+    assert not iban_valid(_with_check_digits("GB", "1234" + "12345698765432"))
+    assert not iban_valid(_with_check_digits("GB", "WEST123456987654321"))
+
+
+def test_a_number_longer_than_its_iban_is_not_cut_into_one() -> None:
+    """The cut must fall between groups: a 26-character run that starts like
+    a German IBAN is something else (and fails mod-97 whole, as before)."""
+    assert "IBAN" not in {
+        f.kind for f in redact("ref DE893704004405320130001234").findings
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the ABA for Chase is 021000021",
+        "Chase routing number for wires: use 021000021 please",
+        "routing no. 0210-0002-1 ok",
+    ],
+)
+def test_a_routing_number_in_a_routing_sentence_is_redacted(text: str) -> None:
+    result = redact(text)
+    assert "021000021" not in result.text and "0210-0002-1" not in result.text
+    assert marker("ACCOUNT") in result.text
+    assert aba_valid("021000021")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "routing number for the order is 123456789",  # fails the checksum
+        "Version 021000021 of the routing table",  # keyword after the number
+        "routing changed. Order 021000021 shipped",  # another sentence
+        "The routing number is in the footer; invoice 021000021 is paid",
+    ],
+)
+def test_a_routing_sentence_without_a_routing_number_stays(text: str) -> None:
+    assert redact(text).text == text
+
+
+def test_debit_is_a_banking_word() -> None:
+    assert "3301 4422 9917" not in redact_text("The debit went to 3301 4422 9917")
+    text = "a debit of $25000000 was refused"  # control: an amount
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret", "kept"),
+    [
+        (
+            "Your link: https://app.example.com/magic-a8Fk29dLq0ZpX7vB3nM2",
+            "a8Fk29dLq0ZpX7vB3nM2",
+            "/magic",
+        ),
+        (
+            "https://example.com/reset_password_9f8e7d6c5b4a3f2e1d0c",
+            "9f8e7d6c5b4a3f2e1d0c",
+            "/reset_password",
+        ),
+        (
+            "https://example.com/reset-password-9f8e7d6c5b4a3f2e1d0c",
+            "9f8e7d6c5b4a3f2e1d0c",
+            "/reset-password",
+        ),
+        (
+            "https://example.com/sso?continue=https%3A%2F%2Fexample.com%2Freset"
+            "%3Ftoken%3D9f8e7d6c5b4a3f2e1d0c%26x%3D1 ok",
+            "9f8e7d6c5b4a3f2e1d0c",
+            "%26x%3D1 ok",
+        ),
+        (
+            "https://example.com/sso?continue=https%3A%2F%2Fexample.com%2Fmagic%2F"
+            "a8Fk29dLq0ZpX7vB3nM2",
+            "a8Fk29dLq0ZpX7vB3nM2",
+            "continue=https%3A%2F%2Fexample.com%2Fmagic%2F",
+        ),
+    ],
+)
+def test_url_tokens_glued_or_inside_an_encoded_url(
+    text: str, secret: str, kept: str
+) -> None:
+    """#178: a token in the keyword's own segment, and a reset link passed
+    percent-encoded as a parameter. Only the token goes."""
+    result = redact(text)
+    assert secret not in result.text
+    assert kept in result.text
+    assert [f.kind for f in result.findings] == ["URL_TOKEN"]
+    assert text[result.findings[0].start : result.findings[0].end].endswith(secret)
+    assert redact_text(result.text) == result.text  # stable on a second pass
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com/login-page",
+        "https://example.com/auth-callback-v2",
+        "https://example.com/reset-password",
+        # Slugs, not tokens: no 12+ run between the dashes.
+        "https://blog.example.com/auth-best-practices-for-2026",
+        "https://example.com/login-with-google-2fa",
+        "https://example.com/token-economics-explained-2025",
+        "https://example.com/r?u=https%3A%2F%2Fnews.example.com%2Farticle%3Fid%3D42",
+    ],
+)
+def test_ordinary_glued_or_encoded_urls_are_left_alone(text: str) -> None:
+    assert "URL_TOKEN" not in {f.kind for f in redact(text).findings}
+
+
+def test_a_twice_encoded_url_is_a_known_gap() -> None:
+    """Decoded once only (docs/security/dlp.md)."""
+    text = (
+        "https://example.com/r?continue=https%253A%252F%252Fx.com%252Freset"
+        "%253Ftoken%253D" + "9f8e" * 5  # built here: no secret-shaped literal
+    )
+    assert redact_text(text) == text
