@@ -35,6 +35,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _NAME = r"[a-z][a-z_]{0,63}"
@@ -748,7 +749,103 @@ _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
-def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
+_GLUE = re.compile(r"[-_.~:+]")
+_HEXISH = re.compile(r"[0-9a-f]{4,}")
+_MAX_NEST = 3  # links inside links inside links, decoded this many times
+
+
+def _strong_part(part: str) -> bool:
+    """A part that is a token on its own: letters and digits mixed, or long
+    and not a plain lower-case word."""
+    if len(part) >= 10 and any(c.isdigit() for c in part):
+        return any(c.isalpha() for c in part)
+    return len(part) >= 20 and not (part.isalpha() and part.islower())
+
+
+def _random_part(part: str) -> bool:
+    """A part that reads as more of a token, not a word (``v2``, ``AbCd``)."""
+    return (
+        any(c.isdigit() or c.isupper() for c in part)
+        or bool(_HEXISH.fullmatch(part))
+        or _strong_part(part)
+    )
+
+
+def _token_run(run: str) -> bool:
+    """Short random parts that together make a token: 12+ characters with
+    at least three letters and three digits."""
+    letters = sum(c.isalpha() for c in run)
+    digits = sum(c.isdigit() for c in run)
+    return len(run) >= 12 and letters >= 3 and digits >= 3
+
+
+def _glued_token(segment: str) -> int | None:
+    """Where a token glued to its keyword starts in one path segment
+    (``magic-<token>``, ``reset_password_<token>``, ``magic<token>``, #178).
+
+    The token is the run of random-looking parts at the end, back to a
+    keyword or a plain word, if one part is a token on its own or the run
+    as a whole is (``q8Zt-3vLx_Wm9kP2r-Ab``). A slug ending in a word
+    (``login-tips-2024-edition``) or a date (``v2-2024-08-15``) stays whole."""
+    bounds = []
+    pos = 0
+    for m in _GLUE.finditer(segment):
+        bounds.append((pos, m.start()))
+        pos = m.end()
+    bounds.append((pos, len(segment)))
+    bounds = [(a, b) for a, b in bounds if b > a]
+    if not bounds:
+        return None
+    parts = [segment[a:b] for a, b in bounds]
+    # The run of random-looking parts at the end (a base64url token may end
+    # in a short part: ``-Rn4Wc8Ys1Hd_Jf``), back to a keyword or a word.
+    i = len(parts)
+    while i > 0 and not _TOKEN_PATH.search(parts[i - 1]) and _random_part(parts[i - 1]):
+        i -= 1
+    if (
+        i < len(parts)
+        and (
+            any(_strong_part(p) for p in parts[i:])
+            or _token_run(segment[bounds[i][0] :])
+        )
+        and _TOKEN_PATH.search(segment[: bounds[i][0]])
+    ):
+        return bounds[i][0]
+    # The keyword written straight onto the token: ``magic<token>``. The
+    # keyword goes too: left against the marker, a word like "login" would
+    # read as a credential label on a second pass.
+    if i > 0:
+        a, b = bounds[i - 1]
+        keyword = _TOKEN_PATH.match(segment, a)
+        if keyword is not None and _strong_part(segment[keyword.end() : b]):
+            return a
+    return None
+
+
+def _nested_url_has_token(value: str, depth: int) -> bool:
+    """Whether a percent-encoded link inside a query value or path segment
+    carries a token (``continue=https%3A%2F%2F...%3Ftoken%3D...``, #178).
+    Decoded up to three times (double encoding); a link that starts with
+    ``//`` or ``/`` is read on a placeholder host."""
+    current = value
+    for _ in range(_MAX_NEST):
+        if "%" not in current:
+            return False
+        decoded = unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+        probe = current.lstrip()
+        if probe.startswith("//"):
+            probe = "https:" + probe
+        elif probe.startswith("/"):
+            probe = "https://link.invalid" + probe
+        if _url_token_spans(probe, depth=depth + 1):
+            return True
+    return False
+
+
+def _url_token_spans(text: str, *, depth: int = 0) -> list[tuple[int, int, str]]:
     """Spans of one-time tokens inside URLs in ``text``."""
     spans: list[tuple[int, int, str]] = []
     for m in _URL.finditer(text):
@@ -782,7 +879,17 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
                     and (any(c.isdigit() for c in segment) or len(segment) >= 20)
                 ):
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
-                elif _TOKEN_PATH.search(segment):
+                elif depth < _MAX_NEST and _nested_url_has_token(segment, depth):
+                    # A whole link encoded into one segment (a tracker's path).
+                    spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
+                elif _TOKEN_PATH.search(_MARKER.sub("", segment)):
+                    # A marker's own name ("URL_TOKEN") is not a keyword, so a
+                    # second pass reads the segment as the first one did.
+                    glued = None if _MARKER.search(segment) else _glued_token(segment)
+                    if glued is not None:
+                        spans.append(
+                            (base + pos + glued, base + pos + len(segment), "URL_TOKEN")
+                        )
                     seen_keyword = True
                 pos += len(segment) + 1
         for p in _PARAM.finditer(url, cut):
@@ -790,6 +897,10 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
             if _MARKER.fullmatch(value):
                 continue  # exactly a marker: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
+                spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
+            elif depth < _MAX_NEST and _nested_url_has_token(value, depth):
+                # The whole encoded link goes: mapping the token's place back
+                # through the encoding isn't worth the risk of missing it.
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
     return spans
 
