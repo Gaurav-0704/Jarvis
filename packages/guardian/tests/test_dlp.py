@@ -1984,3 +1984,29 @@ def test_a_card_the_same_span_as_the_password_it_replaces_keeps_its_marker() -> 
 )
 def test_password_words_near_short_numbers_are_left_alone(text: str) -> None:
     assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pwd Xy7 - 4111 - 1111 - 1111 - 11 - 11 is your code",
+        "password ab9 - 4111 - 1111 - 1111 - 11 - 11 is your code",
+        "pin Xy7 - 4111 - 11 - 111111 - 1111 is your code",
+    ],
+)
+def test_a_password_glued_to_letters_never_hides_a_card_the_codes_pass_finds(
+    text: str,
+) -> None:
+    """#522 review: read through "Xy7", a chain starts at its digit and takes
+    no group of two, so the card the codes' pass found was lost. The
+    passwords' pass runs after the codes' pass and only adds."""
+    out = _stable(text)
+    assert not any(c.isdigit() for c in out.split("pwd")[-1].replace("Xy7", "")), out
+    assert "4111" not in out and "1111" not in out, out
+
+
+def test_a_card_read_through_a_pin_keeps_the_code_chain_going() -> None:
+    """#522 review: a card that replaced a PIN of digits became a PASSWORD
+    marker, and the value the "OTP" markers' chain reached on main stayed."""
+    out = _stable("passcode  3704 - 298733 - 96678- password   -  718980  -  ")
+    assert "718980" not in out and "298733" not in out, out

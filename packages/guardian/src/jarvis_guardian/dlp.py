@@ -1776,11 +1776,6 @@ def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     return spans
 
 
-# Spans the second card retry reads through, in the order a replaced span's
-# kind is kept (#504 review, #522).
-_SOFT_KINDS = ("OTP", "PASSWORD")
-
-
 def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     """One round of every rule over ``text``: the spans to redact."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
@@ -1827,11 +1822,28 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     # #504 review: a code rule can take a group of a card ("code
     # 6011<TAB>1111\n<8 digits>": the line alone as a code), and the rest
     # stayed in plain text. Then the retry reads again, through spans taken
-    # as codes, and a card it finds there replaces them. #522: through spans
-    # taken as passwords too ("pin 4111 - 11 - 111111 - 1111": the first
-    # group alone as the PIN).
-    hard = sorted((s, e) for s, e, k in spans if k not in _SOFT_KINDS)
-    soft = sorted((s, e, k) for s, e, k in spans if k in _SOFT_KINDS)
+    # as codes, and a card it finds there replaces them. #522: then once more,
+    # through spans taken as passwords too ("pin 4111 - 11 - 111111 - 1111":
+    # the first group alone as the PIN). A pass of its own, after the codes'
+    # pass, so it only adds: read through a password glued to letters
+    # ("pwd Xy7 - 4111 - ..."), a chain starts at that password's digit and
+    # takes no group of two, and the codes' pass alone would have found the
+    # card (#522 review).
+    spans = _read_through(text, spans, ("OTP",))
+    return _read_through(text, spans, ("OTP", "PASSWORD"))
+
+
+def _read_through(
+    text: str, spans: list[tuple[int, int, str]], soft_kinds: tuple[str, ...]
+) -> list[tuple[int, int, str]]:
+    """``spans`` with the cards found by a card retry that reads through
+    spans of ``soft_kinds`` (see :func:`_rules_pass`). A card replaces the
+    soft spans it overlaps, grows to take them whole, and keeps the kind it
+    replaced, in the order of ``soft_kinds``: a code's first, so the next
+    round reads "OTP" in the marker and goes on to the codes after it ("code
+    25833092\\n80645\\n542622 sent", #504 review)."""
+    hard = sorted((s, e) for s, e, k in spans if k not in soft_kinds)
+    soft = sorted((s, e, k) for s, e, k in spans if k in soft_kinds)
     codes = [(s, e) for s, e, _ in soft]
     code_starts = [s for s, _ in codes]
     dropped: set[tuple[int, int]] = set()
@@ -1840,28 +1852,29 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         i = bisect.bisect_left(hard, (start, end))
         if (i > 0 and hard[i - 1][1] > start) or (i < len(hard) and hard[i][0] < end):
             continue
-        # The codes it overlaps (spans never overlap each other, so they are
-        # neighbours in start order), and the card grows to take them whole.
+        # The soft spans it overlaps (spans never overlap each other, so they
+        # are neighbours in start order).
         j = max(bisect.bisect_left(code_starts, start) - 1, 0)
         took: set[str] = set()
         while j < len(codes) and codes[j][0] < end:
             if codes[j][1] > start:
                 dropped.add(codes[j])
-                took.add(soft[j][2])
+                # A PIN (a password of digits only) counts as a code: the
+                # marker keeps "OTP", so the chain after it goes on as on
+                # main ("passcode 3704 - <11 digits> - password - 718980").
+                kind = soft[j][2]
+                if kind == "PASSWORD" and text[codes[j][0] : codes[j][1]].isdigit():
+                    kind = "OTP"
+                took.add(kind)
                 start, end = min(start, codes[j][0]), max(end, codes[j][1])
             j += 1
         hard.insert(bisect.bisect_left(hard, (start, end)), (start, end))
-        # It keeps the kind it replaced, a code's first: the next round reads
-        # "OTP" in the marker and goes on to the codes after it ("code
-        # 25833092\n80645\n542622 sent", #504 review).
-        kind = next((k for k in _SOFT_KINDS if k in took), "CARD")
-        added.append((start, end, kind))
+        added.append((start, end, next((k for k in soft_kinds if k in took), "CARD")))
     # Added apart: a card the same span as the one it replaces must not go
     # with it (#522: "pin -48412393-51144" lost its only marker).
-    spans = [
-        sp for sp in spans if sp[2] not in _SOFT_KINDS or (sp[0], sp[1]) not in dropped
+    return [
+        sp for sp in spans if sp[2] not in soft_kinds or (sp[0], sp[1]) not in dropped
     ] + added
-    return spans
 
 
 def redact_text(text: str) -> str:
