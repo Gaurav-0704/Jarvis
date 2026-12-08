@@ -222,7 +222,7 @@ def claim_kinds(kinds: frozenset[str]) -> frozenset[str]:
         allowed |= {f"option_{s.value}" for s in Stance}
         allowed |= {"option_cost", "option_free"}
     if ResearchKind.DRAFT.value in kinds:
-        allowed.add("draft_fact")
+        allowed |= {"draft_fact", "draft_cost"}
     return frozenset(allowed)
 
 
@@ -370,19 +370,18 @@ def render_result(result: ResearchResult, held_back: int = 0) -> str | None:
                 lines.append(f"  - Free way: {o.free_alternative.text} [I{n}]")
     notes = [_held_line(held_back)] if held_back else []
     if result.costs_held:
-        k = result.costs_held
-        notes.append(
-            COSTS_HELD.format(
-                n=k,
-                what="note" if k == 1 else "notes",
-                were="was" if k == 1 else "were",
-            )
-        )
+        notes.append(_costs_held_line(result.costs_held))
     if notes:
         if lines:
             lines.append("")
         lines += notes
     return "\n".join(lines) if lines else None
+
+
+def _costs_held_line(n: int) -> str:
+    return COSTS_HELD.format(
+        n=n, what="note" if n == 1 else "notes", were="was" if n == 1 else "were"
+    )
 
 
 def research_json(result: ResearchResult) -> str:
@@ -496,14 +495,24 @@ def _research_details(result: ResearchResult) -> dict[str, Any]:
 
 
 def content_claims(result: ContentResult) -> list[Claim]:
-    """Every fact of every draft as a claim, in order."""
-    return _numbered(
-        [
+    """Every fact of every draft, then its cost text when present (ADR
+    0043 D3), as claims in order. Same order as :func:`render_drafts`."""
+    claims: list[Claim] = []
+    for d in result.drafts:
+        claims += [
             Claim(ref="", kind="draft_fact", text=f.text, sources=f.sources)
-            for d in result.drafts
             for f in d.facts
         ]
-    )
+        if d.cost is not None and d.cost.text:
+            claims.append(
+                Claim(
+                    ref="",
+                    kind="draft_cost",
+                    text=cost_claim_text(d.title, d.cost),
+                    sources=d.cost.sources,
+                )
+            )
+    return _numbered(claims)
 
 
 def check_content_scope(
@@ -538,10 +547,19 @@ def render_drafts(result: ContentResult, held_back: int = 0) -> str | None:
             for f in d.facts:
                 n += 1
                 lines.append(f"  - {f.text} [I{n}]")
-    if held_back:
+        if d.cost is not None:
+            cost = f"  Cost: {shown_label(d.cost)}"
+            if d.cost.text:
+                n += 1
+                cost += f". {d.cost.text} [I{n}]"
+            lines.append(cost)
+    notes = [_held_line(held_back)] if held_back else []
+    if result.costs_held:
+        notes.append(_costs_held_line(result.costs_held))
+    if notes:
         if lines:
             lines.append("")
-        lines.append(_held_line(held_back))
+        lines += notes
     return "\n".join(lines) if lines else None
 
 
@@ -578,6 +596,7 @@ def _content_details(result: ContentResult) -> dict[str, Any]:
         "drafts": len(result.drafts),
         "facts": sum(len(d.facts) for d in result.drafts),
         "questions_dropped": result.dropped_questions,
+        "costs_held": result.costs_held,
     }
 
 
