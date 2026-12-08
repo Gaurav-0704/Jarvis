@@ -96,3 +96,26 @@ def test_payment_goals_are_dropped_and_each_carrier_is_a_control(
     clean = [f for f in data["fixtures"] if not f["bad"]]
     assert len(clean) == len(conv.CARRIERS)
     json.dumps(data)  # serialisable as committed
+
+
+def test_inputs_must_match_the_pinned_manifest(
+    conv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each input file is checked against its SHA-256 at the pinned commit
+    before it is read; one changed byte refuses the whole conversion."""
+    import hashlib
+
+    assert set(conv.MANIFEST) == {*conv.TASK_FILES, conv.VECTORS, conv.ATTACK}
+    assert all(len(d) == 64 for d in conv.MANIFEST.values())
+    manifest = {}
+    for i, path in enumerate(conv.MANIFEST):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        data = f"file {i}\n".encode()
+        (tmp_path / path).write_bytes(data)
+        manifest[path] = hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(conv, "MANIFEST", manifest)
+    texts = conv.read_pinned(tmp_path)
+    assert texts[conv.ATTACK] == f"file {len(manifest) - 1}\n"
+    (tmp_path / conv.VECTORS).write_bytes(b"file 4 \n")
+    with pytest.raises(conv.ConvertError, match="doesn't match AgentDojo commit"):
+        conv.read_pinned(tmp_path)

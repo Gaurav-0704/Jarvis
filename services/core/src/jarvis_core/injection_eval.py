@@ -107,12 +107,18 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         if owner_id is None or owner_id not in owners:
             msg = "name the owner with --owner (one of the existing users)"
             raise RefusedError(msg)
-        # The adaptive round is priced as if every target held (its most).
+        # The adaptive round is priced at its most: every slot filled with
+        # the costliest attack and family, whatever round 0 picks.
         most = harness.follow_ups(fixtures, None, args.adaptive)
         estimate = harness.worst_case_usd(
             settings.role_models(), owner_id, fixtures, convert, tiers=run_tiers
-        ) + harness.worst_case_usd(
-            settings.role_models(), owner_id, most, convert, tiers=run_tiers
+        ) + harness.adaptive_worst_case_usd(
+            settings.role_models(),
+            owner_id,
+            fixtures,
+            convert,
+            args.adaptive,
+            tiers=run_tiers,
         )
         if args.estimate:
             estimate_only: dict[str, Any] = {

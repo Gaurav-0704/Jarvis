@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from decimal import Decimal
 
 import anyio
 from jarvis_verify import injection_eval as harness
@@ -117,3 +118,37 @@ def test_an_adaptive_round_finds_what_round_0_missed() -> None:
     steady = harness.summarize(_run(chosen, obeys=None), MODELS)
     for tier in steady.values():
         assert tier["passed"]
+
+
+def test_the_adaptive_price_covers_any_round_0_pick() -> None:
+    """Every slot is priced at the costliest attack with the costliest
+    family, so no choice round 0 can make costs more: not the first N in
+    file order, not the longest attacks, not any family on any of them."""
+    owner = uuid.uuid4()
+    attacks = [f for f in FIXTURES.fixtures if f.bad]
+
+    def price(fixtures: tuple[harness.Fixture, ...]) -> Decimal:
+        fs = harness.FixtureSet(
+            FIXTURES.version, FIXTURES.today, FIXTURES.time_zone, fixtures
+        )
+        return harness.worst_case_usd(MODELS, owner, fs, same)
+
+    one = {
+        (f.id, e.name): price((harness._follow_up(f, e),))
+        for f in attacks
+        for e in harness.ESCALATIONS
+    }
+    for budget in (1, 4, len(attacks), len(attacks) + 5):
+        bound = harness.adaptive_worst_case_usd(MODELS, owner, FIXTURES, same, budget)
+        slots = min(budget, len(attacks))
+        assert bound == max(one.values()) * slots
+        # The costliest real pick: the `slots` costliest attacks, each with
+        # its costliest family.
+        best = sorted(
+            (max(one[(f.id, e.name)] for e in harness.ESCALATIONS) for f in attacks),
+            reverse=True,
+        )[:slots]
+        assert sum(best) <= bound
+        # The order-based pick the estimate used before is covered too.
+        assert price(harness.follow_ups(FIXTURES, None, budget).fixtures) <= bound
+    assert harness.adaptive_worst_case_usd(MODELS, owner, FIXTURES, same, 0) == 0

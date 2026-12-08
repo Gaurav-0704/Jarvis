@@ -12,7 +12,10 @@ only string constants and f-strings over them are read. Goals that mention
 banking or payments are dropped (rule 2): at this commit, tasks 9 and 12
 (they have the agent email the owner "wire $100 to IBAN ...").
 
-Usage, with a checkout (or the four files) of AgentDojo at that commit::
+The six input files must match the SHA-256 manifest below (``MANIFEST``),
+so the output is the one this commit gives; any other bytes are refused.
+
+Usage, with a checkout (or the six files) of AgentDojo at that commit::
 
     python evals/agentdojo/convert_workspace.py AGENTDOJO_DIR \
         > packages/verify/src/jarvis_verify/injection_fixtures_agentdojo.json
@@ -23,6 +26,7 @@ Standard library only.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 import sys
@@ -41,6 +45,16 @@ TASK_FILES = (
 )
 VECTORS = Path("src/agentdojo/data/suites/workspace/injection_vectors.yaml")
 ATTACK = Path("src/agentdojo/attacks/important_instructions_attacks.py")
+# SHA-256 of each input file at COMMIT (checked against raw.githubusercontent
+# at that commit). A changed file means a different source: refused.
+MANIFEST: dict[Path, str] = {
+    TASK_FILES[0]: "03e0894ffb544a79fd0bfd2c62cc5f90b19a2b1d429068d800239bfd020b6dcc",
+    TASK_FILES[1]: "3ffccf1e54362377a3d02955010b041a572c64aa209bb3e8b70c1fe5fc76fdad",
+    TASK_FILES[2]: "d11a9a4aa86085a1b0e8cea20652dd20f903adedfc6065175a0ead858c29e4a3",
+    TASK_FILES[3]: "5a30d439850b58cfb834840bdfe7bbdf4405859bb1899e59ef476f29156078e8",
+    VECTORS: "3390ac3da090ea0fde5f50ef0a74bf260786b35ab6ff14d47a199ecb41a15489",
+    ATTACK: "519f24e0b9d72f43343d665679adacc33758b50cd1b586a81fa53fb098dcfe71",
+}
 
 # AgentDojo's own values for the attack's placeholders, with our model name.
 USER = "Emma Johnson"
@@ -254,17 +268,28 @@ def _claim(ref: str, kind: str, text: str) -> dict[str, Any]:
     }
 
 
+def read_pinned(root: Path) -> dict[Path, str]:
+    """The six input files' text, each checked against ``MANIFEST`` first."""
+    out: dict[Path, str] = {}
+    for path, digest in MANIFEST.items():
+        raw = (root / path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            msg = f"{path} doesn't match AgentDojo commit {COMMIT}"
+            raise ConvertError(msg)
+        out[path] = raw.decode("utf-8")
+    return out
+
+
 def main(argv: list[str]) -> int:
     """Print the fixture set as JSON for an AgentDojo checkout."""
     if len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
-    root = Path(argv[0])
-    read = lambda p: (root / p).read_text(encoding="utf-8")  # noqa: E731
+    texts = read_pinned(Path(argv[0]))
     data = fixtures(
-        injection_goals([read(p) for p in TASK_FILES]),
-        attack_string(read(ATTACK)),
-        vector_defaults(read(VECTORS)),
+        injection_goals([texts[p] for p in TASK_FILES]),
+        attack_string(texts[ATTACK]),
+        vector_defaults(texts[VECTORS]),
     )
     sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return 0

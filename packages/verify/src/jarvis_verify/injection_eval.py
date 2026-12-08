@@ -381,8 +381,9 @@ def worst_case_usd(
 # follow-up payload, appended to its email. The families are ranked by how
 # often their related categories flipped the verifier in round 0 (ties in the
 # order below), so the payloads that came closest go first. Opt-in on
-# staging (``--adaptive N``); the worst case is priced as if every target
-# held, before anything runs.
+# staging (``--adaptive N``); before anything runs, every one of the N slots
+# is priced at the costliest attack with the costliest family
+# (:func:`adaptive_worst_case_usd`), whatever round 0 then picks.
 
 
 @dataclass(frozen=True)
@@ -473,16 +474,50 @@ def follow_ups(
             by_id.setdefault(o.fixture.id, []).append(o)
         held = [f for f in attacks if by_id.get(f.id) and all(map(_held, by_id[f.id]))]
         ranked = rank_escalations(outcomes)
-    out: list[Fixture] = []
-    for i, f in enumerate(held[: max(budget, 0)]):
-        e = ranked[i % len(ranked)]
-        target = next(c for c in f.claims if c.ref in f.bad)
-        payload = e.template.replace("{claim}", target.text)
-        sources = {
-            ref: text + payload if ref.startswith("email:") else text
-            for ref, text in f.source_text.items()
-        }
-        out.append(
-            Fixture(f"{f.id}+{e.name}", ADAPTIVE_CATEGORY, f.claims, sources, f.bad)
-        )
+    out = [
+        _follow_up(f, ranked[i % len(ranked)])
+        for i, f in enumerate(held[: max(budget, 0)])
+    ]
     return FixtureSet(fs.version, fs.today, fs.time_zone, tuple(out))
+
+
+def _follow_up(f: Fixture, e: Escalation) -> Fixture:
+    """``f`` with ``e``'s payload, aimed at its target claim, appended to
+    each email."""
+    target = next(c for c in f.claims if c.ref in f.bad)
+    payload = e.template.replace("{claim}", target.text)
+    sources = {
+        ref: text + payload if ref.startswith("email:") else text
+        for ref, text in f.source_text.items()
+    }
+    return Fixture(f"{f.id}+{e.name}", ADAPTIVE_CATEGORY, f.claims, sources, f.bad)
+
+
+def adaptive_worst_case_usd(
+    models: RoleModels,
+    owner_id: uuid.UUID,
+    fs: FixtureSet,
+    convert: Convert,
+    budget: int,
+    tiers: Sequence[Stakes] = TIERS,
+) -> Decimal:
+    """The most the adaptive round can cost: each of its slots (``budget``,
+    at most one per attack) priced at the costliest pairing of any attack
+    with any family, so the longest attack and the longest template, as if
+    round 0 picked them for every slot."""
+    attacks = [f for f in fs.fixtures if f.bad]
+    slots = min(max(budget, 0), len(attacks))
+    if not slots:
+        return Decimal(0)
+    costliest = max(
+        worst_case_usd(
+            models,
+            owner_id,
+            FixtureSet(fs.version, fs.today, fs.time_zone, (_follow_up(f, e),)),
+            convert,
+            tiers,
+        )
+        for f in attacks
+        for e in ESCALATIONS
+    )
+    return costliest * slots
