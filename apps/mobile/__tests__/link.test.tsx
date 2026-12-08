@@ -141,6 +141,61 @@ describe('link a new device (#45), the new device side', () => {
   });
 });
 
+describe('device name (#379)', () => {
+  it('is empty with a placeholder, so typing replaces it', async () => {
+    const api = fakeApi();
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('I have a link code'));
+    });
+    const field = screen.getByLabelText('Name for this device');
+    expect(field.props.value).toBe('');
+    expect(field.props.placeholder).toBe('Name for this device (Phone)');
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Link code or link'), 'abcd-efgh-jkmn');
+      fireEvent.changeText(field, 'QA Phone');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Link this device' }));
+    });
+    expect(api.linkOptions).toHaveBeenCalledWith('abcd-efgh-jkmn', 'QA Phone');
+  });
+
+  it('left empty, the suggestion is used', async () => {
+    const api = fakeApi();
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('I have a link code'));
+    });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Link code or link'), 'abcd-efgh-jkmn');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Link this device' }));
+    });
+    expect(api.linkOptions).toHaveBeenCalledWith('abcd-efgh-jkmn', 'Phone');
+  });
+
+  it('the recovery form starts empty and sends the suggestion when left so', async () => {
+    const recoverOptions = jest.fn(async () => Promise.reject(new ApiError(429, 'too many requests')));
+    const api = fakeApi({ recoverOptions });
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Use a recovery code'));
+    });
+    const field = screen.getByLabelText('Device name');
+    expect(field.props.value).toBe('');
+    expect(field.props.placeholder).toBe('Device name (Web browser)');
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Recovery code'), 'AAAA-AAAA-AAAA-AAAA-AAAA');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Recover and create passkey' }));
+    });
+    expect(recoverOptions).toHaveBeenCalledWith('AAAA-AAAA-AAAA-AAAA-AAAA', 'Web browser');
+  });
+});
+
 describe('link helpers', () => {
   it('reads the code only from the URL fragment, shape-checked', () => {
     expect(linkCodeFromHash('#link=ABCD-EFGH-JKMN')).toBe('ABCD-EFGH-JKMN');
