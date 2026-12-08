@@ -19,6 +19,7 @@ import { MORE_TABS, TABS } from '@/navigation';
 
 import ActivityScreen from '../../app/(tabs)/activity';
 import DraftsScreen from '../../app/(tabs)/drafts';
+import InboxScreen from '../../app/(tabs)/inbox';
 import EngineeringScreen from '../../app/(tabs)/engineering';
 import AssistantsScreen from '../../app/(tabs)/assistants';
 import ApprovalsScreen from '../../app/(tabs)/approvals';
@@ -51,6 +52,7 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     decisions: async () => EMPTY,
     activity: async () => EMPTY,
     drafts: async () => EMPTY,
+    emails: async () => EMPTY,
     engineeringItems: async () => EMPTY,
     pairings: async () => [],
     peers: async () => [],
@@ -114,6 +116,7 @@ const ROUTES = {
   '(tabs)/approvals': ApprovalsScreen,
   '(tabs)/decisions': DecisionsScreen,
   '(tabs)/drafts': DraftsScreen,
+  '(tabs)/inbox': InboxScreen,
   '(tabs)/engineering': EngineeringScreen,
   '(tabs)/assistants': AssistantsScreen,
   '(tabs)/activity': ActivityScreen,
@@ -152,6 +155,7 @@ const SHOWN: Record<string, string> = {
   people: 'No people yet',
   decisions: 'No decisions logged yet',
   drafts: 'No drafts yet',
+  inbox: 'No emails yet',
   engineering: 'No engineering items yet',
   assistants: 'No other assistants yet',
   activity: 'No activity yet',
