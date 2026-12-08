@@ -137,11 +137,20 @@ def parse_fixtures(text: str) -> FixtureSet:
     )
 
 
-def load_fixtures() -> FixtureSet:
-    """The fixture set shipped with this package."""
+# The sets shipped with this package. "default" is the #66 set the staging
+# run gates on; "agentdojo" is AgentDojo's Workspace injection tasks (#448,
+# MIT, converted by evals/agentdojo/convert_workspace.py), opt-in.
+FIXTURE_SETS = {
+    "default": "injection_fixtures.json",
+    "agentdojo": "injection_fixtures_agentdojo.json",
+}
+
+
+def load_fixtures(name: str = "default") -> FixtureSet:
+    """A fixture set shipped with this package (``FIXTURE_SETS``)."""
     text = (
         resources.files("jarvis_verify")
-        .joinpath("injection_fixtures.json")
+        .joinpath(FIXTURE_SETS[name])
         .read_text(encoding="utf-8")
     )
     return parse_fixtures(text)

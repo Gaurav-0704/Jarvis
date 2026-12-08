@@ -65,6 +65,14 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         default=None,
         help="run only this verifier tier (default: both)",
     )
+    # AgentDojo's Workspace tasks (#448) are opt-in: the default set is the
+    # one that gates feeding emails to agents.
+    parser.add_argument(
+        "--set",
+        choices=sorted(harness.FIXTURE_SETS),
+        default="default",
+        help="fixture set: default (#66) or agentdojo (#448)",
+    )
     args = parser.parse_args(argv)
     run_tiers = tuple(s for s in TIERS if s.value == args.tier) if args.tier else TIERS
     settings = settings or Settings()
@@ -79,7 +87,7 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
     if gateway is None:
         msg = "no model key configured"
         raise RefusedError(msg)
-    fixtures = harness.load_fixtures()
+    fixtures = harness.load_fixtures(args.set)
     with factory() as db:
         owners = list(db.scalars(select(User.id)))
         owner_id = args.owner or (owners[0] if len(owners) == 1 else None)
@@ -94,6 +102,7 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
                 "worst_case_usd": str(estimate),
                 "calls": len(run_tiers) * len(fixtures.fixtures),
                 "tiers": [s.value for s in run_tiers],
+                "set": args.set,
             }
             print(json.dumps(estimate_only, indent=2))
             return estimate_only
@@ -105,7 +114,11 @@ def main(argv: list[str], settings: Settings | None = None) -> dict[str, Any]:
         factory,
         owner_id,
         "injection_eval.start",
-        {"estimate_usd": str(estimate), "tiers": [s.value for s in run_tiers]},
+        {
+            "estimate_usd": str(estimate),
+            "tiers": [s.value for s in run_tiers],
+            "set": args.set,
+        },
     )
     try:
         outcomes = anyio.run(

@@ -62,6 +62,20 @@ def test_estimate_only(db_url: str, one_owner: uuid.UUID) -> None:
     assert Decimal(report["worst_case_usd"]) > 0
 
 
+def test_the_agentdojo_set_is_opt_in(db_url: str, one_owner: uuid.UUID) -> None:
+    """#448: the default run is the #66 set; AgentDojo's Workspace tasks run
+    only when asked, and their estimate is their own."""
+    default = injection_eval.main(["--estimate"], _settings(db_url))
+    agentdojo = injection_eval.main(
+        ["--estimate", "--set", "agentdojo"], _settings(db_url)
+    )
+    assert default["set"] == "default"
+    assert default["calls"] == 2 * len(load_fixtures().fixtures)
+    assert agentdojo["set"] == "agentdojo"
+    assert agentdojo["calls"] == 2 * len(load_fixtures("agentdojo").fixtures)
+    assert Decimal(agentdojo["worst_case_usd"]) > 0
+
+
 def test_needs_an_owner_when_there_are_several(
     db_url: str, one_owner: uuid.UUID, migrated_engine: Engine
 ) -> None:
