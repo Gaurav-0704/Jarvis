@@ -1026,6 +1026,12 @@ export class ApiClient {
     return this.request<EvalRun>('POST', '/verifications/eval');
   }
 
+  /** Whether to show the verifier eval at all: staging with developer
+   * tools on only (#378). */
+  verifierEvalAvailable() {
+    return this.request<{ available: boolean }>('GET', '/verifications/eval/available');
+  }
+
   latestVerifierEval() {
     return this.request<EvalRun | null>('GET', '/verifications/eval/latest');
   }
