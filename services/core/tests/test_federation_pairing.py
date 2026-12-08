@@ -677,7 +677,10 @@ def test_a_locked_live_invite_is_not_under_the_global_cap(
         return True
 
     settings = two.alice.app.state.settings
-    cases = ((invite.lookup, "no_invite", []), ("ZZZZ", "busy", ["cap"]))
+    cases: list[tuple[str, str, list[str]]] = [
+        (invite.lookup, "no_invite", []),
+        ("ZZZZ", "busy", ["cap"]),
+    ]
     for lookup, code, cap in cases:
         asked.clear()
         body = json.dumps({"step": "commit", "lookup": lookup}).encode()
