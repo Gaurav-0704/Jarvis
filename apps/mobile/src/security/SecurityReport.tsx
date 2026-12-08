@@ -39,7 +39,7 @@ export function findingText(kind: string): string {
 /** Settings → Security (#146): the Guardian's findings and a summary. Read-only,
  * except marking a finding as seen. The Guardian never acts; the controls to act
  * (devices, kill switch) are the ones further down in Settings. */
-export function SecurityReport() {
+export function SecurityReport({ version = 0 }: { version?: number } = {}) {
   const t = useTheme();
   const { call } = useAuth();
   const [report, setReport] = useState<Report | null>(null);
@@ -56,9 +56,11 @@ export function SecurityReport() {
         .catch((err: unknown) => setError(errorText(err))),
     [call],
   );
+  // ``version`` changes when a control further down changes what the
+  // summary shows (the kill switch, #372): load it again.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, version]);
   useRefreshOnFocus(load);
 
   async function acknowledge(f: SecurityFinding) {

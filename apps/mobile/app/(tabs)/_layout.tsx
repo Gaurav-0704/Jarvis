@@ -1,9 +1,11 @@
 import { Tabs } from 'expo-router';
+import { useCallback, useEffect, useRef } from 'react';
 import { useWindowDimensions } from 'react-native';
 
 import { useAuth } from '@/auth/AuthContext';
 import { approvalsLabel, useApprovalsWaiting } from '@/badges';
 import { inBar, MORE, TABS } from '@/navigation';
+import { pageTitle, setDocumentTitle } from '@/pageTitle';
 import { TabIcon } from '@/TabIcon';
 import { useTheme, WIDE_BREAKPOINT } from '@/theme';
 import { useAssistantName } from '@/useAssistantName';
@@ -20,10 +22,26 @@ export default function TabsLayout() {
   const wide = width >= WIDE_BREAKPOINT;
   const { call, state } = useAuth();
   const approvals = useApprovalsWaiting(call, state.status === 'signedIn' ? state.me.user_id : null);
+  // The open tab names the browser tab (#382); Chat is the assistant itself.
+  const open = useRef<string>('index');
+  const titleOf = useCallback(
+    (name: string) =>
+      pageTitle(name === 'index' ? null : [...TABS, MORE].find((tab) => tab.name === name)?.title, assistantName),
+    [assistantName],
+  );
+  useEffect(() => {
+    setDocumentTitle(titleOf(open.current)); // the name loaded or changed
+  }, [titleOf]);
 
   return (
     <Tabs
-      screenListeners={{ focus: approvals.reload }}
+      screenListeners={({ route }) => ({
+        focus: () => {
+          open.current = route.name;
+          setDocumentTitle(titleOf(route.name));
+          approvals.reload();
+        },
+      })}
       screenOptions={{
         tabBarPosition: wide ? 'left' : 'bottom',
         tabBarLabelPosition: wide ? 'beside-icon' : 'below-icon',

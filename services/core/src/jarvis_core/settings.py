@@ -196,6 +196,9 @@ class Settings(BaseSettings):
     # Owner decision 2026-12-06 ("no telephony"): the alarm is repeated
     # pushes; phone calls stay built but are off unless turned on here.
     emergency_calls_enabled: bool = False
+    # Developer tools (#378): the verifier eval spends real model budget, so
+    # it shows and runs only on staging with this on. Off for owners.
+    developer_tools: bool = False
     # Repeated emergency pushes a day, per owner (5, 15, 30 min, then hourly).
     emergency_push_max_per_day: int = Field(default=24, ge=1, le=48)
 
@@ -389,6 +392,10 @@ class Settings(BaseSettings):
             ]
             if missing:
                 msg = f"missing required settings: {', '.join(missing)}"
+                raise RuntimeError(msg)
+            if self.environment is Environment.PRODUCTION and self.developer_tools:
+                # The verifier eval spends model budget (#378): never on.
+                msg = "JARVIS_DEVELOPER_TOOLS must not be on in production"
                 raise RuntimeError(msg)
             if self.rp_id == "localhost" or not self.allowed_origins:
                 msg = "JARVIS_RP_ID and JARVIS_ALLOWED_ORIGINS must name the domain"
