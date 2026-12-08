@@ -67,6 +67,12 @@ export type EmailCheck = {
  * of it and the server's ceiling. */
 export type EmailReading = { daily_limit: number; server_cap: number; effective: number };
 
+/** The ask-first amount (ADR 0043 D4, #419): USD strings, to the cent. */
+export type Spending = { confirm_above_usd: string; default_usd: string; is_default: boolean };
+
+/** A turn paused before it runs, waiting for "Go ahead" (ADR 0043 D4). */
+export type PlanConfirmation = { id: string; estimate_usd: string; limit_usd: string; expires_at: string };
+
 export type GoogleStatus = {
   configured: boolean;
   connected: boolean;
@@ -607,6 +613,16 @@ export class ApiClient {
     return this.request<EmailReading>('PUT', '/settings/email', { daily_limit: dailyLimit });
   }
 
+  /** The ask-first amount (#419). */
+  spending() {
+    return this.request<Spending>('GET', '/settings/spending');
+  }
+
+  /** Raising it needs a passkey check (handled by `call`); null = default. */
+  setSpending(confirmAboveUsd: string | null) {
+    return this.request<Spending>('PUT', '/settings/spending', { confirm_above_usd: confirmAboveUsd });
+  }
+
   /** Recent synced emails, newest first (#391). */
   emails(cursor?: string | null) {
     return this.request<Page<InboxEmail>>('GET', `/email${qs({ cursor })}`);
@@ -1003,6 +1019,19 @@ export class ApiClient {
   // The state of the task's latest turn (#361)
   taskTurn(taskId: string) {
     return this.request<TaskTurn>('GET', `/tasks/${encodeURIComponent(taskId)}/turn`);
+  }
+
+  /** The paused plan waiting for "Go ahead", or null (#419). */
+  taskConfirmation(taskId: string) {
+    return this.request<PlanConfirmation | null>('GET', `/tasks/${encodeURIComponent(taskId)}/confirmation`);
+  }
+
+  /** Go ahead: single-use, for this turn only; the server re-checks it. */
+  confirmPlan(taskId: string, confirmationId: string) {
+    return this.request<{ status: string }>(
+      'POST',
+      `/tasks/${encodeURIComponent(taskId)}/confirm/${encodeURIComponent(confirmationId)}`,
+    );
   }
 
   // Held-back scope items (#58)

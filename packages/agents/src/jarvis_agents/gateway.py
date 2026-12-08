@@ -18,6 +18,8 @@ Agents get no tools through this gateway. A provider receives only text.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import logging
 import re
 import time
@@ -281,6 +283,15 @@ def _well_formed(item: object) -> bool:
     )
 
 
+@dataclass
+class _Cap[R: Reservation]:
+    """A confirmed amount (ADR 0043 D4): the envelope every call of a
+    capped view draws from, and what is left of it."""
+
+    envelope: R
+    left: Decimal
+
+
 class Gateway[R: Reservation]:
     """The single, guarded path to a model provider."""
 
@@ -295,6 +306,30 @@ class Gateway[R: Reservation]:
         self._provider = provider
         self._guard = guard
         self._second_layer = second_layer
+        self._cap: _Cap[R] | None = None
+
+    @property
+    def spend_guard(self) -> SpendGuard[R]:
+        """The spend guard, for reading its limits. Calls still go through
+        :meth:`complete`, which holds budget for each one."""
+        return self._guard
+
+    def output_cap(self, role: Role) -> int:
+        """The output token cap a call for ``role`` is held at."""
+        return self._models.max_tokens_for(role)
+
+    def capped(self, envelope: R) -> Gateway[R]:
+        """A view of this gateway whose calls all draw from ``envelope``
+        (from :meth:`hold_budget`) and stop at it (ADR 0043 D4).
+
+        A call whose worst case doesn't fit in what is left of the envelope
+        raises :class:`BudgetExceededError` before anything is held or sent.
+        The owner confirmed exactly that amount, so a call is never topped
+        up from the daily budget. Each view counts its own calls, so use one
+        view per confirmed turn."""
+        view = copy.copy(self)
+        view._cap = _Cap(envelope, envelope.amount_usd)
+        return view
 
     async def _second_pass(
         self, messages: list[Message], kinds: set[str], owner_id: uuid.UUID
@@ -396,6 +431,17 @@ class Gateway[R: Reservation]:
             call.system + "".join(m.content for m in call.messages)
         )
         worst = worst_case_cost(model, estimate, call.max_tokens)
+        confirmed = self._cap
+        if confirmed is not None and request.budget in (None, confirmed.envelope):
+            if worst > confirmed.left:
+                log.info(
+                    "confirmed amount reached",
+                    extra={"request_id": Ref(request_id), "role": request.role.value},
+                )
+                msg = "the confirmed amount is used up"
+                raise BudgetExceededError(msg)
+            request = dataclasses.replace(request, budget=confirmed.envelope)
+            confirmed.left -= worst
         # Shielded: a cancellation that lands while the hold is being written
         # waits for it, so the hold is never written but lost.
         with anyio.CancelScope(shield=True):

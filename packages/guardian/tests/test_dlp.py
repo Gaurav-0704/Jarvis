@@ -1138,7 +1138,7 @@ def test_iban_shaped_text_that_fails_the_check_is_left_alone(text: str) -> None:
     "text",
     [
         "Tracking 9400 1000 0000 0000 0000 00",
-        "Tracking 9400 1111 2222 3333 4444",
+        "Tracking 9400 1111 2222 3335 4444",
         "cc: bob, order 12345678901234",
         "Pan-fried, order no 1234567890123",
         "Discover our deals: invoice 2026120712304",
@@ -1175,4 +1175,231 @@ def test_card_checks_agree_on_both_passes(text: str) -> None:
     grouped number, or between a card word and a number) gives the same
     answer on the recheck."""
     once = redact_text(text)
+    assert redact(once, recheck=True).findings == ()
+
+
+# --- #473: a card next to a short number; OTP stable on the second pass ------
+
+_CARD = "4111" + "1111" * 3
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("qty 2 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05 2027", "Visa [REDACTED:CARD]"),
+        (f"Visa {_CARD} 05/27", "Visa [REDACTED:CARD]/27"),
+        ("DE89 4111 1111 1111 1111", "DE[REDACTED:CARD]"),
+        (f"ref-{_CARD}", "ref-[REDACTED:CARD]"),
+        ("12 4111 1111 1111 1111 05 2027", "[REDACTED:CARD]"),
+        ("Card 4111 1111 1111 1111 12 27", "Card [REDACTED:CARD] 27"),  # #464
+        # #473 review: more neighbours, line breaks, two cards in one run.
+        ("qty 123 4111 1111 1111 1111", "qty [REDACTED:CARD]"),
+        ("qty 2\n4111\n1111\n1111\n1111", "qty 2\n[REDACTED:CARD]"),
+        ("1 2 4111 1111 1111 1111", "[REDACTED:CARD]"),
+        ("4111 1111 1111 1111 1 05 2027", "[REDACTED:CARD]"),
+        ("4111 1111 1111 1111 2027", "[REDACTED:CARD] 2027"),
+        (f"1 {_CARD} {_CARD}", "[REDACTED:CARD] [REDACTED:CARD]"),
+        ("4111 1111 1111 1111 123", "[REDACTED:CARD]"),  # 4-4-4-4 after 4-4-4-4-3
+        ("3782 822463 10005 1234", "[REDACTED:CARD]"),  # Amex and its CID
+        ("exp 2027 4111 1111 1111 1111", "exp [REDACTED:CARD]"),
+        ("Invoice 10042\n4111 1111 1111 1111", "Invoice 10042\n[REDACTED:CARD]"),
+        # #473 re-review: a zero-padded card is still a card.
+        (f"0{_CARD}-12", "[REDACTED:CARD]"),
+        (f"20 0{_CARD}", "[REDACTED:CARD]"),
+        (f"000{_CARD}-01", "[REDACTED:CARD]"),
+        # #473 third review: a column of numbers keeps its other rows; glued
+        # Luhn-valid digits count, as in the CARD rule.
+        (
+            "Amounts\n12\n40\n4012888888881881\n55",
+            "Amounts\n12\n40\n[REDACTED:CARD]\n55",
+        ),
+        ("2 4111 1111 1111 1111a", "[REDACTED:CARD]a"),
+        (f"Visa: 2 {_CARD}x", "Visa: [REDACTED:CARD]x"),
+        ("2 4111  1111 1111 1111", "[REDACTED:CARD]"),
+        # A rule's span breaks the chain, as its marker does on the recheck.
+        (f"{_CARD} 12 123-45-6789", "[REDACTED:CARD] [REDACTED:SSN]"),
+        (
+            "verification code 482913 1 4111 1111 1111 1111",
+            "verification code [REDACTED:OTP] [REDACTED:CARD]",
+        ),
+        # Leftover digits around a card are taken too: no new number later.
+        (f"822463 0527 {_CARD} 05 1111 05 482913", "[REDACTED:CARD]"),
+        (f"code 822463 {_CARD} 123", "code [REDACTED:CARD]"),
+    ],
+)
+def test_a_card_next_to_a_short_number_is_redacted(text: str, expected: str) -> None:
+    """#473: the CARD rule's run takes in the neighbours and fails Luhn; the
+    retry redacts the whole chain holding a card. Stable on the recheck."""
+    once = redact_text(text)
+    assert once == expected
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "tracking 1234 5678 9012 3456 7890 12",
+        "4111 1111 1111 1112 05",  # bad check digit, no card word
+        "order 2 of 3, total 1234",
+        "call 555-123-4567 ext 12",
+        "2026-12-08 10:30",
+        "qty 2 1234 5678",
+        "x1234567890123456y",  # glued to letters: an id
+    ],
+)
+def test_short_numbers_and_long_runs_stay(text: str) -> None:
+    """Controls for the retry: only a Luhn-valid, card-shaped remainder
+    counts."""
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "otp 123456 1234",
+        "code is 354760 then 8237",
+        "Your OTP: 482913, order 5521",
+        "verification code 123456 or 7890",
+    ],
+)
+def test_otp_is_stable_on_the_second_pass(text: str) -> None:
+    """#473: a value after a marker (or after the code word inside a marker,
+    "[REDACTED:OTP] 1234") is taken by the first pass's next round, so the
+    recheck finds nothing new."""
+    once = redact_text(text)
+    assert "[REDACTED:OTP]" in once
+    assert redact(once, recheck=True).findings == ()
+
+
+def _codes(n: int) -> list[str]:
+    return [str(482913 + 68294 * i) for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "OTP {0} or {1}",
+        "verification code {0}, backup {1}",
+        "Codes: otp {0} {1} {2}",
+        "Your code is {0}; if it fails use {1} or {2}",
+        "otp {0}\n{1}",
+    ],
+)
+def test_every_code_after_one_code_word_is_redacted(template: str) -> None:
+    """#473 re-review: the first pass took only the first code after a code
+    word, and the recheck (which #473 had made skip a code after an OTP
+    marker) let the rest out. Now the first pass reruns on its own output
+    until nothing more is found: every code goes, and the recheck agrees."""
+    codes = _codes(3)
+    text = template.format(*codes)
+    once = redact_text(text)
+    for code in codes[: template.count("{")]:
+        assert code not in once, (text, once)
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_a_code_left_by_the_first_pass_fails_closed_on_the_recheck() -> None:
+    """The recheck has no OTP skip: a code after an OTP marker that reaches
+    the executor unredacted (text this filter didn't produce) is found."""
+    code = _codes(1)[0]
+    found = redact(f"[REDACTED:OTP] or {code}", recheck=True).findings
+    assert [f.kind for f in found] == ["OTP"]
+
+
+@pytest.mark.parametrize("sep", [", ", "\n", " or "])
+@pytest.mark.parametrize("count", [9, 12, 40])
+def test_a_long_chain_of_codes_is_redacted_whole(sep: str, count: int) -> None:
+    """#473 re-review: model input and logs get only the first pass, so it
+    runs until a round finds nothing. Past eight rounds the digits left are
+    swept up, so a crafted chain ends in a round or two."""
+    codes = _codes(count)
+    # The last code ends its line: one followed by text on a line of its own
+    # ("...\n1029265 (ref 12)") is a gap of the line rule (#504).
+    text = "Your otp " + sep.join(codes) + "\nref 12"
+    once = redact_text(text)
+    assert not any(code in once for code in codes), once
+    assert redact(once, recheck=True).findings == ()
+    found = redact(text).findings
+    # Findings point into the input: digits, or two codes on adjacent lines
+    # that the CARD rule took together (#504).
+    assert all(text[f.start : f.end].replace("\n", "").isdigit() for f in found)
+
+
+def test_a_long_chain_stays_linear() -> None:
+    """A crafted chain of grouped codes, one per line, costs a few rounds,
+    not one round per code."""
+    import time
+
+    lines = [f"{100 + i % 900} {200 + i % 700}" for i in range(4000)]
+    text = "otp\n" + "\n".join(lines)
+    started = time.perf_counter()
+    once = redact_text(text)
+    assert time.perf_counter() - started < 20
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_a_typed_marker_never_hides_a_code_on_a_first_pass() -> None:
+    """On a first pass a typed marker hides nothing (as #468)."""
+    assert "123456" not in redact_text("otp [REDACTED] 123456")
+    assert "123456" not in redact_text("otp [REDACTED:OTP] 123456")
+
+
+def test_a_code_after_another_finding_is_redacted() -> None:
+    """#473 review: an SSN between the code word and a code hid the code
+    from the first round. Its marker no longer does: the next round takes
+    the code, and the recheck agrees."""
+    once = redact_text("verification code 123-45-6789 482913")
+    assert once == "verification code [REDACTED:SSN] [REDACTED:OTP]"
+    assert redact(once, recheck=True).findings == ()
+
+
+def test_findings_point_into_the_original_text() -> None:
+    """Spans from later rounds map back to the input, not to the marked-up
+    output."""
+    text = "OTP 482913 or 551207"
+    found = redact(text).findings
+    assert [text[f.start : f.end] for f in found] == ["482913", "551207"]
+
+
+# #473 re-review: card groupings beyond 4-4-4-4 and 4-6-5, built at runtime.
+_DINERS = "3056" + "930902" + "5904"
+
+
+def _card_grouped(number: str, sizes: tuple[int, ...], sep: str = " ") -> str:
+    parts, pos = [], 0
+    for size in sizes:
+        parts.append(number[pos : pos + size])
+        pos += size
+    return sep.join(parts)
+
+
+@pytest.mark.parametrize(
+    ("number", "sizes", "sep"),
+    [
+        (_CARD, (4, 8, 4), " "),
+        (_CARD, (8, 8), " "),
+        (_CARD, (8, 8), "\n"),
+        (_CARD, (4, 8, 4), "-"),
+        (_DINERS, (4, 6, 4), " "),
+        (_CARD, (4, 4, 4, 4), "  "),
+    ],
+)
+@pytest.mark.parametrize("around", ["qty 2 {} ship it", "Card {} 05 27", "{}"])
+def test_any_card_grouping_next_to_a_short_number(
+    number: str, sizes: tuple[int, ...], sep: str, around: str
+) -> None:
+    card = _card_grouped(number, sizes, sep)
+    once = redact_text(around.format(card))
+    assert "[REDACTED:CARD]" in once, once
+    assert not any(part in once for part in card.split(sep) if len(part) >= 6)
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize("sep", [" - ", "\u00a0", " -", "- "])
+def test_an_iban_with_spaced_dashes_or_no_break_spaces(sep: str) -> None:
+    """#473 re-review: the IBAN candidate missed " - " and U+00A0."""
+    iban = sep.join(["DE89", "3704", "0044", "0532", "0130", "00"])
+    once = redact_text(f"Pay to {iban} by Friday")
+    assert once == "Pay to [REDACTED:IBAN] by Friday"
     assert redact(once, recheck=True).findings == ()

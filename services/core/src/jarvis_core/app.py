@@ -50,6 +50,7 @@ from jarvis_core.api import google as google_api
 from jarvis_core.api import held as held_api
 from jarvis_core.api import inbox as inbox_api
 from jarvis_core.api import people as people_api
+from jarvis_core.api import plan_confirm as plan_confirm_api
 from jarvis_core.api import records as records_api
 from jarvis_core.api import sources as sources_api
 from jarvis_core.api import suggestions as suggestions_api
@@ -393,6 +394,7 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(settings_routes.router)
     app.include_router(tasks_api.router)
     app.include_router(chat_api.router)
+    app.include_router(plan_confirm_api.router)
     app.include_router(captures_api.router)
     app.include_router(commitments_api.router)
     app.include_router(drafts_api.router)

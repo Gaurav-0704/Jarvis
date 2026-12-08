@@ -242,7 +242,7 @@ def iban_length(country: str) -> int | None:
 def iban_valid(raw: str) -> bool:
     """ISO 13616 mod-97 check; for a country in the table, also its length
     and the shape of its BBAN."""
-    iban = raw.replace(" ", "").replace("-", "").upper()
+    iban = re.sub(r"[ \u00a0-]", "", raw).upper()
     if not 15 <= len(iban) <= 34:
         return False
     shape = _IBAN_SHAPE.get(iban[:2])
@@ -560,6 +560,90 @@ def _card_like(m: re.Match[str]) -> bool:
         return False
     between = text[start - (start - lo) + words[-1].end() : start]
     return not any(ch.isdigit() for ch in between) and "[REDACTED" not in between
+
+
+# #473: a Luhn-valid card next to other numbers ("qty 2 4111 1111 1111 1111",
+# "Visa 4111111111111111 05 2027", "DE89 4111 ...") is one long digit run to
+# the CARD rule, which fails Luhn on the whole run. After every rule, the
+# digit groups the rules left are chained (up to three spaces or tabs, a dash,
+# or a line break after a group of four or eight; anything redacted breaks it,
+# as its marker does on the recheck). A chain is redacted whole when some
+# stretch of it is card-shaped (one group of 13-19 digits, or two to five
+# adjacent groups of 13-19 digits in all: 4-4-4-4, 4-6-5, Diners 4-6-4, 4-8-4,
+# 8-8, #473 re-review) and Luhn-valid. Whole, so its neighbours can't form a
+# new number on the recheck: over-redaction rather than a leak (#473
+# review). Luhn-valid digits glued to letters count, as in the CARD rule.
+_DIGIT_GROUP = re.compile(r"[0-9]+")
+_CHAIN_GAP = re.compile(r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*")
+_CARD_GROUPS_MAX = 5  # 4-4-4-4-3, the most groups a card is written in
+
+
+def _digit_chains(
+    text: str, covered: list[tuple[int, int]]
+) -> list[list[tuple[int, int]]]:
+    chains: list[list[tuple[int, int]]] = []
+    chain: list[tuple[int, int]] = []
+    for g in _DIGIT_GROUP.finditer(text):
+        start, end = g.span()
+        i = bisect.bisect_left(covered, (start, end))
+        if (i > 0 and covered[i - 1][1] > start) or (
+            i < len(covered) and covered[i][0] < end
+        ):
+            if chain:
+                chains.append(chain)
+            chain = []  # taken by a rule: a break, like its marker
+            continue
+        gap = _CHAIN_GAP.fullmatch(text, chain[-1][1], start) if chain else None
+        if chain and (
+            gap is None
+            # A line break joins only after a group of four or eight, as in
+            # a card split across lines (#120): a column of numbers isn't one
+            # chain (#473 review: one card took a whole list with it).
+            or ("\n" in gap.group(0) and chain[-1][1] - chain[-1][0] not in (4, 8))
+        ):
+            chains.append(chain)
+            chain = []
+        chain.append((start, end))
+    if chain:
+        chains.append(chain)
+    return chains
+
+
+def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
+    """Some stretch of ``chain`` is card-shaped and Luhn-valid (#473)."""
+    for lo in range(len(chain)):
+        first = text[chain[lo][0] : chain[lo][1]]
+        if 13 <= len(first) <= 19 and luhn_valid(first):
+            # One group, as before: a zero-padded card ("0004111...") is
+            # still a card (leading zeros don't change Luhn).
+            return True
+        if len(first) < 4 or first[0] == "0":
+            # Every card grouping starts with a group of four or more, and no
+            # card number starts with 0 (all zeros passes Luhn).
+            continue
+        digits = ""
+        for hi in range(lo, min(lo + _CARD_GROUPS_MAX, len(chain))):
+            group = text[chain[hi][0] : chain[hi][1]]
+            if len(group) < 3:
+                break  # no card grouping has a group shorter than three
+            digits += group
+            if len(digits) > 19:
+                break
+            if len(digits) >= 13 and luhn_valid(digits):
+                return True  # every stretch, not only the first that fits
+    return False
+
+
+def _card_retry_spans(
+    text: str, covered: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Whole digit chains that hold a card (#473): the neighbours go too, so
+    no leftover digits form a new number on the recheck."""
+    return [
+        (chain[0][0], chain[-1][1])
+        for chain in _digit_chains(text, covered)
+        if _has_card(text, chain)
+    ]
 
 
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
@@ -976,11 +1060,15 @@ def _token_len(segment: str) -> bool:
     )
 
 
-# Groups of four, single spaces or dashes; any case (#155, #464: mixed case
-# "De89..." is still an IBAN; validation upper-cases it).
+# Groups of four, a space, a no-break space, a dash or a spaced dash between
+# them (#473 re-review: "DE89 - 3704", "DE89<U+00A0>3704"); any case (#155,
+# #464: mixed case "De89..." is still an IBAN; validation upper-cases it).
+_IBAN_SEP = r"(?:[ \u00a0]?-[ \u00a0]?|[ \u00a0])?"
 _IBAN_CANDIDATE = re.compile(
-    r"(?i)\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?\b"
+    r"(?i)\b[A-Z]{2}\d{2}(?:" + _IBAN_SEP + r"[A-Z0-9]{4}){2,7}"
+    r"(?:" + _IBAN_SEP + r"[A-Z0-9]{1,4})?\b"
 )
+_IBAN_SEP_CHARS = " -\u00a0"
 
 
 def _iban_spans(text: str) -> list[tuple[int, int, str]]:
@@ -1010,7 +1098,7 @@ def _iban_end(text: str, m: re.Match[str]) -> int | None:
     if length is not None:
         seen = 0
         for i, ch in enumerate(m.group(0)):
-            if ch not in " -":
+            if ch not in _IBAN_SEP_CHARS:
                 seen += 1
                 if seen == length:
                     end = m.start() + i + 1
@@ -1258,6 +1346,18 @@ def _plain_link_text(part: str) -> bool:
     )
 
 
+# #473 re-review: the first pass reruns on its own output until a round finds
+# nothing. A round runs only when the one before redacted something; each
+# takes at least one more code from a chain ("otp 1111, 2222, 3333, ..." or
+# one code per line under a code word). Model input and logs get only the
+# first pass, so it never stops early. A crafted chain would cost one full
+# round per code (quadratic), so after this many rounds every digit run left
+# in the text is swept up as a code (grouped codes too), and the chain ends.
+# Over-redaction only in text that chains this many codes.
+_ROUNDS_BEFORE_SWEEP = 8
+_SWEEP = re.compile(r"[0-9]+")
+
+
 def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     """Return ``text`` with sensitive values replaced by markers.
 
@@ -1268,8 +1368,93 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
     first pass (proposals, model input, logs, outbound text) uses the
     default, so a marker typed into raw text never hides anything (#468
     review).
+
+    #473 re-review: the first pass reruns the rules on its own output until
+    nothing more is found, so the recheck agrees by construction. A marker
+    can bring a value into a rule's reach: "OTP 482913 or 551207" leaves
+    551207 after one round, and the marker's "OTP" takes it in the next.
+    The recheck needs no skip of its own for that, so it never lets a code
+    out. The rounds after the first skip what the recheck skips (#458): the
+    first round already saw the raw text.
     """
-    findings: list[Finding] = []
+    spans = _one_pass(text, recheck=recheck)
+    rounds = 0
+    while spans and not recheck:
+        out, back = _rebuilt(text, spans)
+        more = _one_pass(out, recheck=True)
+        if not more:
+            break  # a fixed point: the recheck finds nothing either
+        rounds += 1
+        if rounds == _ROUNDS_BEFORE_SWEEP:
+            more += [(m.start(), m.end(), "OTP") for m in _SWEEP.finditer(out)]
+        grown = _merged(spans, [(back(s, True), back(e, False), k) for s, e, k in more])
+        if grown == spans:
+            break  # nothing new to take (no loop on a value inside a marker)
+        spans = grown
+    if not spans:
+        return RedactionResult(text=text, findings=())
+    out, _ = _rebuilt(text, spans)
+    return RedactionResult(
+        text=out,
+        findings=tuple(Finding(kind=k, start=s, end=e) for s, e, k in sorted(spans)),
+    )
+
+
+def _rebuilt(
+    text: str, spans: list[tuple[int, int, str]]
+) -> tuple[str, Callable[[int, bool], int]]:
+    """``text`` with each span replaced by its marker, and a map from a
+    position in that output back to ``text``: inside a marker, to the start
+    of what it replaced (``at_start``) or its end."""
+    out: list[str] = []
+    marks: list[tuple[int, int, int, int]] = []  # out start, out end, start, end
+    pos = size = 0
+    for start, end, kind in sorted(spans):
+        out.append(text[pos:start])
+        size += start - pos
+        tag = marker(kind)
+        out.append(tag)
+        marks.append((size, size + len(tag), start, end))
+        size += len(tag)
+        pos = end
+    out.append(text[pos:])
+    starts = [m[0] for m in marks]
+
+    def back(p: int, at_start: bool) -> int:
+        i = bisect.bisect_right(starts, p if at_start else p - 1) - 1
+        if i < 0:
+            return p
+        _, o_end, start, end = marks[i]
+        if p < o_end or (not at_start and p == o_end):
+            return start if at_start else end
+        return end + (p - o_end)
+
+    return "".join(out), back
+
+
+def _merged(
+    old: list[tuple[int, int, str]], new: list[tuple[int, int, str]]
+) -> list[tuple[int, int, str]]:
+    """``old`` and ``new`` spans. A new span that takes in an old one (a
+    value around a marker) becomes one span of the old kind: the earlier
+    round's rule was the stronger one ("...&code=" around a URL token is
+    still a URL token)."""
+    tagged = sorted(
+        [(s, e, k, 0) for s, e, k in old] + [(s, e, k, 1) for s, e, k in new]
+    )
+    out: list[tuple[int, int, str, int]] = []
+    for s, e, k, rank in tagged:
+        if out and s < out[-1][1]:
+            ps, pe, pk, prank = out[-1]
+            kind, best = (pk, prank) if prank <= rank else (k, rank)
+            out[-1] = (ps, max(pe, e), kind, best)
+        else:
+            out.append((s, e, k, rank))
+    return [(s, e, k) for s, e, k, _ in out]
+
+
+def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
+    """One round of every rule over ``text``: the spans to redact."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
     # so positions in findings refer to the input. URL tokens first: a token
     # that also looks like a card or code is one secret with one marker.
@@ -1303,18 +1488,15 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
                 continue  # already covered by an earlier (stronger) rule
             covered.insert(i, (start, end))
             spans.append((start, end, kind))
-    if not spans:
-        return RedactionResult(text=text, findings=())
-    spans.sort()
-    out: list[str] = []
-    pos = 0
-    for start, end, kind in spans:
-        out.append(text[pos:start])
-        out.append(marker(kind))
-        findings.append(Finding(kind=kind, start=start, end=end))
-        pos = end
-    out.append(text[pos:])
-    return RedactionResult(text="".join(out), findings=tuple(findings))
+    for start, end in _card_retry_spans(text, covered):  # #473, after every rule
+        i = bisect.bisect_left(covered, (start, end))
+        if (i > 0 and covered[i - 1][1] > start) or (
+            i < len(covered) and covered[i][0] < end
+        ):
+            continue
+        covered.insert(i, (start, end))
+        spans.append((start, end, "CARD"))
+    return spans
 
 
 def redact_text(text: str) -> str:

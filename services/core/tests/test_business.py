@@ -551,9 +551,11 @@ def test_the_plan_reply_is_marked_unverified(
         business_plan=[plan(department="none", brief="", reply="Acme charges $49.")],
     )
     _, _, _, task = _start(client, migrated_engine, app_settings, script)
-    assert _thread(migrated_engine, task)[-1].body == (
-        f"Acme charges $49.\n\n{personal.REPLY_NOT_VERIFIED}"
-    )
+    body = _thread(migrated_engine, task)[-1].body
+    first, line = body.rsplit("\n", 1)
+    assert first == f"Acme charges $49.\n\n{personal.REPLY_NOT_VERIFIED}"
+    # The code-written budget line: no department, so nothing more (ADR 0043).
+    assert line.startswith("Model budget: nothing more for this reply")
 
 
 def test_scope_kinds_fail_closed() -> None:
