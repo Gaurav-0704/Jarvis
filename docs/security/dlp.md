@@ -61,6 +61,12 @@ The executor reruns the filter on approved text, which is already redacted, and 
 - `evals/security/test_security_evals.py` checks that every DLP case in `data_leak.json` is stable on a second pass. Before the fix, two existing cases failed it.
 - A first, broader attempt (skipping any value inside or shaped like a URL) let real secrets through ("https://x.com/reset-password Hunter22!", "password: https://user:Hunter22!@host"). The review caught it, and those cases are now controls in `test_dlp.py`.
 
+## Leaks closed after the #451 review (#464)
+Over-redaction is preferred to a leak.
+- **Cards with a bad check digit:** a 13-19 digit number that fails Luhn is still a card when a card word (card, credit, debit, visa, mastercard, amex, cc, cvv, ...) comes up to 40 characters before it, or when it is grouped like a card (4-4-4-4 or 4-6-5). Order, tracking and phone numbers with neither stay as they are.
+- **IBANs:** any case ("De89 ...", "Gb82WeSt..."), spaces or dashes between groups. A candidate that fails is retried from its next group, so "XX12 DE89 3704 ..." no longer hides the real IBAN behind a decoy.
+- `evals/dlp` is unchanged: regex 43/48 and 23/30, nothing ordinary lost (69/69, 40/40). Evals: four new `data_leak.json` cases.
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).
