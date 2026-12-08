@@ -789,7 +789,7 @@ export class ApiClient {
     return this.request<Commitment>('PATCH', `/commitments/${encodeURIComponent(id)}`, patch);
   }
 
-  moveCommitment(id: string, action: 'accept' | 'complete' | 'dismiss') {
+  moveCommitment(id: string, action: CommitmentMove) {
     return this.request<Commitment>('POST', `/commitments/${encodeURIComponent(id)}/${action}`);
   }
 
@@ -1183,6 +1183,9 @@ export interface Commitment {
   created_at: string;
   completed_at: string | null;
 }
+
+/** The status moves on a commitment; reopen takes a done one back to open (#366). */
+export type CommitmentMove = 'accept' | 'complete' | 'reopen' | 'dismiss';
 
 export interface CommitmentPatch {
   who?: string;
