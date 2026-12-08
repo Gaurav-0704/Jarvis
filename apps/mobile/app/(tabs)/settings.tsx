@@ -50,6 +50,18 @@ export default function SettingsScreen() {
   const [newDevice, setNewDevice] = useState('');
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [securityVersion, setSecurityVersion] = useState(0);
+  const [evalShown, setEvalShown] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    call((api) => api.verifierEvalAvailable())
+      .then((r) => active && setEvalShown(r.available))
+      .catch(() => active && setEvalShown(false));
+    return () => {
+      active = false;
+    };
+  }, [call]);
 
   const fetchAll = useCallback(
     () => Promise.all([call((api) => api.settings()), call((api) => api.devices())]),
@@ -106,7 +118,7 @@ export default function SettingsScreen() {
           title="Security"
           help="What the Guardian noticed. It only tells you; you decide what to do."
         >
-          <SecurityReport />
+          <SecurityReport version={securityVersion} />
         </Section>
 
         <Section title="Assistant name">
@@ -145,6 +157,7 @@ export default function SettingsScreen() {
               onValueChange={(on) =>
                 run(async () => {
                   setSettings(await call((api) => api.setKillSwitch(on)));
+                  setSecurityVersion((v) => v + 1);
                   return on ? 'Kill switch on. Agents are stopped.' : 'Kill switch off.';
                 })
               }
@@ -166,12 +179,14 @@ export default function SettingsScreen() {
           <SpendSummary />
         </Section>
 
-        <Section
-          title="Verifier eval"
-          help="Measures how often each verifier model catches seeded errors in synthetic results. Staging only; needs a passkey check; costs a few dollars of model budget."
-        >
-          <VerifierEval />
-        </Section>
+        {evalShown && (
+          <Section
+            title="Verifier eval (developer, staging only)"
+            help="Measures how often each verifier model catches seeded errors in synthetic results. Staging only; needs a passkey check; costs a few dollars of model budget."
+          >
+            <VerifierEval />
+          </Section>
+        )}
 
         <Section
           title="Time zone"
@@ -207,6 +222,7 @@ export default function SettingsScreen() {
                       run(async () => {
                         await call((api) => api.revokeDevice(d.id));
                         await load();
+                        setSecurityVersion((v) => v + 1);
                         return `${d.name} revoked.`;
                       })
                     }
@@ -214,7 +230,12 @@ export default function SettingsScreen() {
                 )}
               </Card>
             ))}
-          <LinkDevice onLinked={() => void load()} />
+          <LinkDevice
+            onLinked={() => {
+              void load();
+              setSecurityVersion((v) => v + 1);
+            }}
+          />
           <Text style={{ color: t.muted }}>
             Add a passkey on this device: step 1, confirm it&apos;s you; step 2, create the new passkey (your
             browser or system asks). For another device, use Link a new device instead.
@@ -238,6 +259,7 @@ export default function SettingsScreen() {
                   await addPasskey(added);
                   setNewDevice('');
                   await load();
+                  setSecurityVersion((v) => v + 1);
                   return `Passkey added for ${added}.`;
                 })
               }

@@ -19,6 +19,7 @@ import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
 import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
 
+import { isHandoffPath } from './handoffPath';
 import { tokenStore as defaultStore } from './tokenStore';
 import type { TokenStore } from './tokenStore';
 
@@ -97,10 +98,11 @@ export interface AuthProviderProps {
  * Web: check a saved session as soon as this module loads, before React's
  * first render, instead of from the provider's effect a few hundred ms
  * later (#384). The provider adopts this client and answer when it uses
- * the default store and client; tests (with seams) never see it.
+ * the default store and client; tests (with seams) never see it. Not on
+ * the passkey hand-off page: it runs without a session and shows none.
  */
 const early: { api: ApiClient; check: Promise<{ token: string; me: Promise<Me> } | null> } | null =
-  Platform.OS === 'web' ? startEarly() : null;
+  Platform.OS === 'web' && !isHandoffPath() ? startEarly() : null;
 
 function startEarly() {
   const api = new ApiClient({ prover: defaultProver() });

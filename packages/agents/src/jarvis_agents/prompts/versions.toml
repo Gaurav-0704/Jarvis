@@ -11,8 +11,8 @@ version = 6
 sha256 = "6cf8b166fdff02f575347305e665d597cb124cbe41c1a6732db51333d4256772"
 
 [personal_ceo_plan]
-version = 2
-sha256 = "45212185f075435b03ab54e568baf29b5ee6391e0b2b9e15aae3fb5b74547b59"
+version = 3
+sha256 = "8d1c0a426a307c97a14303f3dbffc7c87a7d78c293cd0d57c067d70f189928f5"
 
 [personal_ceo_review]
 version = 3
@@ -27,8 +27,8 @@ version = 1
 sha256 = "a7a62f5d4c09e31b6a736a4135ebd716b1bec79b19bce788506df268a5c9bded"
 
 [business_ceo_plan]
-version = 2
-sha256 = "a7aed2ad1904f2daa7803db4dcc5da9e4adb30a3abca11be1be721b73b8fa88d"
+version = 3
+sha256 = "90dbfcee2a5dc74ca59bd78b0708080937a2ed36e03578bf7642ff66254d2154"
 
 [business_ceo_review]
 version = 2

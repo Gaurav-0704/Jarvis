@@ -8,11 +8,13 @@ import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useBackFallback } from '@/components/BackFallback';
+import { usePageTitle } from '@/pageTitle';
 import type { EmailView } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
+import { itemLine } from '@/emailItems';
 import { formatDateTime } from '@/format';
 import { onEmailChecked } from '@/google/emailCheck';
 import { appHref } from '@/navigation';
@@ -27,25 +29,13 @@ const FLAG_TEXT: Record<string, string> = {
   suspicious_links: 'Some links look deceptive. Links are never opened from here.',
 };
 
-export function itemLine(item: EmailView['items'][number]): string {
-  const money = item.amount ? ` ${item.currency} ${item.amount}` : '';
-  const when = item.on_date ?? '';
-  switch (item.kind) {
-    case 'bill':
-      return `Bill${money}, due ${when}`;
-    case 'meeting':
-      return `Meeting on ${when}${item.at_time ? ` at ${item.at_time}` : ''}`;
-    case 'order':
-      return `Order${money}${when ? `, arriving ${when}` : ''}`;
-    default:
-      return `Deadline ${when}`;
-  }
-}
+export { itemLine };
 
 export default function EmailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
   const back = useBackFallback('/'); // after a reload, Back opens the thread (#380)
+  usePageTitle('Email'); // generic: no personal data in the browser tab (#382)
   const { call } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState<EmailView | null>(null);

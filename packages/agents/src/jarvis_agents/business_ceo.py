@@ -31,6 +31,7 @@ from jarvis_agents.personal_ceo import (
     REVIEW_SCHEMA,
     CeoPlan,
     CeoReview,
+    PlanCost,
     ask_ceo,
     parse_plan,
     parse_review,
@@ -57,8 +58,9 @@ PLAN_SCHEMA: dict[str, Any] = {
         },
         "brief": {"type": "string"},
         "reply": {"type": "string"},
+        "cost": {"type": "string", "enum": [c.value for c in PlanCost]},
     },
-    "required": ["department", "brief", "reply"],
+    "required": ["department", "brief", "reply", "cost"],
     "additionalProperties": False,
 }
 
@@ -91,6 +93,7 @@ async def plan_task[R: Reservation](
         department=plan.department,
         brief=plan.brief,
         reply=plan.reply,
+        cost=plan.cost,
         request_id=request_id,
         prompt_ref=prompt.ref,
     )

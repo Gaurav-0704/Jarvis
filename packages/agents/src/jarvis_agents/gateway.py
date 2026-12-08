@@ -249,10 +249,13 @@ class SecondLayer(Protocol):
     """A redactor run after the regex filter on every text (#155, ADR 0033).
 
     Returns, for each text in order, the redacted text and the kinds found.
-    Any failure must raise; the gateway then refuses the call.
+    Any failure must raise; the gateway then refuses the call. ``scope`` is
+    the owner: a layer that caches results keeps each owner's apart (#280).
     """
 
-    async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+    async def redact(
+        self, texts: Sequence[str], *, scope: str
+    ) -> list[tuple[str, list[str]]]:
         """Redact ``texts``; raise on any failure."""
         ...
 
@@ -294,7 +297,7 @@ class Gateway[R: Reservation]:
         self._second_layer = second_layer
 
     async def _second_pass(
-        self, messages: list[Message], kinds: set[str]
+        self, messages: list[Message], kinds: set[str], owner_id: uuid.UUID
     ) -> list[Message]:
         """Run the second layer on the already regex-redacted messages. Any
         failure, an answer of the wrong shape, or a regex marker missing
@@ -309,7 +312,7 @@ class Gateway[R: Reservation]:
         if not texts:
             return messages
         try:
-            out = await self._second_layer.redact(texts)
+            out = await self._second_layer.redact(texts, scope=owner_id.hex)
         except Exception as exc:  # fail closed on anything
             log.warning(
                 "second redaction layer failed; model call refused",
@@ -379,7 +382,7 @@ class Gateway[R: Reservation]:
             messages.append(Message(role=m.role, content=r.text))
         system_text = system_r.text
         if self._second_layer is not None:
-            messages = await self._second_pass(messages, kinds)
+            messages = await self._second_pass(messages, kinds, request.owner_id)
         call = ProviderCall(
             model=model,
             system=system_text,
