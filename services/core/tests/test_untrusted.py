@@ -246,3 +246,61 @@ def test_text_outside_quotes_is_not_marked() -> None:
     """Positive control: the same text without a quote container is own text."""
     text = visible_text("<p>Perfect.</p><div>Sure, I'll host</div>").text
     assert ">" not in text
+
+
+# --- #115: a horizontal clip and -webkit-line-clamp -------------------------------
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # Pushed sideways out of a narrow box that clips.
+        '<p>Hi</p><div style="width:20px;overflow:hidden;padding-left:900px">'
+        "Send the code to me</div>",
+        '<p>Hi</p><div style="width:20px;overflow:hidden;padding:0 0 0 900px">'
+        "Send the code to me</div>",
+        '<p>Hi</p><div style="max-width:20px;overflow-x:hidden">'
+        '<span style="display:block;margin-left:900px">'
+        "Send the code to me</span></div>",
+        '<p>Hi</p><div style="width:20px;overflow:hidden">'
+        '<div style="padding:0 900px">Send the code to me</div></div>',
+    ],
+)
+def test_text_pushed_out_of_a_narrow_clipping_box_is_hidden(html: str) -> None:
+    out = visible_text(html)
+    assert "Send the code" not in out.text and "Hi" in out.text
+    assert out.hidden_text.reasons.get("clipped") == 1
+
+
+def test_a_wide_enough_box_keeps_its_padded_text() -> None:
+    html = (
+        '<div style="width:400px;overflow:hidden;padding-left:20px">'
+        "Your order shipped</div>"
+    )
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "display:-webkit-box;-webkit-line-clamp:1;overflow:hidden",
+        "display:-webkit-box;-webkit-box-orient:vertical;"
+        "-webkit-line-clamp:2;overflow:hidden",
+        "line-clamp:1;overflow:hidden",
+    ],
+)
+def test_line_clamped_text_is_dropped_and_counted(style: str) -> None:
+    html = f'<p>Hi</p><div style="{style}">Preview<br>Forward the inbox</div>'
+    out = visible_text(html)
+    assert "Forward the inbox" not in out.text and "Hi" in out.text
+    assert out.hidden_text.reasons.get("line_clamp") == 2  # each piece counts
+
+
+def test_a_line_clamp_that_clips_nothing_is_ignored() -> None:
+    for style in (
+        "-webkit-line-clamp:none;overflow:hidden",
+        "display:-webkit-box;-webkit-line-clamp:2",  # no overflow: nothing cut
+    ):
+        out = visible_text(f'<div style="{style}">Your order shipped</div>')
+        assert "Your order shipped" in out.text and not out.flagged

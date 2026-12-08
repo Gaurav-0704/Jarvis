@@ -140,7 +140,8 @@ HIDING_PROPS = frozenset(
         *("-webkit-text-fill-color", "filter", "mix-blend-mode", "text-shadow"),
         *("mask", "-webkit-mask", "font-family", "mask-image", "-webkit-mask-image"),
         *("z-index", "backdrop-filter", "letter-spacing", "word-spacing"),
-        *("padding", "padding-top"),
+        *("padding", "padding-top", "padding-left"),
+        *("-webkit-line-clamp", "line-clamp"),
     }
 )
 # A declaration whose property name had a CSS escape in it (``d\69splay``).
@@ -281,7 +282,7 @@ _SHORTHANDS: dict[str, tuple[str, ...]] = {
     "font": ("font-size", "line-height", "font-family"),
     "background": ("background-color", "background-image"),
     "margin": ("margin-left", "margin-top"),
-    "padding": ("padding-top",),
+    "padding": ("padding-top", "padding-left"),
     "overflow": ("overflow-x", "overflow-y"),
     "mask": ("mask-image",),
     "-webkit-mask": ("-webkit-mask-image",),
@@ -634,8 +635,60 @@ class _Style:
     # Room left (px) in the nearest fixed-height box that clips overflow.
     clip_px: float | None = None
     clip_id: int | None = None  # which clipping box, for the converter
+    # Room left (px) in the nearest fixed-width box that clips overflow (#115).
+    clip_x_px: float | None = None
     # On a closed <details>: the style its <summary> is computed from.
     opened: _Style | None = None
+
+
+def _left_value(shorthand: str) -> str:
+    """The left value of a ``margin`` or ``padding`` shorthand."""
+    parts = shorthand.split()
+    if len(parts) == 4:
+        return parts[3]
+    if len(parts) in (2, 3):
+        return parts[1]
+    return parts[0] if parts else ""
+
+
+def _clip_sideways(
+    d: dict[str, str], s: _Style, overflow_hidden: bool
+) -> tuple[_Style, str | None, bool]:
+    """Horizontal clipping (#115): the new style, "clipped" or None, and
+    whether a value couldn't be read."""
+    unsure = False
+    pushed = 0.0
+    own_pad = 0.0
+    for value, own in (
+        (d.get("margin-left", ""), False),
+        (d.get("padding-left", ""), True),
+        (_left_value(d.get("margin", "")), False),
+        (_left_value(d.get("padding", "")), True),
+    ):
+        if not value:
+            continue
+        px = _length_px(value, s.font_px)
+        if px is None and value not in _NEUTRAL | {"auto"}:
+            unsure = True
+        pushed += max(px or 0.0, 0.0)
+        if own:
+            own_pad += max(px or 0.0, 0.0)
+    if s.clip_x_px is not None:
+        if pushed >= s.clip_x_px:
+            return s, "clipped", unsure
+        s = replace(s, clip_x_px=s.clip_x_px - pushed)
+    if overflow_hidden:
+        widths = [
+            px
+            for dim in ("width", "max-width")
+            if dim in d and (px := _length_px(d[dim], s.font_px)) is not None
+        ]
+        if widths:
+            room = min(widths) - own_pad
+            if room <= 0:
+                return s, "clipped", unsure
+            s = replace(s, clip_x_px=min(room, s.clip_x_px or room))
+    return s, None, unsure
 
 
 def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
@@ -741,6 +794,17 @@ def _apply(d: dict[str, str], s: _Style) -> tuple[_Style, str | None, bool]:
             if room <= 0:
                 return s, "clipped", unsure
             s = replace(s, clip_px=min(room, s.clip_px or room))
+    # The same sideways: margin and padding on the left push the content
+    # right, out of a fixed-width box that clips (#115).
+    s, sideways, odd = _clip_sideways(d, s, overflow_hidden)
+    unsure = unsure or odd
+    if sideways is not None:
+        return s, sideways, unsure
+    # A line clamp cuts every line after the first few; which ones can't be
+    # known without layout, so the whole box goes (#115).
+    for prop in ("-webkit-line-clamp", "line-clamp"):
+        if prop in d and d[prop] not in _NEUTRAL | {"none"} and overflow_hidden:
+            return s, "line_clamp", unsure
     clip = d.get("clip", "")
     if clip and clip not in _NEUTRAL | {"auto"}:
         return s, "clipped", unsure
