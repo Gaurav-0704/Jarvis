@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -22,6 +23,7 @@ from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator, issue_session
 from sqlalchemy import Engine, delete, func, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
@@ -44,7 +46,7 @@ from jarvis_core.db.models import (
 from jarvis_core.google import categories, oauth, reader
 from jarvis_core.google import jobs as google_jobs
 from jarvis_core.google.client import GMAIL_READONLY, GoogleAuthError
-from jarvis_core.google.connection import NotConnectedError
+from jarvis_core.google.connection import NotConnectedError, access_token
 from jarvis_core.google.disconnect import disconnect
 from jarvis_core.google.sync import sync
 from jarvis_core.migrate import downgrade, upgrade
@@ -1852,3 +1854,139 @@ def test_check_on_open_reads_waiting_mail_and_respects_the_kill_switch(
         "checking": True,
     }
     assert _jobs(app, owner) == ["email_read", "gmail_sync"]
+
+
+# --- races with a disconnect (#180) --------------------------------------------------
+
+
+def test_a_disconnect_during_a_reader_call_stores_nothing(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("a1", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    original = inbox_reader.read_email
+
+    async def disconnect_then_read(*args: Any, **kwargs: Any) -> Any:
+        # Between _take_batch and _store: the reader holds no transaction.
+        await anyio.to_thread.run_sync(
+            lambda: disconnect(
+                factory, g_settings, fake.client(), owner_id=owner, actor="user:t"
+            )
+        )
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "read_email", disconnect_then_read)
+    outcome = _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+    assert outcome == "disconnected"
+    with factory() as db:
+        for model in (EmailItem, EmailMessage, GoogleConnection):
+            assert db.scalar(select(model.id).where(model.owner_id == owner)) is None
+    assert "email.read" not in _actions(factory, owner)
+
+
+def test_a_disconnect_and_reconnect_during_a_reader_call_stores_nothing(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("a2", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    original = inbox_reader.read_email
+
+    def disconnect_and_reconnect() -> None:
+        disconnect(factory, g_settings, fake.client(), owner_id=owner, actor="user:t")
+        _connection(factory, owner)
+        sync(factory, g_settings, owner, fake.client())  # the same mail, new rows
+
+    async def race_then_read(*args: Any, **kwargs: Any) -> Any:
+        await anyio.to_thread.run_sync(disconnect_and_reconnect)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(reader, "read_email", race_then_read)
+    _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+    with factory() as db:
+        assert (
+            db.scalar(select(EmailItem.id).where(EmailItem.owner_id == owner)) is None
+        )
+        statuses = db.scalars(
+            select(EmailMessage.read_status).where(EmailMessage.owner_id == owner)
+        ).all()
+    assert statuses == ["pending"]  # the new connection's copy, still to read
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_a_disconnect_during_a_token_refresh_keeps_nothing(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    reconnect: bool,
+) -> None:
+    owner = _owner(factory)
+    _connection(factory, owner)
+    with factory() as db, db.begin():
+        db.execute(update(GoogleConnection).values(access_expires_at=None))
+
+    def disconnect_midway(request: Any) -> None:
+        if request.url.path == "/token":
+            fake.on_request = None
+            disconnect(
+                factory, g_settings, fake.client(), owner_id=owner, actor="user:t"
+            )
+            if reconnect:
+                _connection(factory, owner)
+
+    fake.on_request = disconnect_midway
+    with pytest.raises(NotConnectedError):
+        access_token(factory, g_settings, owner, fake.client())
+    with factory() as db:
+        rows = db.scalars(
+            select(GoogleConnection).where(GoogleConnection.owner_id == owner)
+        ).all()
+    if reconnect:  # the new grant keeps its own tokens, not the refreshed one
+        assert [r.access_token for r in rows] == ["ya29.access-0"]
+    else:
+        assert rows == []  # not resurrected
+
+
+def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+) -> None:
+    owner = _synced(factory, g_settings, fake, gmail_message("a3", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
+        "read:1"
+    )
+    receipts: list[Any] = []
+    errors: list[BaseException] = []
+
+    def run_disconnect() -> None:
+        try:
+            receipts.append(
+                disconnect(
+                    factory, g_settings, fake.client(), owner_id=owner, actor="user:t"
+                )
+            )
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+
+    with factory() as db, db.begin():
+        assert daily.build_checklist(db, owner, date(2025, 12, 14)) == 1
+        # The build hasn't committed: a disconnect now must wait for it, or
+        # the rows it is about to commit outlive the email they point to.
+        worker = threading.Thread(target=run_disconnect)
+        worker.start()
+        worker.join(timeout=2)
+    worker.join(timeout=30)
+    assert not worker.is_alive() and not errors
+    with factory() as db:
+        assert (
+            db.scalar(select(ChecklistItem.id).where(ChecklistItem.owner_id == owner))
+            is None
+        )
+    assert receipts[0].counts["checklist_items"] == 1
