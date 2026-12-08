@@ -63,7 +63,7 @@ def test_a_good_draft_parses() -> None:
 
 def test_a_draft_carries_its_channel_cost() -> None:
     """ADR 0043 D3: one cost per draft, for its channel. Cited text is
-    kept; uncited text is held back and counted; the level always stays."""
+    kept; uncited text is held back and counted, and its level is unchecked."""
     paid = {"level": "paid", "text": "A boosted post", "sources": ["S1"]}
     result = parse_result(json.dumps(content(draft={"cost": paid})), KNOWN)
     (d,) = result.drafts
@@ -81,7 +81,7 @@ def test_a_draft_carries_its_channel_cost() -> None:
     held = parse_result(json.dumps(content(draft={"cost": uncited})), KNOWN)
     (d,) = held.drafts
     assert d.cost is not None
-    assert (d.cost.level.value, d.cost.text) == ("paid", "")
+    assert (d.cost.level.value, d.cost.text) == ("unknown", "")
     assert held.costs_held == 1
     for bad in (
         {"level": "cheap", "text": "", "sources": []},

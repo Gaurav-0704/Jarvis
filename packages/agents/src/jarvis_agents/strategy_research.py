@@ -446,8 +446,13 @@ def _point(raw: object, known: Mapping[str, str]) -> Point:
 
 
 def parse_cost(raw: object, known: Mapping[str, str]) -> tuple[Cost, bool]:
-    """An option's or a draft's cost, and whether its text was held back: cost text
-    with no source is never shown (rule 6); the level still is."""
+    """An option's or a draft's cost, and whether its text was held back.
+
+    The level is the model's word, so it counts only with cited text: with
+    no cited text it becomes ``unknown`` for sorting, the free-way check
+    and the label alike (rule 6). Cost text with no source is held back,
+    never shown. Whether a cited amount is really in its source is the
+    verifier's job (L2), like any claim."""
     data = exact_fields(raw, _COST_FIELDS, "cost")
     try:
         level = CostLevel(data["level"])
@@ -463,9 +468,9 @@ def parse_cost(raw: object, known: Mapping[str, str]) -> tuple[Cost, bool]:
         msg = "cites a message that isn't the owner's in this thread"
         raise AgentOutputError(msg)
     sources = tuple(dict.fromkeys(known[s] for s in cited))
-    if text and not sources:
-        return Cost(level, "", ()), True
-    return Cost(level, text, sources if text else ()), False
+    if not (text and sources):
+        return Cost(CostLevel.UNKNOWN, "", ()), bool(text)
+    return Cost(level, text, sources), False
 
 
 def _free_way(raw: object, known: Mapping[str, str]) -> FreeWay | None:
