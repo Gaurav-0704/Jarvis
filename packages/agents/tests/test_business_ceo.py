@@ -296,10 +296,10 @@ async def test_a_dropped_question_cant_excuse_a_paid_option_with_no_free_way() -
                 await call
             continue
         result = await call
-        # Cost text with no source is held back; the level is still shown.
+        # Cost text with no source is held back, and its level is unchecked.
         (option,) = result.options
         assert option.cost is not None
-        assert (option.cost.level.value, option.cost.text) == ("paid", "")
+        assert (option.cost.level.value, option.cost.text) == ("unknown", "")
         assert result.costs_held == 1
 
 

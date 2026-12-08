@@ -110,6 +110,7 @@ def research(
     findings: bool = True,
     options: bool = True,
     extra: dict[str, Any] | None = None,
+    cost: dict[str, Any] | None = None,
 ) -> str:
     """A Strategy & Research answer citing the owner messages it was shown."""
     cited = (
@@ -125,7 +126,7 @@ def research(
         "options": [
             {
                 "name": "Raise prices",
-                "cost": {"level": "free", "text": "", "sources": []},
+                "cost": cost or {"level": "free", "text": "", "sources": []},
                 "free_alternative": None,
                 "points": [
                     {"stance": "pro", "text": "Margins are thin.", "sources": cited},
@@ -447,7 +448,8 @@ def test_when_everything_is_out_of_scope_the_department_is_told_why(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
     def only_options(call: ProviderCall) -> str:
-        return research(call, findings=False, extra={"questions": []})
+        free = {"level": "free", "text": "No cost", "sources": ["S1"]}
+        return research(call, findings=False, extra={"questions": []}, cost=free)
 
     script = StepScript(
         router=[handoff(kinds=["finding"])],
@@ -1043,7 +1045,7 @@ def test_a_cost_label_is_shown_only_inside_a_checked_claim() -> None:
             "summary": "Reach.",
             "findings": [],
             "options": [option(cost)],
-            "questions": [],
+            "questions": ["Is there a budget?"],
         }
         result = parse_result(json.dumps(answer), known)
         shown = business.render_result(result)

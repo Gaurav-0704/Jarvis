@@ -128,7 +128,11 @@ def research(call: ProviderCall, options: int = 2) -> str:
             "options": [
                 {
                     "name": n,
-                    "cost": {"level": "free", "text": "", "sources": []},
+                    "cost": {
+                        "level": "free",
+                        "text": "No cost to try",
+                        "sources": cited,
+                    },
                     "free_alternative": None,
                     "points": [
                         {"stance": "pro", "text": "Margins are thin.", "sources": cited}
@@ -570,7 +574,7 @@ def test_an_unverified_board_is_not_shown(
         client,
         migrated_engine,
         app_settings,
-        {"board": views, "verify": [_all_ok(), objection]},
+        {"board": views, "verify": [_all_ok(5), objection]},  # costs are claims too
     )
     _ask(client, h, task)
     bodies = _bodies(migrated_engine, task.id)
@@ -583,11 +587,12 @@ def test_an_unverified_board_is_not_shown(
     assert sorted(subjects) == [business.BOARD_SUBJECT, business.SUBJECT]
 
 
-def _all_ok() -> str:
+def _all_ok(n: int = 3) -> str:
     return json.dumps(
         {
             "claims": [
-                {"ref": f"I{i}", "verdict": "supported", "note": ""} for i in (1, 2, 3)
+                {"ref": f"I{i}", "verdict": "supported", "note": ""}
+                for i in range(1, n + 1)
             ],
             "confidence": "high",
         }

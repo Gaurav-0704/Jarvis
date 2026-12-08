@@ -209,7 +209,11 @@ def answer(call: ProviderCall) -> str:
                 "options": [
                     {
                         "name": "Raise prices",
-                        "cost": {"level": "free", "text": "", "sources": []},
+                        "cost": {
+                            "level": "free",
+                            "text": "No cost to try",
+                            "sources": cited,
+                        },
                         "free_alternative": None,
                         "points": [
                             {
@@ -221,7 +225,11 @@ def answer(call: ProviderCall) -> str:
                     },
                     {
                         "name": "Keep prices",
-                        "cost": {"level": "free", "text": "", "sources": []},
+                        "cost": {
+                            "level": "free",
+                            "text": "No cost to try",
+                            "sources": cited,
+                        },
                         "free_alternative": None,
                         "points": [
                             {
