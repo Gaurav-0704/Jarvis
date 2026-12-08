@@ -4,7 +4,9 @@ Redacts sensitive values before any LLM call, log line, audit entry or
 outbound message:
 
 * ``CARD``: 13-19 digit card numbers (spaces/dashes allowed), Luhn-checked
-* ``IBAN``: IBANs, mod-97 checked
+* ``IBAN``: IBANs, mod-97 checked; for the 76 countries in the IBAN table
+  also length and shape checked, and cut at their length, so a group
+  written right after one doesn't hide it
 * ``SSN``: US social security numbers (``123-45-6789``, or 9 digits after an
   SSN keyword), excluding invalid ranges
 * ``ACCOUNT``: account / routing / sort-code numbers after a keyword
@@ -128,14 +130,132 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+# The BBAN (the part after country and check digits) per country, as runs of
+# n (digits), a (capital letters) and c (letters or digits), the IBAN
+# registry's notation. Data from Presidio's ``iban_patterns.py`` (MIT,
+# Copyright (c) Presidio Contributors; see THIRD_PARTY_LICENSES.md),
+# converted from its regular expressions to this notation (#451). Four of its
+# entries are short of the registry and are corrected here: MU (4a,19n,3a),
+# PS (4a,21c), PT (21n) and QA (4a,21c).
+_IBAN_BBAN: dict[str, str] = {
+    "AD": "8n,12c",
+    "AE": "19n",
+    "AL": "8n,16c",
+    "AT": "16n",
+    "AZ": "4c,20n",
+    "BA": "16n",
+    "BE": "12n",
+    "BG": "4a,6n,8c",
+    "BH": "4a,14c",
+    "BR": "23n,1a,1c",
+    "BY": "4c,4n,16c",
+    "CH": "5n,12c",
+    "CR": "18n",
+    "CY": "8n,16c",
+    "CZ": "20n",
+    "DE": "18n",
+    "DK": "14n",
+    "DO": "4a,20n",
+    "EE": "16n",
+    "EG": "25n",
+    "ES": "20n",
+    "FI": "14n",
+    "FO": "14n",
+    "FR": "10n,11c,2n",
+    "GB": "4a,14n",
+    "GE": "2c,16n",
+    "GI": "4a,15c",
+    "GL": "14n",
+    "GR": "7n,16c",
+    "GT": "24c",
+    "HR": "17n",
+    "HU": "24n",
+    "IE": "4c,14n",
+    "IL": "19n",
+    "IQ": "4a,15n",
+    "IS": "22n",
+    "IT": "1a,10n,12c",
+    "JO": "4a,22n",
+    "KW": "4a,22c",
+    "KZ": "3n,13c",
+    "LB": "4n,20c",
+    "LC": "4a,24c",
+    "LI": "5n,12c",
+    "LT": "16n",
+    "LU": "3n,13c",
+    "LV": "4a,13c",
+    "LY": "21n",
+    "MC": "10n,11c,2n",
+    "MD": "20c",
+    "ME": "18n",
+    "MK": "3n,10c,2n",
+    "MR": "23n",
+    "MT": "4a,5n,18c",
+    "MU": "4a,19n,3a",
+    "NL": "4a,10n",
+    "NO": "11n",
+    "PK": "4c,16n",
+    "PL": "24n",
+    "PS": "4a,21c",
+    "PT": "21n",
+    "QA": "4a,21c",
+    "RO": "4a,16c",
+    "RS": "18n",
+    "SA": "2n,18c",
+    "SC": "4a,20n,3a",
+    "SE": "20n",
+    "SI": "15n",
+    "SK": "20n",
+    "SM": "1a,10n,12c",
+    "TL": "19n",
+    "TN": "20n",
+    "TR": "5n,17c",
+    "UA": "6n,19c",
+    "VA": "18n",
+    "VG": "4c,16n",
+    "XK": "16n",
+}
+_BBAN_CLASS = {"n": "[0-9]", "a": "[A-Z]", "c": "[A-Z0-9]"}
+
+
+def _bban_pattern(shape: str) -> re.Pattern[str]:
+    return re.compile(
+        "".join(f"{_BBAN_CLASS[run[-1]]}{{{run[:-1]}}}" for run in shape.split(","))
+    )
+
+
+_IBAN_SHAPE = {cc: _bban_pattern(shape) for cc, shape in _IBAN_BBAN.items()}
+
+
+def iban_length(country: str) -> int | None:
+    """An IBAN's length for ``country`` (two letters), or None if the
+    country isn't in the table."""
+    shape = _IBAN_BBAN.get(country.upper())
+    if shape is None:
+        return None
+    return 4 + sum(int(run[:-1]) for run in shape.split(","))
+
+
 def iban_valid(raw: str) -> bool:
-    """ISO 13616 mod-97 check."""
+    """ISO 13616 mod-97 check; for a country in the table, also its length
+    and the shape of its BBAN."""
     iban = raw.replace(" ", "").upper()
     if not 15 <= len(iban) <= 34:
+        return False
+    shape = _IBAN_SHAPE.get(iban[:2])
+    if shape is not None and not shape.fullmatch(iban[4:]):
         return False
     rearranged = iban[4:] + iban[:4]
     numeric = "".join(str(int(c, 36)) for c in rearranged)
     return int(numeric) % 97 == 1
+
+
+def aba_valid(digits: str) -> bool:
+    """US routing (ABA) number checksum: weights 3, 7, 1 over nine digits."""
+    if len(digits) != 9 or not digits.isdigit():
+        return False
+    total = sum(int(d) * w for d, w in zip(digits, (3, 7, 1) * 3, strict=True))
+    return total % 10 == 0
 
 
 def _ssn_valid(area: str, group: str, serial: str) -> bool:
@@ -348,12 +468,6 @@ def _secret_like(value: str) -> bool:
 
 
 _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
-    (
-        "IBAN",
-        re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"),
-        0,
-        lambda m: iban_valid(m.group(0)),
-    ),
     (
         "CARD",
         # Spaces or dashes between digits, or a line break (#120: a card
@@ -620,18 +734,26 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         "ACCOUNT",
         re.compile(
             r"(?i)\b(?:bank|wire|deposit|transfer|neft|imps|rtgs|ifsc|swift|ach"
-            r"|payee|beneficiary)\b[^\n.]{0,60}?"
+            # #451: "debit" from Presidio's bank-account context words.
+            r"|payee|beneficiary|debit)\b[^\n.]{0,60}?"
             r"(?<![\w+-])(\d(?:[ -]?\d){7,16})(?![\w-])"
         ),
         1,
         lambda m: _bank_run_is_account(m),
     ),
     (
-        # #155: IBANs written in lower case (mod-97 still checked).
-        "IBAN",
-        re.compile(r"\b[a-z]{2}\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,4})?\b"),
-        0,
-        lambda m: iban_valid(m.group(0)),
+        # #451: a US routing (ABA) number further on in a sentence about
+        # routing ("the routing number for our bank is 021000021"), when it
+        # passes the ABA checksum; right after the keyword it is already an
+        # ACCOUNT. Shape, context words and checksum from Presidio's
+        # aba_routing_recognizer.py (MIT; see THIRD_PARTY_LICENSES.md).
+        "ACCOUNT",
+        re.compile(
+            r"(?i)\b(?:aba|routing|abarouting|bankrouting)\b[^\n.;]{0,60}?"
+            r"(?<![\w-])([0123678]\d{3}-?\d{4}-?\d)(?![\w-])"
+        ),
+        1,
+        lambda m: aba_valid(_digits(m, 1)),
     ),
     (
         # #155: government ids after their keyword: passport, driver's
@@ -749,6 +871,43 @@ _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
+def _token_len(segment: str) -> bool:
+    return bool(_TOKEN_SEGMENT.match(segment)) and (
+        any(c.isdigit() for c in segment) or len(segment) >= 20
+    )
+
+
+# Upper case, or all lower case (#155); groups of four, single spaces.
+_IBAN_CANDIDATE = re.compile(
+    r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"
+    r"|\b[a-z]{2}\d{2}(?: ?[a-z0-9]{4}){2,7}(?: ?[a-z0-9]{1,4})?\b"
+)
+
+
+def _iban_spans(text: str) -> list[tuple[int, int, str]]:
+    """Spans of valid IBANs. For a country in the table the IBAN is cut at
+    its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR")
+    isn't counted in and doesn't hide it (#451; Presidio retries shorter
+    matches for the same reason). A cut inside a group isn't an IBAN."""
+    spans: list[tuple[int, int, str]] = []
+    for m in _IBAN_CANDIDATE.finditer(text):
+        end = m.end()
+        length = iban_length(m.group(0)[:2])
+        if length is not None:
+            seen = 0
+            for i, ch in enumerate(m.group(0)):
+                if ch != " ":
+                    seen += 1
+                    if seen == length:
+                        end = m.start() + i + 1
+                        break
+            if seen < length or (end < len(text) and text[end].isalnum()):
+                continue
+        if iban_valid(text[m.start() : end]):
+            spans.append((m.start(), end, "IBAN"))
+    return spans
+
+
 _GLUE = re.compile(r"[-_.~:+]")
 _HEXISH = re.compile(r"[0-9a-f]{4,}")
 _MAX_NEST = 3  # links inside links inside links, decoded this many times
@@ -810,7 +969,10 @@ def _glued_token(segment: str) -> int | None:
         )
         and _TOKEN_PATH.search(segment[: bounds[i][0]])
     ):
-        return bounds[i][0]
+        # From the separator on, so "reset-password-" never ends right before
+        # the marker: a second pass would read "-[REDACTED:...]" as the
+        # password's value.
+        return bounds[i][0] - 1
     # The keyword written straight onto the token: ``magic<token>``. The
     # keyword goes too: left against the marker, a word like "login" would
     # read as a credential label on a second pass.
@@ -873,11 +1035,7 @@ def _url_token_spans(text: str, *, depth: int = 0) -> list[tuple[int, int, str]]
             seen_keyword = False
             pos = start
             for segment in url[start:stop].split("/"):
-                if (
-                    seen_keyword
-                    and _TOKEN_SEGMENT.match(segment)
-                    and (any(c.isdigit() for c in segment) or len(segment) >= 20)
-                ):
+                if seen_keyword and _token_len(segment):
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
                 elif depth < _MAX_NEST and _nested_url_has_token(segment, depth):
                     # A whole link encoded into one segment (a tracker's path).
@@ -912,6 +1070,16 @@ def redact(text: str) -> RedactionResult:
     # so positions in findings refer to the input. URL tokens first: a token
     # that also looks like a card or code is one secret with one marker.
     spans: list[tuple[int, int, str]] = _url_token_spans(text)
+    # IBANs next, then the rules (#451: IBANs were the first rule).
+    taken = sorted((s, e) for s, e, _ in spans)
+    for start, end, kind in _iban_spans(text):
+        i = bisect.bisect_left(taken, (start, end))
+        if not (
+            (i > 0 and taken[i - 1][1] > start)
+            or (i < len(taken) and taken[i][0] < end)
+        ):
+            taken.insert(i, (start, end))
+            spans.append((start, end, kind))
     # Kept spans never overlap, so sorted by start they are also sorted by
     # end: an overlap check needs only the neighbours (#155: a text with
     # thousands of findings stays linear-ish, not quadratic).
