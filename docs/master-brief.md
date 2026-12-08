@@ -91,5 +91,7 @@ Identity keys, A2A agent card, invite/QR pairing, Partner/Friend levels, free/bu
 11. Public release readiness (one-click deploy, BYO key, docs, license, privacy policy). **Owner decision 2026-12-06:** no public release now; Phase 11 stops at "ready to publish later".
 12. UI redesign (owner decision 2026-12-06), after every other phase: a modern look (for example 3D or animated styles, or the latest design practice at that time) across the whole app, and making it easier to use. Planned at its own Step A with options for the owner.
 
+Repository public since 2026-12-08; the app is not published (ADR 0044).
+
 ## 11. GitHub process
 Milestone per phase, issue per task, PR per change with tests + security evals, phase docs, ADRs, release tag per phase. One Claude Code session (desktop app, laptop) plans, builds, reviews and records; the owner decides, does owner-only actions and merges (owner decision 2026-12-04, ADR 0018, `docs/OPERATING_MODEL.md`).

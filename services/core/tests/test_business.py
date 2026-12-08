@@ -28,6 +28,7 @@ from jarvis_core.db.models import (
     LlmUsage,
     Message,
     Task,
+    TaskRun,
     User,
     UserSettings,
     Verification,
@@ -831,6 +832,28 @@ def test_a_stopped_step_keeps_its_claim_check(
     assert [e.details["by"] for e in refused] == ["agent:business_ceo"]
     (stopped,) = _audit(migrated_engine, owner, "business.step_stopped")
     assert stopped.details == {"step": "work"}
+
+
+def test_a_stopped_business_step_is_the_runs_outcome(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#392 review: the step posts its own note, then stops the run with
+    ``posted=True``; that note is still recorded as the one that ended it."""
+    reject = json.dumps({"verdict": "reject", "notes": "No.", "reply": "Not good."})
+    script = StepScript(
+        router=[handoff()],
+        business_plan=[plan()],
+        research=[research],
+        business_review=[reject],
+    )
+    _, h, _, task = _start(client, migrated_engine, app_settings, script)
+    with Session(migrated_engine) as db:
+        (run,) = db.scalars(select(TaskRun).where(TaskRun.task_id == task.id)).all()
+        assert run.outcome == "stopped" and run.note_id is not None
+        note = db.get(Message, run.note_id)
+        assert note is not None and note.body == business.BUSINESS_NOT_ACCEPTED
+    turn = client.get(f"/tasks/{task.id}/turn", headers=h).json()
+    assert turn == {"state": "stopped", "note": business.BUSINESS_NOT_ACCEPTED}
 
 
 def test_the_post_response_links_the_task_it_started(
