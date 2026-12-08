@@ -368,6 +368,36 @@ def test_range_requests_get_the_plain_file(
     )
     assert status == 206 and body == b"console"
     assert "content-encoding" not in headers
+    # The same URL is encoded without Range: a cache must key on the encoding.
+    assert "Accept-Encoding" in headers["vary"]
+
+
+@pytest.mark.parametrize("path", [f"/app/{BUNDLE}", "/app/tasks"])
+def test_plain_304_still_varies(
+    web_client: TestClient, copies: Path, path: str
+) -> None:
+    """StaticFiles answers a 304 itself when the plain file's ETag matches,
+    before any copy is chosen: it varies like the 200 it stands for (#395
+    review)."""
+    _, headers, _ = _raw(web_client.app, path, "identity")
+    assert "content-encoding" not in headers
+    status, again, body = _raw(
+        web_client.app, path, "identity", headers={"If-None-Match": headers["etag"]}
+    )
+    assert status == 304 and body == b""
+    assert "Accept-Encoding" in again["vary"]
+
+
+def test_no_vary_without_copies(web_client: TestClient) -> None:
+    """A file with no compressed copy is the same for every client."""
+    _, headers, _ = _raw(web_client.app, f"/app/{BUNDLE}", "br")
+    status, again, _ = _raw(
+        web_client.app,
+        f"/app/{BUNDLE}",
+        "br",
+        headers={"If-None-Match": headers["etag"]},
+    )
+    assert status == 304 and "Accept-Encoding" not in again.get("vary", "")
 
 
 def test_gzip_and_304_keep_cache_and_vary_headers(
