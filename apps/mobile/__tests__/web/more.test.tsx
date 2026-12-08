@@ -21,6 +21,7 @@ import ActivityScreen from '../../app/(tabs)/activity';
 import DraftsScreen from '../../app/(tabs)/drafts';
 import InboxScreen from '../../app/(tabs)/inbox';
 import EngineeringScreen from '../../app/(tabs)/engineering';
+import AssistantsScreen from '../../app/(tabs)/assistants';
 import ApprovalsScreen from '../../app/(tabs)/approvals';
 import CalendarScreen from '../../app/(tabs)/calendar';
 import CommitmentsScreen from '../../app/(tabs)/commitments';
@@ -31,9 +32,6 @@ import MoreScreen from '../../app/(tabs)/more';
 import PeopleScreen from '../../app/(tabs)/people';
 import SettingsScreen from '../../app/(tabs)/settings';
 import TasksScreen from '../../app/(tabs)/tasks';
-
-// Icon fonts are bundled assets, not available to jsdom.
-jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 const EMPTY = { items: [], next_cursor: null };
@@ -56,6 +54,9 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     drafts: async () => EMPTY,
     emails: async () => EMPTY,
     engineeringItems: async () => EMPTY,
+    pairings: async () => [],
+    peers: async () => [],
+    peerMessages: async () => [],
     calendarEvents: async () => [],
     settings: async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' }),
     devices: async () => [],
@@ -117,6 +118,7 @@ const ROUTES = {
   '(tabs)/drafts': DraftsScreen,
   '(tabs)/inbox': InboxScreen,
   '(tabs)/engineering': EngineeringScreen,
+  '(tabs)/assistants': AssistantsScreen,
   '(tabs)/activity': ActivityScreen,
   '(tabs)/calendar': CalendarScreen,
   '(tabs)/settings': SettingsScreen,
@@ -155,6 +157,7 @@ const SHOWN: Record<string, string> = {
   drafts: 'No drafts yet',
   inbox: 'No emails yet',
   engineering: 'No engineering items yet',
+  assistants: 'No other assistants yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
   settings: 'Assistant name',

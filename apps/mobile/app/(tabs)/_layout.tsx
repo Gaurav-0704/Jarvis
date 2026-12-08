@@ -1,10 +1,10 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs } from 'expo-router';
 import { useWindowDimensions } from 'react-native';
 
 import { useAuth } from '@/auth/AuthContext';
 import { approvalsLabel, useApprovalsWaiting } from '@/badges';
 import { inBar, MORE, TABS } from '@/navigation';
+import { TabIcon } from '@/TabIcon';
 import { useTheme, WIDE_BREAKPOINT } from '@/theme';
 import { useAssistantName } from '@/useAssistantName';
 
@@ -55,7 +55,7 @@ export default function TabsLayout() {
               ? { tabBarBadge: approvals.waiting, tabBarBadgeStyle: { backgroundColor: t.danger, color: '#ffffff' } }
               : {}),
             tabBarIcon: ({ color, size }) => (
-              <Ionicons name={tab.icon} color={typeof color === 'string' ? color : t.muted} size={size} />
+              <TabIcon name={tab.icon} color={typeof color === 'string' ? color : t.muted} size={size} />
             ),
           }}
         />

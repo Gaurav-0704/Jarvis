@@ -61,6 +61,30 @@ describe('parseMarkdown: hostile and tricky input (#364 review)', () => {
     expect(out).not.toMatch(/evil|https?:/);
   });
 
+  // #405: links are found before code and bold, so their text keeps its
+  // marks and the address never shows.
+  it('keeps the marks of link text but never its address', () => {
+    expect(parseInline('See [a `b` c](https://evil.example/x) now')).toEqual([
+      { text: 'See a ' },
+      { text: 'b', code: true },
+      { text: ' c now' },
+    ]);
+    expect(parseInline('[**a**](https://evil.example/x)')).toEqual([{ text: 'a', bold: true }]);
+    expect(shown(parseMarkdown('![`x`](https://evil.example/i.png) [__y__][ref]'))).toBe('x y');
+  });
+
+  it('keeps a link written inside inline code as code', () => {
+    expect(parseInline('`[a](https://e)`')).toEqual([{ text: '[a](https://e)', code: true }]);
+  });
+
+  it('drops a reference definition whose address is on the next line', () => {
+    const out = shown(parseMarkdown('Before\n[x]:\n   https://evil.example/x\nAfter'));
+    expect(out).toBe('Before\nAfter');
+    expect(out).not.toMatch(/evil/);
+    // A blank line after the colon: the definition is empty, nothing is eaten.
+    expect(shown(parseMarkdown('[x]:\n\nKept'))).toBe('Kept');
+  });
+
   it('drops reference definitions and HTML comments', () => {
     const out = shown(
       parseMarkdown('Before <!-- hidden https://evil.example --> after\n[ref]: https://evil.example\n<!--\nmulti\n-->\nEnd'),
@@ -117,6 +141,9 @@ describe('parseMarkdown: hostile and tricky input (#364 review)', () => {
     ['repeated rules', '- - -x'.repeat(20_000)],
     ['a long list line', `- ${'- '.repeat(30_000)}`],
     ['repeated comment starts', '<!--'.repeat(30_000)],
+    ['deeply nested link text', `${'['.repeat(400)}x${']'.repeat(400)}(u)`],
+    ['links with code in their text', '[a `b` c](u) '.repeat(10_000)],
+    ['repeated empty reference definitions', '[x]:\n'.repeat(20_000)],
   ])('parses %s quickly', (_name, src) => {
     const started = Date.now();
     parseMarkdown(src);
