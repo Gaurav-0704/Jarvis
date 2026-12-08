@@ -16,3 +16,6 @@ a11dbefa2091b5bd44dc4b6aa4815979eff277fa:services/core/tests/test_push.py:generi
 c1e77c8a3df1a91fd2c4089181bf86580fb9b311:packages/agents/tests/test_engineering_dept.py:generic-api-key:292
 # Phase 8 slice 2 (#285): fake Twilio key shapes in the self-audit eval control (reviewed 2026-12-06; sequential test values, not real keys)
 d3cda07c5136bcb5a2090468f59e1557ae3f2a08:evals/security/cases/self_audit.json:twilio-api-key:59
+# #178 (PR #505): a fake hex token in a DLP URL test in commit 005f577
+# (reviewed 2026-12-08; not a real key). The test now builds it at runtime.
+005f577570e521ce7999e19142d5bc02e540eef1:packages/guardian/tests/test_dlp.py:generic-api-key:286

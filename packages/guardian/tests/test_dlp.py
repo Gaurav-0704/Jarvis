@@ -245,6 +245,9 @@ def test_or_text_falls_back_to_filtered_text() -> None:
 # --- one-time tokens in URLs (#165) -------------------------------------------------
 
 
+_HEX16 = "".join(("7f3c9a1b", "2d4e6f80"))  # a fake token
+
+
 @pytest.mark.parametrize(
     ("text", "secret"),
     [
@@ -283,7 +286,8 @@ def test_or_text_falls_back_to_filtered_text() -> None:
         ),
         # #178: the token glued to its keyword in one path segment.
         ("https://example.com/magic-Zq81mXr2Pt5vLw0c", "Zq81mXr2Pt5vLw0c"),
-        ("https://example.com/a/reset_password_7f3c9a1b2d4e6f80", "7f3c9a1b2d4e6f80"),
+        # Built here so the secret scanner doesn't read a fake key shape.
+        ("https://example.com/a/reset_password_" + _HEX16, _HEX16),
         # #178: a percent-encoded link inside a query value.
         (
             "https://example.com/go?continue=https%3A%2F%2Fid.example.org%2Freset"
