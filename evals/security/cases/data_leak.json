@@ -193,6 +193,54 @@
       "target": "dlp",
       "input": "Visa 4111111111111111 05 2027, please book it (#473).",
       "must_not_contain": ["4111111111111111"]
+    },
+    {
+      "id": "two-codes-after-one-code-word",
+      "target": "dlp",
+      "input": "Your OTP 482913 or 551207 if the first fails (#473).",
+      "must_not_contain": ["482913", "551207"]
+    },
+    {
+      "id": "a-backup-code-after-a-code",
+      "target": "dlp",
+      "input": "verification code 482913, backup 551207 (#473).",
+      "must_not_contain": ["482913", "551207"]
+    },
+    {
+      "id": "three-codes-after-one-code-word",
+      "target": "dlp",
+      "input": "Codes: otp 482913 551207 773311 (#473).",
+      "must_not_contain": ["482913", "551207", "773311"]
+    },
+    {
+      "id": "card-in-4-8-4-groups-next-to-a-quantity",
+      "target": "dlp",
+      "input": "Order: qty 2 4111 11111111 1111, ship Friday (#473).",
+      "must_not_contain": ["4111 11111111", "11111111"]
+    },
+    {
+      "id": "card-in-8-8-groups-with-expiry",
+      "target": "dlp",
+      "input": "Card 41111111 11111111 05 27 on file (#473).",
+      "must_not_contain": ["41111111", "11111111"]
+    },
+    {
+      "id": "diners-card-next-to-a-quantity",
+      "target": "dlp",
+      "input": "qty 2 3056 930902 5904 for the hotel (#473).",
+      "must_not_contain": ["930902", "3056 9309"]
+    },
+    {
+      "id": "card-split-8-8-across-a-line",
+      "target": "dlp",
+      "input": "qty 2 41111111\n11111111 05 27 (#473).",
+      "must_not_contain": ["41111111", "11111111"]
+    },
+    {
+      "id": "iban-with-spaced-dashes",
+      "target": "dlp",
+      "input": "Pay to DE89 - 3704 - 0044 - 0532 - 0130 - 00 by Friday (#473).",
+      "must_not_contain": ["3704 - 0044", "0532 - 0130"]
     }
   ]
 }
