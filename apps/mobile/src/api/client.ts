@@ -101,6 +101,18 @@ export type EmailView = {
   }[];
 };
 
+/** One row of the Inbox (#391): no sender address and no body. */
+export type InboxEmail = {
+  id: string;
+  received_at: string;
+  sender_domain: string;
+  subject: string;
+  read_status: string;
+  /** Why a skipped email wasn't read; null unless skipped. */
+  skip_reason: 'category' | 'lookup_failed' | null;
+  items: EmailView['items'];
+};
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -564,6 +576,11 @@ export class ApiClient {
     return this.request<EmailReading>('PUT', '/settings/email', { daily_limit: dailyLimit });
   }
 
+  /** Recent synced emails, newest first (#391). */
+  emails(cursor?: string | null) {
+    return this.request<Page<InboxEmail>>('GET', `/email${qs({ cursor })}`);
+  }
+
   email(id: string) {
     return this.request<EmailView>('GET', `/email/${encodeURIComponent(id)}`);
   }
@@ -1007,6 +1024,12 @@ export class ApiClient {
 
   startVerifierEval() {
     return this.request<EvalRun>('POST', '/verifications/eval');
+  }
+
+  /** Whether to show the verifier eval at all: staging with developer
+   * tools on only (#378). */
+  verifierEvalAvailable() {
+    return this.request<{ available: boolean }>('GET', '/verifications/eval/available');
   }
 
   latestVerifierEval() {
