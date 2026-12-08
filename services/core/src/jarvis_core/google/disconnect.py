@@ -23,6 +23,7 @@ Google itself keeps, and text the owner wrote themselves.
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -55,6 +56,7 @@ from jarvis_core.settings import Settings
 from jarvis_guardian import egress
 from jarvis_guardian.dlp import Ref
 
+logger = logging.getLogger(__name__)
 GOOGLE_JOB_KINDS = ("gmail_sync", "email_read")
 MAX_REVOKE_ROUNDS = 3
 
@@ -120,16 +122,19 @@ def disconnect(
         return receipt
     # Kept changing: refuse rather than half-delete. Grants were revoked at
     # Google all the same, so that goes on record (codes only, #253).
-    with factory() as db, db.begin():
-        audit.append(
-            db,
-            owner_id=owner_id,
-            actor=actor,
-            action="google.disconnect.busy",
-            target=Ref.of("google_connection", connection_id),
-            details={"rounds": MAX_REVOKE_ROUNDS, "revocations": outcomes},
-            now=now or datetime.now(UTC),
-        )
+    try:
+        with factory() as db, db.begin():
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=actor,
+                action="google.disconnect.busy",
+                target=Ref.of("google_connection", connection_id),
+                details={"rounds": MAX_REVOKE_ROUNDS, "revocations": outcomes},
+                now=now or datetime.now(UTC),
+            )
+    except Exception:  # the owner still gets the retryable answer
+        logger.exception("busy disconnect not recorded")
     raise DisconnectBusyError
 
 

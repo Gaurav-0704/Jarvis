@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import re
 import secrets
 import uuid
@@ -48,6 +49,8 @@ from jarvis_core.google.connection import (
 )
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref
+
+logger = logging.getLogger(__name__)
 
 STATE_TTL = timedelta(minutes=10)
 MAX_OPEN_STATES = 5
@@ -237,9 +240,13 @@ def finish(
     if not scope_ok(tokens.scope, wanted) or tokens.refresh_token is None:
         # More (or other) than gmail.readonly, or no offline access: refuse
         # and give the grant back so nothing holds it.
-        ended = _connection_this_grant_ends(
-            factory, client, owner_id, tokens.access_token
-        )
+        try:
+            ended = _connection_this_grant_ends(
+                factory, client, owner_id, tokens.access_token
+            )
+        except Exception:  # the revoke below must run whatever happens here
+            logger.exception("could not check the stored Google connection")
+            ended = None
         client.revoke(tokens.refresh_token or tokens.access_token)
         with factory() as db, db.begin():
             audit.append(

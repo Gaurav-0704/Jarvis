@@ -560,6 +560,30 @@ def test_a_wider_grant_for_the_connected_account_marks_it_for_reconnect(
     assert "google.grant_lost" in _actions(app.state.session_factory, owner)
 
 
+def test_a_refused_grant_is_revoked_even_if_the_connection_check_fails(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #179: the look-up before the revoke must never stop it."""
+    from sqlalchemy.exc import OperationalError
+
+    def broken(*_: object, **__: object) -> None:
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(oauth, "_connection_this_grant_ends", broken)
+    client, _ = gapp
+    auth, _ = _register(client)
+    fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
+    url = client.post("/google/connect", headers=auth).json()["authorization_url"]
+    state, _ = _state_from(url)
+    r = client.post(
+        "/google/callback",
+        json={"code": "4/good-code-123", "state": state},
+        headers=auth,
+    )
+    assert r.status_code == 400 and r.json()["detail"] == "scope_refused"
+    assert fake.revoked == ["1//refresh-token-abc"]
+
+
 def test_a_wider_grant_for_another_account_leaves_the_connection_alone(
     gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
 ) -> None:
@@ -591,7 +615,6 @@ def test_a_refresh_with_a_wider_scope_is_revoked(
     with factory() as db, db.begin():
         db.execute(update(GoogleConnection).values(access_expires_at=None))
     fake.scope = f"{GMAIL_READONLY} https://www.googleapis.com/auth/gmail.send"
-    fake.codes.add("4/good-code-123")  # the first connect spent it
     with pytest.raises(GoogleAuthError):
         sync(factory, g_settings, owner, fake.client())
     assert fake.revoked == ["ya29.access-1"]
@@ -1266,6 +1289,35 @@ def test_concurrent_first_connects_do_not_500_or_cut_off_the_winner(
     assert fake.revoked == []  # same account: revoking would end the winner's grant
     with factory() as db:
         assert db.scalars(select(GoogleConnection)).one().status == "active"
+
+
+def test_a_busy_disconnect_stays_retryable_if_its_audit_entry_fails(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #253: a failed audit write must not turn 503 into 500."""
+    from jarvis_core import audit
+
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connect_via_api(client, auth)
+    grants = iter(range(100))
+
+    def reconnect_every_time(request: Any) -> None:
+        if request.url.path == "/revoke":
+            with factory() as db, db.begin():
+                row = db.scalars(
+                    select(GoogleConnection).where(GoogleConnection.owner_id == owner)
+                ).one()
+                row.refresh_token = f"1//grant-{next(grants)}"
+
+    def broken(*_: object, **__: object) -> None:
+        raise RuntimeError("audit unavailable")
+
+    fake.on_request = reconnect_every_time
+    monkeypatch.setattr(audit, "append", broken)
+    r = client.post("/google/disconnect", headers=auth)
+    assert r.status_code == 503 and r.json()["detail"] == "disconnect_busy"
 
 
 def test_a_disconnect_that_keeps_losing_is_retryable_not_404(
