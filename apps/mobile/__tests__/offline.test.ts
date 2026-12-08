@@ -119,6 +119,7 @@ interface FakeResponse {
   type: string;
   headers: { get(name: string): string | null };
   text(): Promise<string>;
+  arrayBuffer(): Promise<ArrayBuffer>;
   clone(): FakeResponse;
 }
 
@@ -132,6 +133,7 @@ function respond(text: string, contentType = 'text/javascript', status = 200): F
     type: 'basic',
     headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? contentType : null) },
     text: async () => text,
+    arrayBuffer: async () => new TextEncoder().encode(text).buffer as ArrayBuffer,
     clone() {
       return this;
     },
@@ -284,7 +286,12 @@ function core(opts: WorkerOptions = {}) {
         }),
     );
     body.catch(() => undefined);
-    const slow: FakeResponse = { ...file, text: () => body, clone: () => slow };
+    const slow: FakeResponse = {
+      ...file,
+      text: () => body,
+      arrayBuffer: () => body.then((t) => new TextEncoder().encode(t).buffer as ArrayBuffer),
+      clone: () => slow,
+    };
     return slow;
   });
   const worker = loadWorker(net, opts);
@@ -696,6 +703,28 @@ describe('service worker offline shell', () => {
       await expect(c.cachedShell()).resolves.toBe(b2);
     });
 
+    it('a build that takes over a minute to store still keeps its shell, never aborted (#484 review)', async () => {
+      const c = core();
+      c.deploy(1);
+      await c.open();
+      jest.useFakeTimers();
+      const b2 = c.deploy(2);
+      c.slowBody(entryOf(2), 40_000);
+      c.slowBody(chunkOf(2), 40_000); // stored one after the other: ~80 s
+      const { event, port } = ask(c);
+      await until(() => c.net.mock.calls.some(([r]) => r.url === entryOf(2)));
+      for (let t = 0; t < 90; t++) {
+        jest.advanceTimersByTime(1_000);
+        await settle();
+      }
+      await event.waitUntil.mock.calls[0][0];
+      expect(port.postMessage).toHaveBeenCalledWith({ ready: true });
+      await expect(c.cachedShell()).resolves.toBe(b2);
+      const shell = c.net.mock.calls.map(([r]) => r).filter((r) => r.url === SCOPE);
+      expect(shell.length).toBeGreaterThan(0);
+      expect(shell.every((r) => !r.signal?.aborted)).toBe(true);
+    });
+
     it('a body that stalls past its own limit is given up, and the old build stays', async () => {
       const c = core();
       const b1 = c.deploy(1);
@@ -710,7 +739,8 @@ describe('service worker offline shell', () => {
       expect(port.postMessage).not.toHaveBeenCalled(); // still waiting on the body
       jest.advanceTimersByTime(1_000);
       await event.waitUntil.mock.calls[0][0];
-      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ ready: false }));
+      // The core is there but the link isn't: try again later, don't reload.
+      expect(port.postMessage).toHaveBeenCalledWith({ ready: false, reason: 'unreachable' });
       await expect(c.cachedShell()).resolves.toBe(b1);
     });
 

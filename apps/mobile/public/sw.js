@@ -175,10 +175,12 @@ function fetchFile(url) {
 
 /**
  * A fetch that gives up if the headers take over FIRST_BYTE_TIMEOUT_MS, or
- * the body over BODY_TIMEOUT_MS more (a stalled body aborts too), so a hung
- * request can't hold the build queue (`serially`). A network failure or
- * timeout before the headers is marked `unreachable`, unlike a file the
- * core refused.
+ * the body over BODY_TIMEOUT_MS more, so a hung request can't hold the build
+ * queue (`serially`). The body is read in full before this returns, and the
+ * timer then cleared: a caller may keep the response for minutes (`adopt`
+ * stores the shell last) and it must not be aborted then (#484 review). A
+ * network failure, or a timeout of either part, is marked `unreachable`,
+ * unlike a file the core refused.
  */
 async function timedFetch(url, init = {}) {
   const abort = new AbortController();
@@ -193,8 +195,17 @@ async function timedFetch(url, init = {}) {
     throw err;
   }
   clearTimeout(headers);
-  // Not cleared when the body is read: aborting a finished download is a no-op.
-  setTimeout(() => abort.abort(), BODY_TIMEOUT_MS);
+  const body = setTimeout(() => abort.abort(), BODY_TIMEOUT_MS);
+  try {
+    // Read through a copy: the response keeps its own, now fully arrived.
+    await response.clone().arrayBuffer();
+  } catch {
+    const err = new Error('unreachable');
+    err.unreachable = true;
+    throw err;
+  } finally {
+    clearTimeout(body);
+  }
   return response;
 }
 
