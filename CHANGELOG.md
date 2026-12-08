@@ -5,6 +5,7 @@ All notable changes are recorded here, one section per phase release.
 ## [Unreleased] (Phase 3: Google integration; proposed tag `v0.3.0` when the phase closes)
 
 ### Added
+- **Keep me signed in on this device** (#397, ADR 0041): on by default in the Home Screen app, off in a browser tab. A kept session survives closing the app for 7 days at most (absolute). Sign-out, revoke, recovery, the kill switch and "Stop all outbound" end it at once. Approvals still need the passkey every time.
 - **Executor, signed approvals, Gmail drafts and the Jarvis calendar** (Phase 3 slice 4, #232, ADR 0022): passkey-signed approvals re-verified at execution, a host+method+path egress allowlist that makes sending impossible, no attendees, stop-all outbound and rate limits.
 - **Personal Finance and Career from email** (Phase 3 slice 5, #247); disconnect removes every inbox-derived trace.
 - **Laptop host, phone path and device linking** (Phase 4, #196, #233): Compose stack, encrypted backup and restore, Tailscale sidecar, link codes confirmed by a typed match number.

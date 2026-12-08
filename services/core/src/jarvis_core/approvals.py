@@ -38,7 +38,7 @@ from jarvis_core import audit, jobs
 from jarvis_core.actions import KINDS, STANDING_KINDS, parse_payload
 from jarvis_core.audit import ref
 from jarvis_core.auth import service as auth
-from jarvis_core.db.models import Approval, AuditLogEntry, Decision, Device
+from jarvis_core.db.models import Approval, Decision, Device
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref, redact
 
@@ -512,25 +512,18 @@ def propose_again(
         or row.payload is None
     ):
         raise ApprovalError("not_reproposable")
-    # Proposals already made from this one (the audit log links them). One
+    # Proposals already made from this one (#401: each names its parent). One
     # still waiting is returned; one approved or run means it was proposed
     # again already, so the old card can't make a second copy (no double send).
     # One rejected or expired doesn't count: the owner may propose again (it
     # still needs a fresh passkey approval). The row lock above serialises
     # concurrent calls, so they end with one pending proposal.
-    # TODO(#401): store the parent id on the approval row (needs a migration)
-    # instead of scanning audit details, which has no index.
-    made = db.scalars(
-        select(AuditLogEntry.target).where(
-            AuditLogEntry.owner_id == principal.user_id,
-            AuditLogEntry.action == "approval.proposed_again",
-            AuditLogEntry.details["from"].astext == str(Ref.of("approval", row.id)),
-        )
-    ).all()
-    ids = [uuid.UUID(t.removeprefix("approval:")) for t in made]
     for child in db.scalars(
         select(Approval)
-        .where(Approval.id.in_(ids), Approval.owner_id == principal.user_id)
+        .where(
+            Approval.proposed_from == row.id,
+            Approval.owner_id == principal.user_id,
+        )
         .order_by(Approval.created_at.desc())
     ):
         if (
@@ -554,6 +547,8 @@ def propose_again(
         now=at,
         recheck=True,  # the stored payload is already redacted (#483 review)
     )
+    fresh.proposed_from = row.id
+    db.flush()
     audit.append(
         db,
         owner_id=principal.user_id,
