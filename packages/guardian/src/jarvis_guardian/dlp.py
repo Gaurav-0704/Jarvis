@@ -749,37 +749,86 @@ _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
-_GLUE = re.compile(r"[-_.]")
+_GLUE = re.compile(r"[-_.~:+]")
+_HEXISH = re.compile(r"[0-9a-f]{4,}")
+_MAX_NEST = 3  # links inside links inside links, decoded this many times
+
+
+def _strong_part(part: str) -> bool:
+    """A part that is a token on its own: letters and digits mixed, or long
+    and not a plain lower-case word."""
+    if len(part) >= 10 and any(c.isdigit() for c in part):
+        return any(c.isalpha() for c in part)
+    return len(part) >= 20 and not (part.isalpha() and part.islower())
+
+
+def _random_part(part: str) -> bool:
+    """A part that reads as more of a token, not a word (``v2``, ``AbCd``)."""
+    return (
+        any(c.isdigit() or c.isupper() for c in part)
+        or bool(_HEXISH.fullmatch(part))
+        or _strong_part(part)
+    )
 
 
 def _glued_token(segment: str) -> int | None:
     """Where a token glued to its keyword starts in one path segment
-    (``magic-<token>``, ``reset_password_<token>``, #178): the first part
-    after the keyword with a digit in it (or 20+ characters), if what follows
-    from there looks like a token."""
-    starts = [0] + [m.end() for m in _GLUE.finditer(segment)]
-    for i, start in enumerate(starts[1:], 1):
-        part = segment[start : starts[i + 1] - 1 if i + 1 < len(starts) else None]
-        if not (any(c.isdigit() for c in part) or len(part) >= 20):
-            continue
-        if _TOKEN_PATH.search(segment[: start - 1]) and _TOKEN_SEGMENT.match(
-            segment[start:]
-        ):
-            return start
+    (``magic-<token>``, ``reset_password_<token>``, ``magic<token>``, #178).
+
+    The segment must end in a part that is a token on its own; the token
+    then takes in the random-looking parts before it, up to a keyword or a
+    plain word, so slugs (``login-tips-2024-edition``) stay whole."""
+    bounds = []
+    pos = 0
+    for m in _GLUE.finditer(segment):
+        bounds.append((pos, m.start()))
+        pos = m.end()
+    bounds.append((pos, len(segment)))
+    bounds = [(a, b) for a, b in bounds if b > a]
+    if not bounds or not _strong_part(segment[bounds[-1][0] : bounds[-1][1]]):
         return None
+    i = len(bounds) - 1
+    while i > 0:
+        part = segment[bounds[i - 1][0] : bounds[i - 1][1]]
+        if _TOKEN_PATH.search(part) or not _random_part(part):
+            break
+        i -= 1
+    start = bounds[i][0]
+    if _TOKEN_PATH.search(segment[:start]):
+        return start
+    # The keyword written straight onto the token: ``magic<token>``. The
+    # keyword goes too: left against the marker, a word like "login" would
+    # read as a credential label on a second pass.
+    keyword = _TOKEN_PATH.match(segment, start)
+    if keyword is not None and len(segment) - keyword.end() >= 10:
+        return start
     return None
 
 
-def _nested_url_has_token(value: str) -> bool:
-    """Whether a percent-encoded link inside a query value carries a token
-    (``continue=https%3A%2F%2F...%3Ftoken%3D...``, #178). Decoded once."""
-    if "%" not in value:
-        return False
-    decoded = unquote(value)
-    return decoded != value and bool(_url_token_spans(decoded, nested=True))
+def _nested_url_has_token(value: str, depth: int) -> bool:
+    """Whether a percent-encoded link inside a query value or path segment
+    carries a token (``continue=https%3A%2F%2F...%3Ftoken%3D...``, #178).
+    Decoded up to three times (double encoding); a link that starts with
+    ``//`` or ``/`` is read on a placeholder host."""
+    current = value
+    for _ in range(_MAX_NEST):
+        if "%" not in current:
+            return False
+        decoded = unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+        probe = current.lstrip()
+        if probe.startswith("//"):
+            probe = "https:" + probe
+        elif probe.startswith("/"):
+            probe = "https://link.invalid" + probe
+        if _url_token_spans(probe, depth=depth + 1):
+            return True
+    return False
 
 
-def _url_token_spans(text: str, *, nested: bool = False) -> list[tuple[int, int, str]]:
+def _url_token_spans(text: str, *, depth: int = 0) -> list[tuple[int, int, str]]:
     """Spans of one-time tokens inside URLs in ``text``."""
     spans: list[tuple[int, int, str]] = []
     for m in _URL.finditer(text):
@@ -813,6 +862,9 @@ def _url_token_spans(text: str, *, nested: bool = False) -> list[tuple[int, int,
                     and (any(c.isdigit() for c in segment) or len(segment) >= 20)
                 ):
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
+                elif depth < _MAX_NEST and _nested_url_has_token(segment, depth):
+                    # A whole link encoded into one segment (a tracker's path).
+                    spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
                 elif _TOKEN_PATH.search(segment):
                     glued = _glued_token(segment)
                     if glued is not None:
@@ -827,7 +879,7 @@ def _url_token_spans(text: str, *, nested: bool = False) -> list[tuple[int, int,
                 continue  # exactly a marker: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
-            elif not nested and _nested_url_has_token(value):
+            elif depth < _MAX_NEST and _nested_url_has_token(value, depth):
                 # The whole encoded link goes: mapping the token's place back
                 # through the encoding isn't worth the risk of missing it.
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))

@@ -6,6 +6,8 @@ standard documentation example. None are real accounts.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import pytest
 
 from jarvis_guardian.dlp import (
@@ -632,3 +634,57 @@ def test_long_adversarial_text_stays_fast(text: str) -> None:
     start = time.perf_counter()
     redact(text)
     assert time.perf_counter() - start < 3.0
+
+
+# --- #178 review: deeper nesting, more glue, fewer false positives -------------------
+
+_TOK = "".join(("Zq81", "mXr2", "Pt5v", "Lw0c", "9kQe"))  # a fake token
+_RESET = "https://id.example.org/reset?token=" + _TOK
+
+
+def _enc(value: str) -> str:
+    return quote(value, safe="")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/go?u=" + _enc(_enc(_RESET)),  # double-encoded
+        # A tracker, then a redirect, then the reset link.
+        "https://t.example/c?next="
+        + _enc("https://mid.example/r?next=" + _enc(_RESET)),
+        "https://example.com/go?continue="
+        + _enc("//id.example.org/reset?token=" + _TOK),
+        "https://example.com/go?continue=" + _enc("/reset?token=" + _TOK),
+        "https://t.example/ls/click/" + _enc(_RESET) + "/x",  # in a path segment
+        "https://example.com/app-v2-login-" + _TOK,
+        "https://example.com/magic~" + _TOK,
+        "https://example.com/magic" + _TOK,
+        "https://example.com/reset-1:" + _TOK,
+    ],
+)
+def test_more_url_token_shapes_are_redacted(url: str) -> None:
+    result = redact(f"Open {url} now")
+    assert _TOK not in result.text
+    assert marker("URL_TOKEN") in result.text
+    assert redact(result.text).text == result.text  # a second pass finds nothing
+
+
+def test_a_glued_token_loses_its_random_prefix_parts_too() -> None:
+    text = redact("https://example.com/magic-link-AbCdEfGhIjK-" + _TOK).text
+    assert _TOK not in text and "AbCdEfGhIjK" not in text
+    assert "/magic-link-" in text  # the readable words stay
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/blog/login-tips-2024-edition-for-beginners",
+        "https://example.com/docs/verification-process-step2-overview",
+        "https://example.com/how-to-reset-your-router-in-3-easy-steps",
+        "https://example.com/help/magic-mouse-2-setup",
+        "https://example.com/go?continue=" + _enc("https://example.org/docs?page=2"),
+    ],
+)
+def test_ordinary_links_with_keywords_stay_whole(url: str) -> None:
+    assert redact(url).text == url
