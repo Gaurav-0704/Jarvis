@@ -903,7 +903,7 @@ def test_a_redacted_link_is_stable_on_a_second_pass(text: str) -> None:
     once = redact_text(text)
     assert _LINK_TOKEN not in once and _LONG not in once
     assert "4111111111111111" not in once and "Hunter22!" not in once
-    assert redact(once).findings == ()
+    assert redact(once, recheck=True).findings == ()
 
 
 def test_a_word_after_a_password_url_is_not_a_password() -> None:
@@ -959,4 +959,25 @@ def test_passwords_near_urls_are_still_redacted(text: str, secret: str) -> None:
     redacted token, and a plain word after a password URL, are let through."""
     once = redact_text(text)
     assert secret not in once
-    assert redact_text(once) == once
+    assert redact(once, recheck=True).findings == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("password: https://user:Hunter22!@host.com/x/[REDACTED]", "Hunter22!"),
+        ("password: https://x.com/Hunter22!/[REDACTED]", "Hunter22!"),
+        ("PASSWORD: https://x.com/#Hunter22![REDACTED]", "Hunter22!"),
+        ("password: https://x.com/=Hunter22![REDACTED]", "Hunter22!"),
+        ("pw: (https://user:Hunter22!@host.com/x/[REDACTED])", "Hunter22!"),
+        ('password: "https://x.com/Hunter22!/[REDACTED]"', "Hunter22!"),
+        ("password: https://x.com/sunshine/[REDACTED]", "sunshine"),
+        ("password: https://x.com/sunshine/" + marker("URL_TOKEN"), "sunshine"),
+    ],
+)
+def test_a_typed_marker_never_hides_a_password_on_a_first_pass(
+    text: str, secret: str
+) -> None:
+    """#468 review: the link-around-a-marker skip runs only on a recheck of
+    the filter's own output (``recheck=True``), never on raw text."""
+    assert secret not in redact_text(text)
