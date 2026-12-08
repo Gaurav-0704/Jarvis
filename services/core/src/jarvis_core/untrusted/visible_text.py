@@ -140,7 +140,8 @@ HIDING_PROPS = frozenset(
         *("-webkit-text-fill-color", "filter", "mix-blend-mode", "text-shadow"),
         *("mask", "-webkit-mask", "font-family", "mask-image", "-webkit-mask-image"),
         *("z-index", "backdrop-filter", "letter-spacing", "word-spacing"),
-        *("padding", "padding-top", "padding-left"),
+        *("padding", "padding-top", "padding-left", "padding-inline-start"),
+        *("margin-inline-start",),
         *("-webkit-line-clamp", "line-clamp"),
     }
 )
@@ -661,7 +662,10 @@ def _clip_sideways(
     own_pad = 0.0
     for value, own in (
         (d.get("margin-left", ""), False),
+        (d.get("margin-inline-start", ""), False),
+        (d.get("text-indent", ""), False),
         (d.get("padding-left", ""), True),
+        (d.get("padding-inline-start", ""), True),
         (_left_value(d.get("margin", "")), False),
         (_left_value(d.get("padding", "")), True),
     ):
@@ -678,10 +682,14 @@ def _clip_sideways(
             return s, "clipped", unsure
         s = replace(s, clip_x_px=s.clip_x_px - pushed)
     if overflow_hidden:
+        # A width relative to the page (%, vw, vh) can't be known here:
+        # responsive email uses width:100% everywhere, so it sets no room.
         widths = [
             px
             for dim in ("width", "max-width")
-            if dim in d and (px := _length_px(d[dim], s.font_px)) is not None
+            if dim in d
+            and not d[dim].strip().lower().endswith(("%", "vw", "vh"))
+            and (px := _length_px(d[dim], s.font_px)) is not None
         ]
         if widths:
             room = min(widths) - own_pad

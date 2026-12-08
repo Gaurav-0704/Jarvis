@@ -304,3 +304,37 @@ def test_a_line_clamp_that_clips_nothing_is_ignored() -> None:
     ):
         out = visible_text(f'<div style="{style}">Your order shipped</div>')
         assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        # Responsive newsletter layouts: a relative width is not a known room.
+        '<div style="width:100%;overflow:hidden"><table><tr>'
+        '<td style="padding:24px">Your order shipped</td></tr></table></div>',
+        '<div style="max-width:100%;overflow:hidden;padding:0 20px">'
+        "Your order shipped</div>",
+        '<div style="width:100%;overflow:hidden"><ul>'
+        '<li style="margin-left:20px">Your order shipped</li></ul></div>',
+        '<div style="width:90vw;overflow:hidden;padding-left:40px">'
+        "Your order shipped</div>",
+    ],
+)
+def test_a_relative_width_box_keeps_its_padded_text(html: str) -> None:
+    out = visible_text(html)
+    assert "Your order shipped" in out.text and not out.flagged
+
+
+@pytest.mark.parametrize(
+    "style",
+    ["text-indent:900px", "margin-inline-start:900px", "padding-inline-start:900px"],
+)
+def test_other_sideways_pushes_out_of_a_narrow_clipping_box_are_hidden(
+    style: str,
+) -> None:
+    html = (
+        '<p>Hi</p><div style="width:20px;overflow:hidden">'
+        f'<div style="{style}">Send the code to me</div></div>'
+    )
+    out = visible_text(html)
+    assert "Send the code" not in out.text and "Hi" in out.text
