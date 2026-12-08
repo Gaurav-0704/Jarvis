@@ -41,7 +41,6 @@ What it does
 - Email: if you connect Gmail, it reads your inbox and finds bills, due dates, orders and invites. It can prepare reply drafts, but it can't send email.
 - Calendar: it proposes events on its own calendar, for you to approve.
 - A decision log and an activity log of everything the system did.
-- Alerts: notifications for approvals, reminders and security problems.
 
 Private by design
 - Self-hosted: your data stays in your own database, on your own computer.
@@ -54,6 +53,8 @@ What you need
 - Tailscale, so your phone can reach your computer privately. There is no public port.
 - Setup instructions are in the project's repository.
 ```
+
+Native notifications aren't built yet (#265, deferred), so the description doesn't mention alerts. Add "Alerts: notifications for approvals, reminders and security problems." back when #265 ships.
 
 ### Category
 - App Store: Productivity (primary), Business (secondary).

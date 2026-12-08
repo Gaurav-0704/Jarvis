@@ -7,7 +7,7 @@ The native app can't sign in yet. These issues were closed as deferred and are r
 - [ ] #262: the native device key (Android Keystore, Secure Enclave). Without it there is no proof and no session (ADR 0016).
 - [ ] #263, native half: the claim client and its deep-link route.
 - [ ] #264: native pairing and the server address.
-- [ ] #265: native push (FCM and APNs), plus its privacy-answer change (`privacy-answers.md`).
+- [ ] #265: native push (FCM and APNs), plus its privacy-answer change (`privacy-answers.md`) and the Alerts line in the description (`store-listing.md`).
 - [ ] Review access: choose an option in `review-and-rating.md`. The recommendation is the free in-app demo mode.
 - [ ] Run `npm run check:native` and the native config tests. Add a CI step for `check:native` (D11; a `.github` change).
 
