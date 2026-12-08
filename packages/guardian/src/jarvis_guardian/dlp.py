@@ -35,6 +35,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _NAME = r"[a-z][a-z_]{0,63}"
@@ -748,7 +749,37 @@ _PARAM = re.compile(r"([?&#;])([^=&#;]{1,64})=([^&#;]*)")
 _MARKER_END = re.compile(r"\[REDACTED:[A-Z_]+\](?=[.,;:!?)\]}'\"]*$)")
 
 
-def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
+_GLUE = re.compile(r"[-_.]")
+
+
+def _glued_token(segment: str) -> int | None:
+    """Where a token glued to its keyword starts in one path segment
+    (``magic-<token>``, ``reset_password_<token>``, #178): the first part
+    after the keyword with a digit in it (or 20+ characters), if what follows
+    from there looks like a token."""
+    starts = [0] + [m.end() for m in _GLUE.finditer(segment)]
+    for i, start in enumerate(starts[1:], 1):
+        part = segment[start : starts[i + 1] - 1 if i + 1 < len(starts) else None]
+        if not (any(c.isdigit() for c in part) or len(part) >= 20):
+            continue
+        if _TOKEN_PATH.search(segment[: start - 1]) and _TOKEN_SEGMENT.match(
+            segment[start:]
+        ):
+            return start
+        return None
+    return None
+
+
+def _nested_url_has_token(value: str) -> bool:
+    """Whether a percent-encoded link inside a query value carries a token
+    (``continue=https%3A%2F%2F...%3Ftoken%3D...``, #178). Decoded once."""
+    if "%" not in value:
+        return False
+    decoded = unquote(value)
+    return decoded != value and bool(_url_token_spans(decoded, nested=True))
+
+
+def _url_token_spans(text: str, *, nested: bool = False) -> list[tuple[int, int, str]]:
     """Spans of one-time tokens inside URLs in ``text``."""
     spans: list[tuple[int, int, str]] = []
     for m in _URL.finditer(text):
@@ -783,6 +814,11 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
                 ):
                     spans.append((base + pos, base + pos + len(segment), "URL_TOKEN"))
                 elif _TOKEN_PATH.search(segment):
+                    glued = _glued_token(segment)
+                    if glued is not None:
+                        spans.append(
+                            (base + pos + glued, base + pos + len(segment), "URL_TOKEN")
+                        )
                     seen_keyword = True
                 pos += len(segment) + 1
         for p in _PARAM.finditer(url, cut):
@@ -790,6 +826,10 @@ def _url_token_spans(text: str) -> list[tuple[int, int, str]]:
             if _MARKER.fullmatch(value):
                 continue  # exactly a marker: a second pass must find nothing
             if len(value) >= 4 and _TOKEN_PARAM.match(name.strip()):
+                spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
+            elif not nested and _nested_url_has_token(value):
+                # The whole encoded link goes: mapping the token's place back
+                # through the encoding isn't worth the risk of missing it.
                 spans.append((base + p.start(3), base + p.end(3), "URL_TOKEN"))
     return spans
 

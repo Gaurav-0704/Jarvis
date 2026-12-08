@@ -281,6 +281,15 @@ def test_or_text_falls_back_to_filtered_text() -> None:
             "Reset: https://app.example.com/#/reset-password/aaaa1111bbbb2222cc",
             "aaaa1111bbbb2222cc",
         ),
+        # #178: the token glued to its keyword in one path segment.
+        ("https://example.com/magic-Zq81mXr2Pt5vLw0c", "Zq81mXr2Pt5vLw0c"),
+        ("https://example.com/a/reset_password_7f3c9a1b2d4e6f80", "7f3c9a1b2d4e6f80"),
+        # #178: a percent-encoded link inside a query value.
+        (
+            "https://example.com/go?continue=https%3A%2F%2Fid.example.org%2Freset"
+            "%3Ftoken%3Dtok9tok9tok9tok9&utm=mail",
+            "tok9tok9tok9tok9",
+        ),
     ],
 )
 def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
@@ -301,6 +310,10 @@ def test_url_tokens_are_redacted_host_kept(text: str, secret: str) -> None:
         "Track: https://carrier.example/track?tracking_number=1Z999AA10123456784",
         "https://example.com/login",  # a sign-in page, no token
         "https://example.com/verify?lang=en",
+        # #178 controls: a keyword glued to words, and an encoded link with
+        # no token in it.
+        "https://example.com/blog/reset-your-router-in-three-steps",
+        "https://example.com/go?continue=https%3A%2F%2Fexample.org%2Fhelp%3Fpage%3D2",
     ],
 )
 def test_ordinary_urls_are_left_alone(text: str) -> None:
