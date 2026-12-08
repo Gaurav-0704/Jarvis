@@ -6,13 +6,29 @@
  *
  * Offline shell: the core runs on the owner's laptop, which sleeps. So the
  * app can still open and say so, this worker caches exactly two things:
- * - the app shell (the HTML every /app/ page is), fetched network-first so a
- *   deploy shows up at once, served from the cache only when the network
- *   fails;
- * - the hashed, immutable static files under /app/_expo/static/ of the
- *   current build, its content-hashed assets under /app/assets/ (the icon
- *   font, images: #381), and the status-bar script the shell loads (#282)
- *   (cleared as a set when a new shell arrives).
+ * - the app shell (the HTML every /app/ page is). A page load gets the
+ *   network's shell if it answers within SHELL_WAIT_MS, else the cached one
+ *   (a sleeping laptop can leave a request hanging, #384);
+ * - each build's static files: the hashed bundles under /app/_expo/static/
+ *   (entry and route chunks), the status-bar script the shell loads (#282),
+ *   and content-hashed assets under /app/assets/ (the icon font: #381).
+ *
+ * A new build is cached as a whole before it replaces the old one (#407
+ * review): its files go into a cache of their own (`static-b<build id>`),
+ * fetched from what its shell and bundles name, and only once all are
+ * stored does its shell become the cached shell. So the cached shell always
+ * has every file it needs, and an interrupted download, a closed tab or a
+ * killed worker leaves the old build whole. Builds are stored one at a time.
+ * The previous build's files are kept until the next build replaces it, for
+ * tabs still running it; older ones are deleted.
+ *
+ * Way back: a shell carrying <meta name="sw-reset"> makes the worker delete
+ * all its caches and unregister. Use it for any rollback of this file, and
+ * only for one deploy: it also drops this browser's Web Push subscription
+ * (tied to the registration), and while the tag is served every load
+ * registers the worker again and repeats the reset. Remove the tag in the
+ * next deploy.
+ *
  * It never handles API requests (they are outside its scope), non-GET
  * requests or other origins, so no data, token or response body from the
  * API is ever cached.
@@ -20,61 +36,353 @@
 'use strict';
 
 const SHELL_CACHE = 'shell-v1';
-const STATIC_CACHE = 'static-v1';
-const KEEP = new Set([SHELL_CACHE, STATIC_CACHE]);
+// Each build's files: STATIC_PREFIX + 'b' + build id. 'static-v1' is the
+// single cache earlier versions kept; it is read like the others.
+const STATIC_PREFIX = 'static-';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) =>
   event.waitUntil(
     (async () => {
       for (const name of await caches.keys()) {
-        if (!KEEP.has(name)) await caches.delete(name);
+        if (name !== SHELL_CACHE && !name.startsWith(STATIC_PREFIX)) await caches.delete(name);
       }
       await self.clients.claim();
+      // A shell cached by an earlier version has its files in 'static-v1',
+      // only those a page read: store its build whole, if it's still served.
+      await serially(async () => {
+        const html = await cachedShellText();
+        if (html !== null && !(await caches.has(staticName(html)))) await storeBuild(html);
+      }).catch(() => undefined);
     })(),
   ),
 );
 
 // An exported asset named after its content hash (as the core caches it).
 const HASHED_ASSET = /\.[0-9a-f]{32}(@\dx)?\.[A-Za-z0-9]+$/;
+// A bundle under _expo/static/, named after its content hash.
+const HASHED_BUNDLE = /-[0-9a-f]{32}\.[A-Za-z0-9]+$/;
+
+// How long a page load waits for the network before using the cached shell.
+const SHELL_WAIT_MS = 3000;
+// How long one download of a build file (or the prepare-update shell) may
+// take, body included. The entry bundle is ~1.1 MB, ~300 KB compressed.
+const FETCH_TIMEOUT_MS = 15000;
+// A build naming more files than this is not stored (a runaway scan).
+const MAX_BUILD_FILES = 300;
+// A shell carrying this tag makes the worker delete its caches and
+// unregister: a way back if the worker itself ever misbehaves.
+const RESET_TAG = /<meta\s+name=["']sw-reset["']/i;
+
+// All work that writes or deletes caches as a whole (storing a build,
+// adopting its shell, reset) runs one job at a time, so a build's cache is
+// never deleted while another job is filling it.
+let work = Promise.resolve();
+function serially(job) {
+  const run = work.then(job);
+  work = run.catch(() => undefined);
+  return run;
+}
+
+/** A put that may fail (storage full) without failing the response. */
+async function tryPut(cache, request, response) {
+  try {
+    await cache.put(request, response);
+  } catch (e) {
+    // Served from the network or another cache this time.
+  }
+}
 
 function scopePath() {
   return new URL(self.registration.scope).pathname;
 }
 
-async function shell(request) {
-  const cache = await caches.open(SHELL_CACHE);
-  const key = self.registration.scope;
-  try {
-    const response = await fetch(request);
-    const type = response.headers.get('content-type') || '';
-    if (response.ok && response.type === 'basic' && type.startsWith('text/html')) {
-      const html = await response.clone().text();
-      const old = await cache.match(key);
-      if (!old || (await old.text()) !== html) {
-        // A new build: its hashed files replace the old ones as a set, so
-        // the cached shell never points at files the cache dropped.
-        await caches.delete(STATIC_CACHE);
-        await cache.put(key, response.clone());
-      }
+function shellKey() {
+  return self.registration.scope;
+}
+
+function isShell(response) {
+  const type = response.headers.get('content-type') || '';
+  return response.ok && response.type === 'basic' && type.startsWith('text/html');
+}
+
+/** Whether this worker keeps the file at `pathname` with a build. */
+function isStatic(pathname) {
+  const base = scopePath();
+  return (
+    pathname.startsWith(`${base}_expo/static/`) ||
+    (pathname.startsWith(`${base}assets/`) && HASHED_ASSET.test(pathname)) ||
+    // The shell loads it before the first paint (#282).
+    pathname === `${base}status-bar.js`
+  );
+}
+
+/** A file whose name is its content: any build's copy is the same bytes. */
+function isImmutable(pathname) {
+  return HASHED_ASSET.test(pathname) || (pathname.includes('/_expo/static/') && HASHED_BUNDLE.test(pathname));
+}
+
+/** A short id for a build: FNV-1a of its shell. */
+function buildId(html) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < html.length; i++) {
+    h ^= html.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+function staticName(html) {
+  return `${STATIC_PREFIX}b${buildId(html)}`;
+}
+
+// Quoted absolute paths in a shell or bundle, e.g. the shell's <script src>
+// and the entry bundle's map of route chunks.
+const QUOTED_PATH = /["'](\/[^"'\s<>]+)["']/g;
+
+/** The static files `text` names, as absolute URLs. */
+function namedFiles(text) {
+  const found = new Set();
+  const base = scopePath();
+  for (const match of text.matchAll(QUOTED_PATH)) {
+    // A bundle quotes many strings; only paths inside the app count.
+    if (!match[1].startsWith(base)) continue;
+    let url;
+    try {
+      url = new URL(match[1], self.location.origin);
+    } catch (e) {
+      continue;
     }
-    return response;
-  } catch (err) {
-    const cached = await cache.match(key);
-    if (cached) return cached;
+    if (url.origin === self.location.origin && isStatic(url.pathname)) found.add(url.href);
+  }
+  return found;
+}
+
+// One network fetch per file at a time, shared by the page and the worker.
+const inflight = new Map();
+function fetchFile(url) {
+  let pending = inflight.get(url);
+  if (!pending) {
+    pending = timedFetch(url).finally(() => inflight.delete(url));
+    inflight.set(url, pending);
+  }
+  return pending.then((response) => response.clone());
+}
+
+/**
+ * A fetch that gives up after FETCH_TIMEOUT_MS, body included (the timer
+ * is not cleared on the headers: a stalled body aborts too), so a hung
+ * request can't hold the build queue (`serially`). A network failure or
+ * timeout before the headers is marked `unreachable`, unlike a file the
+ * core refused.
+ */
+async function timedFetch(url, init = {}) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: abort.signal });
+  } catch (e) {
+    clearTimeout(timer);
+    const err = new Error('unreachable');
+    err.unreachable = true;
     throw err;
   }
 }
 
-async function staticFile(request) {
-  const cache = await caches.open(STATIC_CACHE);
-  const cached = await cache.match(request);
-  if (cached) return cached;
-  const response = await fetch(request);
-  if (response.ok && response.type === 'basic') {
-    // One build's files only: the set is cleared when the shell changes.
-    await cache.put(request, response.clone());
+function usable(response) {
+  return response.ok && response.type === 'basic';
+}
+
+/**
+ * Store every file the build with shell `html` needs in its own cache: what
+ * the shell names, and what those bundles name in turn (route chunks).
+ * Content-hashed files another build already has are copied, not fetched.
+ * Throws if any file can't be fetched or stored, and drops the partial
+ * cache. A worker stopped mid-store leaves it, and the next store resumes.
+ */
+async function storeBuild(html) {
+  const name = staticName(html);
+  const existed = await caches.has(name);
+  try {
+    await fillBuild(await caches.open(name), html);
+  } catch (err) {
+    // A partial cache would sit unused (full storage, the cap, a 404):
+    // dropped, unless it was there before (a stopped worker's, to resume).
+    if (!existed) await caches.delete(name);
+    throw err;
   }
+}
+
+async function fillBuild(cache, html) {
+  const queue = [...namedFiles(html)];
+  const seen = new Set(queue);
+  while (queue.length) {
+    if (seen.size > MAX_BUILD_FILES) throw new Error('build names too many files');
+    const url = queue.shift();
+    let response = await cache.match(url);
+    if (!response) {
+      const path = new URL(url).pathname;
+      response = isImmutable(path) ? await caches.match(url) : undefined;
+      if (!response) response = await fetchFile(url);
+      if (!usable(response)) throw new Error(`build file ${response.status}`);
+      await cache.put(url, response.clone());
+    }
+    if (new URL(url).pathname.endsWith('.js')) {
+      for (const next of namedFiles(await response.clone().text())) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  }
+}
+
+/** The cached shell's text, or null. */
+async function cachedShellText() {
+  const cached = await (await caches.open(SHELL_CACHE)).match(shellKey());
+  return cached ? cached.text() : null;
+}
+
+/** Delete every cache and unregister (the shell asked: RESET_TAG). */
+async function reset() {
+  for (const name of await caches.keys()) await caches.delete(name);
+  await self.registration.unregister();
+}
+
+/**
+ * Make `response` (a shell from the network) the cached shell once its
+ * build is stored whole. The old build's files are kept until the next
+ * build replaces this one; older ones are deleted. One build at a time
+ * (`serially`): a second load of the same build finds it cached. Resolves
+ * true once the build is the cached one (also when it already was).
+ */
+function adopt(response) {
+  const text = response.clone().text();
+  return serially(async () => {
+    const html = await text;
+    if (RESET_TAG.test(html)) {
+      await reset();
+      return false;
+    }
+    const previous = await cachedShellText();
+    // Already cached, but its files may not be (a failed migration, or an
+    // older worker that cached it): stored again if they aren't.
+    if (previous === html && (await caches.has(staticName(html)))) return true;
+    await storeBuild(html);
+    // Nothing else deletes caches while this runs, but the browser may
+    // evict under storage pressure: never cache a shell without its files.
+    if (!(await caches.has(staticName(html)))) return false;
+    const keep = new Set([staticName(html)]);
+    if (previous !== null) keep.add(staticName(previous));
+    await (await caches.open(SHELL_CACHE)).put(shellKey(), response.clone());
+    for (const name of await caches.keys()) {
+      if (name.startsWith(STATIC_PREFIX) && !keep.has(name)) await caches.delete(name);
+    }
+    return true;
+  });
+}
+
+// The build each page was served (client id → its cache), so a file without
+// a content hash (status-bar.js) comes from that page's own build.
+const servedBuild = new Map();
+function remember(clientId, html) {
+  if (!clientId) return;
+  servedBuild.set(clientId, staticName(html));
+  if (servedBuild.size > 50) servedBuild.delete(servedBuild.keys().next().value);
+}
+
+/**
+ * The shell for a page load: the network's if it answers with a shell
+ * within SHELL_WAIT_MS, else the cached one. An error page (a tunnel's 502
+ * while the laptop sleeps) is not a shell: the cached one is served
+ * instead. Which one is served is decided once, when the network answers
+ * or the wait ends, whichever is first. Either way a new build from the
+ * network is stored in the background and becomes the cached shell once
+ * whole.
+ */
+function shell(request, event) {
+  const network = fetch(request);
+  // Copied before the page reads the body.
+  const copy = network.then((response) => (isShell(response) ? response.clone() : null));
+  event.waitUntil(copy.then((r) => (r ? adopt(r) : false)).catch(() => false));
+  const clientId = event.resultingClientId;
+  const rememberNetwork = () =>
+    copy.then((r) => r && r.clone().text()).then((html) => html && remember(clientId, html), () => undefined);
+  return (async () => {
+    const cached = await (await caches.open(SHELL_CACHE)).match(shellKey());
+    if (!cached) {
+      void rememberNetwork();
+      return network;
+    }
+    let served = null; // 'network' or 'cache', set once
+    return new Promise((resolve, reject) => {
+      const fallback = () => {
+        served = 'cache';
+        const copyForId = cached.clone(); // before the page reads the body
+        resolve(cached);
+        void copyForId.text().then((html) => remember(clientId, html), () => undefined);
+      };
+      const timer = setTimeout(() => {
+        if (served === null) fallback();
+      }, SHELL_WAIT_MS);
+      network.then(
+        (response) => {
+          clearTimeout(timer);
+          if (served !== null) return;
+          if (!isShell(response)) return fallback();
+          served = 'network';
+          void rememberNetwork();
+          resolve(response);
+        },
+        (err) => {
+          clearTimeout(timer);
+          if (served === null) fallback();
+          else if (served === 'network') reject(err);
+        },
+      );
+    });
+  })();
+}
+
+/** A build's cache if it exists (opening one would create it). */
+async function existing(name) {
+  return name && (await caches.has(name)) ? caches.open(name) : null;
+}
+
+/**
+ * A build file. First from the cache of the build the page was served,
+ * then, for a content-hashed file, from any build's cache, then the
+ * network; a file without a hash (status-bar.js) falls back to another
+ * build's copy only when the network fails. Bundles are stored with their
+ * build (storeBuild). Assets (the icon font, images) are named only at run
+ * time, so the ones a page reads are kept with the cached build, copied
+ * from an older build's cache if found there.
+ */
+async function staticFile(request, clientId) {
+  const path = new URL(request.url).pathname;
+  const current = await cachedShellText();
+  const servedName = servedBuild.get(clientId) || (current === null ? null : staticName(current));
+  const own = await existing(servedName);
+  const hit = own && (await own.match(request));
+  if (hit) return hit;
+  const home = HASHED_ASSET.test(path) && current !== null ? await existing(staticName(current)) : null;
+  if (isImmutable(path)) {
+    const cached = await caches.match(request);
+    if (cached) {
+      if (home) await tryPut(home, request, cached.clone());
+      return cached;
+    }
+  }
+  let response;
+  try {
+    response = await fetchFile(request.url);
+  } catch (err) {
+    const other = await caches.match(request);
+    if (other) return other;
+    throw err;
+  }
+  if (home && usable(response)) await tryPut(home, request, response.clone());
   return response;
 }
 
@@ -83,19 +391,40 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  const base = scopePath();
-  if (!url.pathname.startsWith(base)) return; // the API: never touched
+  if (!url.pathname.startsWith(scopePath())) return; // the API: never touched
   if (request.mode === 'navigate') {
-    event.respondWith(shell(request));
-  } else if (
-    url.pathname.startsWith(`${base}_expo/static/`) ||
-    (url.pathname.startsWith(`${base}assets/`) && HASHED_ASSET.test(url.pathname)) ||
-    // The shell loads it before the first paint (#282): kept with this
-    // build's files so the shell still opens when the server is asleep.
-    url.pathname === `${base}status-bar.js`
-  ) {
-    event.respondWith(staticFile(request));
+    event.respondWith(shell(request, event));
+  } else if (isStatic(url.pathname)) {
+    event.respondWith(staticFile(request, event.clientId));
   }
+});
+
+/**
+ * The page asks before reloading for a new deploy (#407 review): store the
+ * deployed build first, so the reload opens it even when the network is
+ * too slow to answer in time. Replies on the given port: `{ ready }`.
+ */
+self.addEventListener('message', (event) => {
+  const port = event.ports && event.ports[0];
+  // Only the app's own pages ask (same-origin windows this worker serves).
+  if (!event.source || event.source.type !== 'window') return;
+  if (!port || !event.data || event.data.type !== 'prepare-update') return;
+  event.waitUntil(
+    (async () => {
+      // `unreachable`: try again later. `cannot-store`: the core is there but
+      // this build can't be kept (storage, a missing file), so the page
+      // reloads anyway rather than stay on the old build.
+      let reply;
+      try {
+        const response = await timedFetch(shellKey(), { cache: 'no-store', credentials: 'omit' });
+        if (!isShell(response)) reply = { ready: false, reason: 'unreachable' };
+        else reply = (await adopt(response)) ? { ready: true } : { ready: false, reason: 'cannot-store' };
+      } catch (e) {
+        reply = { ready: false, reason: e && e.unreachable ? 'unreachable' : 'cannot-store' };
+      }
+      port.postMessage(reply);
+    })(),
+  );
 });
 
 // The app lives under this worker's scope (e.g. /app/). Payload paths like

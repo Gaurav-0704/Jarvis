@@ -3,6 +3,7 @@ import {
   ApiError,
   CLOCK_MESSAGE,
   ClockSkewError,
+  PUSH_CONFIG_REUSE_MS,
   StepUpRequiredError,
   UnauthorizedError,
   withStepUp,
@@ -175,5 +176,92 @@ describe('device clock off (#113)', () => {
     await expect(api.me()).rejects.toBeInstanceOf(UnauthorizedError);
     expect(synced).toEqual([]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('shared reads (#384)', () => {
+  const CONFIG = { public_key: 'k', subscribed: true, endpoint_sha256: null };
+
+  it('two identical GETs in flight at once share one request', async () => {
+    const { api, calls } = setup([reply(200, [])]);
+    const [a, b] = await Promise.all([api.devices(), api.devices()]);
+    expect(calls).toHaveLength(1);
+    expect(a).toEqual([]);
+    expect(b).toBe(a);
+  });
+
+  it('sends a GET again once the first has answered', async () => {
+    const { api, calls } = setup([reply(200, []), reply(200, [])]);
+    await api.devices();
+    await api.devices();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('never shares writes, or reads for different sessions', async () => {
+    const { api, calls } = setup([
+      reply(200, { stopped: true }),
+      reply(200, { stopped: true }),
+      reply(200, []),
+      reply(200, []),
+    ]);
+    await Promise.all([api.setOutbound(true), api.setOutbound(true)]);
+    expect(calls).toHaveLength(2);
+    const first = api.devices();
+    api.setToken('jvs_other');
+    await Promise.all([first, api.devices()]);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('a failed GET is not shared with the next one', async () => {
+    const { api, calls } = setup([reply(500), reply(200, [])]);
+    await expect(api.devices()).rejects.toBeInstanceOf(ApiError);
+    await expect(api.devices()).resolves.toEqual([]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('reuses a push config read from the last few seconds, unless fresh', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const { api, calls } = setup([reply(200, CONFIG), reply(200, CONFIG), reply(200, CONFIG)]);
+      await api.pushConfig();
+      now.mockReturnValue(1_000_000 + PUSH_CONFIG_REUSE_MS - 1);
+      await expect(api.pushConfig()).resolves.toEqual(CONFIG);
+      expect(calls).toHaveLength(1);
+      await api.pushConfig({ fresh: true });
+      expect(calls).toHaveLength(2);
+      now.mockReturnValue(1_000_000 + 2 * PUSH_CONFIG_REUSE_MS);
+      await api.pushConfig();
+      expect(calls).toHaveLength(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a push write drops the reused config; other writes keep it', async () => {
+    const { api, calls } = setup([
+      reply(200, CONFIG),
+      reply(200, {}),
+      reply(200, CONFIG),
+      reply(200, CONFIG),
+    ]);
+    await api.pushConfig();
+    await api.checkEmail();
+    await api.pushConfig();
+    expect(calls).toHaveLength(2);
+    await api.putPushSubscription({ endpoint: 'https://push.test/x', keys: { p256dh: 'p', auth: 'a' } });
+    await api.pushConfig();
+    expect(calls.map((c) => c.url.replace('https://core.test', ''))).toEqual([
+      '/push/config',
+      '/google/check',
+      '/push/subscription',
+      '/push/config',
+    ]);
+  });
+
+  it('a failed push config read is not reused', async () => {
+    const { api, calls } = setup([reply(500), reply(200, CONFIG)]);
+    await expect(api.pushConfig()).rejects.toBeInstanceOf(ApiError);
+    await expect(api.pushConfig()).resolves.toEqual(CONFIG);
+    expect(calls).toHaveLength(2);
   });
 });
