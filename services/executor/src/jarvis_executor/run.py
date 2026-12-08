@@ -122,6 +122,13 @@ def _dlp_findings(payload: dict[str, Any]) -> list[str]:
             "item_id",
         ):
             continue
+        # A top-level string is the output of the proposal's DLP pass
+        # (approvals._redact_strings), so it is rechecked as such (#458): a
+        # link around a marker from that pass isn't read as a new password.
+        # List items had no first pass, so they get the full check.
+        if isinstance(value, str):
+            found += [f.kind for f in redact(value, recheck=True).findings]
+            continue
         values = value if isinstance(value, list) else [value]
         for item in values:
             if isinstance(item, str):

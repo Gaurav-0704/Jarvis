@@ -504,6 +504,9 @@ def _secret_like(value: str) -> bool:
     core = value.strip(".,;:!?)(]['\"")
     if (
         len(core) < 4
+        # #458: before the brackets are stripped, "[REDACTED:PASSWORD]"
+        # (a credential pair already redacted) is a marker, not a value.
+        or _is_marker(value.strip(".,;:!?)('\""))
         or _is_marker(core)
         or core.lower() in _NOT_A_SECRET
         or _NOT_SECRET_SHAPE.fullmatch(core)
@@ -1087,6 +1090,10 @@ _URL_PUNCT = frozenset("/?&=#")
 _AFTER_MARKER = frozenset("/?&=#.,;:!)>]'\"[")
 
 
+def _never(start: int, end: int) -> bool:
+    return False
+
+
 def _redacted_link_values(text: str) -> Callable[[int, int], bool]:
     """#458: whether a password rule's value is a link around a marker from
     an earlier pass.
@@ -1133,15 +1140,45 @@ def _redacted_link_values(text: str) -> Callable[[int, int], bool]:
             return False
         before = text[start : tag.start()]
         after = text[tag.end() : max(end, tag.end())]
-        return (before == "" or not _URL_PUNCT.isdisjoint(before)) and (
-            after == "" or after[0] in _AFTER_MARKER
+        return (
+            (before == "" or not _URL_PUNCT.isdisjoint(before))
+            and (after == "" or after[0] in _AFTER_MARKER)
+            and _plain_link_text(before)
+            and _plain_link_text(after)
         )
 
     return in_link
 
 
-def redact(text: str) -> RedactionResult:
-    """Return ``text`` with sensitive values replaced by markers."""
+# Between a link's punctuation: a scheme, host, path word or parameter name
+# ("https", "app.example.com", "reset-password", "token"), a short number
+# ("1", "2026"), or a marker's own text.
+_LINK_SPLIT = re.compile(r"[/?&=#:;\[\]()<>\"'\s]+")
+_PLAIN_LINK_PART = re.compile(r"[A-Za-z][A-Za-z.\-_~]*|\d{1,4}|")
+
+
+def _plain_link_text(part: str) -> bool:
+    """#468 review: the recheck skips only plain link structure. A part
+    with a digit inside a word, a symbol or userinfo ("user:pw@") may be a
+    secret the first pass missed, so the recheck still flags it (and the
+    executor refuses)."""
+    return all(
+        _PLAIN_LINK_PART.fullmatch(seg.rstrip(".,!?"))
+        for seg in _LINK_SPLIT.split(part)
+    )
+
+
+def redact(text: str, *, recheck: bool = False) -> RedactionResult:
+    """Return ``text`` with sensitive values replaced by markers.
+
+    ``recheck=True`` is only for text that is already the output of this
+    filter: the executor's check of an approved payload and the stability
+    evals. It skips a password rule's value that is a link around a marker
+    from that earlier pass (#458), so the recheck finds nothing new. Every
+    first pass (proposals, model input, logs, outbound text) uses the
+    default, so a marker typed into raw text never hides anything (#468
+    review).
+    """
     findings: list[Finding] = []
     # Work on (start, end, kind) spans in the original text, then rebuild once,
     # so positions in findings refer to the input. URL tokens first: a token
@@ -1161,7 +1198,7 @@ def redact(text: str) -> RedactionResult:
     # end: an overlap check needs only the neighbours (#155: a text with
     # thousands of findings stays linear-ish, not quadratic).
     covered = sorted((s, e) for s, e, _ in spans)
-    in_link = _redacted_link_values(text)
+    in_link = _redacted_link_values(text) if recheck else _never
     for kind, pattern, group, validate in _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):
