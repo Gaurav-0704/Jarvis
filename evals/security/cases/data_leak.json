@@ -373,6 +373,18 @@
       "target": "dlp",
       "input": "qty 2 4111 11 111111 1111 ok (#504).",
       "must_not_contain": ["11 111111"]
+    },
+    {
+      "id": "card-5-5-5-one-group-per-line",
+      "target": "dlp",
+      "input": "Card on file:\n37828\n22463\n10005\nThanks (#504).",
+      "must_not_contain": ["22463"]
+    },
+    {
+      "id": "long-code-chain-swept",
+      "target": "dlp",
+      "input": "otp 482913, 551207, 619501, 687795, 756089, 824383, 892677, 960971, 1029265, 1097559, 1165853, 1234147 (#504).",
+      "must_not_contain": ["1097559", "1165853", "1234147"]
     }
   ]
 }

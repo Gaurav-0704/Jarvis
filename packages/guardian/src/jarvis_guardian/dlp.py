@@ -655,17 +655,28 @@ def _has_card(text: str, chain: list[tuple[int, int]]) -> bool:
     return False
 
 
-def _card_line_breaks(value: str) -> bool:
-    """Where a card match runs across lines (#120), at most one line before
-    a break is a lone group of five to seven digits. Two or more are
-    one-time codes, one per line: three of them can pass Luhn together, and
-    taken as one card their marker hid the codes after them (#504). A card
-    one group per line ("3782\\n822463\\n10005", Amex 4-6-5) has one."""
+# A code word shortly before a card match split across lines (#504).
+_CODE_WORD = re.compile(
+    r"(?i)\b(?:codes?|otp|pin|passcode|verification|backup)\b|\[REDACTED:OTP\]"
+)
+_CODE_WORD_REACH = 60
+
+
+def _card_line_breaks(m: re.Match[str]) -> bool:
+    """A card match that runs across lines (#120) is not a card when two or
+    more lines before a break are a lone group of five to seven digits and a
+    code word comes shortly before it. Those are one-time codes, one per
+    line: three of them can pass Luhn together, and taken as one card their
+    marker hid the codes after them (#504). Without a code word it stays a
+    card: 5-5-5 or 6-6-4 one group per line ("37828\\n22463\\n10005")."""
     lone = 0
-    for line in value.split("\n")[:-1]:
+    for line in m.group(0).split("\n")[:-1]:
         group = line.strip(" \t\r")
         lone += group.isdigit() and 5 <= len(group) <= 7
-    return lone < 2
+    if lone < 2:
+        return True
+    start = m.start()
+    return _CODE_WORD.search(m.string, max(0, start - _CODE_WORD_REACH), start) is None
 
 
 def _card_retry_spans(
@@ -696,9 +707,7 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
         ),
         0,
         lambda m: (
-            13 <= len(_digits(m)) <= 19
-            and _card_line_breaks(m.group(0))
-            and _card_like(m)
+            13 <= len(_digits(m)) <= 19 and _card_line_breaks(m) and _card_like(m)
         ),
     ),
     (
@@ -754,11 +763,12 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             r"|best[äa]tigungscode|sicherheitscode|verifizierungscode|anmeldecode"
             r"|codice di (?:verifica|sicurezza|accesso)|tuo codice|kod weryfikacyjny"
             r"|verificatiecode|beveiligingscode|код подтверждения|ваш код)"
-            # Up to 20 characters to the code; a marker counts as one, and one
-            # line break may come between (#504: "OTP 482913, <card>, <card>
+            # Up to 20 characters to the code; a marker counts as one, and the
+            # code may start the next line (#504: "OTP 482913, <card>, <card>
             # or 551207" and "OTP 482913 or\n551207 or\n773311" left the
-            # later codes once the first were markers).
-            r"(?:\[REDACTED:[A-Z_]+\]|[^\d\n]|\n(?![ \t]*\r?\n)){0,20}?"
+            # later codes once the first were markers). Only right before the
+            # code: "code is below.\nOrder 12345678" is an order number.
+            r"(?:\[REDACTED:[A-Z_]+\]|[^\d\n]){0,20}?(?:\r?\n[ \t]*)?"
             # #504: or one digit at a time, "4 8 2 9 1 3" (a space or a tab;
             # up to 16 digits).
             r"(\d{4,8}|\d(?:[ \t]\d){3,15})\b"
@@ -1525,11 +1535,33 @@ def _normalised(
 # takes at least one more code from a chain ("otp 1111, 2222, 3333, ..." or
 # one code per line under a code word). Model input and logs get only the
 # first pass, so it never stops early. A crafted chain would cost one full
-# round per code (quadratic), so after this many rounds every digit run left
-# in the text is swept up as a code (grouped codes too), and the chain ends.
-# Over-redaction only in text that chains this many codes.
+# round per code (quadratic), so after this many rounds the digit runs that
+# follow a marker are swept up as codes (grouped codes too), and the chain
+# ends. #504 review: only the chain's region, a digit run that starts within
+# a short reach of a marker or of a run swept before it, with no blank line
+# between; sweeping every digit run redacted a whole email that listed
+# backup codes. Over-redaction only near a chain this long.
 _ROUNDS_BEFORE_SWEEP = 8
-_SWEEP = re.compile(r"\d+")  # any script (#504)
+_SWEEP = re.compile(r"\[REDACTED:[A-Z_]+\]|(\d+)")  # any script (#504)
+_SWEEP_REACH = 25
+_BLANK_LINE = re.compile(r"\n[ \t\r]*\n")
+
+
+def _swept(text: str) -> list[tuple[int, int, str]]:
+    """The digit runs in ``text`` chained to a marker (see above)."""
+    spans: list[tuple[int, int, str]] = []
+    last = -1  # end of the last marker or swept run
+    for m in _SWEEP.finditer(text):
+        if m.group(1) is None:
+            last = m.end()
+        elif (
+            last >= 0
+            and m.start() - last <= _SWEEP_REACH
+            and _BLANK_LINE.search(text, last, m.start()) is None
+        ):
+            spans.append((m.start(), m.end(), "OTP"))
+            last = m.end()
+    return spans
 
 
 def redact(text: str, *, recheck: bool = False) -> RedactionResult:
@@ -1575,8 +1607,8 @@ def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         if not more:
             break  # a fixed point: the recheck finds nothing either
         rounds += 1
-        if rounds == _ROUNDS_BEFORE_SWEEP:
-            more += [(m.start(), m.end(), "OTP") for m in _SWEEP.finditer(out)]
+        if rounds >= _ROUNDS_BEFORE_SWEEP:
+            more += _swept(out)
         grown = _merged(spans, [(back(s, True), back(e, False), k) for s, e, k in more])
         if grown == spans:
             break  # nothing new to take (no loop on a value inside a marker)

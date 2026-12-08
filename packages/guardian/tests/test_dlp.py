@@ -1696,3 +1696,42 @@ def test_an_amex_one_group_per_line_is_still_a_card(sep: str) -> None:
 )
 def test_ordinary_text_near_the_chain_rules_is_left_alone(text: str) -> None:
     assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your verification code is below.\nOrder 12345678",
+        "otp is ready\nRoom 12345",
+    ],
+)
+def test_a_code_word_reaches_the_next_line_only_for_the_code(text: str) -> None:
+    """#504 review: a line break anywhere in the 20 characters took the
+    first number on the next line, whatever came before it."""
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize("cut", ["\n\n", "\n\nThanks.\n"])
+def test_the_sweep_stays_near_the_chain(cut: str) -> None:
+    """#504 review: past 8 rounds every digit run in the text was swept,
+    so an email that listed backup codes lost its dates and totals too."""
+    codes = _codes(12)
+    tail = "Generated on 2026-12-08. Order 12345678, total 4599."
+    out = _stable("Your backup codes:\n" + "\n".join(codes) + cut + tail)
+    assert not any(c in out for c in codes) and out.endswith(tail), out
+
+
+def test_a_long_chain_after_one_code_word_is_still_swept() -> None:
+    codes = _codes(30)
+    out = _stable("otp " + ", ".join(codes) + ".")
+    assert not any(c in out for c in codes), out
+
+
+@pytest.mark.parametrize(
+    "groups", [("37828", "22463", "10005"), ("411111", "111111", "1111")]
+)
+def test_a_card_one_long_group_per_line_is_a_card(groups: tuple[str, ...]) -> None:
+    """#504 review: the codes-per-line check rejected these 5-5-5 and 6-6-4
+    cards, which main caught. It applies only after a code word."""
+    assert _stable("\n".join(groups)) == marker("CARD")
+    assert _stable("Card on file:\n" + "\n".join(groups)).endswith(marker("CARD"))
