@@ -1,6 +1,8 @@
 """The redactor sidecar's HTTP server (#155, ADR 0033).
 
-* ``POST /redact`` ``{"texts": [...]}`` -> ``{"texts": [...], "kinds": [[...]]}``
+* ``POST /redact`` ``{"texts": [...], "scope": "..."}``
+  -> ``{"texts": [...], "kinds": [[...]]}``. ``scope`` is optional: the
+  caller's partition of the result cache (#280).
 * ``GET /health`` -> ``{"ok": true}``
 
 Every route needs ``Authorization: Bearer <token>`` (CLAUDE.md rule 13), the
@@ -22,6 +24,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from jarvis_redactor.cache import MAX_SCOPE, ResultCache
 from jarvis_redactor.detector import Detect, apply
 
 logger = logging.getLogger("jarvis_redactor")
@@ -41,8 +44,12 @@ BUSY_WAIT = 15.0  # plus up to ~40 s of scoring: inside the core's 60 s
 WORK_DEADLINE = 58.0
 
 
-def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
-    """A request handler bound to ``token`` and ``detect``."""
+def make_handler(
+    token: str, detect: Detect, cache: ResultCache | None = None
+) -> type[BaseHTTPRequestHandler]:
+    """A request handler bound to ``token`` and ``detect``, with a result
+    cache shared by its requests (#280)."""
+    results = cache if cache is not None else ResultCache()
     if len(token) < 32:
         msg = "the redactor token must be at least 32 characters"
         raise ValueError(msg)
@@ -106,39 +113,56 @@ def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
             try:
                 body = json.loads(self.rfile.read(length))
                 texts = body["texts"]
+                scope = body.get("scope", "")
                 if (
                     not isinstance(texts, list)
                     or len(texts) > MAX_TEXTS
                     or not all(isinstance(t, str) for t in texts)
+                    or not isinstance(scope, str)
+                    or len(scope) > MAX_SCOPE
                 ):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
                 return
-            out_texts: list[str] = []
-            out_kinds: list[list[str]] = []
+            # Texts scored before come from the cache; only the rest are
+            # scored, and a request with nothing new takes no slot (#280).
+            done: list[tuple[str, list[str]] | None] = [
+                results.get(scope, text) for text in texts
+            ]
             arrived = time.monotonic()
-            if not slots.acquire(timeout=BUSY_WAIT):
-                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"})
-                return
-            try:
-                for text in texts:
-                    # The core gives up after 60 s: stop then and free the
-                    # slot for the next request (checked between texts; one
-                    # text is at most 30,000 words, about 40 s).
-                    if time.monotonic() - arrived > WORK_DEADLINE:
-                        self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "late"})
-                        return
-                    redacted, kinds = apply(text, detect(text))
-                    out_texts.append(redacted)
-                    out_kinds.append(kinds)
-            except Exception as exc:
-                logger.error("detect failed", extra={"error": type(exc).__name__})
-                self._send(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detect_failed"})
-                return
-            finally:
-                slots.release()
-            self._send(HTTPStatus.OK, {"texts": out_texts, "kinds": out_kinds})
+            if any(item is None for item in done):
+                if not slots.acquire(timeout=BUSY_WAIT):
+                    self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"})
+                    return
+                try:
+                    for i, text in enumerate(texts):
+                        if done[i] is not None:
+                            continue
+                        # The core gives up after 60 s: stop then and free the
+                        # slot for the next request (checked between texts;
+                        # one text is at most 30,000 words, about 40 s).
+                        if time.monotonic() - arrived > WORK_DEADLINE:
+                            self._send(
+                                HTTPStatus.SERVICE_UNAVAILABLE, {"error": "late"}
+                            )
+                            return
+                        redacted, kinds = apply(text, detect(text))
+                        results.put(scope, text, redacted, kinds)
+                        done[i] = (redacted, kinds)
+                except Exception as exc:
+                    logger.error("detect failed", extra={"error": type(exc).__name__})
+                    self._send(
+                        HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "detect_failed"}
+                    )
+                    return
+                finally:
+                    slots.release()
+            out = [item for item in done if item is not None]
+            self._send(
+                HTTPStatus.OK,
+                {"texts": [t for t, _ in out], "kinds": [k for _, k in out]},
+            )
 
         def do_PUT(self) -> None:
             if self._authorised():
@@ -149,6 +173,12 @@ def make_handler(token: str, detect: Detect) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def serve(host: str, port: int, token: str, detect: Detect) -> ThreadingHTTPServer:
+def serve(
+    host: str,
+    port: int,
+    token: str,
+    detect: Detect,
+    cache: ResultCache | None = None,
+) -> ThreadingHTTPServer:
     """A server ready to ``serve_forever()``."""
-    return ThreadingHTTPServer((host, port), make_handler(token, detect))
+    return ThreadingHTTPServer((host, port), make_handler(token, detect, cache))

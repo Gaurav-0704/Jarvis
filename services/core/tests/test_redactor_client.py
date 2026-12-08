@@ -49,6 +49,19 @@ async def test_sends_the_token_and_returns_texts_and_kinds() -> None:
     assert out == [("A", []), ("B", [])]
     assert seen[0].headers["Authorization"] == f"Bearer {TOKEN}"
     assert str(seen[0].url) == "http://redactor:8080/redact"
+    assert "scope" not in json.loads(seen[0].content)  # none given, none sent
+
+
+async def test_sends_the_scope_so_the_sidecar_keeps_owners_apart() -> None:
+    """#280: the sidecar's result cache is partitioned by this scope."""
+    bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(200, json={"texts": ["a"], "kinds": [[]]})
+
+    await _client(handler).redact(["a"], scope="owner-1")
+    assert bodies == [{"texts": ["a"], "scope": "owner-1"}]
 
 
 @pytest.mark.parametrize(

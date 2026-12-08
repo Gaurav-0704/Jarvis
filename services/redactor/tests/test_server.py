@@ -11,10 +11,12 @@ import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from jarvis_redactor import server as srv
 from jarvis_redactor.__main__ import read_token, verify
+from jarvis_redactor.cache import ResultCache
 from jarvis_redactor.detector import apply, kind
 
 TOKEN = "t" * 40  # a test token, not a real one
@@ -98,7 +100,14 @@ def test_health_with_the_token(base: tuple[str, int]) -> None:
 
 @pytest.mark.parametrize(
     "body",
-    [{"texts": "not a list"}, {"texts": [1]}, {"nope": []}, {"texts": ["x"] * 65}],
+    [
+        {"texts": "not a list"},
+        {"texts": [1]},
+        {"nope": []},
+        {"texts": ["x"] * 65},
+        {"texts": ["x"], "scope": 7},
+        {"texts": ["x"], "scope": "s" * 65},
+    ],
 )
 def test_bad_bodies_are_refused(base: tuple[str, int], body: object) -> None:
     assert _call(base, "POST", "/redact", body)[0] == 400
@@ -129,6 +138,84 @@ def test_a_failing_detector_is_a_500_so_the_core_fails_closed() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _counting_server(cache: ResultCache | None = None) -> tuple[Any, list[str]]:
+    scored: list[str] = []
+
+    def detect(text: str) -> list[FakeSpan]:
+        scored.append(text)
+        return fake_detect(text)
+
+    server = srv.serve("127.0.0.1", 0, TOKEN, detect, cache)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, scored
+
+
+def test_only_new_texts_are_scored_and_answers_are_the_same() -> None:
+    """#280: a conversation is sent whole on every model call; texts the
+    sidecar has scored come from its cache, in order, with the same answer."""
+    server, scored = _counting_server()
+    try:
+        first = _call(
+            server.server_address,
+            "POST",
+            "/redact",
+            {"texts": ["at Baker Street", "hello"], "scope": "a"},
+        )
+        again = _call(
+            server.server_address,
+            "POST",
+            "/redact",
+            {"texts": ["at Baker Street", "hello", "pw hunter2"], "scope": "a"},
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert scored == ["at Baker Street", "hello", "pw hunter2"]
+    assert first[0] == again[0] == 200
+    assert again[1]["texts"][:2] == first[1]["texts"]  # type: ignore[index]
+    assert again[1]["kinds"][:2] == first[1]["kinds"]  # type: ignore[index]
+    assert again[1]["texts"][2] == "pw [REDACTED:MODEL_PASSWORD]"  # type: ignore[index]
+
+
+def test_each_scope_has_its_own_cache() -> None:
+    """One owner's texts never come back as another's hit (a hit is faster)."""
+    server, scored = _counting_server()
+    try:
+        for scope in ("a", "b", "a"):
+            _call(
+                server.server_address,
+                "POST",
+                "/redact",
+                {"texts": ["same text"], "scope": scope},
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert scored == ["same text", "same text"]  # a, then b; a again is a hit
+
+
+def test_the_cache_is_bounded_least_recently_used_first() -> None:
+    cache = ResultCache(max_entries=2, max_bytes=10)
+    cache.put("s", "one", "1", [])
+    cache.put("s", "two", "2", [])
+    assert cache.get("s", "one") == ("1", [])  # now most recent
+    cache.put("s", "three", "3", [])
+    assert cache.get("s", "two") is None and len(cache) == 2
+    # Bytes bound too: a result over the whole budget is never kept, and a
+    # big one pushes older ones out.
+    cache.put("s", "huge", "x" * 11, [])
+    assert cache.get("s", "huge") is None
+    cache.put("s", "big", "y" * 9, ["K"])
+    assert cache.get("s", "big") == ("y" * 9, ["K"])
+    # 1 + 1 + 9 bytes is over 10: the oldest ("one") went, "three" fits.
+    assert cache.get("s", "one") is None and cache.get("s", "three") == ("3", [])
+    # Callers get copies: changing one doesn't change the cache.
+    got = cache.get("s", "big")
+    assert got is not None
+    got[1].append("X")
+    assert cache.get("s", "big") == ("y" * 9, ["K"])
 
 
 def test_a_short_token_is_refused() -> None:

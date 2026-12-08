@@ -375,11 +375,15 @@ class FakeSecondLayer:
 
     def __init__(self, fail: Exception | None = None, answer: object = None) -> None:
         self.seen: list[list[str]] = []
+        self.scopes: list[str | None] = []
         self.fail = fail
         self.answer = answer
 
-    async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+    async def redact(
+        self, texts: Sequence[str], *, scope: str | None = None
+    ) -> list[tuple[str, list[str]]]:
         self.seen.append(list(texts))
+        self.scopes.append(scope)
         if self.fail is not None:
             raise self.fail
         if self.answer is not None:
@@ -424,6 +428,8 @@ async def test_second_layer_runs_after_the_regex_and_before_the_provider(
     assert (
         "MODEL_STREET_ADDRESS" in resp.redacted_kinds and "CARD" in resp.redacted_kinds
     )
+    # The layer's cache is kept per owner (#280).
+    assert layer.scopes == [OWNER.hex]
 
 
 @pytest.mark.parametrize(
@@ -461,7 +467,9 @@ async def test_a_second_layer_that_drops_a_regex_marker_refuses_the_call(
     from jarvis_agents.gateway import RedactionUnavailableError
 
     class PutsItBack(FakeSecondLayer):
-        async def redact(self, texts: Sequence[str]) -> list[tuple[str, list[str]]]:
+        async def redact(
+            self, texts: Sequence[str], *, scope: str | None = None
+        ) -> list[tuple[str, list[str]]]:
             return [(t.replace("[REDACTED:CARD]", CARD), []) for t in texts]
 
     provider = FakeProvider()
