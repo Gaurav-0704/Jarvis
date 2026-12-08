@@ -333,6 +333,12 @@ def address_allowed(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
+        if any(ip in net for net in _TUNNELLED):
+            # A 6to4 relay, a Teredo server or a local NAT64 sends the packet
+            # on to an IPv4 address, and Python releases disagree on whether
+            # these prefixes are global, so none is allowed whatever the
+            # stdlib says (#181).
+            return False
         embedded = _embedded_ipv4(ip)
         if embedded is not None:
             # Judge the IPv4 address the packet really reaches: a mapped,
@@ -344,15 +350,28 @@ def address_allowed(address: str) -> bool:
 
 _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 _V4_COMPAT = ipaddress.IPv6Network("::/96")
+_6TO4 = ipaddress.IPv6Network("2002::/16")
+_TEREDO = ipaddress.IPv6Network("2001::/32")
+# RFC 8215 local-use NAT64: where the IPv4 address sits depends on the
+# operator's prefix length, so it can't be read out; refused outright.
+_LOCAL_NAT64 = ipaddress.IPv6Network("64:ff9b:1::/48")
+# SIIT IPv4-translated addresses (RFC 2765, ``::ffff:0:a.b.c.d``).
+_SIIT = ipaddress.IPv6Network("::ffff:0:0:0/96")
+_TUNNELLED = (_6TO4, _TEREDO, _LOCAL_NAT64)
 
 
 def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     """The IPv4 address inside an IPv4-mapped (``::ffff:a.b.c.d``), NAT64
-    well-known prefix (``64:ff9b::a.b.c.d``) or deprecated IPv4-compatible
-    (``::a.b.c.d``) address."""
+    well-known prefix (``64:ff9b::a.b.c.d``), SIIT (``::ffff:0:a.b.c.d``),
+    6to4 (``2002:aabb:ccdd::``), Teredo (the client address) or deprecated
+    IPv4-compatible (``::a.b.c.d``) address (#181)."""
     if ip.ipv4_mapped is not None:
         return ip.ipv4_mapped
-    if ip in _NAT64 or ip in _V4_COMPAT:
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    if ip.teredo is not None:
+        return ip.teredo[1]
+    if ip in _NAT64 or ip in _SIIT or ip in _V4_COMPAT:
         return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return None
 
@@ -587,6 +606,8 @@ def self_address_allowed(address: str) -> bool:
     if ip.is_loopback:  # ::1 too, before it reads as the IPv4-compatible 0.0.0.1
         return True
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _LOCAL_NAT64:
+            return False  # the IPv4 address inside can't be read out (#181)
         embedded = _embedded_ipv4(ip)
         if embedded is not None:
             ip = embedded

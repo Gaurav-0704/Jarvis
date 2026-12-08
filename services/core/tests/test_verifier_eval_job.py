@@ -43,13 +43,17 @@ def factory(migrated_engine: Engine) -> sessionmaker[Session]:
 
 
 @pytest.fixture
-def allow_here(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Let the eval run in the test environment (it is staging-only)."""
+def allow_here(
+    monkeypatch: pytest.MonkeyPatch, app_settings: Settings
+) -> Iterator[None]:
+    """Let the eval run in the test environment (it is staging-only), with
+    developer tools on."""
     monkeypatch.setattr(
         verifier_eval,
         "ALLOWED_ENVIRONMENTS",
         frozenset({Environment.STAGING, Environment.TEST}),
     )
+    monkeypatch.setattr(app_settings, "developer_tools", True)
     yield
 
 
@@ -262,6 +266,7 @@ def test_the_job_itself_refuses_outside_staging(
         "ALLOWED_ENVIRONMENTS",
         frozenset({Environment.STAGING, Environment.TEST}),
     )
+    monkeypatch.setattr(app_settings, "developer_tools", True)
     assert client.post("/verifications/eval", headers=h).status_code == 202
     monkeypatch.setattr(
         verifier_eval, "ALLOWED_ENVIRONMENTS", frozenset({Environment.STAGING})
@@ -274,6 +279,46 @@ def test_the_job_itself_refuses_outside_staging(
 
 def test_only_staging_is_allowed() -> None:
     assert frozenset({Environment.STAGING}) == verifier_eval.ALLOWED_ENVIRONMENTS
+
+
+@pytest.mark.parametrize(
+    ("environment", "developer", "shown"),
+    [
+        (Environment.STAGING, True, True),  # control
+        (Environment.STAGING, False, False),
+        (Environment.PRODUCTION, True, False),
+        (Environment.LOCAL, True, False),
+    ],
+)
+def test_the_eval_needs_staging_and_developer_tools(
+    client: TestClient,
+    factory: sessionmaker[Session],
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: Environment,
+    developer: bool,
+    shown: bool,
+) -> None:
+    """#378: hidden from the owner, and refused, unless both are set."""
+    _install(client, factory)
+    _, h = _owner(migrated_engine, app_settings)
+    monkeypatch.setattr(app_settings, "environment", environment)
+    monkeypatch.setattr(app_settings, "developer_tools", developer)
+    r = client.get("/verifications/eval/available", headers=h)
+    assert r.status_code == 200 and r.json() == {"available": shown}
+    started = client.post("/verifications/eval", headers=h)
+    if shown:
+        assert started.status_code == 202, started.text
+    else:
+        code = (
+            "developer_only" if environment is Environment.STAGING else "staging_only"
+        )
+        assert (started.status_code, started.json()["detail"]) == (403, code)
+
+
+def test_whether_the_eval_shows_needs_a_session(client: TestClient) -> None:
+    assert client.get("/verifications/eval/available").status_code == 401
 
 
 def test_a_budget_refusal_mid_run_is_recorded_as_budget(

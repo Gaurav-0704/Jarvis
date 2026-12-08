@@ -15,7 +15,7 @@ jest.mock('expo-router', () => ({
   Stack: { Screen: (props: { options: Record<string, unknown> }) => mockScreen(props) },
 }));
 jest.mock('@/auth/AuthContext', () => ({
-  useAuth: () => ({ call: () => new Promise(() => undefined) }),
+  useAuth: () => ({ call: () => new Promise(() => undefined), state: { status: 'signedOut' } }),
 }));
 jest.mock('@/theme', () => {
   const actual = jest.requireActual('@/theme');

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -72,11 +73,34 @@ def test_host_allowlist(purpose: Purpose, host: str, allowed: bool) -> None:
         ("fd00:ec2::254", False),
         ("::ffff:10.0.0.1", False),  # IPv4-mapped private
         ("::ffff:169.254.169.254", False),
+        ("64:ff9b::a9fe:a9fe", False),  # NAT64 of the metadata service
+        # 6to4 (2002::/16) carries an IPv4 address in bits 16-48; a relay
+        # sends the packet there, so none is allowed (#181).
+        ("2002:a9fe:a9fe::1", False),  # metadata
+        ("2002:a00:1::1", False),  # 10.0.0.1
+        ("2002:808:808::1", False),  # even a public IPv4 inside
+        # Other IPv6 forms that carry an IPv4 address (review of #181):
+        ("::ffff:0:a9fe:a9fe", False),  # SIIT IPv4-translated metadata
+        ("::ffff:0:a00:1", False),  # SIIT IPv4-translated 10.0.0.1
+        ("2001:0:4136:e378:8000:63bf:5601:5601", False),  # Teredo, metadata
+        ("64:ff9b:1::a9fe:a9fe", False),  # local-use NAT64 (RFC 8215)
         ("not-an-ip", False),
     ],
 )
 def test_address_checks(address: str, allowed: bool) -> None:
     assert egress.address_allowed(address) is allowed
+
+
+def test_6to4_is_refused_whatever_the_stdlib_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python releases have disagreed on whether 2002::/16 is global; the
+    egress rule must not depend on which one runs (#181)."""
+    monkeypatch.setattr(ipaddress.IPv6Address, "is_global", property(lambda _: True))
+    assert egress.address_allowed("2607:f8b0:4005:80a::200a")  # control
+    assert not egress.address_allowed("2002:a9fe:a9fe::1")
+    assert not egress.address_allowed("2002:808:808::1")
+    assert not egress.address_allowed("2001:0:4136:e378:8000:63bf:5601:5601")
 
 
 def test_allowed_request_goes_through() -> None:
