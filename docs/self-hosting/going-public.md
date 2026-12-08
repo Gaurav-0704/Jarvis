@@ -1,5 +1,7 @@
 # Going public: the owner's checklist
 
+**Done 2026-12-08: option (a)** (the existing repository was made public, history kept). Taking CI off the laptop runner (the step PR #426 proposed as a new step 12) was done via #476: CI is back on GitHub-hosted runners. Step 16 (GitHub Pages) was **skipped** by the owner: the privacy policy stays in the repository. Steps 14-15: the owner to confirm (`docs/OWNER_ACTIONS.md` #1 and #13). Decisions: ADR 0044. The steps below are kept as a record.
+
 Phase 11 slice 3 (#276), decisions D10 and D11, ADR 0039. Nothing here changes the repository by itself: every step is yours, in the order below. The repository stays private until step 13.
 
 ## What the scan found (2026-12-06)
@@ -84,7 +86,7 @@ You should see: "Clean in every ref", or only lines you chose to accept.
 If not: send the summary lines.
 
 Step 9: Update the ruleset plan if you added CI jobs.
-Where: nothing to run. The required checks in step 14 are the CI job names today:
+Where: nothing to run. The required checks in step 14 are the CI job names today (2026-12-08 list, with `Changed areas` and `CI result`: `docs/OWNER_ACTIONS.md` #1):
 - `Python (ruff, mypy, pytest)`
 - `Smoke test (core + fake model)`
 - `Core image (build, run, probe)`
@@ -137,7 +139,7 @@ Where: Settings > Code security. Turn on:
 You should see: each one "Enabled".
 If not: send which one isn't.
 
-Step 16: Publish the privacy policy (D9).
+Step 16: Publish the privacy policy (D9). **Skipped (owner, 2026-12-08):** no Pages site; the policy stays in the repository.
 Where: Settings > Pages > Build and deployment > Deploy from a branch > `main`, folder `/docs` > Save. (`docs/_config.yml` excludes everything but the policy from the published site, so the other docs aren't put through Jekyll's templating.)
 You should see: after a few minutes, the policy at `https://gaurav-0704.github.io/Jarvis/privacy-policy`, and no other page there.
 If not: send what the Pages tab shows.

@@ -1,4 +1,6 @@
 # GitHub Pages for docs/ (Phase 11, D9): publish only the privacy policy.
+# D9 deferred 2026-12-08: no Pages site; policy stays in the repo (ADR 0044).
+# Kept so a later Pages site publishes only the policy.
 # Everything else in docs/ is read on GitHub itself; excluded here, it isn't
 # put through Jekyll's templating (which would blank `${{ ... }}` in deploy.md).
 exclude:
