@@ -61,3 +61,13 @@ def test_an_unreviewed_copyleft_package_is_a_problem(lic: ModuleType) -> None:
     # The reviewed exception covers only the named package.
     assert lic.problems([("psycopg", "3.2", "LGPL-3.0-only")]) == []
     assert lic.problems([("otherlib", "1", "LGPL-3.0-only")])
+
+
+def test_copied_data_is_allowed_and_ships_its_licence(lic: ModuleType) -> None:
+    """#448: data copied into the repo carries its licence text, and the
+    licence is on the allowed list."""
+    assert lic.DATA  # control: there is data to check
+    for what, _source, licence, here, text in lic.DATA:
+        assert lic.allowed(licence), what
+        for path in (here, text):
+            assert (ROOT / path.strip("`")).is_file(), path
