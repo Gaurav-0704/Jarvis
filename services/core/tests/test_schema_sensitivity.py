@@ -168,6 +168,11 @@ NOT_SENSITIVE: dict[str, str] = {
     "emergency_calls.provider_ref": "the telephony provider's call id",
     "freebusy_answers.status": CODE,
     "freebusy_answers.reason": "a refusal or error code, never text",
+    "federation_meetings.role": CODE + " (sent or received)",
+    "federation_meetings.status": CODE,
+    "federation_meetings.reason": "a refusal or error code, never text",
+    "federation_meetings.msg_id": "an envelope id (128-bit hex, checked)",
+    "federation_meetings.event_ref": "the Google event id (from the row's own id)",
     "google_connections.calendar_id": "the id Google gave the assistant's own calendar",
     "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "

@@ -150,7 +150,7 @@ def test_every_refusal_is_the_same_generic_error(world: World, attack: str) -> N
     elif attack == "unpaired":
         wire = _send(world, sender_handle=new_handle())
     elif attack == "kind_not_implemented":
-        wire = _send(world, kind="meeting_request", payload={})
+        wire = _send(world, kind="list_change", payload={})
     elif attack == "bad_payload":
         wire = _send(world, payload={"text": "x", "act": "now"})
     else:
