@@ -185,10 +185,7 @@ Each view character keeps the span of the original characters it came from. A ro
 - 25 new `data_leak.json` cases in this slice.
 
 ### A card after a PIN or password word (#522)
-- **Known gap:** a card split by a dash and a line break ("4111-
-1111-
-1111-
-1111") isn't caught, with or without a password word, as on `main`.
+- **Fixed in #527:** a card split by a dash and a line break (see below).
 - **What leaked:** a card right after "pin", "PIN:", "passcode", "password" or "pwd", with its groups split by a dash and spaces (" - ", " -", "- "). 4-12 of its digits stayed in plain text. The PASSWORD rule took the first group alone as the PIN, and its span split the card's chain. The second card retry (#504) read only through code spans.
 - **Fix:** the card retry can also read through password spans as well as code spans. A card found there replaces them, and the span keeps the kind it replaced, a code's first.
   - **Never less than `main`.** That read changes what later rounds see. Run alone, it lost values that the rounds without it took: a card read through a password glued to letters ("pwd Xy7 - ..."), codes that the "OTP" markers' chain reached, and a card that a later round would find. So the rounds first run without it, exactly as on `main`. Only when they found a password do the rounds also run with it, from the original text. The union of the two then reruns to a fixed point, and the recheck reads with it. Every value that `main` takes stays taken.
@@ -201,6 +198,16 @@ Each view character keeps the span of the original characters it came from. A ro
 - **Cost:** text with no password costs the same as on `main`. Text with a password runs the rounds twice; the cost stays linear.
   - 100 KB of "pin 4111 - ..." takes 1.2 s (0.45 s on `main`).
   - 100 KB of "pin" followed by dashed groups takes 0.37 s (0.18 s on `main`).
+
+### A card one group per line with a dash at each break (#527)
+- **What leaked:** a card written one group per line with a dash at the end or start of each line ("4111-" then "1111-" on the next line, and so on), whole, with or without a word before it. The CARD rule and the card retry's chains read a dash or a line break between groups, but not both together.
+- **Fix:** a dashed reading where a dash next to a line break joins groups just as a line break does, with the same limits. A line break joins only after a group of four or eight, and one-group-per-line cards keep their group-length checks (#504).
+  - **Never less than `main`.** The dashed reading also changes what later rounds see: longer runs and other card stretches. Run alone, it left digits that `main` redacted in about 0.4% of mixed fuzz inputs. So it is a stage of its own, on top of `main`'s full fixed point (#522 included), and it runs only for text with a dash next to a line break. Without one, both readings are the same. The union then reruns to a fixed point, and the recheck reads with it.
+- **Tests:** 160 combinations: 8 dash-and-line-break separators, 5 card shapes (4-4-4-4, 4-2-6-4, 8-8, Amex 4-6-5, 4-4-4-3), and 4 lead-ins ("", "pin", "card:", "see"). All leaked on `main`; none leak now. Short numbers, dates, ranges and phone numbers with a dash at the line end are left alone. There are 4 new `data_leak.json` cases, all of which leak on `main`.
+- **Fuzz against `main`:** 129,000 inputs, covering cards in every shape split by dashes, line breaks and both, short groups, code and password words, bullets, and the #522 reviewers' fuzzers. No input leaves a digit that `main` redacted. There are no recheck findings, no overlapping spans and no exceptions.
+- **Over-redaction:** ordinary lists with a dash at each line end (dates, ranges, phone numbers) are read like the same text with plain line breaks on `main`. Where some lines pass Luhn together as a card, they are redacted. On 20,000 such lists, 1,544 are redacted somewhere; with plain line breaks, `main` redacts 1,520.
+- **Cost:** text with no dash next to a line break costs the same as on `main`. Text with one runs `main`'s rounds and then the dashed rounds, still linear. 140 KB of dash-broken groups takes 0.70 s (0.28 s on `main`).
+- **Known gap:** a 4-4-4-2-2 card right after another number, whose first 14 digits pass Luhn by chance, leaves its last group of two. `main` does the same for this shape with plain line breaks.
 
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.

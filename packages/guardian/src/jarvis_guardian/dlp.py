@@ -590,15 +590,29 @@ def _card_like(m: re.Match[str]) -> bool:
 # review). Luhn-valid digits glued to letters count, as in the CARD rule.
 _DIGIT_GROUP = re.compile(r"[0-9]+")
 _CHAIN_GAP = re.compile(r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*")
+# #527: with ``dashes``, a line break with a dash before or after it
+# ("4111-\n1111-\n...") joins as a line break does, with the same limits
+# (see :func:`_fixed_point`).
+_CHAIN_GAP_DASHED = re.compile(
+    r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*(?:-[ \t]*)?\r?\n[ \t]*(?:-[ \t]*)?"
+)
+# A dash next to a line break: the only text the dashed reading changes.
+_DASH_BREAK = re.compile(r"-[ \t]*\r?\n|\n[ \t]*-")
 _CARD_GROUPS_MAX = 5  # 4-4-4-4-3, the most groups a card is written in
 
 
 def _digit_chains(
-    text: str, covered: list[tuple[int, int]], *, any_line: bool = False
+    text: str,
+    covered: list[tuple[int, int]],
+    *,
+    any_line: bool = False,
+    dashes: bool = True,
 ) -> list[list[tuple[int, int]]]:
     """Runs of digit groups joined by short gaps. A line break joins only
     after a group of four or eight, unless ``any_line`` (#504: see
-    :func:`_card_retry_spans`)."""
+    :func:`_card_retry_spans`). With ``dashes``, a line break with a dash
+    next to it joins as well (#527)."""
+    gaps = _CHAIN_GAP_DASHED if dashes else _CHAIN_GAP
     chains: list[list[tuple[int, int]]] = []
     chain: list[tuple[int, int]] = []
     for g in _DIGIT_GROUP.finditer(text):
@@ -611,7 +625,7 @@ def _digit_chains(
                 chains.append(chain)
             chain = []  # taken by a rule: a break, like its marker
             continue
-        gap = _CHAIN_GAP.fullmatch(text, chain[-1][1], start) if chain else None
+        gap = gaps.fullmatch(text, chain[-1][1], start) if chain else None
         if chain and (
             gap is None
             # A line break joins only after a group of four or eight, as in
@@ -677,7 +691,7 @@ _LINE_CARD_GROUPS = frozenset((2, 3, 4, 5, 6, 8))
 
 
 def _card_retry_spans(
-    text: str, covered: list[tuple[int, int]]
+    text: str, covered: list[tuple[int, int]], *, dashes: bool = True
 ) -> list[tuple[int, int]]:
     """Whole digit chains that hold a card (#473): the neighbours go too, so
     no leftover digits form a new number on the recheck.
@@ -695,12 +709,15 @@ def _card_retry_spans(
     review)."""
     spans = [
         (chain[0][0], chain[-1][1])
-        for chain in _digit_chains(text, covered)
+        for chain in _digit_chains(text, covered, dashes=dashes)
         if _has_card(text, chain)
     ]
-    narrow = [(chain[0][0], chain[-1][1]) for chain in _digit_chains(text, covered)]
+    narrow = [
+        (chain[0][0], chain[-1][1])
+        for chain in _digit_chains(text, covered, dashes=dashes)
+    ]
     starts = [s for s, _ in narrow]
-    for chain in _digit_chains(text, covered, any_line=True):
+    for chain in _digit_chains(text, covered, any_line=True, dashes=dashes):
         if not any("\n" in text[a[1] : b[0]] for a, b in itertools.pairwise(chain)):
             continue  # one line: the chains above already cover it
         for lo, hi in _card_stretches(text, chain):
@@ -1131,6 +1148,22 @@ _RULES: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
             or (m.group(0).isupper() and "-" in m.group(0))
         ),
     ),
+]
+
+# #527: the CARD rule with a dash before or after a line break too
+# ("4111-\n1111-\n..."), read only with ``dashes`` (see :func:`_fixed_point`).
+_RULES_DASHED: list[tuple[str, re.Pattern[str], int, _Validator | None]] = [
+    (
+        "CARD",
+        re.compile(
+            r"(?<![\d-])\d(?:(?:[ -]|[ \t]*(?:-[ \t]*)?\r?\n[ \t]*(?:-[ \t]*)?)?\d)"
+            r"{12,18}(?![\d-])"
+            r"|(?<![\d./-])\d{4}(?:([./])\d{4}){2}\1\d{4}(?![\d-]|[./]\d)"
+        ),
+        _RULES[0][2],
+        _RULES[0][3],
+    ),
+    *_RULES[1:],
 ]
 
 
@@ -1687,27 +1720,46 @@ def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     without it took (#522 reviews). So the rounds run without it first;
     only when they found a password do they also run with it, from the
     text, and the union reruns to a fixed point. Every value the rounds
-    without it take stays taken."""
+    without it take stays taken.
+
+    #527: a card one group per line with a dash at each break ("4111-\\n
+    1111-\\n...") is read with ``dashes``: a dash next to a line break joins
+    groups as the line break does. That reading too changes what later
+    rounds see (longer runs, other card stretches), so it is a stage of its
+    own on top: only for text with a dash next to a line break (without
+    one, both readings are the same, and so is the redacted text), from the
+    text, and the union with everything above reruns to a fixed point."""
     if recheck:
         return _one_pass(text, recheck=True)
     spans = _rounds(
-        text, _one_pass(text, recheck=False, passwords=False), passwords=False
+        text,
+        _one_pass(text, recheck=False, passwords=False, dashes=False),
+        passwords=False,
+        dashes=False,
     )
-    if not any(k == "PASSWORD" for _, _, k in spans):
-        return spans  # the read through passwords has nothing to read
-    more = _rounds(text, _one_pass(text, recheck=False), passwords=True)
-    return _rounds(text, _merged(spans, more), passwords=True)
+    if any(k == "PASSWORD" for _, _, k in spans):
+        more = _rounds(
+            text,
+            _one_pass(text, recheck=False, dashes=False),
+            passwords=True,
+            dashes=False,
+        )
+        spans = _rounds(text, _merged(spans, more), passwords=True, dashes=False)
+    if not _DASH_BREAK.search(text):
+        return spans  # the dashed reading has nothing to read
+    more = _rounds(text, _one_pass(text, recheck=False), passwords=True, dashes=True)
+    return _rounds(text, _merged(spans, more), passwords=True, dashes=True)
 
 
 def _rounds(
-    text: str, spans: list[tuple[int, int, str]], *, passwords: bool
+    text: str, spans: list[tuple[int, int, str]], *, passwords: bool, dashes: bool
 ) -> list[tuple[int, int, str]]:
     """``spans`` grown by rerunning the rules on the redacted text until a
     round finds nothing (see :func:`_fixed_point`)."""
     rounds = 0
     while spans:
         out, back = _rebuilt(text, spans)
-        more = _one_pass(out, recheck=True, passwords=passwords)
+        more = _one_pass(out, recheck=True, passwords=passwords, dashes=dashes)
         if not more:
             break  # a fixed point: the recheck finds nothing either
         rounds += 1
@@ -1774,14 +1826,15 @@ def _merged(
 
 
 def _one_pass(
-    text: str, *, recheck: bool, passwords: bool = True
+    text: str, *, recheck: bool, passwords: bool = True, dashes: bool = True
 ) -> list[tuple[int, int, str]]:
     """One round: every rule over ``text`` and over its normalised view
     (#504), the union of what they find, in ``text``. With an invisible
     character in the text, the view is read twice: once without it (a value
     split by it: "4111<ZWSP>1111...") and once with a space for it (a value
     glued by it to a neighbour: "2<ZWSP>4111<NBSP>1111...", #504 review)."""
-    spans = _rules_pass(text, recheck=recheck, passwords=passwords)
+    kw = {"recheck": recheck, "passwords": passwords, "dashes": dashes}
+    spans = _rules_pass(text, **kw)
     views = [_normalised(text)]
     if views[0] is not None and any(
         _invisible(m.group(0)) or _spacing_mark_by_digit(text, m.start())
@@ -1792,21 +1845,19 @@ def _one_pass(
         if view is None:
             continue
         seen, starts, ends = view
-        more = [
-            (starts[s], ends[e - 1], k)
-            for s, e, k in _rules_pass(seen, recheck=recheck, passwords=passwords)
-        ]
+        more = [(starts[s], ends[e - 1], k) for s, e, k in _rules_pass(seen, **kw)]
         if more:
             spans = _merged(spans, more)
     return spans
 
 
 def _rules_pass(
-    text: str, *, recheck: bool, passwords: bool = True
+    text: str, *, recheck: bool, passwords: bool = True, dashes: bool = True
 ) -> list[tuple[int, int, str]]:
     """One round of every rule over ``text``: the spans to redact. With
-    ``passwords``, the card retry also reads through password spans (#522,
-    see :func:`_fixed_point`)."""
+    ``passwords``, the card retry also reads through password spans (#522);
+    with ``dashes``, a dash next to a line break joins card groups (#527).
+    See :func:`_fixed_point`."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
     # so positions in findings refer to the input. URL tokens first: a token
     # that also looks like a card or code is one secret with one marker.
@@ -1826,7 +1877,7 @@ def _rules_pass(
     # thousands of findings stays linear-ish, not quadratic).
     covered = sorted((s, e) for s, e, _ in spans)
     in_link = _redacted_link_values(text) if recheck else _never
-    for kind, pattern, group, validate in _RULES:
+    for kind, pattern, group, validate in _RULES_DASHED if dashes else _RULES:
         for m in pattern.finditer(text):
             if validate is not None and not validate(m):
                 continue
@@ -1840,7 +1891,7 @@ def _rules_pass(
                 continue  # already covered by an earlier (stronger) rule
             covered.insert(i, (start, end))
             spans.append((start, end, kind))
-    for start, end in _card_retry_spans(text, covered):  # #473, after every rule
+    for start, end in _card_retry_spans(text, covered, dashes=dashes):  # #473
         i = bisect.bisect_left(covered, (start, end))
         if (i > 0 and covered[i - 1][1] > start) or (
             i < len(covered) and covered[i][0] < end
@@ -1858,12 +1909,18 @@ def _rules_pass(
     # ("pwd Xy7 - 4111 - ..."), a chain starts at that password's digit and
     # takes no group of two, and the codes' pass alone would have found the
     # card (#522 review).
-    spans = _read_through(text, spans, ("OTP",))
-    return _read_through(text, spans, ("OTP", "PASSWORD")) if passwords else spans
+    spans = _read_through(text, spans, ("OTP",), dashes=dashes)
+    if passwords:
+        spans = _read_through(text, spans, ("OTP", "PASSWORD"), dashes=dashes)
+    return spans
 
 
 def _read_through(
-    text: str, spans: list[tuple[int, int, str]], soft_kinds: tuple[str, ...]
+    text: str,
+    spans: list[tuple[int, int, str]],
+    soft_kinds: tuple[str, ...],
+    *,
+    dashes: bool,
 ) -> list[tuple[int, int, str]]:
     """``spans`` with the cards found by a card retry that reads through
     spans of ``soft_kinds`` (see :func:`_rules_pass`). A card replaces the
@@ -1877,7 +1934,7 @@ def _read_through(
     code_starts = [s for s, _ in codes]
     dropped: set[tuple[int, int]] = set()
     added: list[tuple[int, int, str]] = []
-    for start, end in _card_retry_spans(text, hard):
+    for start, end in _card_retry_spans(text, hard, dashes=dashes):
         i = bisect.bisect_left(hard, (start, end))
         if (i > 0 and hard[i - 1][1] > start) or (i < len(hard) and hard[i][0] < end):
             continue
