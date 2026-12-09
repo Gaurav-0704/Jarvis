@@ -2010,3 +2010,23 @@ def test_a_card_read_through_a_pin_keeps_the_code_chain_going() -> None:
     marker, and the value the "OTP" markers' chain reached on main stayed."""
     out = _stable("passcode  3704 - 298733 - 96678- password   -  718980  -  ")
     assert "718980" not in out and "298733" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "passcode-5260 - 5235 - 4365 - 0711098 -pwd - 4288  -  38436132"
+        "  -  9  -  52 -075454\n",
+        "pwd-436165\n664259\n707\n- 6011\t7889\t6271\t282\n5611128 ",
+        "passcode ab9-4828\n0847\n351600\n99289\n- 6011\n14-4899\n- 23435 - -553453- ",
+    ],
+)
+def test_the_password_read_never_leaves_what_the_rounds_without_it_take(
+    text: str,
+) -> None:
+    """#522 reviews: run alone, the read through passwords changed what later
+    rounds saw and left digits the rounds without it took. Now it runs as a
+    second fixed point, and the union is kept."""
+    out = _stable(text)
+    for value in ("4288", "38436132", "5611128", "99289"):
+        assert value not in out or value not in text, out
