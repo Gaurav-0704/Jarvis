@@ -101,6 +101,51 @@ describe('the page', () => {
     expect(finish).toHaveBeenCalledWith(`jarvis://handoff?code=LINKRESULT&state=${STATE}`);
   });
 
+  async function linkWith(api: ApiClient & Record<string, jest.Mock>, keys = passkeys) {
+    await render(
+      <HandoffPage
+        api={api}
+        passkeys={keys}
+        finish={jest.fn()}
+        scheme="jarvis"
+        hash={`#k=link&j=${JKT}&v=${VH}&s=${STATE}`}
+      />,
+    );
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Link code'), 'abcd-efgh-jkmn');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Continue with a passkey' }));
+    });
+  }
+
+  it("says a refused device name has characters we can't use (#528)", async () => {
+    await linkWith(fakeApi({ linkOptions: jest.fn(async () => Promise.reject(new ApiError(422, 'x'))) }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/characters we can't use/);
+  });
+
+  it('says the device already has a passkey on InvalidStateError (#529)', async () => {
+    const create = jest.fn(async () =>
+      Promise.reject(new DOMException('The object is in an invalid state.', 'InvalidStateError')),
+    );
+    await linkWith(fakeApi(), { ...passkeys, create });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This device already has a passkey for this account. Sign in instead.',
+    );
+  });
+
+  it('a 422 outside the link form keeps the plain server error (control, #528)', async () => {
+    const api = fakeApi({ handoffVerify: jest.fn(async () => Promise.reject(new ApiError(422, 'x'))) });
+    await render(
+      <HandoffPage api={api} passkeys={passkeys} finish={jest.fn()} scheme="jarvis" hash={`#t=${TOKEN}&s=${STATE}`} />,
+    );
+    await screen.findByText('Gmail draft to sam@example.com');
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Approve with a passkey' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('The server returned an error (422).');
+  });
+
   it('refuses to sign a payload that differs from the one shown', async () => {
     const api = fakeApi({
       handoffOptions: jest.fn(async () => ({

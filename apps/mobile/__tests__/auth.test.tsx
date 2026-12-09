@@ -195,6 +195,38 @@ describe('SignInScreen', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/not accepted/));
   });
 
+  it('sign-in keeps the browser message for an InvalidStateError (a pending request, #529)', async () => {
+    passkeys.get.mockRejectedValueOnce(new DOMException('A request is already pending.', 'InvalidStateError'));
+    await mount(memoryStore(), fakeApi(), <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Sign in with a passkey'));
+    });
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('A request is already pending.'));
+  });
+
+  it('setup on a device that already has a passkey says to sign in instead (#529)', async () => {
+    passkeys.create.mockRejectedValueOnce(
+      new DOMException('The object is in an invalid state.', 'InvalidStateError'),
+    );
+    await mount(memoryStore(), fakeApi(), <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('First-time setup'));
+    });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Setup token'), 'boot');
+      fireEvent.changeText(screen.getByLabelText('Your name'), 'Gaurav');
+      fireEvent.changeText(screen.getByLabelText('Device name'), 'Laptop');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Create passkey' }));
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'This device already has a passkey for this account. Sign in instead.',
+      ),
+    );
+  });
+
   it('keeps setup disabled until all fields are filled, and masks the token', async () => {
     await mount(memoryStore(), fakeApi(), <SignInScreen supported />);
     await act(async () => {

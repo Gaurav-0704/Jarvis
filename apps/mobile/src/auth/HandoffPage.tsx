@@ -19,9 +19,15 @@ import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
 import { ApiClient, ApiError } from '@/api/client';
 import type { HandoffView } from '@/api/client';
 import type { Json } from '@/api/webauthn';
-import { createPasskey, getPasskey } from '@/api/webauthn';
+import {
+  createPasskey,
+  EXISTING_PASSKEY_MESSAGE,
+  getPasskey,
+  isExistingPasskeyError,
+} from '@/api/webauthn';
 import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
+import { NAME_CHARACTERS_MESSAGE } from '@/settings';
 import { useTheme } from '@/theme';
 
 import { linkCodeFromInput } from './LinkThisDevice';
@@ -67,7 +73,10 @@ export { isHandoffPath } from './handoffPath';
 
 const STARTED_IN_APP = 'Only continue if you started this in the app on your phone.';
 
-function errorText(err: unknown): string {
+/** ``linking``: the link form, which sends a device name (so a 422 is that
+ * name, #528) and creates a passkey (so an InvalidStateError is one already
+ * on this device, #529; sign-in can raise it for a pending request). */
+function errorText(err: unknown, linking = false): string {
   if (err instanceof ApiError) {
     if (err.status === 410) return 'This request has ended. Start again in the app.';
     if (err.status === 401) return 'That passkey or code was not accepted. Start again in the app.';
@@ -76,8 +85,10 @@ function errorText(err: unknown): string {
       return 'The proposal changed after you opened it. Nothing was approved. Start again in the app.';
     }
     if (err.status === 429) return 'Too many tries. Wait a few minutes, then start again in the app.';
+    if (err.status === 422 && linking) return NAME_CHARACTERS_MESSAGE;
     return `The server returned an error (${err.status}).`;
   }
+  if (linking && isExistingPasskeyError(err)) return EXISTING_PASSKEY_MESSAGE;
   if (err instanceof Error && err.name === 'NotAllowedError') {
     return 'The passkey prompt was cancelled. Start again in the app.';
   }
@@ -130,7 +141,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
       .catch((err: unknown) => setError(errorText(err)));
   }, [client, params]);
 
-  async function run(action: () => Promise<string>) {
+  async function run(action: () => Promise<string>, linking = false) {
     if (!params) return;
     setBusy(true);
     setError(null);
@@ -139,7 +150,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
       setFinished(true);
       done(returnUrl(result, params.state, scheme ?? appScheme()));
     } catch (err) {
-      setError(errorText(err));
+      setError(errorText(err, linking));
     } finally {
       setBusy(false);
     }
@@ -204,7 +215,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
                 params.verifierHash,
               );
               return result_code;
-            })
+            }, true)
           }
         />
         {busy && <ActivityIndicator accessibilityLabel="Working" />}

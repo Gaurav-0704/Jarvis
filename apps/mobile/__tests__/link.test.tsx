@@ -233,6 +233,20 @@ describe('link helpers', () => {
     );
   });
 
+  it("says a refused name has characters we can't use (#528)", () => {
+    expect(linkErrorMessage(new ApiError(422, 'x'))).toMatch(/characters we can't use/);
+  });
+
+  it('says the device already has a passkey on InvalidStateError (#529)', () => {
+    const err = new DOMException('The object is in an invalid state.', 'InvalidStateError');
+    expect(linkErrorMessage(err)).toBe(
+      'This device already has a passkey for this account. Sign in instead.',
+    );
+    // Control: a cancelled prompt keeps its own message.
+    const cancelled = new DOMException('cancelled', 'NotAllowedError');
+    expect(linkErrorMessage(cancelled)).toMatch(/cancelled or timed out/);
+  });
+
   it('draws a real QR matrix for the link URL', () => {
     const m = qrMatrix('https://jarvis.example.ts.net/app/#link=ABCD-EFGH-JKMN');
     expect(m.length).toBeGreaterThanOrEqual(21);

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
+import { EXISTING_PASSKEY_MESSAGE, isExistingPasskeyError } from '@/api/webauthn';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { currentPhoneKind, type PhoneKind } from '@/offline/device';
+import { NAME_CHARACTERS_MESSAGE } from '@/settings';
 import { useTheme } from '@/theme';
 
 import { useAuth } from './AuthContext';
@@ -46,11 +48,10 @@ export function linkErrorMessage(err: unknown): string {
     if (err.status === 401) {
       return 'That code was not accepted. A code works once, for 10 minutes. Ask for a new one on your signed-in device.';
     }
-    if (err.status === 422) {
-      return 'Name this device with letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).';
-    }
+    if (err.status === 422) return NAME_CHARACTERS_MESSAGE;
     return `The server returned an error (${err.status}).`;
   }
+  if (isExistingPasskeyError(err)) return EXISTING_PASSKEY_MESSAGE;
   if (err instanceof Error && err.name === 'NotAllowedError') {
     return 'The passkey prompt was cancelled or timed out. Ask for a new code and try again.';
   }

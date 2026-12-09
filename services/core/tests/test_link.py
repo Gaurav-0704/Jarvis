@@ -463,6 +463,36 @@ def test_device_name_follows_the_assistant_name_rules(
     assert r.status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [
+        ("Gaurav\u2019s iPhone", "Gaurav's iPhone"),  # iOS smart apostrophe
+        ("Gaurav\u2018s iPhone", "Gaurav's iPhone"),
+        ("Ana\u2013Maria\u02bcs iPad", "Ana-Maria's iPad"),
+        ("Work \u2014 Mac", "Work - Mac"),
+    ],
+)
+def test_a_name_with_smart_punctuation_links_with_plain_punctuation(
+    client: TestClient, owner: dict[str, Any], typed: str, stored: str
+) -> None:
+    """#528: phone keyboards type U+2019 and dashes; the name rule allows
+    their plain forms, so they are mapped before it."""
+    started = _start(client, owner["token"])
+    phone = NewDevice(client, typed)
+    phone.up_to_waiting(started["code"])
+    r = client.get(f"/auth/links/{started['link_id']}", headers=_bearer(owner["token"]))
+    assert r.json()["device_name"] == stored
+
+
+def test_smart_quotes_in_a_name_are_still_refused(
+    client: TestClient, owner: dict[str, Any]
+) -> None:
+    """Control for #528: only apostrophes and dashes are mapped."""
+    started = _start(client, owner["token"])
+    r = NewDevice(client, "\u201cPhone\u201d").redeem(started["code"])
+    assert r.status_code == 422
+
+
 def test_unit_normalise_and_format() -> None:
     assert link.normalise("abcd-efgh-jkmn") == "ABCDEFGHJKMN"
     assert link.normalise("ABCD EFGH JKMN") == "ABCDEFGHJKMN"
