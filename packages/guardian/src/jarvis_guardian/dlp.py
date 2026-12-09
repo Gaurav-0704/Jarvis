@@ -596,8 +596,25 @@ _CHAIN_GAP = re.compile(r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*\r?\n[ \t]*")
 _CHAIN_GAP_DASHED = re.compile(
     r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*(?:-[ \t]*)?\r?\n[ \t]*(?:-[ \t]*)?"
 )
-# A dash next to a line break: the only text the dashed reading changes.
+# A dash next to a line break: the only text the #527 reading changes.
 _DASH_BREAK = re.compile(r"-[ \t]*\r?\n|\n[ \t]*-")
+# #536: with ``dashes`` at _DASHES_ALL, also a dash on both sides of a space
+# ("4111 - - 1111 - - ..."), which is also what a dash on both sides of a
+# lone carriage return, a line or paragraph separator, a next-line, a
+# vertical tab or a form feed reads as in the view ("- -").
+_CHAIN_GAP_DASHED_ALL = re.compile(
+    r"[ \t]{1,3}|[ \t]*-[ \t]*|[ \t]*(?:-[ \t]*)?\r?\n[ \t]*(?:-[ \t]*)?"
+    r"|[ \t]*-[ \t]+-[ \t]*"
+)
+_DASH_SPACE_DASH = re.compile(r"-[ \t]+-")
+# How far the dashed readings go: none (as before #527), a dash next to a
+# line break (#527), and also the #536 gaps (see :func:`_fixed_point`).
+_DASHES_NONE, _DASHES_LINE, _DASHES_ALL = 0, 1, 2
+# #536: the katakana long vowel mark written as a dash. Read as "-" in the
+# dashed views only, and only between digits or between a digit and a line
+# break ("4111<U+30FC>\n1111..."), so Japanese text is left as it is.
+_LONG_VOWEL = chr(0x30FC)
+_LONG_VOWEL_AT = re.compile(re.escape(_LONG_VOWEL))
 _CARD_GROUPS_MAX = 5  # 4-4-4-4-3, the most groups a card is written in
 
 
@@ -606,13 +623,13 @@ def _digit_chains(
     covered: list[tuple[int, int]],
     *,
     any_line: bool = False,
-    dashes: bool = True,
+    dashes: int = _DASHES_ALL,
 ) -> list[list[tuple[int, int]]]:
     """Runs of digit groups joined by short gaps. A line break joins only
     after a group of four or eight, unless ``any_line`` (#504: see
     :func:`_card_retry_spans`). With ``dashes``, a line break with a dash
     next to it joins as well (#527)."""
-    gaps = _CHAIN_GAP_DASHED if dashes else _CHAIN_GAP
+    gaps = (_CHAIN_GAP, _CHAIN_GAP_DASHED, _CHAIN_GAP_DASHED_ALL)[dashes]
     chains: list[list[tuple[int, int]]] = []
     chain: list[tuple[int, int]] = []
     for g in _DIGIT_GROUP.finditer(text):
@@ -691,7 +708,7 @@ _LINE_CARD_GROUPS = frozenset((2, 3, 4, 5, 6, 8))
 
 
 def _card_retry_spans(
-    text: str, covered: list[tuple[int, int]], *, dashes: bool = True
+    text: str, covered: list[tuple[int, int]], *, dashes: int = _DASHES_ALL
 ) -> list[tuple[int, int]]:
     """Whole digit chains that hold a card (#473): the neighbours go too, so
     no leftover digits form a new number on the recheck.
@@ -1577,13 +1594,26 @@ def _view_char(ch: str, invisible: str) -> str:
     return folded
 
 
+def _long_vowel_dash(text: str, i: int) -> bool:
+    """``text[i]`` is the katakana long vowel mark between digits, or
+    between a digit and a line break (#536)."""
+    if text[i] != _LONG_VOWEL:
+        return False
+    before = text[i - 1] if i > 0 else ""
+    after = text[i + 1] if i + 1 < len(text) else ""
+    return (before.isdigit() and (after.isdigit() or after in ("\r", "\n"))) or (
+        before in ("\r", "\n") and after.isdigit()
+    )
+
+
 def _normalised(
-    text: str, invisible: str = ""
+    text: str, invisible: str = "", *, dashes: int = _DASHES_NONE
 ) -> tuple[str, list[int], list[int]] | None:
     """The view of ``text`` the rules also read (#504), with, for each view
     character, where its original starts and ends in ``text``. Invisible
-    characters read as ``invisible``: gone ("") or a space. None when the
-    view is ``text`` itself."""
+    characters read as ``invisible``: gone ("") or a space. With ``dashes``,
+    the katakana long vowel mark between digits reads as "-" (#536). None
+    when the view is ``text`` itself."""
     if _VIEW_EDIT.search(text) is None:
         return None
     out: list[str] = []
@@ -1613,11 +1643,12 @@ def _normalised(
             space(a, b)
         elif m.lastgroup == "other":
             for i in range(a, b):
-                c = (
-                    invisible
-                    if _spacing_mark_by_digit(text, i)
-                    else _view_char(text[i], invisible)
-                )
+                if _spacing_mark_by_digit(text, i):
+                    c = invisible
+                elif dashes >= _DASHES_ALL and _long_vowel_dash(text, i):
+                    c = "-"
+                else:
+                    c = _view_char(text[i], invisible)
                 if c == " ":
                     space(i, i + 1)
                 elif c:
@@ -1728,27 +1759,40 @@ def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     rounds see (longer runs, other card stretches), so it is a stage of its
     own on top: only for text with a dash next to a line break (without
     one, both readings are the same, and so is the redacted text), from the
-    text, and the union with everything above reruns to a fixed point."""
+    text, and the union with everything above reruns to a fixed point.
+
+    #536: a dash on both sides of a space ("4111 - - 1111", and so a dash
+    on both sides of a lone carriage return or a line separator, which the
+    view reads as a space) and the katakana long vowel mark between digits
+    are read at ``_DASHES_ALL``: one more stage on top of the #527 one, in
+    the same way, for text that has them (in the text or a view)."""
     if recheck:
         return _one_pass(text, recheck=True)
     spans = _rounds(
         text,
-        _one_pass(text, recheck=False, passwords=False, dashes=False),
+        _one_pass(text, recheck=False, passwords=False, dashes=_DASHES_NONE),
         passwords=False,
-        dashes=False,
+        dashes=_DASHES_NONE,
     )
     if any(k == "PASSWORD" for _, _, k in spans):
         more = _rounds(
             text,
-            _one_pass(text, recheck=False, dashes=False),
+            _one_pass(text, recheck=False, dashes=_DASHES_NONE),
             passwords=True,
-            dashes=False,
+            dashes=_DASHES_NONE,
         )
-        spans = _rounds(text, _merged(spans, more), passwords=True, dashes=False)
-    if not _has_dash_break(text):
-        return spans  # the dashed reading has nothing to read
-    more = _rounds(text, _one_pass(text, recheck=False), passwords=True, dashes=True)
-    return _rounds(text, _merged(spans, more), passwords=True, dashes=True)
+        spans = _rounds(text, _merged(spans, more), passwords=True, dashes=_DASHES_NONE)
+    for level, has in ((_DASHES_LINE, _has_dash_break), (_DASHES_ALL, _has_dash_gap)):
+        if not has(text):
+            continue  # this reading has nothing to read
+        more = _rounds(
+            text,
+            _one_pass(text, recheck=False, dashes=level),
+            passwords=True,
+            dashes=level,
+        )
+        spans = _rounds(text, _merged(spans, more), passwords=True, dashes=level)
+    return spans
 
 
 def _has_dash_break(text: str) -> bool:
@@ -1764,8 +1808,26 @@ def _has_dash_break(text: str) -> bool:
     return False
 
 
+def _has_dash_gap(text: str) -> bool:
+    """What only ``_DASHES_ALL`` reads (#536): a dash on both sides of a
+    space, or the katakana long vowel mark between digits, in ``text``, or a
+    dash next to a line break or on both sides of a space in a view read at
+    that level."""
+    if _DASH_SPACE_DASH.search(text):
+        return True
+    if any(_long_vowel_dash(text, m.start()) for m in _LONG_VOWEL_AT.finditer(text)):
+        return True
+    for invisible in ("", " "):
+        view = _normalised(text, invisible=invisible, dashes=_DASHES_ALL)
+        if view is not None and (
+            _DASH_SPACE_DASH.search(view[0]) or _DASH_BREAK.search(view[0])
+        ):
+            return True
+    return False
+
+
 def _rounds(
-    text: str, spans: list[tuple[int, int, str]], *, passwords: bool, dashes: bool
+    text: str, spans: list[tuple[int, int, str]], *, passwords: bool, dashes: int
 ) -> list[tuple[int, int, str]]:
     """``spans`` grown by rerunning the rules on the redacted text until a
     round finds nothing (see :func:`_fixed_point`)."""
@@ -1839,33 +1901,36 @@ def _merged(
 
 
 def _one_pass(
-    text: str, *, recheck: bool, passwords: bool = True, dashes: bool = True
+    text: str, *, recheck: bool, passwords: bool = True, dashes: int = _DASHES_ALL
 ) -> list[tuple[int, int, str]]:
     """One round: every rule over ``text`` and over its normalised view
     (#504), the union of what they find, in ``text``. With an invisible
     character in the text, the view is read twice: once without it (a value
     split by it: "4111<ZWSP>1111...") and once with a space for it (a value
     glued by it to a neighbour: "2<ZWSP>4111<NBSP>1111...", #504 review)."""
-    kw = {"recheck": recheck, "passwords": passwords, "dashes": dashes}
-    spans = _rules_pass(text, **kw)
-    views = [_normalised(text)]
+
+    def rules(s: str) -> list[tuple[int, int, str]]:
+        return _rules_pass(s, recheck=recheck, passwords=passwords, dashes=dashes)
+
+    spans = rules(text)
+    views = [_normalised(text, dashes=dashes)]
     if views[0] is not None and any(
         _invisible(m.group(0)) or _spacing_mark_by_digit(text, m.start())
         for m in _MAYBE_INVISIBLE.finditer(text)
     ):
-        views.append(_normalised(text, invisible=" "))
+        views.append(_normalised(text, invisible=" ", dashes=dashes))
     for view in views:
         if view is None:
             continue
         seen, starts, ends = view
-        more = [(starts[s], ends[e - 1], k) for s, e, k in _rules_pass(seen, **kw)]
+        more = [(starts[s], ends[e - 1], k) for s, e, k in rules(seen)]
         if more:
             spans = _merged(spans, more)
     return spans
 
 
 def _rules_pass(
-    text: str, *, recheck: bool, passwords: bool = True, dashes: bool = True
+    text: str, *, recheck: bool, passwords: bool = True, dashes: int = _DASHES_ALL
 ) -> list[tuple[int, int, str]]:
     """One round of every rule over ``text``: the spans to redact. With
     ``passwords``, the card retry also reads through password spans (#522);
@@ -1933,7 +1998,7 @@ def _read_through(
     spans: list[tuple[int, int, str]],
     soft_kinds: tuple[str, ...],
     *,
-    dashes: bool,
+    dashes: int,
 ) -> list[tuple[int, int, str]]:
     """``spans`` with the cards found by a card retry that reads through
     spans of ``soft_kinds`` (see :func:`_rules_pass`). A card replaces the

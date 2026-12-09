@@ -2110,3 +2110,54 @@ def test_a_dash_break_seen_only_in_the_normalised_view(sep: str) -> None:
     dash-break in the text itself, so the recheck found the card."""
     out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
     assert "1111" not in out, out
+
+
+# #536: a dash on both sides of a break other than a line feed, or of a
+# space, and the katakana long vowel mark written as a dash.
+_LONG_VOWEL_MARK = chr(0x30FC)
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        "-\r-",
+        "-" + chr(0x2028) + "-",  # line separator
+        "-" + chr(0x2029) + "-",  # paragraph separator
+        "-" + chr(0x85) + "-",  # next line
+        "-\x0b-",  # vertical tab
+        "-\x0c-",  # form feed
+        " - - ",
+        "- -",
+        _LONG_VOWEL_MARK + "\n",
+        "\n" + _LONG_VOWEL_MARK,
+        _LONG_VOWEL_MARK,
+    ],
+)
+@pytest.mark.parametrize(
+    "digits, shape",
+    [(_CARD_16, (4, 4, 4, 4)), (_AMEX, (4, 6, 5)), (_CARD_16, (4, 2, 6, 4))],
+)
+@pytest.mark.parametrize("before", ["", "card ", "pin "])
+def test_a_card_with_a_dash_on_both_sides_of_a_break(
+    sep: str, digits: str, shape: tuple[int, ...], before: str
+) -> None:
+    """#536: "card 4111-\r-1111-\r-..." leaked whole: the view reads the
+    break as a space, and no gap took dash, space, dash."""
+    out = _stable(before + sep.join(_split(digits, shape)) + " ok")
+    assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "価格は1000円" + _LONG_VOWEL_MARK + "2000円です",
+        "ラ" + _LONG_VOWEL_MARK + "メン 12" + _LONG_VOWEL_MARK + "34番",
+        "コ" + _LONG_VOWEL_MARK + "ヒ" + _LONG_VOWEL_MARK + "\n2024年",
+        "電話 03" + _LONG_VOWEL_MARK + "1234" + _LONG_VOWEL_MARK + "5678",
+        "items - - 12 - - 2024 - - 7 pages",
+    ],
+)
+def test_the_long_vowel_mark_in_japanese_text_is_left_alone(text: str) -> None:
+    """#536: the mark reads as a dash only between digits, or between a
+    digit and a line break; Japanese text and short numbers stay."""
+    assert _stable(text) == text

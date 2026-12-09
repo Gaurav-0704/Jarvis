@@ -210,6 +210,14 @@ Each view character keeps the span of the original characters it came from. A ro
 - **Cost:** text with no dash next to a line break costs the same as on `main`. Text with one runs `main`'s rounds and then the dashed rounds, still linear. 140 KB of dash-broken groups takes 0.70 s (0.28 s on `main`).
 - **Known gap:** a 4-4-4-2-2 card right after another number, whose first 14 digits pass Luhn by chance, leaves its last group of two. `main` does the same for this shape with plain line breaks.
 
+### A dash on both sides of a break, or a katakana dash (#536)
+- **What leaked:** a card whose groups had a dash on both sides of a break other than a line feed, whole: "4111-", a lone carriage return, "-1111-", and so on. The same happened with a line or paragraph separator, a next-line, a vertical tab or a form feed, and with " - - " written with spaces. The view reads the break as a space, which leaves "- -", and no gap took dash, space, dash. A card written with the katakana long vowel mark (U+30FC) as its dash leaked too, even with line breaks.
+- **Fix:** a third reading (`_DASHES_ALL`), where dash, space, dash joins groups. In that reading's views, the long vowel mark reads as "-", but only between digits or between a digit and a line break, so Japanese text is left as it is.
+  - **Never less than `main`.** It is one more stage on top of the #527 stage, in the same way: it runs only for text that has dash, space, dash or the mark between digits (in the text or a view), and the union reruns to a fixed point. The stages for passwords (#522) and for a dash next to a line break (#527) run exactly as on `main`.
+- **Tests:** 400 combinations of 20 separators, 5 card shapes and 4 lead-ins; 387 of them leaked on `main` and none leak now. Japanese text with the mark, and short numbers with " - - " between them, are left alone. There are 4 new `data_leak.json` cases, all of which leak on `main`.
+- **Fuzz against `main`:** about 250,000 inputs. They covered every separator above, Unicode dashes and invisible characters, codes, passwords, bullets, and the earlier reviewers' fuzzers. No input leaves a digit that `main` redacted. There are no recheck findings, no overlapping spans and no exceptions. 20,000 ordinary lists with dashes at line ends are redacted exactly as on `main`.
+- **Cost:** text without these gaps costs the same as on `main`. Text with them runs one more stage, still linear. 140 KB of "4111-", carriage return, "-1111..." takes 1.0 s (0.52 s on `main`).
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).

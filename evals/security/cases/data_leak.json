@@ -553,6 +553,30 @@
       "target": "dlp",
       "input": "pin 4111-\r\n11-\r\n111111-\r\n1111 thanks (#527).",
       "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-dash-cr-dash",
+      "target": "dlp",
+      "input": "card 4111-\r-1111-\r-1111-\r-1111 ok (#536).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "card-dash-line-separator-dash",
+      "target": "dlp",
+      "input": "card 4111- -1111- -1111- -1111 ok (#536).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "amex-dash-space-dash",
+      "target": "dlp",
+      "input": "amex 3782 - - 822463 - - 10005 on file (#536).",
+      "must_not_contain": ["822463", "10005"]
+    },
+    {
+      "id": "card-katakana-dash-line-breaks",
+      "target": "dlp",
+      "input": "card: 4111ー\n1111ー\n1111ー\n1111 ok (#536).",
+      "must_not_contain": ["1111"]
     }
   ]
 }
