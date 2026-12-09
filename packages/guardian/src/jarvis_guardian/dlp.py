@@ -1745,10 +1745,23 @@ def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
             dashes=False,
         )
         spans = _rounds(text, _merged(spans, more), passwords=True, dashes=False)
-    if not _DASH_BREAK.search(text):
+    if not _has_dash_break(text):
         return spans  # the dashed reading has nothing to read
     more = _rounds(text, _one_pass(text, recheck=False), passwords=True, dashes=True)
     return _rounds(text, _merged(spans, more), passwords=True, dashes=True)
+
+
+def _has_dash_break(text: str) -> bool:
+    """A dash next to a line break in ``text`` or in a view the rules read
+    (#527 review: an en dash or a minus sign reads as "-" there, an NBSP as
+    a space, and a ZWSP is gone)."""
+    if _DASH_BREAK.search(text):
+        return True
+    for invisible in ("", " "):
+        view = _normalised(text, invisible=invisible)
+        if view is not None and _DASH_BREAK.search(view[0]):
+            return True
+    return False
 
 
 def _rounds(

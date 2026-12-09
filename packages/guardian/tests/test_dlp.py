@@ -2088,3 +2088,25 @@ def test_the_dashed_reading_never_leaves_what_the_rounds_without_it_take(
     stretches, and left values the rounds without it took. It is a stage on
     top of them, and the union is kept."""
     assert value not in _stable(text)
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        chr(0x2013) + "\n",  # en dash
+        "\n" + chr(0x2013),
+        chr(0x2212) + "\n",  # minus sign
+        chr(0x2010) + "\n",  # hyphen
+        chr(0xFF0D) + "\n",  # fullwidth hyphen-minus
+        "-" + chr(0x200B) + "\n",  # zero-width space
+        "\n" + chr(0x200B) + "-",
+        "-" + chr(0xA0) + "\n",  # no-break space
+        "\n" + chr(0xA0) + "-",
+    ],
+)
+def test_a_dash_break_seen_only_in_the_normalised_view(sep: str) -> None:
+    """#527 review: the rules also read a normalised view, where these read
+    as a dash next to a line break. The dashed stage ran only for a
+    dash-break in the text itself, so the recheck found the card."""
+    out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
+    assert "1111" not in out, out
