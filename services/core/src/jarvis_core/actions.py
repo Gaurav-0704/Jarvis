@@ -404,6 +404,85 @@ class FreeBusyRule(BaseModel):
         return self
 
 
+# Meetings (Phase 10 slice 4d, D8): a hold on each owner's own Jarvis
+# calendar, made by each side's executor. Never attendees, never a Google
+# invitation: nobody's Google emails anyone.
+MEETING_MIN = timedelta(minutes=15)
+MEETING_MAX = timedelta(hours=8)
+
+
+class _Hold(BaseModel):
+    """The hold an owner signs for: a title made by code, the times on the
+    15-minute grid, and the owner's own time zone."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1, max_length=200)
+    start: datetime
+    end: datetime
+    time_zone: str = Field(max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        return _one_line(value, "title")
+
+    @field_validator("time_zone")
+    @classmethod
+    def _zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            msg = "time_zone must be an IANA zone"
+            raise ValueError(msg) from None
+        return value
+
+    @model_validator(mode="after")
+    def _times(self) -> _Hold:
+        if self.start.tzinfo is None or self.end.tzinfo is None:
+            msg = "start and end need a time zone offset"
+            raise ValueError(msg)
+        grid = FREEBUSY_GRID_MINUTES * 60
+        if int(self.start.timestamp()) % grid or int(self.end.timestamp()) % grid:
+            msg = "a meeting is on the 15-minute grid"
+            raise ValueError(msg)
+        if not MEETING_MIN <= self.end - self.start <= MEETING_MAX:
+            msg = "a meeting lasts 15 minutes to 8 hours"
+            raise ValueError(msg)
+        return self
+
+    def hold(self) -> CalendarEventDraft:
+        """The event the executor writes: no attendees (D8)."""
+        return CalendarEventDraft(
+            title=self.title, start=self.start, end=self.end, time_zone=self.time_zone
+        )
+
+
+class MeetingRequest(_Hold):
+    """Ask a paired assistant's owner to meet (slice 4d). One signed approval
+    covers sending the request (the times only) and, if the peer's owner
+    accepts in time, the hold on this owner's own Jarvis calendar."""
+
+    peer_id: uuid.UUID
+
+
+class MeetingAccept(_Hold):
+    """Accept a peer's meeting request: the hold on this owner's own Jarvis
+    calendar, then the reply. Nothing is added without this signature."""
+
+    meeting_id: uuid.UUID
+    peer_id: uuid.UUID
+
+
+class MeetingDecline(BaseModel):
+    """Decline a peer's meeting request: the reply only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    meeting_id: uuid.UUID
+    peer_id: uuid.UUID
+
+
 # GitHub issues filed from Engineering items (Phase 7 slice 2, ADR 0040).
 ISSUE_LABELS = ("fix", "feature", "owner-only-review", "from-assistant")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
@@ -496,6 +575,8 @@ class ActionKind:
             return [f"peer:{payload.peer_id}"]
         if isinstance(payload, (FederationUnpairNotice, FreeBusyQuery)):
             return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, (MeetingRequest, MeetingAccept, MeetingDecline)):
+            return [f"peer:{payload.peer_id}"]
         if isinstance(payload, FreeBusyRule):
             # Its own key: answers never use up the owner's messages to
             # that peer (#70 per-recipient limits).
@@ -550,6 +631,18 @@ KINDS: dict[str, ActionKind] = {
     ),
     "federation.freebusy_answer": ActionKind(
         "federation.freebusy_answer", FreeBusyRule, None, risk="medium"
+    ),
+    # Phase 10 slice 4d (D8): a meeting request, and the answer to one. The
+    # request and the accept each cover a hold on the signer's own Jarvis
+    # calendar, so they need its scope; a decline is a reply only.
+    "federation.meeting_request": ActionKind(
+        "federation.meeting_request", MeetingRequest, CALENDAR_APP, risk="medium"
+    ),
+    "federation.meeting_accept": ActionKind(
+        "federation.meeting_accept", MeetingAccept, CALENDAR_APP, risk="medium"
+    ),
+    "federation.meeting_decline": ActionKind(
+        "federation.meeting_decline", MeetingDecline, None, risk="low"
     ),
 }
 STANDING_KINDS = frozenset({"call.owner_emergency", "federation.freebusy_answer"})

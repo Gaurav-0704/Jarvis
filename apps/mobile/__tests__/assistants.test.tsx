@@ -6,6 +6,7 @@ import {
   type ApiClient,
   type FreeBusy,
   type Me,
+  type Meeting,
   type Pairing,
   type Peer,
   type PeerMessage,
@@ -13,7 +14,8 @@ import {
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 
-import { ASKED_NOTE, SHARE_NOTE, SHOWN_BLOCKS } from '@/federation/FreeBusy';
+import { ASKED_NOTE, SHARE_NOTE, SHOWN_BLOCKS, blockText } from '@/federation/FreeBusy';
+import { ANSWER_NOTE, ASK_FIRST_NOTE, PROPOSED_NOTE, freeSlots } from '@/federation/Meetings';
 
 import AssistantsScreen, {
   APPROVAL_NOTE,
@@ -65,6 +67,7 @@ async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest
     peers: jest.fn(async () => []),
     peerMessages: jest.fn(async () => []),
     peerFreeBusy: jest.fn(async () => NO_FREEBUSY),
+    peerMeetings: jest.fn(async () => ({ meetings: [] })),
     ...api,
   } as unknown as ApiClient;
   await render(
@@ -259,5 +262,162 @@ describe('Free/busy with a paired assistant (Phase 10 slice 4c)', () => {
     });
     expect(await screen.findByText(/From “Bob”, answered .*(peer_message:m9)/)).toBeTruthy();
     expect(screen.getByText('and 3 more busy times.')).toBeTruthy();
+  });
+});
+
+describe('Meetings with a paired assistant (Phase 10 slice 4d)', () => {
+  const NOW = Date.UTC(2026, 11, 9, 10, 7);
+  const answered = (busy: [string, string][]): FreeBusy => ({
+    ...NO_FREEBUSY,
+    latest: {
+      id: 'm9',
+      ref: 'peer_message:m9',
+      received_at: '2026-12-09T10:00:00Z',
+      start: '2026-12-09T10:00:00Z',
+      end: '2026-12-11T10:00:00Z',
+      busy,
+    },
+  });
+  const meeting = (over: Partial<Meeting> = {}): Meeting => ({
+    id: 'mt1',
+    role: 'received',
+    status: 'open',
+    reason: null,
+    start: '2026-12-10T09:00:00Z',
+    end: '2026-12-10T10:00:00Z',
+    created_at: '2026-12-09T09:00:00Z',
+    replied_at: null,
+    ref: 'peer_message:x1',
+    approval_status: null,
+    sent: false,
+    can_answer: true,
+    ...over,
+  });
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('free times come from their latest busy times, off every block', () => {
+    const fb = answered([['2026-12-09T10:30:00Z', '2026-12-09T11:30:00Z']]);
+    const slots = freeSlots(fb.latest, 60, NOW, 2);
+    expect(slots).toEqual([
+      ['2026-12-09T11:30:00.000Z', '2026-12-09T12:30:00.000Z'],
+      ['2026-12-09T12:00:00.000Z', '2026-12-09T13:00:00.000Z'],
+    ]);
+    // Busy times older than a day offer nothing (the server refuses them too).
+    expect(freeSlots(fb.latest, 60, NOW + 25 * 3600 * 1000)).toEqual([]);
+    expect(freeSlots(null, 60, NOW)).toEqual([]);
+  });
+
+  it('asking to meet is only a proposal, at a free time', async () => {
+    const proposeMeeting = jest.fn(async () => ({ approval_id: 'a3', meeting_id: 'mt9' }));
+    const fb = answered([['2026-12-09T10:30:00Z', '2026-12-09T11:30:00Z']]);
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerFreeBusy: jest.fn(async () => fb),
+      proposeMeeting,
+    });
+    await press(blockText('2026-12-09T11:30:00.000Z', '2026-12-09T12:30:00.000Z'));
+    expect(proposeMeeting).toHaveBeenCalledWith(
+      'p1',
+      '2026-12-09T11:30:00.000Z',
+      '2026-12-09T12:30:00.000Z',
+    );
+    expect(screen.getByText(PROPOSED_NOTE)).toBeTruthy();
+  });
+
+  it('without their busy times it asks for them first', async () => {
+    await mount(<AssistantsScreen />, { peers: jest.fn(async () => [peer()]) });
+    expect(await screen.findByText(ASK_FIRST_NOTE)).toBeTruthy();
+  });
+
+  it('a request is accepted or declined only by a proposal', async () => {
+    const acceptMeeting = jest.fn(async () => ({ approval_id: 'a4' }));
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerMeetings: jest.fn(async () => ({ meetings: [meeting()] })),
+      acceptMeeting,
+    });
+    expect(await screen.findByText('Waiting for your answer. (peer_message:x1)')).toBeTruthy();
+    await press('Accept');
+    expect(acceptMeeting).toHaveBeenCalledWith('mt1');
+    expect(screen.getByText(ANSWER_NOTE)).toBeTruthy();
+  });
+
+  it('shows where each request stands, with no buttons once answered', async () => {
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerMeetings: jest.fn(async () => ({
+        meetings: [
+          meeting({ status: 'held', can_answer: false }),
+          meeting({
+            id: 'mt2',
+            role: 'sent',
+            ref: 'approval:a1',
+            approval_status: 'approved',
+            sent: true,
+            can_answer: false,
+          }),
+          meeting({
+            id: 'mt3',
+            role: 'sent',
+            status: 'failed',
+            reason: 'scope_missing',
+            ref: 'approval:a2',
+            can_answer: false,
+          }),
+        ],
+      })),
+    });
+    expect(await screen.findByText('Accepted. On your calendar. (peer_message:x1)')).toBeTruthy();
+    expect(screen.getByText('Sent. Waiting for their answer. (approval:a1)')).toBeTruthy();
+    expect(screen.getByText(/couldn't be added to your calendar \(scope_missing\)/)).toBeTruthy();
+    expect(screen.queryByLabelText('Accept')).toBeNull();
+  });
+
+  it('a request not yet sent can be cancelled without a passkey; a sent one cannot', async () => {
+    const cancelMeeting = jest.fn(async () => undefined);
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerMeetings: jest.fn(async () => ({
+        meetings: [
+          meeting({
+            role: 'sent',
+            ref: 'approval:a1',
+            approval_status: 'pending',
+            sent: false,
+            can_answer: false,
+          }),
+          meeting({
+            id: 'mt2',
+            role: 'sent',
+            ref: 'approval:a2',
+            approval_status: 'approved',
+            sent: true,
+            can_answer: false,
+          }),
+        ],
+      })),
+      cancelMeeting,
+    });
+    expect(await screen.findAllByLabelText('Cancel request')).toHaveLength(1);
+    await press('Cancel request');
+    expect(cancelMeeting).toHaveBeenCalledWith('mt1');
+    expect(screen.getByText('Cancelled. Nothing is sent.')).toBeTruthy();
+  });
+
+  it('a hold whose reply failed says to tell them', async () => {
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerMeetings: jest.fn(async () => ({
+        meetings: [meeting({ status: 'failed', reason: 'http_503', can_answer: false })],
+      })),
+    });
+    expect(await screen.findByText(/Couldn't finish answering \(http_503\)/)).toBeTruthy();
+    expect(screen.queryByLabelText('Decline')).toBeNull();
   });
 });

@@ -12,42 +12,30 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
-from fastapi import FastAPI
-from signing_client import SigningTestClient as TestClient
-from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
+from federation_pair import Pair, add_peer, open_pair
+from federation_pair import approve as _approve
+from federation_pair import to_alice as _to_alice
+from federation_pair import wire as _wire
 from sqlalchemy import select
-from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import federation_freebusy
-from jarvis_core.app import create_app
 from jarvis_core.db.models import (
     Approval,
     CalendarEvent,
-    FederationPeer,
     FreeBusyAnswer,
     PeerMessage,
-    User,
     UserSettings,
 )
-from jarvis_core.federation import ensure_identity
 from jarvis_core.federation_freebusy import busy_blocks, parse_answer
 from jarvis_core.settings import Settings
 from jarvis_executor import execute, execute_freebusy
-from jarvis_executor.federation_send import FederationSender
-from jarvis_federation.card import INBOX_PATH
-from jarvis_federation.envelope import new_handle, seal_envelope
-from jarvis_federation.keys import Identity
-from jarvis_guardian import egress
 
-ALICE_HOST = "alice-fed.tail1111.ts.net"
-BOB_HOST = "bob-fed.tail2222.ts.net"
 UTCZ = ZoneInfo("UTC")
 H = 3600
 Q = 900
@@ -181,160 +169,10 @@ def test_too_many_blocks_are_refused() -> None:
 # --- two instances --------------------------------------------------------------
 
 
-@dataclass
-class Bridge:
-    """Alice's egress requests go to Bob's app, unchanged."""
-
-    bob: TestClient
-    seen: list[httpx2.Request] = field(default_factory=list)
-
-    def handle(self, request: httpx2.Request) -> httpx2.Response:
-        self.seen.append(request)
-        assert request.url.host == BOB_HOST
-        r = self.bob.post(
-            request.url.path,
-            content=request.content,
-            headers={"Host": request.url.host, "content-type": "application/json"},
-        )
-        return httpx2.Response(r.status_code, content=r.content)
-
-    def sender(self) -> FederationSender:
-        return FederationSender(
-            lambda: egress.client(
-                egress.Purpose.FEDERATION, transport=httpx2.MockTransport(self.handle)
-            )
-        )
-
-
-@dataclass
-class Pair:
-    app: FastAPI
-    alice: TestClient
-    auth: dict[str, str]
-    alice_id: uuid.UUID
-    passkey: SoftAuthenticator
-    alice_keys: Identity
-    bob_id: uuid.UUID
-    bob_keys: Identity
-    alice_peer: uuid.UUID  # Alice's row for Bob
-    bob_peer: uuid.UUID  # Bob's row for Alice
-    a: str  # Alice's handle in this pairing
-    b: str  # Bob's
-    bridge: Bridge
-
-    @property
-    def factory(self) -> sessionmaker[Session]:
-        factory: sessionmaker[Session] = self.app.state.session_factory
-        return factory
-
-    @property
-    def settings(self) -> Settings:
-        settings: Settings = self.app.state.settings
-        return settings
-
-
-def _register(
-    client: TestClient,
-) -> tuple[dict[str, str], uuid.UUID, SoftAuthenticator]:
-    passkey = SoftAuthenticator()
-    headers = {"X-Bootstrap-Token": BOOTSTRAP_TOKEN}
-    ceremony = client.post(
-        "/auth/register/options",
-        json={"display_name": "Alice", "device_name": "Laptop"},
-        headers=headers,
-    ).json()
-    body = client.post(
-        "/auth/register/verify",
-        json={
-            "challenge_id": ceremony["challenge_id"],
-            "credential": passkey.register(ceremony["options"]),
-        },
-        headers=headers,
-    ).json()
-    return (
-        {"Authorization": f"Bearer {body['token']}"},
-        uuid.UUID(body["user_id"]),
-        passkey,
-    )
-
-
-def _peer(owner: uuid.UUID, mine: str, theirs: str, host: str, them: Identity) -> Any:
-    return FederationPeer(
-        owner_id=owner,
-        my_handle=mine,
-        their_handle=theirs,
-        origin=f"https://{host}",
-        display_name=None,
-        signing_public=them.public.signing,
-        encryption_public=them.public.encryption,
-        fingerprint=them.public.fingerprint,
-        level="friend",
-        status="active",
-    )
-
-
 @pytest.fixture
 def pair(app_settings: Settings, clean_accounts: None) -> Iterator[Pair]:
-    alice_app = create_app(
-        app_settings.model_copy(update={"federation_origin": f"https://{ALICE_HOST}"})
-    )
-    bob_app = create_app(
-        app_settings.model_copy(update={"federation_origin": f"https://{BOB_HOST}"})
-    )
-    with TestClient(alice_app) as alice, TestClient(bob_app) as bob:
-        auth, alice_id, passkey = _register(alice)
-        a, b = new_handle(), new_handle()
-        with alice_app.state.session_factory() as db, db.begin():
-            settings = db.scalar(
-                select(UserSettings).where(UserSettings.owner_id == alice_id)
-            )
-            if settings is None:
-                settings = UserSettings(owner_id=alice_id)
-                db.add(settings)
-            settings.kill_switch = False
-            settings.time_zone = "UTC"
-            bob_id = uuid.uuid4()
-            db.add(User(id=bob_id, owner_id=bob_id, display_name="Bob"))
-            db.flush()
-            alice_keys = ensure_identity(db, alice_id)
-            bob_keys = ensure_identity(db, bob_id)
-            mine = _peer(alice_id, a, b, BOB_HOST, bob_keys)
-            theirs = _peer(bob_id, b, a, ALICE_HOST, alice_keys)
-            db.add_all([mine, theirs])
-            db.flush()
-            ids = mine.id, theirs.id
-        yield Pair(
-            alice_app,
-            alice,
-            auth,
-            alice_id,
-            passkey,
-            alice_keys,
-            bob_id,
-            bob_keys,
-            ids[0],
-            ids[1],
-            a,
-            b,
-            Bridge(bob),
-        )
-    alice_app.state.engine.dispose()
-    bob_app.state.engine.dispose()
-
-
-def _approve(p: Pair, approval_id: str) -> None:
-    r = p.alice.post(f"/approvals/{approval_id}/approve/options", headers=p.auth)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    r = p.alice.post(
-        f"/approvals/{approval_id}/approve/verify",
-        json={
-            "challenge_id": body["challenge_id"],
-            "credential": p.passkey.assert_(body["options"]),
-        },
-        headers=p.auth,
-    )
-    assert r.status_code == 200, r.text
+    with open_pair(app_settings) as p:
+        yield p
 
 
 def _share(p: Pair, peer: uuid.UUID | None = None, **rule: int) -> str:
@@ -348,41 +186,6 @@ def _share(p: Pair, peer: uuid.UUID | None = None, **rule: int) -> str:
     approval_id: str = r.json()["approval_id"]
     _approve(p, approval_id)
     return approval_id
-
-
-def _wire(p: Pair, kind: str, payload: dict[str, Any], msg_id: str) -> bytes:
-    """One envelope from Bob's instance to Alice's."""
-    return seal_envelope(
-        kind=kind,
-        payload=payload,
-        sender=p.bob_keys,
-        sender_handle=p.b,
-        recipient=p.alice_keys.public,
-        recipient_handle=p.a,
-        now=int(datetime.now(UTC).timestamp()),
-        msg_id=msg_id,
-    )
-
-
-def _to_alice(p: Pair, kind: str, payload: dict[str, Any], msg_id: str) -> int:
-    """Bob's instance sends Alice one envelope; Alice's real inbox opens it."""
-    wire = _wire(p, kind, payload, msg_id)
-    import base64
-
-    body = {
-        "jsonrpc": "2.0",
-        "id": msg_id,
-        "method": "SendMessage",
-        "params": {
-            "message": {
-                "messageId": msg_id,
-                "role": "agent",
-                "parts": [{"data": {"envelope": base64.b64encode(wire).decode()}}],
-            }
-        },
-    }
-    r = p.alice.post(INBOX_PATH, json=body, headers={"Host": ALICE_HOST})
-    return r.status_code
 
 
 def _bob_asked(p: Pair) -> str:
@@ -503,14 +306,7 @@ def test_the_daily_cap_holds(pair: Pair) -> None:
 
 
 def test_a_rule_for_another_peer_answers_no_one_else(pair: Pair) -> None:
-    carol = Identity.generate()
-    with pair.factory() as db, db.begin():
-        row = _peer(
-            pair.alice_id, new_handle(), new_handle(), "carol.tail3.ts.net", carol
-        )
-        db.add(row)
-        db.flush()
-        carol_peer = row.id
+    carol_peer = add_peer(pair)
     _share(pair, carol_peer)
     assert _answer(pair, _query(pair)) == "refused:no_standing"
     assert pair.bridge.seen == []
@@ -853,14 +649,7 @@ def test_an_answer_is_accepted_while_the_query_is_still_being_sent(pair: Pair) -
 
 
 def test_an_answer_to_a_query_sent_to_someone_else_is_refused(pair: Pair) -> None:
-    carol = Identity.generate()
-    with pair.factory() as db, db.begin():
-        row = _peer(
-            pair.alice_id, new_handle(), new_handle(), "carol.tail3.ts.net", carol
-        )
-        db.add(row)
-        db.flush()
-        carol_peer = row.id
+    carol_peer = add_peer(pair)
     asked = _alice_asks(pair)  # to Bob
     with pair.factory() as db, db.begin():
         query = db.get(Approval, asked)

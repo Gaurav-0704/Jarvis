@@ -126,6 +126,22 @@ export function payloadLines(a: Approval): string[] {
       `At most ${String(p.max_per_day ?? '')} answers a day. Lasts a year. Stop it any time on the Assistants screen, without a passkey.`,
     ];
   }
+  if (a.action === 'federation.meeting_request') {
+    return [
+      "Asks one paired assistant's owner to meet. Only the times are sent.",
+      `If they accept: "${String(p.title ?? '')}" on your assistant's calendar, ${formatRangeIn(String(p.start ?? ''), String(p.end ?? ''), String(p.time_zone ?? ''))} (${String(p.time_zone ?? '')}).`,
+      'No guests are invited and Google sends no invitation.',
+    ];
+  }
+  if (a.action === 'federation.meeting_accept') {
+    return [
+      `Accepts a paired assistant's meeting: "${String(p.title ?? '')}" on your assistant's calendar, ${formatRangeIn(String(p.start ?? ''), String(p.end ?? ''), String(p.time_zone ?? ''))} (${String(p.time_zone ?? '')}).`,
+      'Then tells their assistant yes. No guests are invited and Google sends no invitation.',
+    ];
+  }
+  if (a.action === 'federation.meeting_decline') {
+    return ["Tells one paired assistant no to its owner's meeting request. Nothing else is sent."];
+  }
   if (a.action === 'call.owner_verify') {
     return ['One phone call to your emergency number. It speaks a six-digit code; nothing else.'];
   }

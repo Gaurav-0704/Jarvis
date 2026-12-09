@@ -84,3 +84,33 @@ describe('free/busy approvals (Phase 10 slice 4c)', () => {
     );
   });
 });
+
+describe('meeting approvals (Phase 10 slice 4d)', () => {
+  const hold = {
+    peer_id: 'p1',
+    title: 'Meeting with Bob',
+    start: '2026-12-10T09:00:00Z',
+    end: '2026-12-10T10:00:00Z',
+    time_zone: 'UTC',
+  };
+
+  it('a request says only the times are sent, and shows the hold it covers', () => {
+    const lines = card('federation.meeting_request', hold).join('\n');
+    expect(lines).toMatch(/Only the times are sent/);
+    expect(lines).toMatch(/"Meeting with Bob" on your assistant's calendar/);
+    expect(lines).toMatch(/No guests are invited and Google sends no invitation/);
+  });
+
+  it('an accept shows the hold, then the reply', () => {
+    const lines = card('federation.meeting_accept', { ...hold, meeting_id: 'm1' }).join('\n');
+    expect(lines).toMatch(/"Meeting with Bob" on your assistant's calendar/);
+    expect(lines).toMatch(/Then tells their assistant yes/);
+    expect(lines).toMatch(/No guests are invited/);
+  });
+
+  it('a decline sends nothing else', () => {
+    expect(card('federation.meeting_decline', { meeting_id: 'm1', peer_id: 'p1' }).join('\n')).toMatch(
+      /Nothing else is sent/,
+    );
+  });
+});

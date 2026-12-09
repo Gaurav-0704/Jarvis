@@ -973,6 +973,45 @@ export class ApiClient {
     );
   }
 
+  /** Meeting requests with a paired assistant, either way (slice 4d). */
+  peerMeetings(id: string) {
+    return this.request<Meetings>('GET', `/federation/peers/${encodeURIComponent(id)}/meetings`);
+  }
+
+  /** Propose asking this peer's owner to meet at a time free in their
+   * latest busy times. Signed in Approvals; covers your own hold too. */
+  proposeMeeting(id: string, start: string, end: string) {
+    return this.request<{ approval_id: string; meeting_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/meetings`,
+      { start, end },
+    );
+  }
+
+  /** Propose accepting a received request: a hold on your calendar, then the reply. */
+  acceptMeeting(meetingId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/meetings/${encodeURIComponent(meetingId)}/accept`,
+    );
+  }
+
+  /** Cancel a request you proposed, until it is sent. No passkey. */
+  cancelMeeting(meetingId: string) {
+    return this.request<void>(
+      'POST',
+      `/federation/meetings/${encodeURIComponent(meetingId)}/cancel`,
+    );
+  }
+
+  /** Propose declining a received request: the reply only. */
+  declineMeeting(meetingId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/meetings/${encodeURIComponent(meetingId)}/decline`,
+    );
+  }
+
   // Engineering items (Phase 7, #212, #214): read, discard, and propose
   // filing (an approval card; the executor files only after a passkey).
   engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
@@ -1206,6 +1245,35 @@ export interface FreeBusy {
     end: string;
     busy: [string, string][];
   } | null;
+}
+
+/** A meeting request with a paired assistant (Phase 10 slice 4d). `ref` is
+ * your request approval (sent) or the request as it arrived (received). */
+export interface Meeting {
+  id: string;
+  role: 'sent' | 'received';
+  status:
+    | 'open'
+    | 'answering'
+    | 'accepted'
+    | 'declined'
+    | 'cancelled'
+    | 'holding'
+    | 'held'
+    | 'failed';
+  reason: string | null;
+  start: string;
+  end: string;
+  created_at: string;
+  replied_at: string | null;
+  ref: string;
+  approval_status: string | null;
+  sent: boolean;
+  can_answer: boolean;
+}
+
+export interface Meetings {
+  meetings: Meeting[];
 }
 
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,

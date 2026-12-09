@@ -72,6 +72,7 @@ def test_every_suite_file_is_known() -> None:
         "federation_envelope",  # run by test_federation_evals.py
         "federation_pairing",  # run by test_federation_pairing_evals.py
         "federation_freebusy",  # run by test_federation_freebusy_evals.py
+        "federation_meetings",  # run by test_federation_meetings_evals.py
     }, "register new suites here"
 
 
