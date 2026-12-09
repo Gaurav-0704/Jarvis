@@ -29,7 +29,7 @@ from fastapi import (
     Response,
     status,
 )
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from jarvis_core.auth import dpop, link, recovery, service
@@ -61,7 +61,7 @@ from jarvis_core.db.models import (
     UserSettings,
 )
 from jarvis_core.settings import Settings
-from jarvis_core.settings_routes import ASSISTANT_NAME_PATTERN
+from jarvis_core.settings_routes import NameUnderRule
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 protected_router = APIRouter(dependencies=[Depends(require_principal)])
@@ -71,16 +71,9 @@ CeremonyLimit = [Depends(rate_limited(CEREMONY))]
 RecoveryLimit = [Depends(rate_limited(RECOVERY))]
 LinkLimit = [Depends(rate_limited(LINK))]
 # The new device's name is shown on a signed-in device: untrusted text, so
-# the assistant-name character rules (letters, digits, marks, space . ' -).
-LinkDeviceName = Annotated[
-    str,
-    StringConstraints(
-        strip_whitespace=True,
-        min_length=1,
-        max_length=64,
-        pattern=ASSISTANT_NAME_PATTERN,
-    ),
-]
+# the assistant-name character rules (letters, digits, marks, space . ' -),
+# with phone keyboards' typographic apostrophes and dashes made plain (#528).
+LinkDeviceName = NameUnderRule
 
 
 class RecoverOptionsIn(BaseModel):

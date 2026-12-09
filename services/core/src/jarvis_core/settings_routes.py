@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     Field,
     StringConstraints,
     model_validator,
@@ -142,6 +143,45 @@ def set_kill_switch(
 # (pydantic's Rust regex has no lookahead; the length limit is separate.)
 ASSISTANT_NAME_PATTERN = r"^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N} .'-]*[\p{L}\p{M}\p{N}])?$"
 
+# Phone keyboards' "smart punctuation" types a curly apostrophe (U+2019) for '
+# and an en or em dash for - (#528).
+# Only typographic forms of characters the rule already allows are mapped;
+# quotes stay refused (the rule allows none). Mirrored in
+# apps/mobile/src/settings.ts.
+_PLAIN_PUNCTUATION = str.maketrans(
+    {
+        "\u2018": "'",  # left single quotation mark
+        "\u2019": "'",  # right single quotation mark (the iOS apostrophe)
+        "\u201b": "'",  # single high-reversed-9 quotation mark
+        "\u02bc": "'",  # modifier letter apostrophe
+        "\u2010": "-",  # hyphen
+        "\u2011": "-",  # non-breaking hyphen
+        "\u2013": "-",  # en dash
+        "\u2014": "-",  # em dash
+    }
+)
+
+
+def plain_punctuation(value: object) -> object:
+    """Typographic apostrophes and dashes as their ASCII forms (#528)."""
+    return value.translate(_PLAIN_PUNCTUATION) if isinstance(value, str) else value
+
+
+# A name under the rule above: the assistant's, and a linking device's.
+# The mapping is listed last so it wraps the constrained string and runs first:
+# placed before StringConstraints, pydantic would check the length on the
+# unstripped value (#528 review).
+NameUnderRule = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=64,
+        pattern=ASSISTANT_NAME_PATTERN,
+    ),
+    BeforeValidator(plain_punctuation),
+]
+
 
 # IANA zone names only, such as America/New_York or UTC. Checked against
 # the installed time zone database, not just this shape.
@@ -160,18 +200,7 @@ def _known_zone(name: str | None) -> str | None:
 class SettingsPatch(BaseModel):
     """Change owner settings: assistant name and/or time zone."""
 
-    assistant_name: (
-        Annotated[
-            str,
-            StringConstraints(
-                strip_whitespace=True,
-                min_length=1,
-                max_length=64,
-                pattern=ASSISTANT_NAME_PATTERN,
-            ),
-        ]
-        | None
-    ) = None
+    assistant_name: NameUnderRule | None = None
     time_zone: Annotated[
         str | None,
         StringConstraints(max_length=64, pattern=TIME_ZONE_PATTERN),
