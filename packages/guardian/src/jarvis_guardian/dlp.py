@@ -1679,12 +1679,35 @@ def redact(text: str, *, recheck: bool = False) -> RedactionResult:
 
 def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     """The spans to redact in ``text``: the rules rerun on their own output
-    until a round finds nothing (#473 re-review)."""
-    spans = _one_pass(text, recheck=recheck)
+    until a round finds nothing (#473 re-review).
+
+    #522: the card retry may also read through password spans ("pin 4111 -
+    11 - 111111 - 1111": the first group alone as the PIN). That read
+    changes what later rounds see, and alone it lost values the rounds
+    without it took (#522 reviews). So the rounds run without it first;
+    only when they found a password do they also run with it, from the
+    text, and the union reruns to a fixed point. Every value the rounds
+    without it take stays taken."""
+    if recheck:
+        return _one_pass(text, recheck=True)
+    spans = _rounds(
+        text, _one_pass(text, recheck=False, passwords=False), passwords=False
+    )
+    if not any(k == "PASSWORD" for _, _, k in spans):
+        return spans  # the read through passwords has nothing to read
+    more = _rounds(text, _one_pass(text, recheck=False), passwords=True)
+    return _rounds(text, _merged(spans, more), passwords=True)
+
+
+def _rounds(
+    text: str, spans: list[tuple[int, int, str]], *, passwords: bool
+) -> list[tuple[int, int, str]]:
+    """``spans`` grown by rerunning the rules on the redacted text until a
+    round finds nothing (see :func:`_fixed_point`)."""
     rounds = 0
-    while spans and not recheck:
+    while spans:
         out, back = _rebuilt(text, spans)
-        more = _one_pass(out, recheck=True)
+        more = _one_pass(out, recheck=True, passwords=passwords)
         if not more:
             break  # a fixed point: the recheck finds nothing either
         rounds += 1
@@ -1750,13 +1773,15 @@ def _merged(
     return [(s, e, k) for s, e, k, _ in out]
 
 
-def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
+def _one_pass(
+    text: str, *, recheck: bool, passwords: bool = True
+) -> list[tuple[int, int, str]]:
     """One round: every rule over ``text`` and over its normalised view
     (#504), the union of what they find, in ``text``. With an invisible
     character in the text, the view is read twice: once without it (a value
     split by it: "4111<ZWSP>1111...") and once with a space for it (a value
     glued by it to a neighbour: "2<ZWSP>4111<NBSP>1111...", #504 review)."""
-    spans = _rules_pass(text, recheck=recheck)
+    spans = _rules_pass(text, recheck=recheck, passwords=passwords)
     views = [_normalised(text)]
     if views[0] is not None and any(
         _invisible(m.group(0)) or _spacing_mark_by_digit(text, m.start())
@@ -1769,15 +1794,19 @@ def _one_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         seen, starts, ends = view
         more = [
             (starts[s], ends[e - 1], k)
-            for s, e, k in _rules_pass(seen, recheck=recheck)
+            for s, e, k in _rules_pass(seen, recheck=recheck, passwords=passwords)
         ]
         if more:
             spans = _merged(spans, more)
     return spans
 
 
-def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
-    """One round of every rule over ``text``: the spans to redact."""
+def _rules_pass(
+    text: str, *, recheck: bool, passwords: bool = True
+) -> list[tuple[int, int, str]]:
+    """One round of every rule over ``text``: the spans to redact. With
+    ``passwords``, the card retry also reads through password spans (#522,
+    see :func:`_fixed_point`)."""
     # Work on (start, end, kind) spans in the original text, then rebuild once,
     # so positions in findings refer to the input. URL tokens first: a token
     # that also looks like a card or code is one secret with one marker.
@@ -1822,33 +1851,53 @@ def _rules_pass(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
     # #504 review: a code rule can take a group of a card ("code
     # 6011<TAB>1111\n<8 digits>": the line alone as a code), and the rest
     # stayed in plain text. Then the retry reads again, through spans taken
-    # as codes, and a card it finds there replaces them.
-    hard = sorted((s, e) for s, e, k in spans if k != "OTP")
-    codes = sorted((s, e) for s, e, k in spans if k == "OTP")
+    # as codes, and a card it finds there replaces them. #522: then once more,
+    # through spans taken as passwords too ("pin 4111 - 11 - 111111 - 1111":
+    # the first group alone as the PIN). A pass of its own, after the codes'
+    # pass, so it only adds: read through a password glued to letters
+    # ("pwd Xy7 - 4111 - ..."), a chain starts at that password's digit and
+    # takes no group of two, and the codes' pass alone would have found the
+    # card (#522 review).
+    spans = _read_through(text, spans, ("OTP",))
+    return _read_through(text, spans, ("OTP", "PASSWORD")) if passwords else spans
+
+
+def _read_through(
+    text: str, spans: list[tuple[int, int, str]], soft_kinds: tuple[str, ...]
+) -> list[tuple[int, int, str]]:
+    """``spans`` with the cards found by a card retry that reads through
+    spans of ``soft_kinds`` (see :func:`_rules_pass`). A card replaces the
+    soft spans it overlaps, grows to take them whole, and keeps the kind it
+    replaced, in the order of ``soft_kinds``: a code's first, so the next
+    round reads "OTP" in the marker and goes on to the codes after it ("code
+    25833092\\n80645\\n542622 sent", #504 review)."""
+    hard = sorted((s, e) for s, e, k in spans if k not in soft_kinds)
+    soft = sorted((s, e, k) for s, e, k in spans if k in soft_kinds)
+    codes = [(s, e) for s, e, _ in soft]
     code_starts = [s for s, _ in codes]
     dropped: set[tuple[int, int]] = set()
+    added: list[tuple[int, int, str]] = []
     for start, end in _card_retry_spans(text, hard):
         i = bisect.bisect_left(hard, (start, end))
         if (i > 0 and hard[i - 1][1] > start) or (i < len(hard) and hard[i][0] < end):
             continue
-        # The codes it overlaps (spans never overlap each other, so they are
-        # neighbours in start order), and the card grows to take them whole.
+        # The soft spans it overlaps (spans never overlap each other, so they
+        # are neighbours in start order).
         j = max(bisect.bisect_left(code_starts, start) - 1, 0)
-        took = False
+        took: set[str] = set()
         while j < len(codes) and codes[j][0] < end:
             if codes[j][1] > start:
                 dropped.add(codes[j])
-                took = True
+                took.add(soft[j][2])
                 start, end = min(start, codes[j][0]), max(end, codes[j][1])
             j += 1
         hard.insert(bisect.bisect_left(hard, (start, end)), (start, end))
-        # It keeps the codes' kind: the next round reads "OTP" in the marker
-        # and goes on to the codes after it ("code 25833092\n80645\n542622
-        # sent", #504 review).
-        spans.append((start, end, "OTP" if took else "CARD"))
-    if dropped:
-        spans = [sp for sp in spans if sp[2] != "OTP" or (sp[0], sp[1]) not in dropped]
-    return spans
+        added.append((start, end, next((k for k in soft_kinds if k in took), "CARD")))
+    # Added apart: a card the same span as the one it replaces must not go
+    # with it (#522: "pin -48412393-51144" lost its only marker).
+    return [
+        sp for sp in spans if sp[2] not in soft_kinds or (sp[0], sp[1]) not in dropped
+    ] + added
 
 
 def redact_text(text: str) -> str:

@@ -184,6 +184,24 @@ Each view character keeps the span of the original characters it came from. A ro
   - Crafted 160 KB inputs aimed at the OTP gap take 0.15 s.
 - 25 new `data_leak.json` cases in this slice.
 
+### A card after a PIN or password word (#522)
+- **Known gap:** a card split by a dash and a line break ("4111-
+1111-
+1111-
+1111") isn't caught, with or without a password word, as on `main`.
+- **What leaked:** a card right after "pin", "PIN:", "passcode", "password" or "pwd", with its groups split by a dash and spaces (" - ", " -", "- "). 4-12 of its digits stayed in plain text. The PASSWORD rule took the first group alone as the PIN, and its span split the card's chain. The second card retry (#504) read only through code spans.
+- **Fix:** the card retry can also read through password spans as well as code spans. A card found there replaces them, and the span keeps the kind it replaced, a code's first.
+  - **Never less than `main`.** That read changes what later rounds see. Run alone, it lost values that the rounds without it took: a card read through a password glued to letters ("pwd Xy7 - ..."), codes that the "OTP" markers' chain reached, and a card that a later round would find. So the rounds first run without it, exactly as on `main`. Only when they found a password do the rounds also run with it, from the original text. The union of the two then reruns to a fixed point, and the recheck reads with it. Every value that `main` takes stays taken.
+- **Same-span fix:** a card whose span was exactly the span it replaced was dropped along with it. That left nothing redacted ("pin -48412393-51144"). New spans are now added after the replaced ones are removed.
+- **Tests:** 112 combinations of 7 words, 4 card shapes and 4 dash separators. 100 of them leaked on `main`; none leak now. There are 5 new `data_leak.json` cases, all of which leak on `main`.
+- **Fresh reviews:** two rounds found 9 inputs where the read left digits that `main` redacted. That is why it now runs as a second fixed point. The reviewer's inputs are now tests.
+- **Fuzz:** no output is unstable, and no digit that `main` redacted is left. Digit groups next to a password value that pass Luhn with it are redacted as one span; that is over-redaction near a password, accepted.
+  - My fuzz (30,000 mixes of password words, digit groups and dash separators, compared with `main`): 83 inputs redact more.
+  - The reviewers' fuzz: 752 inputs redact more. A further 84,000 inputs mixed glued and spaced passwords, code words and separators: none redacts less.
+- **Cost:** text with no password costs the same as on `main`. Text with a password runs the rounds twice; the cost stays linear.
+  - 100 KB of "pin 4111 - ..." takes 1.2 s (0.45 s on `main`).
+  - 100 KB of "pin" followed by dashed groups takes 0.37 s (0.18 s on `main`).
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).
