@@ -1,9 +1,19 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
 
-import { ApiError, type ApiClient, type Me, type Pairing, type Peer, type PeerMessage } from '@/api/client';
+import {
+  ApiError,
+  type ApiClient,
+  type FreeBusy,
+  type Me,
+  type Pairing,
+  type Peer,
+  type PeerMessage,
+} from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
+
+import { ASKED_NOTE, SHARE_NOTE, SHOWN_BLOCKS } from '@/federation/FreeBusy';
 
 import AssistantsScreen, {
   APPROVAL_NOTE,
@@ -30,6 +40,8 @@ const peer = (over: Partial<Peer> = {}): Peer => ({
   ...over,
 });
 
+const NO_FREEBUSY: FreeBusy = { standing: null, answered_today: 0, refused_today: 0, latest: null };
+
 const msg = (over: Partial<PeerMessage> = {}): PeerMessage => ({
   id: 'm1',
   peer_id: 'p1',
@@ -52,6 +64,7 @@ async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest
     pairings: jest.fn(async () => []),
     peers: jest.fn(async () => []),
     peerMessages: jest.fn(async () => []),
+    peerFreeBusy: jest.fn(async () => NO_FREEBUSY),
     ...api,
   } as unknown as ApiClient;
   await render(
@@ -177,5 +190,74 @@ describe('Other assistants (Phase 10)', () => {
     expect(unpair).not.toHaveBeenCalled();
     await press('Unpair now');
     expect(unpair).toHaveBeenCalledWith('p1');
+  });
+});
+
+describe('Free/busy with a paired assistant (Phase 10 slice 4c)', () => {
+  it('nothing is shared until the owner asks, and sharing is only a proposal', async () => {
+    const shareFreeBusy = jest.fn(async () => ({ approval_id: 'a9' }));
+    await mount(<AssistantsScreen />, { peers: jest.fn(async () => [peer()]), shareFreeBusy });
+    expect(await screen.findByText(SHARE_NOTE)).toBeTruthy();
+    await press('Share busy times');
+    expect(shareFreeBusy).toHaveBeenCalledWith('p1');
+    expect(screen.getByText(/nothing is shared until then/)).toBeTruthy();
+  });
+
+  it('shows what is shared, the daily count, and stops without a passkey', async () => {
+    const stopFreeBusy = jest.fn(async () => undefined);
+    const shared: FreeBusy = {
+      ...NO_FREEBUSY,
+      standing: {
+        approval_id: 'a1',
+        status: 'approved',
+        days: 14,
+        day_start: 480,
+        day_end: 1200,
+        max_per_day: 5,
+      },
+      answered_today: 2,
+      refused_today: 1,
+    };
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerFreeBusy: jest.fn(async () => shared),
+      stopFreeBusy,
+    });
+    expect(await screen.findByText(/next 14 days, with 08:00-20:00 as your day/)).toBeTruthy();
+    expect(screen.getByText('Answered 2 in the last day, refused 1.')).toBeTruthy();
+    await press('Stop sharing');
+    expect(stopFreeBusy).toHaveBeenCalledWith('p1');
+  });
+
+  it('asking is only a proposal', async () => {
+    const askFreeBusy = jest.fn(async () => ({ approval_id: 'a7' }));
+    await mount(<AssistantsScreen />, { peers: jest.fn(async () => [peer()]), askFreeBusy });
+    await press('Ask for busy times');
+    expect(askFreeBusy).toHaveBeenCalledWith('p1');
+    expect(screen.getByText(ASKED_NOTE)).toBeTruthy();
+  });
+
+  it("shows the peer's busy times with their source, and caps the list", async () => {
+    const busy: [string, string][] = Array.from({ length: SHOWN_BLOCKS + 3 }, (_, i) => [
+      new Date(Date.UTC(2026, 11, 10 + i, 9)).toISOString(),
+      new Date(Date.UTC(2026, 11, 10 + i, 10)).toISOString(),
+    ]);
+    const answered: FreeBusy = {
+      ...NO_FREEBUSY,
+      latest: {
+        id: 'm9',
+        ref: 'peer_message:m9',
+        received_at: '2026-12-09T10:00:00Z',
+        start: '2026-12-09T10:00:00Z',
+        end: '2026-12-23T10:00:00Z',
+        busy,
+      },
+    };
+    await mount(<AssistantsScreen />, {
+      peers: jest.fn(async () => [peer()]),
+      peerFreeBusy: jest.fn(async () => answered),
+    });
+    expect(await screen.findByText(/From “Bob”, answered .*(peer_message:m9)/)).toBeTruthy();
+    expect(screen.getByText('and 3 more busy times.')).toBeTruthy();
   });
 });

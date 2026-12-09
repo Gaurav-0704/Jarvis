@@ -45,6 +45,12 @@ function refusedText(code: string | null | undefined): string {
   return (code && REFUSED_TEXT[code]) ?? 'Not run: the signed approval did not check out.';
 }
 
+/** Minutes from midnight as HH:MM. */
+export function clock(minutes: unknown): string {
+  const m = typeof minutes === 'number' ? minutes : 0;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
 /** What will be created, line by line (the diff the owner approves). */
 export function payloadLines(a: Approval): string[] {
   const p = a.payload ?? {};
@@ -108,6 +114,16 @@ export function payloadLines(a: Approval): string[] {
   if (a.action === 'federation.key_rotation') {
     return [
       "New keys for your assistant. Every paired assistant gets a hand-over signed with the old key; nothing else is sent.",
+    ];
+  }
+  if (a.action === 'federation.freebusy_query') {
+    return ['Asks one paired assistant when its owner is busy. Nothing of yours is sent.'];
+  }
+  if (a.action === 'federation.freebusy_answer') {
+    return [
+      `Lets your assistant answer one paired assistant's free/busy questions: busy times only, for the next ${String(p.days ?? '')} days, with ${clock(p.day_start)}-${clock(p.day_end)} as your day.`,
+      "No titles, places or attendees. Busy times come from your assistant's calendar, rounded to 15 minutes.",
+      `At most ${String(p.max_per_day ?? '')} answers a day. Lasts a year. Stop it any time on the Assistants screen, without a passkey.`,
     ];
   }
   if (a.action === 'call.owner_verify') {

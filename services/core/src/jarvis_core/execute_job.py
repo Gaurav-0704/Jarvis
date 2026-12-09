@@ -19,11 +19,13 @@ STALE_AFTER = JOB_DEADLINE + timedelta(minutes=5)
 
 def sweep(factory: sessionmaker[Session], now: datetime | None = None) -> int:
     """Mark stuck executions failed (ADR 0022 D4). Run by the app's sweeper."""
-    from jarvis_executor import sweep_calls, sweep_interrupted
+    from jarvis_executor import sweep_answers, sweep_calls, sweep_interrupted
 
     at = now or datetime.now(UTC)
-    return sweep_interrupted(factory, older_than=STALE_AFTER, now=at) + sweep_calls(
-        factory, older_than=STALE_AFTER, now=at
+    return (
+        sweep_interrupted(factory, older_than=STALE_AFTER, now=at)
+        + sweep_calls(factory, older_than=STALE_AFTER, now=at)
+        + sweep_answers(factory, older_than=STALE_AFTER, now=at)
     )
 
 
@@ -55,4 +57,17 @@ def handlers(settings: Settings | None) -> dict[str, Handler]:
 
         return execute_alarm(factory, settings, uuid.UUID(job.key))[:32]
 
-    return {"execute": execute, "emergency_call": emergency_call}
+    def freebusy_answer(factory: sessionmaker[Session], job: Claimed) -> str | None:
+        """Phase 10 slice 4c: answer one peer's free/busy query, only under
+        the owner's standing approval for that peer."""
+        if settings is None:
+            return "not_configured"
+        from jarvis_executor import execute_freebusy
+
+        return execute_freebusy(factory, settings, uuid.UUID(job.key))[:32]
+
+    return {
+        "execute": execute,
+        "emergency_call": emergency_call,
+        "freebusy_answer": freebusy_answer,
+    }

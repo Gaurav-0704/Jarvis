@@ -62,3 +62,25 @@ describe('approval card lines', () => {
     );
   });
 });
+
+describe('free/busy approvals (Phase 10 slice 4c)', () => {
+  it('the standing rule shows the window, the hours, the cap and what is never shared', () => {
+    const lines = card('federation.freebusy_answer', {
+      peer_id: 'p1',
+      days: 14,
+      day_start: 480,
+      day_end: 1230,
+      max_per_day: 5,
+    }).join('\n');
+    expect(lines).toMatch(/next 14 days/);
+    expect(lines).toMatch(/08:00-20:30/);
+    expect(lines).toMatch(/At most 5 answers a day/);
+    expect(lines).toMatch(/No titles, places or attendees/);
+  });
+
+  it('a query says nothing of the owner is sent', () => {
+    expect(card('federation.freebusy_query', { peer_id: 'p1' }).join('\n')).toMatch(
+      /Nothing of yours is sent/,
+    );
+  });
+});

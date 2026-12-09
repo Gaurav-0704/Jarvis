@@ -358,6 +358,52 @@ class FederationMessage(BaseModel):
         return value
 
 
+# Free/busy (Phase 10 slice 4c, D6, D7): blocks are on a 15-minute grid.
+FREEBUSY_GRID_MINUTES = 15
+FREEBUSY_MAX_DAYS = 28
+
+
+class FreeBusyQuery(BaseModel):
+    """Ask a paired assistant when its owner is busy (Phase 10 slice 4c). It
+    carries nothing of this owner's, but it is still a send to someone else:
+    one signed approval per query (rule 1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+
+
+class FreeBusyRule(BaseModel):
+    """The standing approval to answer one peer's free/busy queries (D7,
+    ADR 0038's standing mode): which peer, how many days ahead, the owner's
+    hours (minutes from local midnight, on the 15-minute grid) and a daily
+    cap. The owner signs it once; the executor re-verifies it before every
+    answer. An answer holds busy blocks only, from the Jarvis calendar and
+    the hours outside the owner's day (D6): no titles, places, attendees or
+    calendar names."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+    days: int = Field(default=14, ge=1, le=FREEBUSY_MAX_DAYS)
+    day_start: int = Field(default=8 * 60, ge=0, le=24 * 60)
+    day_end: int = Field(default=20 * 60, ge=0, le=24 * 60)
+    # At most the per-recipient daily outbound limit (#70), so the rule
+    # never promises more than the executor would send.
+    max_per_day: int = Field(default=5, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _hours(self) -> FreeBusyRule:
+        grid = FREEBUSY_GRID_MINUTES
+        if self.day_start % grid or self.day_end % grid:
+            msg = "the hours must be on the 15-minute grid"
+            raise ValueError(msg)
+        if self.day_start >= self.day_end:
+            msg = "the day must start before it ends"
+            raise ValueError(msg)
+        return self
+
+
 # GitHub issues filed from Engineering items (Phase 7 slice 2, ADR 0040).
 ISSUE_LABELS = ("fix", "feature", "owner-only-review", "from-assistant")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
@@ -448,8 +494,12 @@ class ActionKind:
             return [f"test-number:{payload.number_id}"]
         if isinstance(payload, (FederationMessage, FederationAccept)):
             return [f"peer:{payload.peer_id}"]
-        if isinstance(payload, FederationUnpairNotice):
+        if isinstance(payload, (FederationUnpairNotice, FreeBusyQuery)):
             return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, FreeBusyRule):
+            # Its own key: answers never use up the owner's messages to
+            # that peer (#70 per-recipient limits).
+            return [f"freebusy:{payload.peer_id}"]
         if isinstance(payload, FederationPair):
             return ["federation:pairing"]
         if isinstance(payload, FederationKeyRotation):
@@ -493,8 +543,16 @@ KINDS: dict[str, ActionKind] = {
     "call.owner_emergency": ActionKind(
         "call.owner_emergency", StandingCallRule, None, owner_alarm=True, risk="high"
     ),
+    # Phase 10 slice 4c: ask a peer for free/busy (once), and answer one
+    # peer's queries (standing only; the kill switch stops it).
+    "federation.freebusy_query": ActionKind(
+        "federation.freebusy_query", FreeBusyQuery, None, risk="low"
+    ),
+    "federation.freebusy_answer": ActionKind(
+        "federation.freebusy_answer", FreeBusyRule, None, risk="medium"
+    ),
 }
-STANDING_KINDS = frozenset({"call.owner_emergency"})
+STANDING_KINDS = frozenset({"call.owner_emergency", "federation.freebusy_answer"})
 
 
 def parse_payload(action: str, data: dict[str, Any]) -> BaseModel:

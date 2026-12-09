@@ -99,8 +99,35 @@ class FederationSender:
     ) -> str:
         """Send ``typed`` to its peer. Returns the message id; raises
         :class:`WriteError` with a short code on anything else."""
+        return self.send_kind(
+            factory,
+            owner_id,
+            typed.peer_id,
+            kind="message",
+            payload={"text": typed.text},
+            msg_id=approval_id.hex,
+            now=now,
+            own_origin=own_origin,
+        )
+
+    def send_kind(
+        self,
+        factory: sessionmaker[Session],
+        owner_id: uuid.UUID,
+        peer_id: uuid.UUID,
+        *,
+        kind: str,
+        payload: dict[str, Any],
+        msg_id: str,
+        now: datetime,
+        own_origin: str | None,
+    ) -> str:
+        """Seal ``payload`` as one ``kind`` envelope to an active peer of
+        ``owner_id`` and POST it. Every caller has verified a signed
+        approval first (a once approval, or a standing one checked for this
+        use). Returns ``msg_id``; raises :class:`WriteError` otherwise."""
         with factory() as db:
-            peer = db.get(FederationPeer, typed.peer_id)
+            peer = db.get(FederationPeer, peer_id)
             if peer is None or peer.owner_id != owner_id or peer.status != "active":
                 raise WriteError("no_peer")
             me = identity_for(db, owner_id)
@@ -111,10 +138,9 @@ class FederationSender:
             except IdentityError:
                 raise WriteError("bad_peer_key") from None
             origin, mine, theirs = peer.origin, peer.my_handle, peer.their_handle
-        msg_id = approval_id.hex
         wire = seal_envelope(
-            kind="message",
-            payload={"text": typed.text},
+            kind=kind,
+            payload=payload,
             sender=me,
             sender_handle=mine,
             recipient=their,

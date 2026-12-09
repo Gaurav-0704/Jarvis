@@ -12,6 +12,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { Screen } from '@/components/Screen';
+import { FreeBusySection } from '@/federation/FreeBusy';
 import { useTheme } from '@/theme';
 
 /** Shown at the top: nothing leaves without the owner's passkey. */
@@ -343,6 +344,7 @@ function PeerCard({
           }
         />
       </View>
+      <FreeBusySection peerId={peer.id} peerLabel={quoted(peer.name)} />
       {confirming ? (
         <View style={styles.row}>
           <Button

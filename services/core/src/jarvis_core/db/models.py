@@ -760,6 +760,7 @@ JOB_KINDS = (
     "emergency_call",
     "web_read",
     "peer_read",
+    "freebusy_answer",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -1974,6 +1975,54 @@ class PeerMessage(Base):
         Integer, nullable=False, default=0, server_default="0"
     )
     tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+FREEBUSY_ANSWER_STATUSES = ("queued", "sending", "sent", "refused", "failed")
+
+
+class FreeBusyAnswer(Base):
+    """One answer to a peer's free/busy query (Phase 10 slice 4c, D7):
+    queued by the inbox for the query, sent (or refused) by the executor
+    under the owner's standing approval for that peer. Ids and codes only:
+    the blocks sent are not kept. The daily cap counts these."""
+
+    __tablename__ = "freebusy_answers"
+    __table_args__ = (
+        CheckConstraint(_in("status", FREEBUSY_ANSWER_STATUSES), name="status_valid"),
+        UniqueConstraint("query_id", name="uq_freebusy_answers_query"),
+        Index(
+            "ix_freebusy_answers_owner_peer_created",
+            "owner_id",
+            "peer_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    peer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("federation_peers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # The query it answers (a ``freebusy_query`` peer message).
+    query_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("peer_messages.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # The standing approval it ran under, once the executor found one.
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="queued", server_default="queued"
+    )
+    reason: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created_at()
+    # When the executor cleared it to send: the cap and the sweep count from here.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 sealed.register(Task, "title", "scope", "scope_people")
