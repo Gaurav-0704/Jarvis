@@ -15,6 +15,7 @@ Last updated: 2026-12-08, `main` at `71ff76b` (through #524; from `gh pr list`, 
 Repository: **public since 2026-12-08** (`docs/self-hosting/going-public.md` option (a)). Going-public steps 14 (branch protection) and 15 (security features) done 2026-12-08; step 16 (Pages) skipped. **The app is not published:** no store enrollment, no App Store or Play listing. Standing decisions: ADR 0044. `docs/OWNER_ACTIONS.md` Open: none.
 Current work: Phase 10 slices 4c-4f (Track C). See `docs/ROADMAP.md`.
 Next step: the owner's gate checks, per phase in the last column below. Phases 3 to 11 are built and wait on them, except Phase 10, which needs slices 4c-4f first.
+Owner gate checks wait until everything is built and the coordinator has smoke-tested the app end to end; the owner then gets one short list with only the steps a human must do.
 
 | Phase | Name | Status | Issues | PRs | Gate | Owner actions pending |
 |---|---|---|---|---|---|---|
@@ -22,7 +23,7 @@ Next step: the owner's gate checks, per phase in the last column below. Phases 3
 | 1 | App Shell | **merged** (2026-11-23); tagged `v0.1.0` | #25-#35 | #39 | Passed | None |
 | 2 | Personal CEO | **merged**; tagged `v0.2.0` | #48-#63, #65 | #64, #93, #97 | Passed | None |
 | 3 | Google Integration | **built; at the gate**: slices 1-5 and fix slice merged (#101, #102, #112, #182, #232, #247, #256); gate pack #318 | 12 open follow-ups (milestone "Phase 3 - Google") | none open | Pending | The gate-check form (`phase-03-gate-checks.md`) and the slice 4 click-through; the #118 high-tier re-run after the `anthropic` 2.17 upgrade (#518) |
-| 4 | Laptop host, phone path, pairing | **built; at the gate**: slices 1-3 merged (#196, #233, #278); link limits #239 (#524), revoke ends links #240 (#495) | 2 open (#153, #281) | none open | Pending | Pair the iPhone; use it over mobile data; check Tailnet Lock is on |
+| 4 | Laptop host, phone path, pairing | **built; at the gate**: slices 1-3 merged (#196, #233, #278); link limits #239 (#524), revoke ends links #240 (#495) | 2 open (#153, #281) | none open | Pending | Use the iPhone over mobile data; check Tailnet Lock is on (iPhone pairing done, owner confirmed 2026-12-08) |
 | 5 | Business CEO | **built; at the gate**: slices 1, 2, 3a, 3b merged (#170, #198, #267, #296), tests #355; cost-aware planning #419 (#432, #457, #488, #494, #500) | 1 open (#419) | none open | Pending | Gate checks (phase-05.md) |
 | 6 | Guardian Monitor | **built; at the gate**: slices 1-3 merged (#173, #195, #241), #225, #272; self-audit checks #449 (#469) | none | none open | Pending | Gate checks; backups set up with the laptop |
 | 7 | Self-Upgrade | **built; at the gate**: slices 1-2 merged (#234, #305) | none | none open | Pending | Gate checks; GitHub fine-grained token |

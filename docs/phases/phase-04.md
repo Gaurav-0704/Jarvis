@@ -207,7 +207,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 3. Check Windows Device Encryption is on (Settings > Privacy & security > Device encryption).
 4. Power settings: never sleep when plugged in (already on the ROADMAP setup list).
 5. Store the keyrings and the backup private key in the password manager when slice 1 asks (variable names only; never sent to a session).
-6. After slice 2: pair the iPhone and use it from a mobile network. **Pending at the gate (2026-12-08):** pair the iPhone, use it over mobile data (Wi-Fi off), and check Tailnet Lock is on in the Tailscale admin console.
+6. After slice 2: pair the iPhone and use it from a mobile network. **iPhone pairing done** (owner confirmed 2026-12-08). **Pending at the gate:** use the iPhone over mobile data (Wi-Fi off), and check Tailnet Lock is on in the Tailscale admin console.
 
 ## Owner decisions (2026-12-05)
 The owner answered "All recommendations" for D0-D8 (relayed by the coordinator session):
