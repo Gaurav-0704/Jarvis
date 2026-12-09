@@ -2,12 +2,13 @@
 
 Single source of truth for build progress. Claude Code updates this at every step change.
 
-Last updated: 2026-12-08, `main` at `71ff76b` (through #524; from `gh pr list`, `gh issue list` and `git log` that day).
+Last updated: 2026-12-08, `main` at `a2abc6a` (through #531; from `gh pr list`, `gh issue list` and `git log` that day).
 - Merged on 2026-12-07 and 2026-12-08:
   - Phase 10 slices 3, 4a and 4b (#352, #434, #443); Phase 9 native config and store-ready files (#456, #459) and phone tabs (#415).
   - The QA fixes from the owner's daily use (PRs #386 to #439) and the reuse-survey adoptions (#455, #460, #461, #467, #469, #470, #477).
   - Cost-aware planning #419: ADR 0043 (#432), slices a, b1, b2 and b3 (#457, #488, #494, #500).
   - DLP hardening, #504 done (#482, #483, #501, #510, #520, #521, #523); link limits per link, #239 done (#524).
+  - Device linking: names with smart punctuation link, and a device that has a passkey is told to sign in (#528, #529; #530). The recovery test flake #516 is fixed (#531).
   - CI back on GitHub-hosted runners (#476); the secret scan reads the PR's own history (#466).
 - Migrations on `main`: 0001 to 0049 (latest `0049_check_constraint_names`, #519).
 - Open PRs: #447 (reuse survey, docs) and #338 (Dependabot: `anthropic` 2.8.0 to 2.17.0, tracked in #518).
