@@ -1,6 +1,6 @@
 # Phase 12: UI redesign
 
-Status (2026-12-08): **Step A: design options for the owner.** No app code changes and no build yet. The build waits for the coordinator's end-to-end smoke test of Phases 0-11 and the owner's choice of one direction (D1).
+Status (2026-12-09): **Step A done: the owner chose Direction B (Depth).** D2-D12 are as recommended (Owner decisions (2026-12-09) below). No app code changes and no build yet. The build waits for the coordinator's end-to-end smoke test of Phases 0-11, and starts when the coordinator says so.
 Milestone: `Phase 12 - UI Redesign`. Step A issue: #537.
 Base: `main` at `4698d27`.
 Release tag at completion: `v0.12.0` (proposed at the gate; the owner tags).
@@ -8,8 +8,8 @@ Track E of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap places 
 
 ## How this phase is built
 - **Step A (this PR):** this file and three static mockups under `docs/phases/phase-12-mockups/`. Docs only.
-- **Slices:** after D1, five or six slices, one PR each, from the latest `main`, targeting `main`, never stacked (Slice plan below). Reports go in the PR description.
-- **Frozen scope:** scope is frozen once the owner answers D1-D12. A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
+- **Slices:** Direction B's six slices, one PR each, from the latest `main`, targeting `main`, never stacked (Slice plan below). Reports go in the PR description.
+- **Frozen scope:** scope is frozen as of the owner's decisions of 2026-12-09 (D1-D12). A new idea, or a review finding that isn't a real bug or a security hole, becomes an issue for a later phase.
 - **File ownership:**
   - Phase 12 owns `apps/mobile/src/theme*`, `apps/mobile/src/components/`, `apps/mobile/src/navigation.ts`, the tab layout and each screen's styles.
   - It does not change what a screen does, which endpoint it calls, or what an approval authorises, except where a decision below says so.
@@ -117,7 +117,9 @@ The redesign may change how an approval looks, never what it authorises or how i
 - **The raw action id and target** move to a "Details" row under the diff. Screen readers still hear them.
 - Record-only, refused, running and done states keep their exact wording from `ApprovalCard.tsx`.
 
-## Direction A: Calm
+**Chosen: Direction B (Depth)** (owner, 2026-12-09). Directions A and C stay below as the alternatives considered.
+
+## Direction A: Calm (alternative considered)
 A quiet, native-feeling app that looks like a well-made iOS app. Plenty of space, one accent colour, content first.
 
 - **Visual language**
@@ -133,10 +135,10 @@ A quiet, native-feeling app that looks like a well-made iOS app. Plenty of space
 - **Settings and security:** inset grouped lists. Security & control comes first, with the kill switch as a red switch row and the Guardian's status as a coloured header row.
 - **Accessibility:** contrast checked at 4.5:1 for text and 3:1 for controls in both modes. Dynamic type up to 200% doesn't clip. Reduced motion removes slides and keeps fades at 0 ms. Dark mode is a full token set, not an inversion.
 - **Performance on the iPhone web app:** lowest. No new dependencies, no blur, shadows only on cards that aren't in long lists. Expected bundle change under +10 KB (tokens and components).
-- **Effort:** 5 slices (slice plan below; slice 6's motion pass is folded into the others).
+- **Effort:** 5 slices (B's slice plan with the motion pass folded into the others).
 - **Risks:** it may feel like a tidy-up rather than the "modern, 3D or animated" change the owner asked for. It's also close to stock iOS, so it has less character.
 
-## Direction B: Depth
+## Direction B: Depth (chosen, 2026-12-09)
 Bold and modern: layered glass surfaces, soft light, and motion that explains what happens. It answers the brief's "3D or animated" without WebGL.
 
 - **Visual language**
@@ -155,7 +157,7 @@ Bold and modern: layered glass surfaces, soft light, and motion that explains wh
 - **Effort:** 6 slices; the motion pass (slice 6) is the largest extra.
 - **Risks:** glass and gradients can hurt contrast if a token is wrong, so a contrast check runs in CI (slice 1). It ages faster than A. Motion can feel slow if the timings are long, so they are capped at 350 ms. Two blurred layers may still drop frames on older iPhones; the fallback is a solid surface (`@supports` and a setting).
 
-## Direction C: Console
+## Direction C: Console (alternative considered)
 A dense, professional control room: more on one screen, numbers first, everything one tap from a list.
 
 - **Visual language**
@@ -204,7 +206,10 @@ Trade-offs:
 
 **If the owner prefers the safest result, choose A.** It has the same usability gains, the lowest risk and five slices. C suits an owner who mainly reviews queues on a laptop. On an iPhone, it is the hardest to read.
 
-## Owner decisions needed
+## Owner decisions (2026-12-09)
+**D1 = B (Depth); D2-D12 as recommended.** Relayed by the coordinator. B keeps its guardrails: at most two glass layers on screen, motion at most 350 ms and off under reduced motion, no WebGL (D11). So D3 is (a) (Today, Chat, Approvals, Tasks, More), and every other decision is its recommended option in the table below. The build starts after the coordinator's end-to-end smoke test, on the coordinator's word.
+
+## Owner decisions needed (as asked at Step A)
 Recommendations first. The build follows them unless the owner says otherwise before slice 1. D1 is the one design question the coordinator relays; D2-D12 can be accepted as recommended in the same answer.
 
 | # | Decision | Options | Recommendation |
@@ -222,8 +227,8 @@ Recommendations first. The build follows them unless the owner says otherwise be
 | D11 | Real 3D (WebGL) | (a) **No WebGL; depth through layers, light and motion** (CSS and `Animated`). (b) A WebGL scene (for example three.js), about 150 KB+ gzipped, battery cost, a new dependency | **(a).** (b) costs size and battery for decoration, and would need a pinned, reviewed dependency |
 | D12 | Capture | (a) **One field, "File it for me" by default, with a "Just a task" switch.** (b) Keep the two inputs | **(a)**; it fixes F7 without changing either endpoint |
 
-## Slice plan (after D1)
-Numbered for Direction B. For A, slice 6 is folded into slices 2-5. For C, slice 2 builds Home, Queue and Records instead of Today and the grouped More. Each slice keeps every screen working; nothing is half-styled between slices for longer than one PR.
+## Slice plan (Direction B, six slices)
+Direction B was chosen on 2026-12-09, so this is the plan. Each slice keeps every screen working; nothing is half-styled between slices for longer than one PR.
 
 | Slice | Branch | Contents | Fixes | Protected |
 |---|---|---|---|---|
@@ -257,7 +262,7 @@ Each slice also: an accessibility check of the web build under `/app` (axe-core,
 - New features or new data: Today only shows what existing endpoints return.
 - Any new approval path: batch approve, approve from a notification, standing approvals for new actions (D5).
 - Native store builds (ADR 0044: the app isn't published).
-- WebGL, custom fonts and animation libraries, unless D7, D8 or D11 is answered differently.
+- WebGL, custom fonts and animation libraries (D7, D8, D11, decided 2026-12-09).
 - Changes to agent prompts, the executor or the Guardian.
 
 ## Definition of done
@@ -279,8 +284,8 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
    - Files: `docs/phases/phase-12-mockups/a-calm.html`, `b-depth.html` and `c-console.html`.
    - On the laptop, open each file in a browser. Each shows Today, Chat and the approval card side by side at iPhone width.
    - Each page has a Light / Dark button. B also honours the OS "reduce motion" setting.
-2. Answer D1 (the direction), and D2-D12 if any recommendation is not wanted.
+2. Answer D1 (the direction), and D2-D12 if any recommendation is not wanted. **Done 2026-12-09:** D1 = B; D2-D12 as recommended.
 3. After each slice: review and merge its PR (slice 3 is a protected path), then check it on the iPhone.
 
 ## Results
-Not started. The build waits for the smoke test of Phases 0-11 and the owner's D1.
+Not started. The owner chose B on 2026-12-09. The build waits for the coordinator's smoke test of Phases 0-11 and starts on the coordinator's word.
