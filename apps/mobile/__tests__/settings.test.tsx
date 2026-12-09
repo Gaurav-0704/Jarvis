@@ -4,7 +4,7 @@ import { ApiError, StepUpRequiredError } from '@/api/client';
 import type { ApiClient, Device, Me, UserSettings } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { isValidAssistantName } from '@/settings';
+import { isValidAssistantName, plainPunctuation } from '@/settings';
 
 import SettingsScreen from '../app/(tabs)/settings';
 
@@ -178,6 +178,22 @@ describe('SettingsScreen', () => {
     expect(screen.getByText('Name saved.')).toBeTruthy();
   });
 
+  it('a name typed with a curly apostrophe saves, then reads as saved (#528)', async () => {
+    const typed = `Mia${String.fromCodePoint(0x2019)}s Friday`;
+    const updateSettings = jest.fn(async () => ({ assistant_name: "Mia's Friday", kill_switch: false }));
+    await mount({ updateSettings });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Assistant name'), typed);
+    });
+    expect(screen.getByRole('button', { name: 'Save name' })).toBeEnabled(); // control
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Save name' }));
+    });
+    expect(updateSettings).toHaveBeenCalled();
+    // The server stored the plain form: nothing left to save.
+    expect(screen.getByRole('button', { name: 'Save name' })).toBeDisabled();
+  });
+
   it('disables save for an unsafe name', async () => {
     await mount({});
     await act(async () => {
@@ -330,5 +346,21 @@ describe('Recovery codes card (#16)', () => {
   it('warns when few codes are left', async () => {
     await mount({ recoveryStatus: jest.fn(async () => ({ remaining: 1, created_at: 'x' })) });
     await waitFor(() => expect(screen.getByText('1 unused recovery code left.')).toBeTruthy());
+  });
+});
+
+describe('smart punctuation in names (#528)', () => {
+  const curly = String.fromCodePoint(0x2019);
+  const enDash = String.fromCodePoint(0x2013);
+  const quotes = [String.fromCodePoint(0x201c), String.fromCodePoint(0x201d)];
+
+  it('maps curly apostrophes and dashes to the plain characters the rule allows', () => {
+    expect(plainPunctuation(`Gaurav${curly}s iPhone`)).toBe("Gaurav's iPhone");
+    expect(plainPunctuation(`Ana${enDash}Maria`)).toBe('Ana-Maria');
+    expect(isValidAssistantName(`Mia${curly}s Friday`)).toBe(true);
+  });
+
+  it('still rejects smart quotes (the rule allows no quotes)', () => {
+    expect(isValidAssistantName(`${quotes[0]}Friday${quotes[1]}`)).toBe(false);
   });
 });

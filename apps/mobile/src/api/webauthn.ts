@@ -78,6 +78,24 @@ export function passkeysSupported(): boolean {
   );
 }
 
+/**
+ * Shown when this device already holds a passkey for the account (#529):
+ * the server's excludeCredentials list makes the browser refuse a second one
+ * with an InvalidStateError.
+ */
+export const EXISTING_PASSKEY_MESSAGE =
+  'This device already has a passkey for this account. Sign in instead.';
+
+/** True for the WebAuthn error a registration gets when an excluded
+ * credential is already on this device (a DOMException named InvalidStateError). */
+export function isExistingPasskeyError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { name?: unknown }).name === 'InvalidStateError'
+  );
+}
+
 /** Run a registration ceremony and return the credential JSON. */
 export async function createPasskey(options: Json): Promise<Json> {
   const cred = await navigator.credentials.create({ publicKey: toCreationOptions(options) });

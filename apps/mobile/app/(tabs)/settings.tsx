@@ -17,7 +17,7 @@ import { GoogleSettings } from '@/google/GoogleSettings';
 import { OutboundSwitch } from '@/google/OutboundSwitch';
 import { PushSettings } from '@/push/PushSettings';
 import { SecurityReport } from '@/security/SecurityReport';
-import { isValidAssistantName } from '@/settings';
+import { isValidAssistantName, NAME_CHARACTERS_MESSAGE, plainPunctuation } from '@/settings';
 import { AskFirst } from '@/spend/AskFirst';
 import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
@@ -27,7 +27,7 @@ import { VerifierEval } from '@/verifier/VerifierEval';
 function messageFor(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return "That's your only device. Add another passkey before revoking it.";
-    if (err.status === 422) return 'Use letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).';
+    if (err.status === 422) return NAME_CHARACTERS_MESSAGE;
     if (err.status === 403) return "Your passkey check expired. Confirm it's you again, then retry.";
     if (err.status === 400) {
       return 'The new passkey was not accepted: it may already be registered on this device. Try again, or link the other device instead.';
@@ -101,7 +101,8 @@ export default function SettingsScreen() {
 
   const trimmed = name.trim();
   const nameValid = isValidAssistantName(trimmed);
-  const nameChanged = settings !== null && trimmed !== settings.assistant_name;
+  // The server stores curly apostrophes and dashes plain (#528).
+  const nameChanged = settings !== null && plainPunctuation(trimmed) !== settings.assistant_name;
 
   return (
     <Screen>

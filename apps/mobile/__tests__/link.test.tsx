@@ -10,6 +10,7 @@ import { LinkDevice, linkMessage, linkUrl, wrongNumberMessage } from '@/auth/Lin
 import { linkCodeFromHash, linkErrorMessage } from '@/auth/LinkThisDevice';
 import { qrMatrix } from '@/auth/QrCode';
 import { SignInScreen } from '@/auth/SignInScreen';
+import { NameRefusedError } from '@/settings';
 import type { TokenStore } from '@/auth/tokenStore';
 
 const ME: Me = { user_id: 'u1', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd2' };
@@ -233,6 +234,22 @@ describe('link helpers', () => {
     );
   });
 
+  it("says a refused name has characters we can't use (#528)", () => {
+    expect(linkErrorMessage(new NameRefusedError())).toMatch(/characters we can't use/);
+    // Control: a 422 from any other step is not called a name problem.
+    expect(linkErrorMessage(new ApiError(422, 'x'))).toBe('The server returned an error (422).');
+  });
+
+  it('says the device already has a passkey on InvalidStateError (#529)', () => {
+    const err = new DOMException('The object is in an invalid state.', 'InvalidStateError');
+    expect(linkErrorMessage(err)).toBe(
+      'This device already has a passkey for this account. Sign in instead.',
+    );
+    // Control: a cancelled prompt keeps its own message.
+    const cancelled = new DOMException('cancelled', 'NotAllowedError');
+    expect(linkErrorMessage(cancelled)).toMatch(/cancelled or timed out/);
+  });
+
   it('draws a real QR matrix for the link URL', () => {
     const m = qrMatrix('https://jarvis.example.ts.net/app/#link=ABCD-EFGH-JKMN');
     expect(m.length).toBeGreaterThanOrEqual(21);
@@ -256,6 +273,23 @@ describe('link end states (review)', () => {
       result = await ctx!.claimLink('l1');
     });
     expect(result).toBe('added');
+  });
+
+  it('a 422 from verify is not shown as a name problem (#528 review)', async () => {
+    const api = fakeApi({
+      linkVerify: jest.fn(async () => Promise.reject(new ApiError(422, 'bad credential'))),
+    });
+    await mount(memoryStore(), api, <SignInScreen supported />);
+    await act(async () => {
+      fireEvent.press(screen.getByText('I have a link code'));
+    });
+    await act(async () => {
+      fireEvent.changeText(screen.getByLabelText('Link code or link'), 'ABCD-EFGH-JKMN');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Link this device' }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('The server returned an error (422).');
   });
 
   it('keeps a still-valid code in the field when the server refuses the name', async () => {

@@ -18,6 +18,7 @@ import type { Approval, IssuedSession, Me } from '@/api/client';
 import { defaultProver } from '@/api/dpop';
 import { createPasskey, getPasskey } from '@/api/webauthn';
 import { unsubscribe as unsubscribeBrowserPush } from '@/push/webPush';
+import { sendingName } from '@/settings';
 
 import { isHandoffPath } from './handoffPath';
 import { defaultKeep, tokenStore as defaultStore } from './tokenStore';
@@ -246,7 +247,8 @@ export function AuthProvider({ children, store = defaultStore, passkeys, makeCli
 
   const startLink = useCallback<AuthContextValue['startLink']>(
     async ({ code, deviceName }) => {
-      const ceremony = await api.linkOptions(code, deviceName);
+      // Only this call sends the name: its 422 is the name (#528).
+      const ceremony = await sendingName(api.linkOptions(code, deviceName));
       const credential = await keys.create(ceremony.options);
       // The key made here proves this device at verify and again at claim.
       await api.newKey();
