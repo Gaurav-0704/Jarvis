@@ -151,7 +151,12 @@ class Connector:
                 },
             )
             challenge = await asyncio.wait_for(wire.read_frame(reader), HELLO_TIMEOUT)
-            nonce = bytes.fromhex(str(challenge.get("nonce", "")))
+            try:
+                nonce = bytes.fromhex(str(challenge.get("nonce", "")))
+            except ValueError as exc:
+                raise wire.ProtocolError("challenge nonce is not hex") from exc
+            if challenge["t"] != "challenge":
+                raise wire.ProtocolError("expected a challenge")
             sig = wire.sign(self._config.key, role, self._config.name, stream, nonce)
             await wire.write_frame(writer, {"t": "auth", "sig": sig})
             ok = await asyncio.wait_for(wire.read_frame(reader), HELLO_TIMEOUT)

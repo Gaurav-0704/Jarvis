@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable
 
 CHUNK = 64 * 1024
@@ -14,12 +15,26 @@ async def _copy(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     observe: Observer | None,
+    last: list[float],
 ) -> None:
     while chunk := await reader.read(CHUNK):
+        last[0] = time.monotonic()
         if observe is not None:
             observe(chunk)
         writer.write(chunk)
         await writer.drain()
+        last[0] = time.monotonic()
+
+
+async def _watch(last: list[float], idle: float) -> None:
+    """Return once nothing has moved either way for ``idle`` seconds."""
+    while (left := last[0] + idle - time.monotonic()) > 0:
+        await asyncio.sleep(left)
+
+
+def abort(writer: asyncio.StreamWriter) -> None:
+    """Drop a connection at once, without waiting for the peer."""
+    writer.transport.abort()
 
 
 async def close(writer: asyncio.StreamWriter) -> None:
@@ -34,17 +49,22 @@ async def splice(
     b: tuple[asyncio.StreamReader, asyncio.StreamWriter],
     *,
     observe: Observer | None = None,
+    idle: float | None = None,
 ) -> None:
-    """Copy until either side ends, then close both.
+    """Copy until either side ends, or nothing moves either way for ``idle``
+    seconds, then close both.
 
     TLS connections can't half-close, so the first end of either direction
     ends the stream. ``observe`` sees every chunk copied; the relay's tests use
     it to show the relay only ever holds ciphertext.
     """
+    last = [time.monotonic()]
     tasks = [
-        asyncio.create_task(_copy(a[0], b[1], observe)),
-        asyncio.create_task(_copy(b[0], a[1], observe)),
+        asyncio.create_task(_copy(a[0], b[1], observe, last)),
+        asyncio.create_task(_copy(b[0], a[1], observe, last)),
     ]
+    if idle is not None:
+        tasks.append(asyncio.create_task(_watch(last, idle)))
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:

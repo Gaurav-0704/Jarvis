@@ -33,7 +33,7 @@ async def _main(path: Path) -> None:
 
     async def reload() -> None:
         try:
-            await relay.reload(relay_config.load(path))
+            relay.reload(relay_config.load(path))
         except relay_config.ConfigError as exc:
             log.error("reload refused, keeping the running config: %s", exc)
 

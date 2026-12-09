@@ -5,10 +5,11 @@ Each eval has a positive control that shows the check can fail:
 1. **Stolen connector key.** With the laptop's key, an attacker can take the
    tunnel, but can't complete TLS as the public name: it has no certificate
    for it (control: an attacker that also has the certificate's key does).
-   Replacing the key in the relay's config cuts the attacker off at once, and
-   the old key is refused from then on (control: the new key is accepted).
-   A key for one name can't register another, and a captured auth frame can't
-   be replayed.
+   Replacing the key in the relay's config cuts the attacker off at once,
+   streams already open included, and a handshake begun before the change is
+   refused. The old key is refused from then on (control: the new key is
+   accepted). A key for one name can't register another or claim its streams,
+   and a captured auth frame can't be replayed.
 2. **Forged client address.** A client that sends its own PROXY v2 header is
    refused by the relay, and the core reports the address the relay saw
    (control: the same bytes sent straight to the core's PROXY listener are
@@ -21,6 +22,7 @@ Each eval has a positive control that shows the check can fail:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import ssl
@@ -30,24 +32,35 @@ from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from relay_rig import NAME, OTHER_NAME, RELAY_NAME, Pki, Rig, connector_tls, running
+from relay_rig import (
+    NAME,
+    OTHER_NAME,
+    RELAY_NAME,
+    Pki,
+    Rig,
+    connector_tls,
+    hold_stream,
+    manual_tunnel,
+    running,
+)
 
 from jarvis_relay import proxy_v2, standin, wire
 from jarvis_relay.config import Laptop
 from jarvis_relay.pipe import close, splice
 from jarvis_worker.connector import RefusedError
 
-REFUSED = (ssl.SSLError, ConnectionError, OSError, asyncio.IncompleteReadError)
+# Refused means closed or reset, never a timeout (TimeoutError is an OSError).
+REFUSED = (ssl.SSLError, ConnectionError, asyncio.IncompleteReadError)
 
 
 def _run(coro: object) -> None:
     asyncio.run(coro)  # type: ignore[arg-type]
 
 
-async def _rotate(rig: Rig, new: Ed25519PrivateKey) -> None:
+def _rotate(rig: Rig, new: Ed25519PrivateKey) -> None:
     config = rig.relay._config
     laptop = Laptop(NAME, new.public_key(), wire.public_key_text(new.public_key()))
-    await rig.relay.reload(replace(config, laptops={NAME: laptop}))
+    rig.relay.reload(replace(config, laptops={NAME: laptop}))
 
 
 # --- 1. stolen connector key ----------------------------------------------------
@@ -95,7 +108,7 @@ def test_replacing_the_key_cuts_the_stolen_one_off() -> None:
         async with running() as rig:
             stolen = await rig.start_connector(rig.key)
             new_key = Ed25519PrivateKey.generate()
-            await _rotate(rig, new_key)
+            _rotate(rig, new_key)
             await asyncio.sleep(0.1)
             assert not stolen.connected.is_set()  # dropped at once
             with pytest.raises(REFUSED):
@@ -105,6 +118,80 @@ def test_replacing_the_key_cuts_the_stolen_one_off() -> None:
             # Control: the new key is accepted and traffic flows again.
             await rig.start_connector(new_key)
             assert (await rig.request())["client"]
+
+    _run(go())
+
+
+def test_a_key_change_during_the_handshake_still_refuses_the_old_key() -> None:
+    """The stolen key's holder keeps a hello waiting across the reload, then
+    answers the challenge with the old key (review of #538)."""
+
+    async def go() -> None:
+        async with running() as rig:
+            new_key = Ed25519PrivateKey.generate()
+
+            def rotate_now() -> None:
+                _rotate(rig, new_key)
+
+            _r, w, ok = await manual_tunnel(rig, rig.key, before_auth=rotate_now)
+            assert not ok
+            await close(w)
+            # Control: the same hand-driven handshake with the current key works.
+            _r, w, ok = await manual_tunnel(rig, new_key)
+            assert ok
+            await close(w)
+
+    _run(go())
+
+
+def test_replacing_the_key_ends_streams_already_open() -> None:
+    async def go() -> None:
+        async with running() as rig:
+            await rig.start_connector(rig.key)
+            reader, writer = await hold_stream(rig)
+            # Control: the stream is open and idle before the change.
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(reader.read(1), 0.3)
+            _rotate(rig, Ed25519PrivateKey.generate())
+            # Ended at once: EOF or a reset, never still open (a timeout fails).
+            try:
+                got = await asyncio.wait_for(reader.read(1), 2)
+            except (ssl.SSLError, ConnectionError):
+                got = b""
+            assert got == b""
+            writer.close()
+
+    _run(go())
+
+
+def test_a_data_connection_cannot_claim_another_names_stream() -> None:
+    async def go() -> None:
+        other = Ed25519PrivateKey.generate()
+        async with running(extra_laptops={OTHER_NAME: other}) as rig:
+            control_r, control_w, ok = await manual_tunnel(rig, rig.key)
+            assert ok
+            client = asyncio.create_task(hold_stream(rig))
+            frame = await asyncio.wait_for(wire.read_frame(control_r), 5)
+            assert frame["t"] == "open"
+            stream = frame["stream"]
+            # The other laptop's valid key, claiming this name's stream id.
+            _r, w, ok = await manual_tunnel(
+                rig, other, role="data", name=OTHER_NAME, stream=stream
+            )
+            assert ok  # authenticated as itself...
+            assert await asyncio.wait_for(_r.read(), 2) == b""  # ...but given nothing
+            await close(w)
+            # Control: the right laptop claiming the same id gets the stream.
+            data_r, data_w, ok = await manual_tunnel(
+                rig, rig.key, role="data", stream=stream
+            )
+            assert ok
+            head = await asyncio.wait_for(data_r.readexactly(12), 2)
+            assert head == proxy_v2.SIGNATURE
+            await close(data_w)
+            await close(control_w)
+            with contextlib.suppress(*REFUSED):
+                (await client)[1].close()
 
     _run(go())
 
@@ -164,6 +251,7 @@ FORGED = ("203.0.113.66", 4444)
 async def _tls_after(port: int, prefix: bytes, rig: Rig) -> dict[str, str] | None:
     """Send ``prefix`` then TLS to the name; the core's answer, if any."""
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    local = writer.get_extra_info("sockname")
     writer.write(prefix)
     await writer.drain()
     try:
@@ -179,6 +267,7 @@ async def _tls_after(port: int, prefix: bytes, rig: Rig) -> dict[str, str] | Non
         return None
     value = json.loads(data.partition(b"\r\n\r\n")[2])
     assert isinstance(value, dict)
+    value["local"] = f"{local[0]}:{local[1]}"
     return value
 
 
@@ -191,7 +280,7 @@ def test_a_client_sent_proxy_header_is_refused_by_the_relay() -> None:
             honest = await _tls_after(rig.relay.public_port, b"", rig)
             assert honest is not None
             assert not honest["client"].startswith(FORGED[0])
-            assert honest["client"].startswith("127.0.0.1:")
+            assert honest["client"] == honest["local"]  # the real socket
 
     _run(go())
 

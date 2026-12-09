@@ -12,8 +12,9 @@ phone ──TLS (laptop's cert)──▶ relay :443 ──tunnel (laptop dialled
 - **Never terminates TLS.** It has no certificate for a laptop's name. The client's TLS ends in the core with the laptop's own certificate, which the laptop gets by ACME (ADR 0030 point 4).
 - **Client address by PROXY protocol v2** (`proxy_v2.py`). The header goes in front of each stream, so the core can rate-limit per address. The core may trust it only on the connector's loopback listener (#542).
 - **Laptops authenticate with Ed25519** (`wire.py`). The relay holds only each laptop's public key. Every connection signs a fresh 32-byte nonce, bound to its role, name and stream id, so a captured signature can't be replayed.
-- **No admin API, no payload logs, no client-address logs.** Configuration is one TOML file (`config.py`). SIGHUP reloads it. A laptop removed, or given a new key, loses its tunnel at once: that is how a stolen connector key is cut off.
-- **Limits:** 10 s to send a ClientHello, at most 1024 clients mid-handshake, 256 streams per laptop (configurable), and 10 s for the laptop to pick up a stream.
+- **No admin API, no payload logs, no client-address logs.** Configuration is one TOML file (`config.py`). SIGHUP reloads it. A laptop removed, or given a new key, loses its tunnel and every open stream at once. That is how a stolen connector key is cut off. A handshake begun before the change is checked against the new key, with no gap to race.
+- **Limits:** clients get 10 s to send a ClientHello, and at most 1024 can be mid-handshake. The tunnel port allows at most 256 unauthenticated connections, with 10 s for each step. Each laptop gets 256 streams (configurable) and 10 s to pick one up. A stream ends after 5 minutes with no bytes either way.
+- **Not defended:** many slow clients from many addresses can fill the 1024 handshake slots (slowloris). This is inherent in a public TLS front door. The fix, if it's ever needed, is a per-address cap at the VPS firewall.
 
 ## Tunnel protocol (`wire.py`)
 The connector keeps one **control** connection to the relay's tunnel port, over TLS with the relay's own name. For each client the relay sends `open <stream id>` on it. The connector then dials a **data** connection for that stream. The relay writes the PROXY v2 header and the client's ClientHello into it, then copies bytes both ways.

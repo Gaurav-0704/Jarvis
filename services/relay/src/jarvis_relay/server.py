@@ -16,16 +16,19 @@ from dataclasses import dataclass, field
 
 from jarvis_relay import clienthello, proxy_v2, wire
 from jarvis_relay.config import Laptop, RelayConfig
-from jarvis_relay.pipe import Observer, close, splice
+from jarvis_relay.pipe import Observer, abort, close, splice
 
 log = logging.getLogger("jarvis_relay")
 
 CLIENT_HELLO_TIMEOUT = 10.0
 TUNNEL_HELLO_TIMEOUT = 10.0
+TLS_HANDSHAKE_TIMEOUT = 10.0
 OPEN_TIMEOUT = 10.0
+STREAM_IDLE = 300.0  # a stream with no bytes either way for 5 minutes ends
 PING_EVERY = 25.0
 CONTROL_SILENCE = 75.0
 MAX_HANDSHAKES = 1024  # clients still sending their ClientHello
+MAX_TUNNEL_HANDSHAKES = 256  # tunnel connections not yet authenticated
 
 
 Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -34,7 +37,6 @@ Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 @dataclass
 class _Control:
     writer: asyncio.StreamWriter
-    key_text: str
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def send(self, value: dict[str, object]) -> None:
@@ -44,12 +46,21 @@ class _Control:
 
 @dataclass
 class _Slot:
+    """One laptop name's tunnel state.
+
+    ``epoch`` goes up on every drop (key change or removal). Anything that
+    started before a drop (a stream waiting for its data connection, a tunnel
+    mid-handshake) checks it again with no ``await`` in between, so a drop
+    can't be raced.
+    """
+
     control: _Control | None = None
     pending: dict[str, asyncio.Future[tuple[Stream, asyncio.Event]]] = field(
         default_factory=dict
     )
     streams: int = 0  # pending plus active
     active: set[asyncio.StreamWriter] = field(default_factory=set)
+    epoch: int = 0
     registrations: int = 0  # control connections accepted (for tests, metrics)
 
 
@@ -76,6 +87,7 @@ class Relay:
         self._observe = observe
         self._slots: dict[str, _Slot] = {name: _Slot() for name in config.laptops}
         self._handshakes = asyncio.Semaphore(MAX_HANDSHAKES)
+        self._tunnel_handshakes = asyncio.Semaphore(MAX_TUNNEL_HANDSHAKES)
         self._servers: list[asyncio.Server] = []
 
     @property
@@ -94,7 +106,13 @@ class Relay:
         self._servers.append(await asyncio.start_server(self._client, host, port))
         host, port = self._config.tunnel_listen
         self._servers.append(
-            await asyncio.start_server(self._tunnel, host, port, ssl=self._tunnel_ssl)
+            await asyncio.start_server(
+                self._tunnel,
+                host,
+                port,
+                ssl=self._tunnel_ssl,
+                ssl_handshake_timeout=TLS_HANDSHAKE_TIMEOUT,
+            )
         )
 
     @property
@@ -112,38 +130,51 @@ class Relay:
         for server in self._servers:
             server.close()
         for name in list(self._slots):
-            await self._drop(name)
+            self._drop(name)
         for server in self._servers:
             await server.wait_closed()
 
-    async def reload(self, config: RelayConfig) -> None:
+    def reload(self, config: RelayConfig) -> None:
         """Take a new config. A laptop removed or given a new key loses its
-        tunnel at once: that is how a stolen connector key is cut off."""
+        tunnel and every stream at once: that is how a stolen connector key is
+        cut off. Synchronous, so two reloads can't interleave."""
         old = self._config.laptops
         self._config = config
         for name in list(self._slots):
             new = config.laptops.get(name)
-            if new is None or new.key_text != old[name].key_text:
-                await self._drop(name)
+            previous = old.get(name)
+            if new is None or previous is None or new.key_text != previous.key_text:
+                self._drop(name)
                 if new is None:
                     del self._slots[name]
         for name in config.laptops:
             self._slots.setdefault(name, _Slot())
         log.info("config reloaded laptops=%d", len(config.laptops))
 
-    async def _drop(self, name: str) -> None:
+    def _drop(self, name: str) -> None:
         slot = self._slots.get(name)
         if slot is None:
             return
+        slot.epoch += 1
         control, slot.control = slot.control, None
         for future in slot.pending.values():
             future.cancel()
         slot.pending.clear()
-        for active in list(slot.active):
-            await close(active)
+        for writer in list(slot.active):
+            abort(writer)
+        slot.active.clear()
         if control is not None:
-            await close(control.writer)
+            abort(control.writer)
             log.info("connector dropped name=%s", name)
+
+    def _current(self, name: str, laptop: Laptop, epoch: int) -> _Slot | None:
+        """The slot, if ``laptop`` (checked before some await) still holds the
+        name with the same key and nothing was dropped since."""
+        now = self._config.laptops.get(name)
+        slot = self._slots.get(name)
+        if now is None or now.key_text != laptop.key_text or slot is None:
+            return None
+        return slot if slot.epoch == epoch else None
 
     # --- clients ------------------------------------------------------------------
 
@@ -174,34 +205,65 @@ class Relay:
             return  # unknown name or laptop away: close at once (ADR 0030 point 6)
         if slot.streams >= self._config.max_streams_per_laptop:
             return
+        tunnel = await self._open(slot, name)
+        if tunnel is None:
+            return
+        stream, done = tunnel
+        try:
+            header = proxy_v2.build(
+                writer.get_extra_info("peername"), writer.get_extra_info("sockname")
+            )
+            stream[1].write(header + hello)
+            if self._observe is not None:
+                self._observe(hello)
+            await stream[1].drain()
+            await splice(
+                (reader, writer), stream, observe=self._observe, idle=STREAM_IDLE
+            )
+        finally:
+            slot.active.discard(stream[1])
+            slot.streams -= 1
+            done.set()
+
+    async def _open(
+        self, slot: _Slot, name: str
+    ) -> tuple[Stream, asyncio.Event] | None:
+        """Ask the laptop for a data connection. ``None`` if none came; the
+        stream count is then already given back. Whatever happens, a data
+        connection that arrived gets either handed back or released (``done``
+        set), so its session never waits forever."""
+        control = slot.control
+        if control is None:
+            return None
+        epoch = slot.epoch
         slot.streams += 1
         stream_id = secrets.token_hex(16)
         future: asyncio.Future[tuple[Stream, asyncio.Event]] = (
             asyncio.get_running_loop().create_future()
         )
         slot.pending[stream_id] = future
+        failed: BaseException | None = None
         try:
-            await slot.control.send({"t": "open", "stream": stream_id})
-            (tunnel, done) = await asyncio.wait_for(future, OPEN_TIMEOUT)
-        except (TimeoutError, asyncio.CancelledError, OSError, ConnectionError):
+            await control.send({"t": "open", "stream": stream_id})
+            await asyncio.wait({future}, timeout=OPEN_TIMEOUT)
+        except (OSError, ConnectionError):
+            pass
+        except BaseException as exc:  # cancelled: release, then re-raise
+            failed = exc
+        slot.pending.pop(stream_id, None)
+        got = future.result() if future.done() and not future.cancelled() else None
+        future.cancel()  # a data connection arriving late finds nothing
+        if got is not None and (failed is not None or slot.epoch != epoch):
+            abort(got[0][1])  # dropped while it was being set up
+            got[1].set()
+            got = None
+        if got is None:
             slot.streams -= 1
-            return
-        finally:
-            slot.pending.pop(stream_id, None)
-        slot.active.add(tunnel[1])
-        try:
-            header = proxy_v2.build(
-                writer.get_extra_info("peername"), writer.get_extra_info("sockname")
-            )
-            tunnel[1].write(header + hello)
-            if self._observe is not None:
-                self._observe(hello)
-            await tunnel[1].drain()
-            await splice((reader, writer), tunnel, observe=self._observe)
-        finally:
-            slot.active.discard(tunnel[1])
-            slot.streams -= 1
-            done.set()
+        else:
+            slot.active.add(got[0][1])  # no await since the epoch check
+        if failed is not None:
+            raise failed
+        return got
 
     # --- tunnels ------------------------------------------------------------------
 
@@ -224,6 +286,24 @@ class Relay:
     async def _tunnel_session(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        if self._tunnel_handshakes.locked():
+            return
+        async with self._tunnel_handshakes:
+            accepted = await self._authenticate(reader, writer)
+        if accepted is None:
+            return
+        role, name, stream, slot = accepted
+        if role == "control":
+            await self._control_session(name, slot, reader, writer)
+        else:
+            await self._data_session(slot, stream, reader, writer)
+
+    async def _authenticate(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> tuple[str, str, str, _Slot] | None:
+        """hello, challenge, auth. Returns the slot only if the key is still
+        the configured one after the last await, and "ok" is then written with
+        no await before the caller registers."""
         hello = await asyncio.wait_for(wire.read_frame(reader), TUNNEL_HELLO_TIMEOUT)
         role = hello.get("role")
         name = hello.get("name")
@@ -239,6 +319,8 @@ class Relay:
         ):
             raise wire.ProtocolError("bad hello")
         laptop = self._config.laptops.get(name)
+        slot = self._slots.get(name)
+        epoch = -1 if slot is None else slot.epoch
         nonce = secrets.token_bytes(wire.NONCE_BYTES)
         await wire.write_frame(writer, {"t": "challenge", "nonce": nonce.hex()})
         auth = await asyncio.wait_for(wire.read_frame(reader), TUNNEL_HELLO_TIMEOUT)
@@ -250,28 +332,30 @@ class Relay:
             or not wire.verify(laptop.public_key, role, name, stream, nonce, sig)
         ):
             log.warning("tunnel auth refused role=%s", role)
-            return
-        await wire.write_frame(writer, {"t": "ok"})
-        if role == "control":
-            await self._control_session(laptop, reader, writer)
-        else:
-            await self._data_session(name, stream, reader, writer)
+            return None
+        current = self._current(name, laptop, epoch)
+        if current is None:  # the key changed while this hello was in flight
+            log.warning("tunnel auth refused role=%s (key replaced)", role)
+            return None
+        writer.write(wire.encode_frame({"t": "ok"}))
+        return role, name, stream, current
 
     async def _control_session(
         self,
-        laptop: Laptop,
+        name: str,
+        slot: _Slot,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        slot = self._slots[laptop.name]
         if slot.control is not None:  # the laptop reconnected: newest wins
-            await close(slot.control.writer)
-        control = _Control(writer, laptop.key_text)
+            abort(slot.control.writer)
+        control = _Control(writer)
         slot.control = control
         slot.registrations += 1
-        log.info("connector connected name=%s", laptop.name)
+        log.info("connector connected name=%s", name)
         pinger = asyncio.create_task(self._ping(control))
         try:
+            await writer.drain()
             while True:
                 frame = await asyncio.wait_for(wire.read_frame(reader), CONTROL_SILENCE)
                 if frame["t"] != "pong":
@@ -282,7 +366,7 @@ class Relay:
                 await pinger
             if slot.control is control:
                 slot.control = None
-                log.info("connector gone name=%s", laptop.name)
+                log.info("connector gone name=%s", name)
 
     async def _ping(self, control: _Control) -> None:
         with contextlib.suppress(OSError, ConnectionError):
@@ -292,15 +376,20 @@ class Relay:
 
     async def _data_session(
         self,
-        name: str,
+        slot: _Slot,
         stream: str,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
-        slot = self._slots.get(name)
-        future = None if slot is None else slot.pending.get(stream)
+        # Only this name's slot is searched: a key for one name can't claim a
+        # stream waiting under another.
+        future = slot.pending.get(stream)
         if future is None or future.done():
             return  # no client waiting for this id under this name
         done = asyncio.Event()
         future.set_result(((reader, writer), done))
+        await writer.drain()
+        # The client side now owns the stream and sets ``done`` when it ends,
+        # on every path (``_open`` and ``_route``), so this wait is bounded by
+        # the stream itself (idle timeout included).
         await done.wait()

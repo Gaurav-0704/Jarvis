@@ -20,7 +20,7 @@ import ipaddress
 import json
 import ssl
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -223,6 +223,7 @@ class Rig:
             5,
         )
         try:
+            local = writer.get_extra_info("sockname")
             writer.write(f"GET {path} HTTP/1.1\r\nHost: {NAME}\r\n\r\n".encode())
             await writer.drain()
             data = await asyncio.wait_for(reader.read(), 5)
@@ -234,6 +235,7 @@ class Rig:
         assert head.startswith(b"HTTP/1.1 200"), head
         value = json.loads(body)
         assert isinstance(value, dict)
+        value["local"] = f"{local[0]}:{local[1]}"  # this client's own address
         return value
 
     async def stop(self) -> None:
@@ -277,3 +279,50 @@ async def running(
             await rig.stop()
             core.close()
             await core.wait_closed()
+
+
+async def hold_stream(rig: Rig) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """A TLS connection through the relay that sends nothing after the
+    handshake, so its stream stays open."""
+    return await asyncio.wait_for(
+        asyncio.open_connection(
+            "127.0.0.1",
+            rig.relay.public_port,
+            ssl=rig.pki.client_tls(),
+            server_hostname=NAME,
+        ),
+        5,
+    )
+
+
+async def manual_tunnel(
+    rig: Rig,
+    key: Ed25519PrivateKey,
+    *,
+    role: wire.Role = "control",
+    name: str = NAME,
+    stream: str = "",
+    before_auth: Callable[[], None] | None = None,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, bool]:
+    """A hand-driven tunnel connection; the last item says whether the relay
+    answered "ok". ``before_auth`` runs between the challenge and the auth."""
+    reader, writer = await asyncio.open_connection(
+        "127.0.0.1",
+        rig.relay.tunnel_port,
+        ssl=connector_tls(rig.pki),
+        server_hostname=RELAY_NAME,
+    )
+    await wire.write_frame(
+        writer,
+        {"t": "hello", "v": 1, "role": role, "name": name, "stream": stream},
+    )
+    nonce = bytes.fromhex((await wire.read_frame(reader))["nonce"])
+    if before_auth is not None:
+        before_auth()
+    sig = wire.sign(key, role, name, stream, nonce)
+    await wire.write_frame(writer, {"t": "auth", "sig": sig})
+    try:
+        ok = (await asyncio.wait_for(wire.read_frame(reader), 5))["t"] == "ok"
+    except asyncio.IncompleteReadError:
+        ok = False
+    return reader, writer, ok
