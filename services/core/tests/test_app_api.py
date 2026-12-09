@@ -404,6 +404,21 @@ def test_assistant_name_rejects_unsafe(
     )
 
 
+def test_assistant_name_maps_smart_punctuation(client: TestClient, owners: Any) -> None:
+    """#528: an iOS apostrophe or dash is stored as the plain character."""
+    (_, a), _ = owners
+    r = client.patch(
+        "/settings", json={"assistant_name": "Mia\u2019s Friday"}, headers=a
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["assistant_name"] == "Mia's Friday"
+    # Control: smart double quotes stay refused (the rule allows no quotes).
+    r = client.patch(
+        "/settings", json={"assistant_name": "\u201cFriday\u201d"}, headers=a
+    )
+    assert r.status_code == 422
+
+
 def test_rename_leaves_kill_switch_alone(client: TestClient, owners: Any) -> None:
     """A brand-new owner has no settings row (reads as kill switch ON); renaming
     must not turn it off."""
@@ -450,3 +465,21 @@ def test_time_zone_defaults_and_updates(
 def test_bad_time_zone_is_refused(client: TestClient, owners: Any, body: Any) -> None:
     (_, a), _ = owners
     assert client.patch("/settings", json=body, headers=a).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [
+        (" " + "a" * 64 + " ", 200),  # surrounding spaces don't count (review)
+        ("a" * 62 + "\u2019s", 200),  # 64 after mapping
+        ("a" * 63 + "\u2019s", 422),  # 65: still too long
+    ],
+)
+def test_assistant_name_length_is_counted_after_stripping_and_mapping(
+    client: TestClient, owners: Any, name: str, status: int
+) -> None:
+    """#528 review: the mapping must not move the length check before the
+    strip."""
+    (_, a), _ = owners
+    r = client.patch("/settings", json={"assistant_name": name}, headers=a)
+    assert r.status_code == status, r.text
