@@ -134,6 +134,11 @@ describe('the page', () => {
     );
   });
 
+  it('a 422 from the link verify step is not shown as a name problem (#528 review)', async () => {
+    await linkWith(fakeApi({ handoffLinkVerify: jest.fn(async () => Promise.reject(new ApiError(422, 'x'))) }));
+    expect(screen.getByRole('alert')).toHaveTextContent('The server returned an error (422).');
+  });
+
   it('a 422 outside the link form keeps the plain server error (control, #528)', async () => {
     const api = fakeApi({ handoffVerify: jest.fn(async () => Promise.reject(new ApiError(422, 'x'))) });
     await render(

@@ -27,7 +27,7 @@ import {
 } from '@/api/webauthn';
 import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
-import { NAME_CHARACTERS_MESSAGE } from '@/settings';
+import { NAME_CHARACTERS_MESSAGE, NameRefusedError, sendingName } from '@/settings';
 import { useTheme } from '@/theme';
 
 import { linkCodeFromInput } from './LinkThisDevice';
@@ -73,9 +73,9 @@ export { isHandoffPath } from './handoffPath';
 
 const STARTED_IN_APP = 'Only continue if you started this in the app on your phone.';
 
-/** ``linking``: the link form, which sends a device name (so a 422 is that
- * name, #528) and creates a passkey (so an InvalidStateError is one already
- * on this device, #529; sign-in can raise it for a pending request). */
+/** ``linking``: the link form, which creates a passkey (so an
+ * InvalidStateError is one already on this device, #529; sign-in can raise
+ * it for a pending request). Its options call marks a refused name (#528). */
 function errorText(err: unknown, linking = false): string {
   if (err instanceof ApiError) {
     if (err.status === 410) return 'This request has ended. Start again in the app.';
@@ -85,9 +85,9 @@ function errorText(err: unknown, linking = false): string {
       return 'The proposal changed after you opened it. Nothing was approved. Start again in the app.';
     }
     if (err.status === 429) return 'Too many tries. Wait a few minutes, then start again in the app.';
-    if (err.status === 422 && linking) return NAME_CHARACTERS_MESSAGE;
     return `The server returned an error (${err.status}).`;
   }
+  if (err instanceof NameRefusedError) return NAME_CHARACTERS_MESSAGE;
   if (linking && isExistingPasskeyError(err)) return EXISTING_PASSKEY_MESSAGE;
   if (err instanceof Error && err.name === 'NotAllowedError') {
     return 'The passkey prompt was cancelled. Start again in the app.';
@@ -206,7 +206,8 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
           disabled={busy || !linkCode || !name.trim()}
           onPress={() =>
             void run(async () => {
-              const ceremony = await client.linkOptions(linkCode, name.trim());
+              // Only this call sends the name: its 422 is the name (#528).
+              const ceremony = await sendingName(client.linkOptions(linkCode, name.trim()));
               const credential = await keys.create(ceremony.options);
               const { result_code } = await client.handoffLinkVerify(
                 ceremony.challenge_id,

@@ -1,3 +1,5 @@
+import { ApiError } from '@/api/client';
+
 /**
  * Exact mirror of the core's assistant-name rule (settings_routes.py,
  * ASSISTANT_NAME_PATTERN). The core is authoritative; this only gives
@@ -31,6 +33,28 @@ export function plainPunctuation(name: string): string {
 /** Shown when the server refuses a name (422) on any naming form (#528). */
 export const NAME_CHARACTERS_MESSAGE =
   "This name has characters we can't use. Use letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).";
+
+/**
+ * The server refused the name a request sent (a 422 from the call that
+ * carries it, #528). Raised only around that call, so a 422 from a later
+ * step (a stale key, a bad credential) never reads as a name problem.
+ */
+export class NameRefusedError extends Error {
+  constructor() {
+    super(NAME_CHARACTERS_MESSAGE);
+    this.name = 'NameRefusedError';
+  }
+}
+
+/** Await ``call``, which sends a name; its 422 becomes a NameRefusedError. */
+export async function sendingName<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 422) throw new NameRefusedError();
+    throw err;
+  }
+}
 
 export function isValidAssistantName(name: string): boolean {
   const plain = plainPunctuation(name);

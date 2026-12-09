@@ -1136,3 +1136,18 @@ def test_a_link_that_expires_mid_window_drops_to_the_address(
     assert [phone.claim().status_code for _ in range(2)] == [410] * 2
     assert phone.claim().status_code == 429
     assert _stranger_claim(client) == 429
+
+
+@pytest.mark.parametrize("cp", [0x2019, 0x2018, 0x02BC, 0x2013, 0x2014])
+@pytest.mark.parametrize("where", ["leading", "trailing"])
+def test_a_mapped_character_at_either_end_is_still_refused(
+    client: TestClient, owner: dict[str, Any], cp: int, where: str
+) -> None:
+    """#528 review: mapping keeps the rule's anchors (a name starts with a
+    letter or digit and ends with a letter, mark or digit)."""
+    started = _start(client, owner["token"])
+    mark = chr(cp)
+    name = f"{mark}Phone" if where == "leading" else f"Phone{mark}"
+    assert NewDevice(client, name).redeem(started["code"]).status_code == 422
+    # Control: the same mark inside the name links.
+    assert NewDevice(client, f"Ph{mark}one").redeem(started["code"]).status_code == 200
