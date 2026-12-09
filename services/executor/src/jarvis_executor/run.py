@@ -45,6 +45,7 @@ from jarvis_core.actions import (
     FederationMessage,
     FederationPair,
     FederationUnpairNotice,
+    FreeBusyQuery,
     GitHubIssue,
     OwnerTestCall,
     OwnerVerifyCall,
@@ -236,6 +237,7 @@ def prepare(
                 FederationAccept,
                 FederationUnpairNotice,
                 FederationKeyRotation,
+                FreeBusyQuery,
             ),
         )
         and settings.federation_origin is None
@@ -261,7 +263,7 @@ def prepare(
         peer = db.get(FederationPeer, typed.peer_id)
         if peer is None or peer.owner_id != row.owner_id or peer.status != "active":
             return _refuse(db, row, "no_peer", at)
-    if isinstance(typed, FederationMessage):
+    if isinstance(typed, (FederationMessage, FreeBusyQuery)):
         # Phase 10 (review of slice 2): another owner's peer, or one no
         # longer active, is refused here, before execute.started and before
         # the outbound limits are charged. The send step checks again.
@@ -430,6 +432,19 @@ def _perform(
             plan.approval_id,
             typed,
             datetime.now(UTC),
+            own_origin=settings.federation_origin,
+        )
+    if isinstance(typed, FreeBusyQuery):
+        # Slice 4c: an empty query; the message id is the approval's, so the
+        # peer's answer can only match a query this owner approved.
+        return (sender or FederationSender()).send_kind(
+            factory,
+            plan.owner_id,
+            typed.peer_id,
+            kind="freebusy_query",
+            payload={},
+            msg_id=plan.approval_id.hex,
+            now=datetime.now(UTC),
             own_origin=settings.federation_origin,
         )
     if isinstance(typed, WebFetch):

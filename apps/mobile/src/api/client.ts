@@ -942,6 +942,37 @@ export class ApiClient {
     );
   }
 
+  /** Free/busy with a paired assistant (Phase 10 slice 4c). */
+  peerFreeBusy(id: string) {
+    return this.request<FreeBusy>('GET', `/federation/peers/${encodeURIComponent(id)}/freebusy`);
+  }
+
+  /** Propose the standing approval to answer this peer's free/busy
+   * questions (busy times only). Signed in Approvals. */
+  shareFreeBusy(id: string, rule: Partial<FreeBusyRule> = {}) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/freebusy/standing`,
+      rule,
+    );
+  }
+
+  /** Stop answering this peer at once (no passkey). */
+  stopFreeBusy(id: string) {
+    return this.request<void>(
+      'DELETE',
+      `/federation/peers/${encodeURIComponent(id)}/freebusy/standing`,
+    );
+  }
+
+  /** Ask this peer when its owner is busy: a proposal for a passkey approval. */
+  askFreeBusy(id: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/freebusy/query`,
+    );
+  }
+
   // Engineering items (Phase 7, #212, #214): read, discard, and propose
   // filing (an approval card; the executor files only after a passkey).
   engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
@@ -1150,6 +1181,31 @@ export interface PeerMessage {
   words: number;
   text: string;
   untrusted: true;
+}
+
+/** What the owner shares with one peer: days ahead, the owner's hours
+ * (minutes from local midnight) and the daily cap. */
+export interface FreeBusyRule {
+  days: number;
+  day_start: number;
+  day_end: number;
+  max_per_day: number;
+}
+
+/** Free/busy with one paired assistant (Phase 10 slice 4c). ``latest`` is
+ * the peer's newest answer: busy times only, with its source. */
+export interface FreeBusy {
+  standing: (FreeBusyRule & { approval_id: string; status: 'pending' | 'approved' }) | null;
+  answered_today: number;
+  refused_today: number;
+  latest: {
+    id: string;
+    ref: string;
+    received_at: string;
+    start: string;
+    end: string;
+    busy: [string, string][];
+  } | null;
 }
 
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,

@@ -166,6 +166,8 @@ NOT_SENSITIVE: dict[str, str] = {
     "emergency_calls.status": CODE,
     "emergency_calls.reason": "a refusal or error code, never text",
     "emergency_calls.provider_ref": "the telephony provider's call id",
+    "freebusy_answers.status": CODE,
+    "freebusy_answers.reason": "a refusal or error code, never text",
     "google_connections.calendar_id": "the id Google gave the assistant's own calendar",
     "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "

@@ -16,8 +16,13 @@ signature fails, gets nothing. No session is accepted or needed.
   (the message body column); only code-derived fields are plain. Nothing on
   this route calls a model. Its ref is ``peer_message:<id>``, untrusted to
   the verification desk.
-* Only the kinds this slice implements are accepted (``message``); the rest
-  of the closed list arrives with slices 3 and 4.
+* Only the kinds this build implements are accepted; the rest of the closed
+  list arrives with the later parts of slice 4.
+* Free/busy (slice 4c): a ``freebusy_query`` (an empty payload) is stored
+  and queued for the executor, which answers only under the owner's standing
+  approval for that peer. A ``freebusy_answer`` is accepted only for a query
+  this owner sent that peer in the last day, once, in the strict shape of
+  :func:`jarvis_core.federation_freebusy.parse_answer`.
 """
 
 from __future__ import annotations
@@ -36,13 +41,15 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import audit, jobs
+from jarvis_core import approvals, audit, federation_freebusy, jobs
 from jarvis_core.actions import peer_name
 from jarvis_core.auth.ratelimit import FEDERATION_INBOX, rate_limited
 from jarvis_core.db.models import (
+    Approval,
     FederationPeer,
     FederationRevokedKey,
     FederationSeenMessage,
+    FreeBusyAnswer,
     PeerMessage,
 )
 from jarvis_core.federation import identity_for, on_federation_host
@@ -70,7 +77,9 @@ LEVEL_KINDS: dict[str, frozenset[str]] = {
     "partner": frozenset(KINDS),
 }
 # Kinds this build handles; the others are refused until their slice.
-IMPLEMENTED_KINDS: frozenset[str] = frozenset({"message", "unpaired", "key_rotation"})
+IMPLEMENTED_KINDS: frozenset[str] = frozenset(
+    {"message", "unpaired", "key_rotation", "freebusy_query", "freebusy_answer"}
+)
 # All a pending pairing (redeemer side) accepts: the inviter's acceptance.
 PENDING_KINDS: frozenset[str] = frozenset({"pair_accept"})
 MAX_TEXT = 4000
@@ -191,20 +200,22 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
         kind = opened.header.kind
         if kind == "message":
             done = _store_message(db, row, opened, now)
+        elif kind == "freebusy_query":
+            done = _freebusy_query(db, row, opened, now)
+        elif kind == "freebusy_answer":
+            done = _freebusy_answer(db, row, opened, now)
         elif kind == "pair_accept":
             done = _accept(db, row, opened.payload)
         elif kind == "unpaired":
-            done = _unpaired(db, row, opened.payload)
+            done = _unpaired(db, row, opened.payload, now)
         else:  # key_rotation
             done = _rotated(db, row, opened.payload, opened.header.sent_at)
         db.commit()
         return done
 
 
-def _store_message(
-    db: Session, row: FederationPeer, opened: Opened, now: datetime
-) -> uuid.UUID:
-    text, hidden = _message_text(opened.payload)
+def _peer_rate(db: Session, row: FederationPeer, now: datetime) -> None:
+    """Refuse past the peer's hourly allowance (every stored kind counts)."""
     recent = db.scalar(
         select(func.count())
         .select_from(PeerMessage)
@@ -215,6 +226,118 @@ def _store_message(
     )
     if (recent or 0) >= PEER_PER_HOUR:
         raise Refused("peer_rate")
+
+
+def _received(
+    db: Session, row: FederationPeer, message: PeerMessage, **details: object
+) -> None:
+    audit.append(
+        db,
+        owner_id=row.owner_id,
+        actor=ACTOR,
+        action="federation.received",
+        target=f"peer_message:{message.id}",
+        details={
+            "peer": audit.ref(f"federation_peer:{row.id}"),
+            "kind": message.kind,
+            **details,
+        },
+    )
+
+
+def _freebusy_query(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    """A peer asks when this owner is busy. Stored and queued; whether it is
+    answered is the executor's check against the owner's standing approval
+    (no approval, no answer). Nothing about the owner is read here."""
+    try:
+        federation_freebusy.parse_query(opened.payload)
+    except ValueError:
+        raise Refused("bad_payload") from None
+    _peer_rate(db, row, now)
+    message = PeerMessage(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        msg_id=opened.header.msg_id,
+        kind="freebusy_query",
+        sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
+        body="{}",
+        word_count=0,
+        read_status="skipped",
+    )
+    db.add(message)
+    db.flush()
+    answer = FreeBusyAnswer(owner_id=row.owner_id, peer_id=row.id, query_id=message.id)
+    db.add(answer)
+    db.flush()
+    jobs.enqueue(db, owner_id=row.owner_id, kind="freebusy_answer", key=str(answer.id))
+    _received(db, row, message, answer=audit.ref(f"freebusy_answer:{answer.id}"))
+    return message.id
+
+
+def _freebusy_answer(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    """The peer's answer to this owner's query: its message id is the
+    query's (the query approval's id), so only a query this owner approved
+    and sent to this peer in the last day is answered, and only once."""
+    try:
+        asked = uuid.UUID(hex=opened.header.msg_id)
+    except ValueError:
+        raise Refused("unasked") from None
+    query = db.get(Approval, asked)
+    if (
+        query is None
+        or query.owner_id != row.owner_id
+        or query.action != federation_freebusy.QUERY
+        # ``executing``: the peer can answer before the asking side has
+        # recorded the send (review of slice 4c); its id is spent either way.
+        or query.exec_status not in ("executing", "executed")
+        or query.exec_started_at is None
+        or query.exec_started_at < now - federation_freebusy.ANSWER_WITHIN
+        or not approvals.names_peer(query, row.id)
+    ):
+        raise Refused("unasked")
+    already = db.scalar(
+        select(func.count())
+        .select_from(PeerMessage)
+        .where(
+            PeerMessage.owner_id == row.owner_id,
+            PeerMessage.peer_id == row.id,
+            PeerMessage.msg_id == opened.header.msg_id,
+        )
+    )
+    if already:
+        raise Refused("answered")
+    try:
+        body = federation_freebusy.parse_answer(opened.payload, now)
+    except ValueError:
+        raise Refused("bad_payload") from None
+    _peer_rate(db, row, now)
+    message = PeerMessage(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        msg_id=opened.header.msg_id,
+        kind="freebusy_answer",
+        sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
+        body=json.dumps(body),
+        word_count=0,
+        read_status="skipped",
+    )
+    db.add(message)
+    db.flush()
+    _received(
+        db, row, message, blocks=len(body["busy"]), query=audit.ref(f"approval:{asked}")
+    )
+    return message.id
+
+
+def _store_message(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    text, hidden = _message_text(opened.payload)
+    _peer_rate(db, row, now)
     message = PeerMessage(
         owner_id=row.owner_id,
         peer_id=row.id,
@@ -272,11 +395,21 @@ def _accept(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.U
     return row.id
 
 
-def _unpaired(db: Session, row: FederationPeer, payload: dict[str, Any]) -> uuid.UUID:
+def _unpaired(
+    db: Session, row: FederationPeer, payload: dict[str, Any], now: datetime
+) -> uuid.UUID:
     """The peer unpaired and told us: unpair on this side too (D10)."""
     if payload:
         raise Refused("bad_payload")
     peer_id = row.id
+    approvals.withdraw_open(
+        db,
+        row.owner_id,
+        ACTOR,
+        federation_freebusy.ANSWER,
+        now,
+        peer_id=peer_id,
+    )
     audit.append(
         db,
         owner_id=row.owner_id,
