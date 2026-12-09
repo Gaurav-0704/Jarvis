@@ -1,6 +1,7 @@
 # Phase 9: Native apps
 
-Status: **Step A done; decisions D1-D13 accepted by the owner (2026-12-05); iPhone first, Android last. Re-planned 2026-12-06 (owner): no enrollment or publishing now; the phase ends at "ready to publish later" (see "Re-plan" below, #313).** Track A of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status (2026-12-08): **built to "ready to publish later"; at the gate (owner checks pending).** Merged: Step A (#268), slice 1 Home Screen app (#283), slice 2a (#306), slice 3 Web Push (#347), Home Screen fixes (#353), phone tabs (#415), and the last slice, store-ready files: native config and EAS profiles (#261, PR #456) and store listing, privacy answers and the submission checklist (#266, PR #459). Open: #263 (native half, deferred), #270, #301, #375, #441.
+Earlier status: **Step A done; decisions D1-D13 accepted by the owner (2026-12-05); iPhone first, Android last. Re-planned 2026-12-06 (owner): no enrollment or publishing now; the phase ends at "ready to publish later" (see "Re-plan" below, #313).** Track A of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 9 - Native Apps` (#10). Step A issue: #260.
 Base: `main` at `23a8017`.
 Release tag at completion: `v0.9.0` (proposed at the gate; the owner tags).

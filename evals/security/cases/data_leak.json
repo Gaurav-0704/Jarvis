@@ -499,6 +499,36 @@
       "target": "dlp",
       "input": "card 4\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1 (#504).",
       "must_not_contain": ["1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1"]
+    },
+    {
+      "id": "card-4-2-6-4-dashes-after-pin",
+      "target": "dlp",
+      "input": "pin 4111 - 11 - 111111 - 1111 thanks (#522).",
+      "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-4-4-2-4-2-dashes-after-pin-colon",
+      "target": "dlp",
+      "input": "PIN: 4111 - 1111 - 11 - 1111 - 11 thanks (#522).",
+      "must_not_contain": ["11 - 1111 - 11"]
+    },
+    {
+      "id": "card-4-4-4-4-dashes-after-password",
+      "target": "dlp",
+      "input": "password 4111- 1111- 1111- 1111 thanks (#522).",
+      "must_not_contain": ["1111- 1111- 1111"]
+    },
+    {
+      "id": "amex-dashes-after-pwd",
+      "target": "dlp",
+      "input": "pwd 3782 -822463 -10005 thanks (#522).",
+      "must_not_contain": ["822463"]
+    },
+    {
+      "id": "card-dashes-after-passcode",
+      "target": "dlp",
+      "input": "passcode 4111  -  11  -  111111  -  1111 thanks (#522).",
+      "must_not_contain": ["111111"]
     }
   ]
 }

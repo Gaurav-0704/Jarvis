@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import { passkeysSupported } from '@/api/webauthn';
+import { EXISTING_PASSKEY_MESSAGE, isExistingPasskeyError, passkeysSupported } from '@/api/webauthn';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { useTheme } from '@/theme';
 
@@ -26,6 +26,9 @@ function message(err: unknown, mode: Mode): string {
     if (err.status === 409) return 'This account is already set up. Sign in instead.';
     return `The server returned an error (${err.status}).`;
   }
+  // Only forms that create a passkey (#529): sign-in can raise the same
+  // error for a request that is still pending.
+  if (mode !== 'signIn' && isExistingPasskeyError(err)) return EXISTING_PASSKEY_MESSAGE;
   if (err instanceof Error && err.name === 'NotAllowedError') {
     return 'The passkey prompt was cancelled or timed out.';
   }
