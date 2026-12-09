@@ -38,6 +38,7 @@ from jarvis_core.db.models import (
 from jarvis_core.federation_inbox import receive
 from jarvis_core.federation_meetings import (
     HOLD_TITLE,
+    MAX_OPEN,
     is_free,
     parse_reply,
     parse_request,
@@ -872,20 +873,17 @@ def test_a_hold_made_while_unpairing_is_still_recorded(
     assert shown.source_ref == f"federation_meeting:{meeting_id}"
 
 
-def test_alice_can_cancel_a_request_before_an_answer(
+def test_a_request_can_be_cancelled_only_until_it_is_sent(
     pair: Pair, fake: FakeGoogle
 ) -> None:
     _bob_busy(pair, fake)
+    # Sent: Bob may already be adding his hold, so it can only be answered.
     approval_id, meeting_id = _ask(pair, fake, *_slot())
     r = pair.alice.post(f"/federation/meetings/{meeting_id}/cancel", headers=pair.auth)
-    assert r.status_code == 204
-    assert _meeting(pair, meeting_id).status == "cancelled"
-    # Bob's later yes adds nothing on Alice's side.
-    assert to_alice(pair, "meeting_reply", {"accepted": True}, approval_id.hex) == 400
-    assert fake.events == {}
-    r = pair.alice.post(f"/federation/meetings/{meeting_id}/cancel", headers=pair.auth)
-    assert (r.status_code, r.json()["detail"]) == (409, "not_open")
-    # Cancelling an unsigned request ends its proposal; nothing is sent.
+    assert (r.status_code, r.json()["detail"]) == (409, "already_sent")
+    assert to_alice(pair, "meeting_reply", {"accepted": True}, approval_id.hex) == 200
+    assert _hold(pair, fake, meeting_id) == "held"  # Bob's yes is kept, and held
+    # Not yet signed: cancelling ends the proposal; nothing is sent.
     proposed = _propose(pair, *_slot(hours=5)).json()
     r = pair.alice.post(
         f"/federation/meetings/{proposed['meeting_id']}/cancel", headers=pair.auth
@@ -894,9 +892,77 @@ def test_alice_can_cancel_a_request_before_an_answer(
     with pair.factory() as db:
         row = db.get(Approval, uuid.UUID(proposed["approval_id"]))
         assert row is not None and row.status == "rejected"
-    other, kept = _ask(pair, fake, *_slot(hours=7))  # control
-    assert to_alice(pair, "meeting_reply", {"accepted": True}, other.hex) == 200
-    assert _meeting(pair, kept).status == "accepted"
+    # Signed but not yet sent: the executor refuses it once cancelled.
+    signed = _propose(pair, *_slot(hours=7)).json()
+    approve(pair, signed["approval_id"])
+    r = pair.alice.post(
+        f"/federation/meetings/{signed['meeting_id']}/cancel", headers=pair.auth
+    )
+    assert r.status_code == 204
+    seen = len(pair.bridge.seen)
+    assert _run(pair, fake, signed["approval_id"]) == "refused:not_open"
+    assert len(pair.bridge.seen) == seen
+    r = pair.alice.post(
+        f"/federation/meetings/{signed['meeting_id']}/cancel", headers=pair.auth
+    )
+    assert (r.status_code, r.json()["detail"]) == (409, "not_open")
+
+
+def test_a_request_never_sent_is_shown_closed(pair: Pair, fake: FakeGoogle) -> None:
+    _bob_busy(pair, fake)
+    rejected = _propose(pair, *_slot()).json()
+    r = pair.alice.post(
+        f"/approvals/{rejected['approval_id']}/reject", headers=pair.auth
+    )
+    assert r.status_code == 200, r.text
+    waiting = _propose(pair, *_slot(hours=5)).json()  # control: still pending
+    url = f"/federation/peers/{pair.alice_peer}/meetings"
+    shown = {
+        m["id"]: m for m in pair.alice.get(url, headers=pair.auth).json()["meetings"]
+    }
+    closed = shown[rejected["meeting_id"]]
+    assert (closed["status"], closed["reason"]) == ("cancelled", "not_sent")
+    assert shown[waiting["meeting_id"]]["status"] == "open"
+
+
+def test_a_peer_can_have_only_so_many_open_requests(
+    pair: Pair, fake: FakeGoogle
+) -> None:
+    start, end = _slot()
+    with pair.factory() as db, db.begin():
+        for _ in range(MAX_OPEN):
+            message = PeerMessage(
+                owner_id=pair.alice_id,
+                peer_id=pair.alice_peer,
+                msg_id=uuid.uuid4().hex,
+                kind="meeting_request",
+                sent_at=datetime.now(UTC),
+                body="{}",
+                word_count=0,
+                read_status="skipped",
+            )
+            db.add(message)
+            db.flush()
+            db.add(
+                FederationMeeting(
+                    owner_id=pair.alice_id,
+                    peer_id=pair.alice_peer,
+                    role="received",
+                    msg_id=message.msg_id,
+                    message_id=message.id,
+                    starts_at=start,
+                    ends_at=end,
+                )
+            )
+    times = {"start": int(start.timestamp()), "end": int(end.timestamp())}
+    assert to_alice(pair, "meeting_request", times, uuid.uuid4().hex) == 400
+    with pair.factory() as db, db.begin():
+        row = db.scalars(
+            select(FederationMeeting).where(FederationMeeting.owner_id == pair.alice_id)
+        ).first()
+        assert row is not None
+        row.status = "declined"
+    assert to_alice(pair, "meeting_request", times, uuid.uuid4().hex) == 200  # control
 
 
 def test_a_request_reusing_the_id_of_alices_own_request_is_refused(

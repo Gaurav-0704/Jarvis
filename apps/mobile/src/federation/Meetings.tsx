@@ -26,6 +26,7 @@ const ERRORS: Record<string, string> = {
   ask_first: ASK_FIRST_NOTE,
   not_free: 'That time is no longer free in their latest busy times.',
   not_open: 'This request can no longer be answered.',
+  already_sent: 'Already sent: it can only be answered now. You can message them.',
   bad_time: "That time can't be used.",
 };
 
@@ -76,7 +77,7 @@ export function meetingStatus(m: Meeting): string {
   if (m.status === 'accepted' || m.status === 'holding')
     return 'Accepted. Adding it to your calendar.';
   if (m.status === 'declined') return 'They declined.';
-  if (m.status === 'cancelled') return 'Cancelled.';
+  if (m.status === 'cancelled') return m.reason === 'not_sent' ? 'Not sent.' : 'Cancelled.';
   if (m.status === 'failed') return `Accepted, but it couldn't be added to your calendar (${m.reason ?? 'error'}).`;
   if (m.sent) return 'Sent. Waiting for their answer.';
   if (m.approval_status === 'pending') return 'Waiting for your passkey in Approvals.';
@@ -160,14 +161,14 @@ export function MeetingsSection({ peerId, peerLabel }: { peerId: string; peerLab
               {`${m.role === 'sent' ? 'You asked' : `${peerLabel} asked`}: ${blockText(m.start, m.end)}`}
             </Text>
             <Text style={{ color: t.muted }}>{`${meetingStatus(m)} (${m.ref})`}</Text>
-            {m.role === 'sent' && m.status === 'open' && (
+            {m.role === 'sent' && m.status === 'open' && !m.sent && (
               <Button
                 label="Cancel request"
                 tone="danger"
                 onPress={() =>
                   void act(
                     () => call((api) => api.cancelMeeting(m.id)),
-                    'Cancelled. Nothing is added to your calendar if they accept.',
+                    'Cancelled. Nothing is sent.',
                     "Couldn't cancel",
                   )
                 }

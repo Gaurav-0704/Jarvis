@@ -378,6 +378,19 @@ def _meeting_request(
     if taken:
         # The id of a request this owner sent (review of slice 4d).
         raise Refused("duplicate")
+    pending = db.scalar(
+        select(func.count())
+        .select_from(FederationMeeting)
+        .where(
+            FederationMeeting.owner_id == row.owner_id,
+            FederationMeeting.peer_id == row.id,
+            FederationMeeting.role == "received",
+            FederationMeeting.status == "open",
+            FederationMeeting.starts_at > now,
+        )
+    )
+    if (pending or 0) >= federation_meetings.MAX_OPEN:
+        raise Refused("too_many_open")  # review of #540
     _peer_rate(db, row, now)
     message = PeerMessage(
         owner_id=row.owner_id,

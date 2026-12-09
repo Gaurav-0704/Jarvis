@@ -379,7 +379,7 @@ describe('Meetings with a paired assistant (Phase 10 slice 4d)', () => {
     expect(screen.queryByLabelText('Accept')).toBeNull();
   });
 
-  it('a sent request can be cancelled without a passkey', async () => {
+  it('a request not yet sent can be cancelled without a passkey; a sent one cannot', async () => {
     const cancelMeeting = jest.fn(async () => undefined);
     await mount(<AssistantsScreen />, {
       peers: jest.fn(async () => [peer()]),
@@ -388,6 +388,14 @@ describe('Meetings with a paired assistant (Phase 10 slice 4d)', () => {
           meeting({
             role: 'sent',
             ref: 'approval:a1',
+            approval_status: 'pending',
+            sent: false,
+            can_answer: false,
+          }),
+          meeting({
+            id: 'mt2',
+            role: 'sent',
+            ref: 'approval:a2',
             approval_status: 'approved',
             sent: true,
             can_answer: false,
@@ -396,9 +404,10 @@ describe('Meetings with a paired assistant (Phase 10 slice 4d)', () => {
       })),
       cancelMeeting,
     });
+    expect(await screen.findAllByLabelText('Cancel request')).toHaveLength(1);
     await press('Cancel request');
     expect(cancelMeeting).toHaveBeenCalledWith('mt1');
-    expect(screen.getByText(/Nothing is added to your calendar if they accept/)).toBeTruthy();
+    expect(screen.getByText('Cancelled. Nothing is sent.')).toBeTruthy();
   });
 
   it('a hold whose reply failed says to tell them', async () => {

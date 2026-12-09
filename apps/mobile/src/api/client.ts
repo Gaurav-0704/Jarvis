@@ -996,7 +996,7 @@ export class ApiClient {
     );
   }
 
-  /** Cancel a request you sent, before an answer. No passkey; the peer isn't told. */
+  /** Cancel a request you proposed, until it is sent. No passkey. */
   cancelMeeting(meetingId: string) {
     return this.request<void>(
       'POST',

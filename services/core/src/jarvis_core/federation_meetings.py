@@ -20,8 +20,8 @@ declines (``federation.meeting_decline``: the reply only), within
 :data:`REPLY_WITHIN` of receiving it and before it starts.
 
 Each hold's title is fixed by code (:data:`HOLD_TITLE`): nothing the peer
-chose, not even its name, goes on a calendar. A sent request can be
-cancelled before it is answered (session only; the peer isn't told).
+chose, not even its name, goes on a calendar. A request can be cancelled
+until it is sent (session only); after that it can only be answered.
 
 Routes (session required):
 
@@ -29,7 +29,7 @@ Routes (session required):
 * ``POST /federation/peers/{id}/meetings``: propose a request.
 * ``POST /federation/meetings/{id}/accept`` and ``.../decline``: propose the
   answer to a received request.
-* ``POST /federation/meetings/{id}/cancel``: cancel a sent request.
+* ``POST /federation/meetings/{id}/cancel``: cancel a request not yet sent.
 """
 
 from __future__ import annotations
@@ -86,6 +86,8 @@ MAX_AHEAD = timedelta(days=FREEBUSY_MAX_DAYS)
 # A time is proposed only from busy times received this recently.
 FREE_WITHIN = timedelta(days=1)
 SHOWN = 20
+# A peer's open requests to this owner, at most (review of #540).
+MAX_OPEN = 20
 
 
 def _seconds(value: object) -> int:
@@ -205,12 +207,37 @@ def answerable(meeting: FederationMeeting, now: datetime) -> bool:
     )
 
 
+def went_out(approval: Approval | None) -> bool:
+    """Whether a sent request's approval has (or may have) reached the peer."""
+    return approval is not None and approval.exec_status in ("executing", "executed")
+
+
+def never_sent(approval: Approval | None, now: datetime) -> bool:
+    """A sent row whose request can no longer go out: its approval is gone,
+    rejected, expired or refused (review of #540)."""
+    if approval is None:
+        return True
+    if approval.exec_status in ("refused", "failed"):
+        return True
+    if approval.status in ("rejected", "expired"):
+        return True
+    return (
+        approval.status == "pending"
+        and approval.expires_at is not None
+        and approval.expires_at <= now
+    )
+
+
 def _out(db: Session, meeting: FederationMeeting, now: datetime) -> MeetingOut:
     approval = (
         db.get(Approval, meeting.request_approval_id)
         if meeting.request_approval_id
         else None
     )
+    shown, reason = meeting.status, meeting.reason
+    if meeting.role == "sent" and shown == "open" and never_sent(approval, now):
+        # Shown closed: no answer can come for a request that never left.
+        shown, reason = "cancelled", "not_sent"
     if meeting.role == "sent":
         ref = f"approval:{meeting.request_approval_id}"
     else:
@@ -218,15 +245,15 @@ def _out(db: Session, meeting: FederationMeeting, now: datetime) -> MeetingOut:
     return MeetingOut(
         id=meeting.id,
         role=meeting.role,
-        status=meeting.status,
-        reason=meeting.reason,
+        status=shown,
+        reason=reason,
         start=meeting.starts_at,
         end=meeting.ends_at,
         created_at=meeting.created_at,
         replied_at=meeting.replied_at,
         ref=ref,
         approval_status=approval.status if approval is not None else None,
-        sent=approval is not None and approval.exec_status in ("executing", "executed"),
+        sent=went_out(approval),
         can_answer=answerable(meeting, now),
     )
 
@@ -423,9 +450,9 @@ def decline_route(
 def cancel_route(
     meeting_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
 ) -> Response:
-    """Cancel a request this owner sent, before any answer. A session is
-    enough (stopping must be easy): a later accept is then refused, so no
-    hold is made on this side. The peer isn't told; nothing is sent."""
+    """Cancel a request this owner proposed, before it is sent. A session is
+    enough (stopping must be easy). Once sent it can't be cancelled here:
+    the peer may already be adding its hold (review of #540)."""
     meeting = db.scalar(
         select(FederationMeeting)
         .where(
@@ -438,14 +465,19 @@ def cancel_route(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
     if meeting.status != "open":
         raise HTTPException(status.HTTP_409_CONFLICT, "not_open")
-    now = datetime.now(UTC)
-    meeting.status = "cancelled"
-    meeting.reason = "by_owner"
     request = (
         db.get(Approval, meeting.request_approval_id)
         if meeting.request_approval_id
         else None
     )
+    if went_out(request):
+        # The peer may already be answering, and an accept there writes a
+        # hold this side would then refuse (review of #540). Once sent, it
+        # can only be answered.
+        raise HTTPException(status.HTTP_409_CONFLICT, "already_sent")
+    now = datetime.now(UTC)
+    meeting.status = "cancelled"
+    meeting.reason = "by_owner"
     if request is not None and request.status == "pending":
         # Not yet signed: the proposal ends too. (Signed but not yet sent:
         # the executor refuses it, the meeting being no longer open.)
