@@ -20,7 +20,7 @@ from jarvis_relay.pipe import Observer, abort, close, splice
 
 log = logging.getLogger("jarvis_relay")
 
-CLIENT_HELLO_TIMEOUT = 10.0
+CLIENT_HELLO_TIMEOUT = 3.0  # a real client sends its ClientHello at once
 TUNNEL_HELLO_TIMEOUT = 10.0
 TLS_HANDSHAKE_TIMEOUT = 10.0
 OPEN_TIMEOUT = 10.0
@@ -28,6 +28,8 @@ STREAM_IDLE = 300.0  # a stream with no bytes either way for 5 minutes ends
 PING_EVERY = 25.0
 CONTROL_SILENCE = 75.0
 MAX_HANDSHAKES = 1024  # clients still sending their ClientHello
+MAX_HELLOS_PER_IP = 8  # of those, from one address
+MAX_STREAMS_PER_IP = 16  # streams one address may hold to one laptop
 MAX_TUNNEL_HANDSHAKES = 256  # tunnel connections not yet authenticated
 
 
@@ -62,6 +64,7 @@ class _Slot:
     active: set[asyncio.StreamWriter] = field(default_factory=set)
     epoch: int = 0
     registrations: int = 0  # control connections accepted (for tests, metrics)
+    by_ip: dict[str, int] = field(default_factory=dict)  # streams per client
 
 
 def tunnel_tls(config: RelayConfig) -> ssl.SSLContext:
@@ -87,6 +90,7 @@ class Relay:
         self._observe = observe
         self._slots: dict[str, _Slot] = {name: _Slot() for name in config.laptops}
         self._handshakes = asyncio.Semaphore(MAX_HANDSHAKES)
+        self._hellos_by_ip: dict[str, int] = {}
         self._tunnel_handshakes = asyncio.Semaphore(MAX_TUNNEL_HANDSHAKES)
         self._servers: list[asyncio.Server] = []
 
@@ -191,35 +195,76 @@ class Relay:
     async def _route(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        if self._handshakes.locked():
+        peer = writer.get_extra_info("peername")
+        local = writer.get_extra_info("sockname")
+        if not peer or not local:
+            return  # the socket is already gone
+        ip = str(proxy_v2.plain(peer[0]))
+        got = await self._read_hello(reader, ip)
+        if got is None:
             return
-        async with self._handshakes:
-            try:
-                hello, name = await asyncio.wait_for(
-                    clienthello.read_client_hello(reader), CLIENT_HELLO_TIMEOUT
-                )
-            except (clienthello.NotClientHelloError, TimeoutError):
-                return  # no PROXY header, no plaintext, no unknown protocol
+        hello, name = got
         slot = self._slots.get(name)
         if slot is None or slot.control is None:
             return  # unknown name or laptop away: close at once (ADR 0030 point 6)
         if slot.streams >= self._config.max_streams_per_laptop:
             return
+        if slot.by_ip.get(ip, 0) >= MAX_STREAMS_PER_IP:
+            return  # one address can't take a laptop's every stream
+        slot.by_ip[ip] = slot.by_ip.get(ip, 0) + 1
+        try:
+            await self._carry(slot, name, hello, (reader, writer), peer, local)
+        finally:
+            left = slot.by_ip[ip] - 1
+            if left:
+                slot.by_ip[ip] = left
+            else:
+                del slot.by_ip[ip]
+
+    async def _read_hello(
+        self, reader: asyncio.StreamReader, ip: str
+    ) -> tuple[bytes, str] | None:
+        """The ClientHello and its name, within the global and per-address
+        limits on clients still sending one."""
+        if self._handshakes.locked() or self._hellos_by_ip.get(ip, 0) >= (
+            MAX_HELLOS_PER_IP
+        ):
+            return None
+        self._hellos_by_ip[ip] = self._hellos_by_ip.get(ip, 0) + 1
+        try:
+            async with self._handshakes:
+                return await asyncio.wait_for(
+                    clienthello.read_client_hello(reader), CLIENT_HELLO_TIMEOUT
+                )
+        except (clienthello.NotClientHelloError, TimeoutError):
+            return None  # no PROXY header, no plaintext, no unknown protocol
+        finally:
+            left = self._hellos_by_ip[ip] - 1
+            if left:
+                self._hellos_by_ip[ip] = left
+            else:
+                del self._hellos_by_ip[ip]
+
+    async def _carry(
+        self,
+        slot: _Slot,
+        name: str,
+        hello: bytes,
+        client: Stream,
+        peer: tuple[str, int],
+        local: tuple[str, int],
+    ) -> None:
+        """Open a data connection and copy the stream both ways."""
         tunnel = await self._open(slot, name)
         if tunnel is None:
             return
         stream, done = tunnel
         try:
-            header = proxy_v2.build(
-                writer.get_extra_info("peername"), writer.get_extra_info("sockname")
-            )
-            stream[1].write(header + hello)
+            stream[1].write(proxy_v2.build(peer, local) + hello)
             if self._observe is not None:
                 self._observe(hello)
             await stream[1].drain()
-            await splice(
-                (reader, writer), stream, observe=self._observe, idle=STREAM_IDLE
-            )
+            await splice(client, stream, observe=self._observe, idle=STREAM_IDLE)
         finally:
             slot.active.discard(stream[1])
             slot.streams -= 1

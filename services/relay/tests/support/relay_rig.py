@@ -178,6 +178,7 @@ class Rig:
         *,
         name: str = NAME,
         target_port: int | None = None,
+        max_streams: int = 256,
     ) -> Connector:
         """Run a connector (the real laptop's, or one with a stolen key) and
         wait until the relay accepted its control connection."""
@@ -187,6 +188,7 @@ class Rig:
                 name=name,
                 key=key or self.key,
                 target=("127.0.0.1", target_port or self.core_port),
+                max_streams=max_streams,
             ),
             connector_tls(self.pki),
         )
@@ -210,7 +212,12 @@ class Rig:
         raise TimeoutError("the relay did not register the connector")
 
     async def request(
-        self, path: str = "/", *, ctx: ssl.SSLContext | None = None, port: int = 0
+        self,
+        path: str = "/",
+        *,
+        ctx: ssl.SSLContext | None = None,
+        port: int = 0,
+        source: str = "127.0.0.1",
     ) -> dict[str, str]:
         """One HTTPS request to the public name through the relay."""
         reader, writer = await asyncio.wait_for(
@@ -219,6 +226,7 @@ class Rig:
                 port or self.relay.public_port,
                 ssl=ctx or self.pki.client_tls(),
                 server_hostname=NAME,
+                local_addr=(source, 0),
             ),
             5,
         )
@@ -281,7 +289,9 @@ async def running(
             await core.wait_closed()
 
 
-async def hold_stream(rig: Rig) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+async def hold_stream(
+    rig: Rig, source: str = "127.0.0.1"
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """A TLS connection through the relay that sends nothing after the
     handshake, so its stream stays open."""
     return await asyncio.wait_for(
@@ -290,6 +300,7 @@ async def hold_stream(rig: Rig) -> tuple[asyncio.StreamReader, asyncio.StreamWri
             rig.relay.public_port,
             ssl=rig.pki.client_tls(),
             server_hostname=NAME,
+            local_addr=(source, 0),
         ),
         5,
     )

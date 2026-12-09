@@ -39,7 +39,7 @@ async def handle(
     """PROXY v2, then TLS, then one request."""
     try:
         client = await asyncio.wait_for(proxy_v2.read(reader), 10)
-        await writer.start_tls(ctx)
+        await writer.start_tls(ctx, ssl_handshake_timeout=10)
         request = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
         body = json.dumps(
             {

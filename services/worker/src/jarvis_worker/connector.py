@@ -7,6 +7,7 @@ relay_ca = ""                      # optional CA file; empty = the system's root
 name = "jarvis.example.org"        # this laptop's public name
 key_file = "/run/secrets/relay_connector_key"
 target = "127.0.0.1:8443"          # the core's loopback PROXY-v2 listener
+max_streams = 256                  # optional; match the relay's max_streams_per_laptop
 ```
 """
 
@@ -55,6 +56,7 @@ class ConnectorConfig:
     key: Ed25519PrivateKey
     target: tuple[str, int]
     relay_ca: Path | None = None
+    max_streams: int = 256  # match the relay's max_streams_per_laptop
 
 
 def load_key(path: Path) -> Ed25519PrivateKey:
@@ -66,7 +68,10 @@ def load_key(path: Path) -> Ed25519PrivateKey:
         raise ConnectorError(f"cannot read key file {path}: {exc}") from exc
     if os.name == "posix" and mode & (stat.S_IRWXG | stat.S_IRWXO):
         raise ConnectorError(f"key file {path} must not be readable by others")
-    key = serialization.load_pem_private_key(data, password=None)
+    try:
+        key = serialization.load_pem_private_key(data, password=None)
+    except (ValueError, TypeError) as exc:  # not PEM, or encrypted
+        raise ConnectorError(f"key file {path} is not an unencrypted PEM key") from exc
     if not isinstance(key, Ed25519PrivateKey):
         raise ConnectorError("the connector key must be Ed25519")
     return key
@@ -100,6 +105,9 @@ def load_config(path: Path) -> ConnectorConfig:
     if not clienthello.is_host_name(name):
         raise ConnectorError(f"name {name!r} is not a host name")
     ca = str(table.get("relay_ca", ""))
+    max_streams = table.get("max_streams", 256)
+    if not isinstance(max_streams, int) or not 0 < max_streams <= 4096:
+        raise ConnectorError("max_streams must be 1-4096")
     try:
         relay = parse_listen(str(table.get("relay", "")))
         target = parse_listen(str(table.get("target", "")))
@@ -111,6 +119,7 @@ def load_config(path: Path) -> ConnectorConfig:
         key=load_key(path.parent / str(table.get("key_file", ""))),
         target=target,
         relay_ca=(path.parent / ca) if ca else None,
+        max_streams=max_streams,
     )
 
 
@@ -184,6 +193,9 @@ class Connector:
                 elif frame["t"] == "open" and wire.STREAM_ID.match(
                     str(frame.get("stream", ""))
                 ):
+                    if len(self._streams) >= self._config.max_streams:
+                        log.warning("stream refused: at max_streams")
+                        continue  # the relay gives up on it after its timeout
                     task = asyncio.create_task(self._serve(str(frame["stream"])))
                     self._streams.add(task)
                     task.add_done_callback(self._streams.discard)

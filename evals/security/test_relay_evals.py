@@ -17,6 +17,9 @@ Each eval has a positive control that shows the check can fail:
 3. **The relay can't read the traffic.** Every byte the relay handles is
    recorded; a secret the client sends is not among them (control: the same
    recorder in a TLS-terminating proxy sees the secret).
+4. **One address can't lock everyone out.** One address can hold at most 8
+   of the relay's ClientHello slots and 16 of a laptop's streams; the next is
+   refused at once (control: another address still gets through).
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from relay_rig import (
 from jarvis_relay import proxy_v2, standin, wire
 from jarvis_relay.config import Laptop
 from jarvis_relay.pipe import close, splice
+from jarvis_relay.server import MAX_HELLOS_PER_IP, MAX_STREAMS_PER_IP
 from jarvis_worker.connector import RefusedError
 
 # Refused means closed or reset, never a timeout (TimeoutError is an OSError).
@@ -343,5 +347,55 @@ def test_control_a_tls_terminating_proxy_reads_the_secret() -> None:
             await _send_secret(rig, port, secret)
             assert secret.encode() in b"".join(seen)
             proxy.close()
+
+    _run(go())
+
+
+# --- 4. one address can't lock everyone out -------------------------------------
+
+ATTACKER = "127.0.0.1"
+SOMEONE_ELSE = "127.0.0.2"  # a second loopback address: another client
+
+
+def test_one_address_cannot_hold_every_hello_slot() -> None:
+    async def go() -> None:
+        async with running() as rig:
+            await rig.start_connector()
+            silent = [
+                await asyncio.open_connection(
+                    "127.0.0.1", rig.relay.public_port, local_addr=(ATTACKER, 0)
+                )
+                for _ in range(MAX_HELLOS_PER_IP)
+            ]
+            # Control: the first ones are held open, waiting for a ClientHello.
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(silent[0][0].read(1), 0.3)
+            # One more from the same address is closed at once...
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", rig.relay.public_port, local_addr=(ATTACKER, 0)
+            )
+            assert await asyncio.wait_for(reader.read(1), 1) == b""
+            writer.close()
+            # ...while another client still gets through.
+            answer = await rig.request(source=SOMEONE_ELSE)
+            assert answer["client"].startswith(f"{SOMEONE_ELSE}:")
+            for _r, w in silent:
+                w.close()
+
+    _run(go())
+
+
+def test_one_address_cannot_take_every_stream_of_a_laptop() -> None:
+    async def go() -> None:
+        async with running() as rig:
+            await rig.start_connector()
+            held = [await hold_stream(rig, ATTACKER) for _ in range(MAX_STREAMS_PER_IP)]
+            with pytest.raises(REFUSED):
+                await rig.request(source=ATTACKER)  # one over its share
+            # Control: another client still gets a stream.
+            answer = await rig.request(source=SOMEONE_ELSE)
+            assert answer["client"].startswith(f"{SOMEONE_ELSE}:")
+            for _r, w in held:
+                w.close()
 
     _run(go())

@@ -39,7 +39,7 @@ class Address:
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
-def _plain(host: str) -> IPAddress:
+def plain(host: str) -> IPAddress:
     """The address, with an IPv4-mapped IPv6 address turned back into IPv4."""
     ip = ipaddress.ip_address(host.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
@@ -49,8 +49,8 @@ def _plain(host: str) -> IPAddress:
 
 def build(source: tuple[str, int], destination: tuple[str, int]) -> bytes:
     """A PROXY v2 header for a TCP stream from ``source`` to ``destination``."""
-    src = _plain(source[0])
-    dst = _plain(destination[0])
+    src = plain(source[0])
+    dst = plain(destination[0])
     if isinstance(src, ipaddress.IPv4Address):
         if not isinstance(dst, ipaddress.IPv4Address):
             dst = ipaddress.IPv4Address(0)  # a v6 listener; the port still tells
@@ -81,7 +81,7 @@ async def read(reader: asyncio.StreamReader) -> Address | None:
         host = str(ipaddress.IPv4Address(body[0:4]))
         (port,) = struct.unpack(">H", body[8:10])
     elif family == _TCP6 and length >= 36:
-        host = str(_plain(str(ipaddress.IPv6Address(body[0:16]))))
+        host = str(plain(str(ipaddress.IPv6Address(body[0:16]))))
         (port,) = struct.unpack(">H", body[32:34])
     else:
         raise BadHeaderError("unsupported address family")

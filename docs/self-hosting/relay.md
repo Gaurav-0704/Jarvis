@@ -37,7 +37,7 @@ Prices are the providers'. Nothing here is a quote.
 
    Run it as a systemd service with `DynamicUser=yes`, `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `ExecStart=/opt/jarvis-relay/bin/python -m jarvis_relay /etc/jarvis-relay/relay.toml` and `ExecReload=/bin/kill -HUP $MAINPID`.
 7. **CT monitoring.** Subscribe to Certificate Transparency alerts for your domain. Any certificate for `jarvis.<your domain>` that your laptop didn't request is an alarm.
-8. **Laptop side.** Turn on the connector in the laptop stack and the core's relayed listener (#542, not built yet).
+8. **Laptop side.** Turn on the connector in the laptop stack and the core's relayed listener (#542, not built yet). That listener binds to loopback inside the connector's own network namespace, and it is the only listener that trusts a PROXY header. Anything else could forge client addresses.
 
 ## If the laptop key may be stolen
 Make a new key (step 5) and replace `public_key` in `relay.toml`. Then `systemctl reload jarvis-relay`. The old key's tunnel drops at once, and the relay refuses the old key from then on. The evals test this.

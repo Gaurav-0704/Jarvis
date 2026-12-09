@@ -20,7 +20,7 @@ from relay_rig import (
     running,
 )
 
-from jarvis_relay import wire
+from jarvis_relay import server, wire
 from jarvis_relay.pipe import splice
 from jarvis_relay.server import Stream
 from jarvis_worker.connector import (
@@ -52,7 +52,14 @@ def test_many_streams_at_once() -> None:
     async def go() -> None:
         async with running() as rig:
             await rig.start_connector()
-            answers = await asyncio.gather(*(rig.request(f"/{i}") for i in range(20)))
+            # Over four client addresses: one address may have 8 handshakes
+            # in flight (MAX_HELLOS_PER_IP).
+            answers = await asyncio.gather(
+                *(
+                    rig.request(f"/{i}", source=f"127.0.0.{1 + i % 4}")
+                    for i in range(20)
+                )
+            )
             assert sorted(a["request"].split()[1] for a in answers) == sorted(
                 f"/{i}" for i in range(20)
             )
@@ -211,3 +218,27 @@ def test_an_idle_stream_ends_but_a_one_way_stream_does_not() -> None:
         s2.close()
 
     asyncio.run(go())
+
+
+def test_the_connector_caps_its_own_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server, "OPEN_TIMEOUT", 0.5)  # the relay gives up sooner
+
+    async def go() -> None:
+        async with running() as rig:
+            await rig.start_connector(max_streams=1)
+            _reader, writer = await hold_stream(rig)
+            with pytest.raises(REFUSED):
+                await rig.request()  # the connector won't open a second one
+            writer.close()
+            await asyncio.sleep(0.2)
+            assert (await rig.request())["client"]  # control: room again
+
+    asyncio.run(go())
+
+
+def test_an_unreadable_key_file_is_a_clean_error(tmp_path: Path) -> None:
+    path = tmp_path / "connector.key"
+    path.write_bytes(b"not a key")
+    path.chmod(0o600)
+    with pytest.raises(ConnectorError, match="not an unencrypted PEM key"):
+        load_key(path)
