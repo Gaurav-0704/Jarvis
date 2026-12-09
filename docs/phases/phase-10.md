@@ -162,6 +162,14 @@ ADR 0030 Design A, as accepted:
 
 Tested end to end in containers (a fake VPS, a fake ACME CA), with these evals: a stolen connector key, a forged client address, and a relay that can't read the traffic (positive control: the same test through a TLS-terminating proxy does read it). **Deployment is not in this slice:** it needs a VPS and a domain (D1, D11), an owner purchase. The owner-run steps are written down for when the owner buys them.
 
+**Built (#538):**
+- `services/relay`, and the connector in `services/worker` (`jarvis_worker`).
+- In-process tests, plus the evals in `evals/security/test_relay_evals.py`, each with a positive control.
+- A container rig in `infra/docker/relay-test/`. Pebble issues the laptop's certificate by TLS-ALPN-01 through the relay. A client then checks four things: its own address reaches the core, a forged PROXY header is refused, an unknown key is refused, and the laptop has no reachable port.
+- Owner steps in `docs/self-hosting/relay.md`.
+
+One deviation from ADR 0030 is explained in `services/relay/README.md`: one outbound connection per stream instead of a multiplexer. Three pieces remain, in #542: the core's relayed listener, the certificate on the laptop, and the connector in the laptop stack.
+
 ## Rules check (CLAUDE.md, all 13)
 | # | Rule | This phase |
 |---|---|---|
