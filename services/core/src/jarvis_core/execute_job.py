@@ -19,13 +19,19 @@ STALE_AFTER = JOB_DEADLINE + timedelta(minutes=5)
 
 def sweep(factory: sessionmaker[Session], now: datetime | None = None) -> int:
     """Mark stuck executions failed (ADR 0022 D4). Run by the app's sweeper."""
-    from jarvis_executor import sweep_answers, sweep_calls, sweep_interrupted
+    from jarvis_executor import (
+        sweep_answers,
+        sweep_calls,
+        sweep_holds,
+        sweep_interrupted,
+    )
 
     at = now or datetime.now(UTC)
     return (
         sweep_interrupted(factory, older_than=STALE_AFTER, now=at)
         + sweep_calls(factory, older_than=STALE_AFTER, now=at)
         + sweep_answers(factory, older_than=STALE_AFTER, now=at)
+        + sweep_holds(factory, older_than=STALE_AFTER, now=at)
     )
 
 
@@ -66,8 +72,18 @@ def handlers(settings: Settings | None) -> dict[str, Handler]:
 
         return execute_freebusy(factory, settings, uuid.UUID(job.key))[:32]
 
+    def meeting_hold(factory: sessionmaker[Session], job: Claimed) -> str | None:
+        """Phase 10 slice 4d: the hold on the asking owner's calendar after
+        the peer accepted, under the owner's signed request."""
+        if settings is None:
+            return "not_configured"
+        from jarvis_executor import execute_hold
+
+        return execute_hold(factory, settings, uuid.UUID(job.key))[:32]
+
     return {
         "execute": execute,
         "emergency_call": emergency_call,
         "freebusy_answer": freebusy_answer,
+        "meeting_hold": meeting_hold,
     }

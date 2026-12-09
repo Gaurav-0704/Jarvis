@@ -23,6 +23,10 @@ signature fails, gets nothing. No session is accepted or needed.
   approval for that peer. A ``freebusy_answer`` is accepted only for a query
   this owner sent that peer in the last day, once, in the strict shape of
   :func:`jarvis_core.federation_freebusy.parse_answer`.
+* Meetings (slice 4d): a ``meeting_request`` (the times only) is stored and
+  shown; it adds nothing by itself. A ``meeting_reply`` is accepted only for
+  a request this owner signed and sent to that peer, once, in time; an
+  accept queues the hold on this owner's calendar for the executor.
 """
 
 from __future__ import annotations
@@ -41,11 +45,18 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from jarvis_core import approvals, audit, federation_freebusy, jobs
+from jarvis_core import (
+    approvals,
+    audit,
+    federation_freebusy,
+    federation_meetings,
+    jobs,
+)
 from jarvis_core.actions import peer_name
 from jarvis_core.auth.ratelimit import FEDERATION_INBOX, rate_limited
 from jarvis_core.db.models import (
     Approval,
+    FederationMeeting,
     FederationPeer,
     FederationRevokedKey,
     FederationSeenMessage,
@@ -53,6 +64,7 @@ from jarvis_core.db.models import (
     PeerMessage,
 )
 from jarvis_core.federation import identity_for, on_federation_host
+from jarvis_core.federation_pairing import PEER_ACTIONS
 from jarvis_core.untrusted.invisible import strip_invisible
 from jarvis_federation.card import INBOX_PATH
 from jarvis_federation.envelope import (
@@ -78,7 +90,15 @@ LEVEL_KINDS: dict[str, frozenset[str]] = {
 }
 # Kinds this build handles; the others are refused until their slice.
 IMPLEMENTED_KINDS: frozenset[str] = frozenset(
-    {"message", "unpaired", "key_rotation", "freebusy_query", "freebusy_answer"}
+    {
+        "message",
+        "unpaired",
+        "key_rotation",
+        "freebusy_query",
+        "freebusy_answer",
+        "meeting_request",
+        "meeting_reply",
+    }
 )
 # All a pending pairing (redeemer side) accepts: the inviter's acceptance.
 PENDING_KINDS: frozenset[str] = frozenset({"pair_accept"})
@@ -204,6 +224,10 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
             done = _freebusy_query(db, row, opened, now)
         elif kind == "freebusy_answer":
             done = _freebusy_answer(db, row, opened, now)
+        elif kind == "meeting_request":
+            done = _meeting_request(db, row, opened, now)
+        elif kind == "meeting_reply":
+            done = _meeting_reply(db, row, opened, now)
         elif kind == "pair_accept":
             done = _accept(db, row, opened.payload)
         elif kind == "unpaired":
@@ -333,6 +357,128 @@ def _freebusy_answer(
     return message.id
 
 
+def _meeting_request(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    """A peer asks this owner to meet. Stored and shown; it adds nothing by
+    itself: only the owner's signed accept makes a hold (slice 4d)."""
+    try:
+        start, end = federation_meetings.parse_request(opened.payload, now)
+    except ValueError:
+        raise Refused("bad_payload") from None
+    taken = db.scalar(
+        select(func.count())
+        .select_from(FederationMeeting)
+        .where(
+            FederationMeeting.owner_id == row.owner_id,
+            FederationMeeting.peer_id == row.id,
+            FederationMeeting.msg_id == opened.header.msg_id,
+        )
+    )
+    if taken:
+        # The id of a request this owner sent (review of slice 4d).
+        raise Refused("duplicate")
+    _peer_rate(db, row, now)
+    message = PeerMessage(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        msg_id=opened.header.msg_id,
+        kind="meeting_request",
+        sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
+        body=json.dumps({"start": start, "end": end}),
+        word_count=0,
+        read_status="skipped",
+    )
+    db.add(message)
+    db.flush()
+    meeting = FederationMeeting(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        role="received",
+        msg_id=opened.header.msg_id,
+        message_id=message.id,
+        starts_at=datetime.fromtimestamp(start, UTC),
+        ends_at=datetime.fromtimestamp(end, UTC),
+    )
+    db.add(meeting)
+    db.flush()
+    _received(db, row, message, meeting=audit.ref(f"federation_meeting:{meeting.id}"))
+    return message.id
+
+
+def _meeting_reply(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    """The peer's owner answered this owner's request. Its message id is the
+    request's, so it matches only a request this owner signed and sent to
+    this peer; once, in time, before the meeting starts. An accept queues
+    the hold on this owner's calendar, which the executor makes only after
+    re-verifying the signed request."""
+    meeting = db.scalar(
+        select(FederationMeeting)
+        .where(
+            FederationMeeting.owner_id == row.owner_id,
+            FederationMeeting.peer_id == row.id,
+            FederationMeeting.role == "sent",
+            FederationMeeting.msg_id == opened.header.msg_id,
+        )
+        .with_for_update()
+    )
+    request = (
+        db.get(Approval, meeting.request_approval_id)
+        if meeting is not None and meeting.request_approval_id is not None
+        else None
+    )
+    if (
+        meeting is None
+        or request is None
+        or request.owner_id != row.owner_id
+        or request.action != federation_meetings.REQUEST
+        # ``executing``: the reply can beat the asking side's own record of
+        # the send (as for free/busy answers).
+        or request.exec_status not in ("executing", "executed")
+        or request.exec_started_at is None
+        or not approvals.names_peer(request, row.id)
+    ):
+        raise Refused("unasked")
+    if meeting.status != "open":
+        raise Refused("answered")
+    window = federation_meetings.REPLY_WITHIN + federation_meetings.REPLY_SLACK
+    if request.exec_started_at < now - window or meeting.starts_at <= now:
+        raise Refused("too_late")
+    try:
+        accepted = federation_meetings.parse_reply(opened.payload)
+    except ValueError:
+        raise Refused("bad_payload") from None
+    _peer_rate(db, row, now)
+    message = PeerMessage(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        msg_id=opened.header.msg_id,
+        kind="meeting_reply",
+        sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
+        body=json.dumps({"accepted": accepted}),
+        word_count=0,
+        read_status="skipped",
+    )
+    db.add(message)
+    db.flush()
+    meeting.status = "accepted" if accepted else "declined"
+    meeting.replied_at = now
+    if accepted:
+        jobs.enqueue(
+            db, owner_id=row.owner_id, kind="meeting_hold", key=str(meeting.id)
+        )
+    _received(
+        db,
+        row,
+        message,
+        accepted=accepted,
+        meeting=audit.ref(f"federation_meeting:{meeting.id}"),
+    )
+    return message.id
+
+
 def _store_message(
     db: Session, row: FederationPeer, opened: Opened, now: datetime
 ) -> uuid.UUID:
@@ -402,14 +548,8 @@ def _unpaired(
     if payload:
         raise Refused("bad_payload")
     peer_id = row.id
-    approvals.withdraw_open(
-        db,
-        row.owner_id,
-        ACTOR,
-        federation_freebusy.ANSWER,
-        now,
-        peer_id=peer_id,
-    )
+    for action in PEER_ACTIONS:
+        approvals.withdraw_open(db, row.owner_id, ACTOR, action, now, peer_id=peer_id)
     audit.append(
         db,
         owner_id=row.owner_id,

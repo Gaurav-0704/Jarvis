@@ -761,6 +761,7 @@ JOB_KINDS = (
     "web_read",
     "peer_read",
     "freebusy_answer",
+    "meeting_hold",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -2025,6 +2026,83 @@ class FreeBusyAnswer(Base):
     # When the executor cleared it to send: the cap and the sweep count from here.
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+MEETING_ROLES = ("sent", "received")
+MEETING_STATUSES = (
+    "open",
+    "answering",
+    "accepted",
+    "declined",
+    "cancelled",
+    "holding",
+    "held",
+    "failed",
+)
+
+
+class FederationMeeting(Base):
+    """A meeting request between paired assistants (Phase 10 slice 4d, D8).
+
+    ``sent``: this owner asked; created when the request is proposed. The
+    signed request covers the send and, if the peer's owner accepts, the
+    hold on this owner's own Jarvis calendar (``open`` -> ``accepted`` ->
+    ``holding`` -> ``held`` or ``failed``; or ``declined``).
+    ``received``: a peer asked; created by the inbox. Only this owner's
+    signed accept adds a hold here and replies (``open`` -> ``answering`` ->
+    ``held``); a signed decline replies (``declined``). A sent request can
+    be cancelled before an answer (``cancelled``). Times and codes only:
+    the times came from the request, and the hold's title is fixed by code
+    (nothing the peer chose, not even its name)."""
+
+    __tablename__ = "federation_meetings"
+    __table_args__ = (
+        CheckConstraint(_in("role", MEETING_ROLES), name="role_valid"),
+        CheckConstraint(_in("status", MEETING_STATUSES), name="status_valid"),
+        CheckConstraint("ends_at > starts_at", name="ends_after_start"),
+        UniqueConstraint("owner_id", "peer_id", "msg_id", name="uq_federation_meeting"),
+        Index(
+            "ix_federation_meetings_owner_peer_created",
+            "owner_id",
+            "peer_id",
+            "created_at",
+        ),
+        # The sweeper's query (holds stuck in ``holding``).
+        Index("ix_federation_meetings_status_started", "status", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    # Unpairing deletes the peer's meetings with it (D10).
+    peer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("federation_peers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    reason: Mapped[str | None] = mapped_column(String(64))
+    # The request's envelope id: the requester's approval id (hex). The
+    # reply carries the same id, so it can only match this request.
+    msg_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Sent: the owner's signed request.
+    request_approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="SET NULL")
+    )
+    # Received: the request as it arrived (``peer_message:<id>``).
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("peer_messages.id", ondelete="CASCADE")
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the executor started the hold: the sweep counts from here.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The Google event id of the hold (derived from this row's id).
+    event_ref: Mapped[str | None] = mapped_column(String(128))
 
 
 sealed.register(Task, "title", "scope", "scope_people")
