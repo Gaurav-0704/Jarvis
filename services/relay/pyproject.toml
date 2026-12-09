@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-relay"
+version = "0.0.1"
+description = "TLS-passthrough relay for a public address (ADR 0030 Design A, Phase 10 slice 5). It never terminates the client's TLS."
+requires-python = ">=3.13"
+license = "MIT"
+# Direct dependencies, pinned. The lock is services/relay/requirements.txt.
+dependencies = [
+  "cryptography==50.0.2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_relay"]
