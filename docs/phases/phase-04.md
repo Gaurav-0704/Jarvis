@@ -1,6 +1,6 @@
 # Phase 4: Laptop host, phone path and pairing
 
-Status: **Step A done; owner decisions recorded 2026-12-05 (all recommendations, see the end of this file). Slice 1 next.**
+Status (2026-12-08): **built; at the phase gate.** Step A and the owner decisions (2026-12-05, end of this file); slice 1 (#196), slice 2 (#233) and slice 3 (#278) merged; later fixes #239 (link limits, #524) and #240 (revoking a device ends its links, #495). The gate waits on the owner's checks (Owner actions, item 6). Open: #153, #281.
 Milestone: `Phase 4 - Laptop host` (milestone 5). Issues: #136, #139, #142, #145, #148, #151, #153, #154, #155, and #45 (moved here).
 Base: `main` at `f9cb5d3`.
 Release tag at completion: `v0.4.0`
@@ -207,7 +207,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 3. Check Windows Device Encryption is on (Settings > Privacy & security > Device encryption).
 4. Power settings: never sleep when plugged in (already on the ROADMAP setup list).
 5. Store the keyrings and the backup private key in the password manager when slice 1 asks (variable names only; never sent to a session).
-6. After slice 2: pair the iPhone and use it from a mobile network.
+6. After slice 2: pair the iPhone and use it from a mobile network. **iPhone pairing done** (owner confirmed 2026-12-08). **Pending at the gate:** use the iPhone over mobile data (Wi-Fi off), and check Tailnet Lock is on in the Tailscale admin console.
 
 ## Owner decisions (2026-12-05)
 The owner answered "All recommendations" for D0-D8 (relayed by the coordinator session):

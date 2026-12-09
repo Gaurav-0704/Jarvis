@@ -1,6 +1,6 @@
 # Phase 10: Federation
 
-Status (2026-12-08): **slices 1-3 merged** (#300, #323, #352); **slice 4a (#434) and 4b (#443) open**. Step A accepted: the owner accepted decisions D1-D12 as recommended (2026-12-06). Track C (laptop) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
+Status (2026-12-08): **slices 1-3, 4a and 4b merged** (#300, #323, #352, #434, #443). **Blocked on slices 4c-4f** (4c free/busy, 4d meetings, 4e Partner lists, 4f the live gate), then slice 5. Step A accepted: the owner accepted decisions D1-D12 as recommended (2026-12-06). Track C (laptop) of the parallel build (`docs/ROADMAP.md`, ADR 0019). The roadmap approval (2026-12-04) is the word to start this phase.
 Milestone: `Phase 10 - Federation` (#12). Step A issue: #284.
 Base: `main` at `82c8530`.
 Release tag at completion: `v0.10.0` (proposed at the gate; the owner tags).
