@@ -6,7 +6,7 @@ is queued by the inbox; the executor answers it only under the owner's
 :class:`~jarvis_core.actions.FreeBusyRule`), within the rule's daily cap and
 the outbound limits, re-verifying the signature every time. The answer is
 busy blocks only, rounded out to 15 minutes, for the rule's window: the
-Jarvis calendar's confirmed events plus the hours outside the owner's day
+Jarvis calendar's events (all but cancelled ones) plus the hours outside the owner's day
 (D6, no new Google scope). No titles, places, attendees or calendar names.
 
 **Asking**: ``federation.freebusy_query`` is one signed approval per query
@@ -73,8 +73,31 @@ MAX_BLOCKS = 400
 MAX_EVENTS = 2000
 # An answer must arrive within this long of the query it answers.
 ANSWER_WITHIN = timedelta(days=1)
-STANDING_TTL = timedelta(days=365)
-BUSY_STATUSES = ("confirmed",)
+# A signed rule answers for a year from signing. The card itself expires
+# like any proposal (7 days). The expiry the owner signed plus a year is a
+# hard limit, so editing ``decided_at`` can't extend it (coordinator review).
+RULE_LASTS = timedelta(days=365)
+# Everything but a cancelled event is busy: a proposed (tentative) one too,
+# so nothing is shown freer than it is (coordinator review).
+NOT_BUSY = "cancelled"
+
+
+def rule_ends(row: Approval) -> datetime | None:
+    """When a signed standing rule stops answering: a year from signing,
+    never later than a year after the signed card expiry. ``None`` if it
+    was never signed."""
+    if row.decided_at is None or row.expires_at is None:
+        return None
+    return min(row.decided_at, row.expires_at) + RULE_LASTS
+
+
+def rule_live(row: Approval, at: datetime) -> bool:
+    """A pending card that can still be signed, or a signed rule still in
+    its year."""
+    if row.status == "pending":
+        return row.expires_at is None or row.expires_at > at
+    ends = rule_ends(row)
+    return row.status == "approved" and ends is not None and ends > at
 
 
 def _floor(t: int) -> int:
@@ -151,7 +174,7 @@ def busy_blocks(
 def owner_events(
     db: Session, owner_id: uuid.UUID, start: int, end: int
 ) -> list[tuple[datetime, datetime]]:
-    """The owner's confirmed Jarvis-calendar events overlapping the window:
+    """The owner's Jarvis-calendar events (any but cancelled) overlapping the window:
     start and end times only (no title or place is even loaded). At most
     ``MAX_EVENTS + 1`` rows: more than ``MAX_EVENTS`` means the caller must
     refuse, never show the rest as free (review of slice 4c)."""
@@ -159,7 +182,7 @@ def owner_events(
         select(CalendarEvent.starts_at, CalendarEvent.ends_at)
         .where(
             CalendarEvent.owner_id == owner_id,
-            CalendarEvent.status.in_(BUSY_STATUSES),
+            CalendarEvent.status != NOT_BUSY,
             CalendarEvent.starts_at < datetime.fromtimestamp(end, UTC),
             CalendarEvent.ends_at > datetime.fromtimestamp(start, UTC),
         )
@@ -267,8 +290,10 @@ class FreeBusyOut(BaseModel):
 def standing_for(
     db: Session, owner_id: uuid.UUID, peer_id: uuid.UUID
 ) -> tuple[Approval, FreeBusyRule] | None:
-    """The owner's newest open standing approval for ``peer_id`` (pending or
-    approved), with its rule."""
+    """The owner's newest live standing approval for ``peer_id`` (a card
+    that can still be signed, or a signed rule in its year), with its rule.
+    An expired one is not shown as shared."""
+    at = datetime.now(UTC)
     rows = db.scalars(
         select(Approval)
         .where(
@@ -280,7 +305,7 @@ def standing_for(
         .order_by(Approval.created_at.desc())
     ).all()
     for row in rows:
-        if approvals.names_peer(row, peer_id):
+        if rule_live(row, at) and approvals.names_peer(row, peer_id):
             try:
                 return row, FreeBusyRule.model_validate(json.loads(row.payload or ""))
             except ValueError:
@@ -438,7 +463,6 @@ def standing_route(
             source_ref=None,
             now=now,
             mode="standing",
-            ttl=STANDING_TTL,
         )
     except approvals.ApprovalError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None

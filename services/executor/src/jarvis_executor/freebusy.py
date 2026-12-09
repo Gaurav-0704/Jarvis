@@ -6,13 +6,14 @@ code that answers one. Like :mod:`jarvis_executor.alarm`:
 
 1. One locked transaction, no network. The owner's standing approval for
    **that peer** must be: the owner's, ``approved``, mode ``standing``,
-   ``federation.freebusy_answer``, unexpired, never withdrawn (a trusted
+   ``federation.freebusy_answer``, within its year (from signing, capped by
+   the signed card expiry plus a year), never withdrawn (a trusted
    ``approval.withdrawn`` entry refuses for good), and signed by the owner's
    passkey over the rule exactly as stored now. The peer must be active.
    Stop-all outbound and the kill switch both stop it (it is no alarm). The
    rule's daily cap allows it, and so do the outbound rate limits (#70,
    recorded in the same step). The blocks are computed from the Jarvis
-   calendar's confirmed events and the rule's hours, in the owner's zone
+   calendar's events (all but cancelled ones) and the rule's hours, in the owner's zone
    (:func:`jarvis_core.federation_freebusy.busy_blocks`): times only. Then
    ``sending`` and ``execute.started`` are committed.
 2. The send, with no transaction open: one ``freebusy_answer`` envelope
@@ -56,6 +57,8 @@ from jarvis_core.federation_freebusy import (
     answer_payload,
     busy_blocks,
     owner_events,
+    parse_answer,
+    rule_ends,
     window,
 )
 from jarvis_core.owner_time import owner_zone
@@ -201,7 +204,9 @@ def prepare(
     answer.approval_id = row.id
     if _withdrawn(db, answer.owner_id, row.id):
         return _refuse(db, answer, "not_approved", at, row.id)
-    if row.expires_at is not None and row.expires_at <= at:
+    ends = rule_ends(row)
+    if ends is None or ends <= at:
+        # A year from signing, capped by the signed card expiry plus a year.
         return _refuse(db, answer, "expired", at, row.id)
     flags = db.scalar(
         select(UserSettings).where(UserSettings.owner_id == answer.owner_id)
@@ -258,16 +263,17 @@ def prepare(
     )
     if code is not None:
         return _refuse(db, answer, code, at, row.id)
+    payload = answer_payload(blocks, start, end)
+    try:
+        # Defence in depth: what leaves passes the same strict check a
+        # receiver applies (times only), whatever builds it in future.
+        parse_answer(payload, at)
+    except ValueError:
+        return _refuse(db, answer, "bad_answer", at, row.id)
     answer.status = "sending"
     answer.started_at = at
     _audit(db, answer, "execute.started", at, row.id, blocks=len(blocks))
-    return AnswerPlan(
-        answer.id,
-        answer.owner_id,
-        peer.id,
-        query.msg_id,
-        answer_payload(blocks, start, end),
-    )
+    return AnswerPlan(answer.id, answer.owner_id, peer.id, query.msg_id, payload)
 
 
 def execute_freebusy(

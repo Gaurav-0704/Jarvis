@@ -1990,6 +1990,8 @@ class FreeBusyAnswer(Base):
     __table_args__ = (
         CheckConstraint(_in("status", FREEBUSY_ANSWER_STATUSES), name="status_valid"),
         UniqueConstraint("query_id", name="uq_freebusy_answers_query"),
+        # The sweeper's query (answers stuck in ``sending``).
+        Index("ix_freebusy_answers_status_started", "status", "started_at"),
         Index(
             "ix_freebusy_answers_owner_peer_created",
             "owner_id",

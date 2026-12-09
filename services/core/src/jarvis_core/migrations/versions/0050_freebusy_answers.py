@@ -91,6 +91,11 @@ def upgrade() -> None:
         "freebusy_answers",
         ["owner_id", "peer_id", "created_at"],
     )
+    op.create_index(
+        "ix_freebusy_answers_status_started",
+        "freebusy_answers",
+        ["status", "started_at"],
+    )
     op.drop_constraint(op.f(_JOBS_CHECK), "jobs", type_="check")
     op.create_check_constraint(op.f(_JOBS_CHECK), "jobs", f"kind IN {NEW_KINDS}")
 
@@ -100,6 +105,7 @@ def downgrade() -> None:
     op.execute("DELETE FROM jobs WHERE kind = 'freebusy_answer'")
     op.drop_constraint(op.f(_JOBS_CHECK), "jobs", type_="check")
     op.create_check_constraint(op.f(_JOBS_CHECK), "jobs", f"kind IN {OLD_KINDS}")
+    op.drop_index("ix_freebusy_answers_status_started", "freebusy_answers")
     op.drop_index("ix_freebusy_answers_owner_peer_created", "freebusy_answers")
     op.drop_index("ix_freebusy_answers_owner_id", "freebusy_answers")
     op.drop_table("freebusy_answers")

@@ -349,9 +349,9 @@ def _share(p: Pair, peer: uuid.UUID | None = None, **rule: int) -> str:
     return approval_id
 
 
-def _to_alice(p: Pair, kind: str, payload: dict[str, Any], msg_id: str) -> int:
-    """Bob's instance sends Alice one envelope; Alice's real inbox opens it."""
-    wire = seal_envelope(
+def _wire(p: Pair, kind: str, payload: dict[str, Any], msg_id: str) -> bytes:
+    """One envelope from Bob's instance to Alice's."""
+    return seal_envelope(
         kind=kind,
         payload=payload,
         sender=p.bob_keys,
@@ -361,6 +361,11 @@ def _to_alice(p: Pair, kind: str, payload: dict[str, Any], msg_id: str) -> int:
         now=int(datetime.now(UTC).timestamp()),
         msg_id=msg_id,
     )
+
+
+def _to_alice(p: Pair, kind: str, payload: dict[str, Any], msg_id: str) -> int:
+    """Bob's instance sends Alice one envelope; Alice's real inbox opens it."""
+    wire = _wire(p, kind, payload, msg_id)
     import base64
 
     body = {
@@ -465,6 +470,15 @@ def test_an_answer_holds_busy_times_only(pair: Pair) -> None:
                 status="proposed",
             )
         )
+        db.add(
+            CalendarEvent(
+                owner_id=pair.alice_id,
+                title="Called off",
+                starts_at=at_ten + timedelta(hours=6),
+                ends_at=at_ten + timedelta(hours=7),
+                status="cancelled",
+            )
+        )
     _share(pair)
     assert _answer(pair, _query(pair)) == "sent"
     [sent] = _bob_answers(pair)
@@ -472,8 +486,10 @@ def test_an_answer_holds_busy_times_only(pair: Pair) -> None:
     assert sent["to"] - sent["from"] == 14 * 24 * H
     ten = int(at_ten.replace(minute=0).timestamp())
     assert [ten, ten + H] in sent["busy"]  # 10:05-10:50, rounded out
-    # A proposed event isn't busy time.
-    assert [ten + 4 * H, ten + 5 * H] not in sent["busy"]
+    # A proposed (tentative) event is busy: never freer than it is. A
+    # cancelled one isn't.
+    assert [ten + 4 * H, ten + 5 * H + Q] in sent["busy"]  # 14:05-15:05
+    assert not any(s < ten + 7 * H and e > ten + 6 * H + Q for s, e in sent["busy"])
     wire = json.dumps(sent)
     assert "dentist" not in wire.lower() and "Harley" not in wire
 
@@ -709,17 +725,36 @@ def test_stop_all_and_the_kill_switch_stop_answers_until_cleared(pair: Pair) -> 
     assert _answer(pair, _query(pair)) == "sent"  # control
 
 
-def test_an_expired_rule_is_refused(pair: Pair) -> None:
+def test_a_rule_lasts_a_year_from_signing(pair: Pair) -> None:
     approval_id = uuid.UUID(_share(pair))
     with pair.factory() as db, db.begin():
         row = db.get(Approval, approval_id)
-        assert row is not None
-        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        assert row is not None and row.decided_at is not None
+        signed = row.decided_at
+        row.decided_at = signed - timedelta(days=366)
     assert _answer(pair, _query(pair)) == "refused:expired"
-    # Control: a newly signed rule answers. (Moving the old expiry back
-    # doesn't revive it: the expiry is part of what was signed.)
+    url = f"/federation/peers/{pair.alice_peer}/freebusy"
+    assert pair.alice.get(url, headers=pair.auth).json()["standing"] is None
+    with pair.factory() as db, db.begin():
+        row = db.get(Approval, approval_id)
+        assert row is not None
+        row.decided_at = signed
+    assert _answer(pair, _query(pair)) == "sent"  # control: within its year
+    assert pair.alice.get(url, headers=pair.auth).json()["standing"] is not None
+
+
+def test_the_signed_card_expiry_caps_the_year(pair: Pair) -> None:
+    approval_id = uuid.UUID(_share(pair))
+    with pair.factory() as db, db.begin():
+        row = db.get(Approval, approval_id)
+        assert row is not None and row.expires_at is not None
+        # The card itself lives a week, like any proposal.
+        assert row.expires_at - datetime.now(UTC) < timedelta(days=8)
+        # A signed expiry over a year ago ends it, whatever decided_at says.
+        row.expires_at = datetime.now(UTC) - timedelta(days=366)
+    assert _answer(pair, _query(pair)) == "refused:expired"
     _share(pair)
-    assert _answer(pair, _query(pair)) == "sent"
+    assert _answer(pair, _query(pair)) == "sent"  # control: a new rule
 
 
 def test_an_edited_rule_answers_again_once_restored(pair: Pair) -> None:
@@ -844,3 +879,68 @@ def test_the_peer_unpairing_withdraws_the_rule(pair: Pair) -> None:
     with pair.factory() as db:
         row = db.get(Approval, uuid.UUID(approval_id))
         assert row is not None and row.status == "rejected" and row.assertion is None
+
+
+def test_the_same_answer_job_run_twice_sends_once(pair: Pair) -> None:
+    _share(pair)
+    answer_id = _query(pair)
+    assert _answer(pair, answer_id) == "sent"
+    assert _answer(pair, answer_id) == "already:sent"
+    assert len(_bob_answers(pair)) == 1
+
+
+def test_withdrawing_while_an_answer_is_sending(pair: Pair) -> None:
+    """The answer already cleared to send completes; the next is refused."""
+    _share(pair)
+    original = pair.bridge.handle
+
+    def withdraw_mid_send(request: httpx2.Request) -> httpx2.Response:
+        r = pair.alice.delete(
+            f"/federation/peers/{pair.alice_peer}/freebusy/standing", headers=pair.auth
+        )
+        assert r.status_code == 204
+        return original(request)
+
+    pair.bridge.handle = withdraw_mid_send  # type: ignore[method-assign]
+    assert _answer(pair, _query(pair)) == "sent"
+    pair.bridge.handle = original  # type: ignore[method-assign]
+    assert _answer(pair, _query(pair)) == "refused:no_standing"
+    assert len(_bob_answers(pair)) == 1
+
+
+def test_our_own_answer_is_checked_before_it_leaves(
+    pair: Pair, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis_executor import freebusy as executor_freebusy
+
+    real = executor_freebusy.answer_payload
+    _share(pair)
+    monkeypatch.setattr(
+        executor_freebusy,
+        "answer_payload",
+        lambda *a: {**real(*a), "titles": ["Dentist"]},
+    )
+    assert _answer(pair, _query(pair)) == "refused:bad_answer"
+    assert pair.bridge.seen == []
+    monkeypatch.setattr(executor_freebusy, "answer_payload", real)
+    assert _answer(pair, _query(pair)) == "sent"  # control
+
+
+def test_a_second_answer_to_the_same_query_is_refused_as_answered(pair: Pair) -> None:
+    from jarvis_core.db.models import FederationSeenMessage
+    from jarvis_core.federation_inbox import receive
+    from jarvis_federation.envelope import Refused
+
+    asked = _alice_asks(pair)
+    assert _to_alice(pair, "freebusy_answer", _good_answer(), asked.hex) == 200
+    # Past the replay window the seen id is forgotten; the stored answer
+    # still refuses a second one.
+    with pair.factory() as db, db.begin():
+        db.query(FederationSeenMessage).delete()
+    with pytest.raises(Refused) as refused:
+        receive(
+            pair.factory,
+            _wire(pair, "freebusy_answer", _good_answer(), asked.hex),
+            datetime.now(UTC),
+        )
+    assert refused.value.code == "answered"
