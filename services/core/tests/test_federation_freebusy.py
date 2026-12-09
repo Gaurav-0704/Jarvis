@@ -25,6 +25,7 @@ from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from jarvis_core import federation_freebusy
 from jarvis_core.app import create_app
 from jarvis_core.db.models import (
     Approval,
@@ -913,7 +914,7 @@ def test_our_own_answer_is_checked_before_it_leaves(
 ) -> None:
     from jarvis_executor import freebusy as executor_freebusy
 
-    real = executor_freebusy.answer_payload
+    real = federation_freebusy.answer_payload
     _share(pair)
     monkeypatch.setattr(
         executor_freebusy,
