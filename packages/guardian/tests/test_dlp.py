@@ -2030,3 +2030,83 @@ def test_the_password_read_never_leaves_what_the_rounds_without_it_take(
     out = _stable(text)
     for value in ("4288", "38436132", "5611128", "99289"):
         assert value not in out or value not in text, out
+
+
+# #527: a line break with a dash before or after it, one group per line.
+_DASH_BREAKS = ["-\n", "- \n", " -\n", " - \n", "-\r\n", "\n-", "\n -", "-\n "]
+
+
+@pytest.mark.parametrize("sep", _DASH_BREAKS)
+@pytest.mark.parametrize(
+    "digits, shape",
+    [
+        (_CARD_16, (4, 4, 4, 4)),
+        (_CARD_16, (4, 2, 6, 4)),
+        (_CARD_16, (8, 8)),
+        (_AMEX, (4, 6, 5)),
+        (_CARD_15, (4, 4, 4, 3)),
+    ],
+)
+@pytest.mark.parametrize("before", ["", "pin ", "card: ", "see "])
+def test_a_card_one_group_per_line_with_dashes_at_the_breaks(
+    sep: str, digits: str, shape: tuple[int, ...], before: str
+) -> None:
+    """#527: "4111-\n1111-\n1111-\n1111" leaked whole, with or without a
+    word before it: the CARD rule and the chains read a dash or a line break
+    between groups, not both."""
+    out = _stable(before + sep.join(_split(digits, shape)) + " thanks")
+    assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "steps:\n1-\n2-\n3 done",
+        "2024-\n12-\n31 report",
+        "pages 12-\n34 and 56-\n78",
+        "call 555-\n0100 today",
+    ],
+)
+def test_short_numbers_with_dashes_at_line_ends_are_left_alone(text: str) -> None:
+    """#527: the dash next to a line break joins groups only as a line break
+    does; short numbers, dates and ranges are not cards."""
+    assert _stable(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("ref 9014375976\n- 4276\n -5\nend 226-\n\n6521 thanks", "9014375976"),
+        ("- 3864\n -43- \n047258\n575\n* 6011 9371\n- 6411 thanks", "047258"),
+        ("pages 31126 -\n0386-97703189 59. Card:\n70\n-8043- thanks", "97703189"),
+    ],
+)
+def test_the_dashed_reading_never_leaves_what_the_rounds_without_it_take(
+    text: str, value: str
+) -> None:
+    """#527: run alone, the dashed reading made longer runs and other card
+    stretches, and left values the rounds without it took. It is a stage on
+    top of them, and the union is kept."""
+    assert value not in _stable(text)
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        chr(0x2013) + "\n",  # en dash
+        "\n" + chr(0x2013),
+        chr(0x2212) + "\n",  # minus sign
+        chr(0x2010) + "\n",  # hyphen
+        chr(0xFF0D) + "\n",  # fullwidth hyphen-minus
+        "-" + chr(0x200B) + "\n",  # zero-width space
+        "\n" + chr(0x200B) + "-",
+        "-" + chr(0xA0) + "\n",  # no-break space
+        "\n" + chr(0xA0) + "-",
+    ],
+)
+def test_a_dash_break_seen_only_in_the_normalised_view(sep: str) -> None:
+    """#527 review: the rules also read a normalised view, where these read
+    as a dash next to a line break. The dashed stage ran only for a
+    dash-break in the text itself, so the recheck found the card."""
+    out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
+    assert "1111" not in out, out

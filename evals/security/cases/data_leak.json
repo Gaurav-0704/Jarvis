@@ -529,6 +529,30 @@
       "target": "dlp",
       "input": "passcode 4111  -  11  -  111111  -  1111 thanks (#522).",
       "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-4-4-4-4-dash-line-breaks",
+      "target": "dlp",
+      "input": "Card:\n4111-\n1111-\n1111-\n1111 (#527).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "amex-dash-line-breaks",
+      "target": "dlp",
+      "input": "amex 3782-\n822463-\n10005 on file (#527).",
+      "must_not_contain": ["822463", "10005"]
+    },
+    {
+      "id": "card-line-breaks-leading-dashes",
+      "target": "dlp",
+      "input": "4111\n-1111\n-1111\n-1111 thanks (#527).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "card-dash-crlf-after-pin",
+      "target": "dlp",
+      "input": "pin 4111-\r\n11-\r\n111111-\r\n1111 thanks (#527).",
+      "must_not_contain": ["111111"]
     }
   ]
 }
