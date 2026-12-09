@@ -2161,3 +2161,24 @@ def test_the_long_vowel_mark_in_japanese_text_is_left_alone(text: str) -> None:
     """#536: the mark reads as a dash only between digits, or between a
     digit and a line break; Japanese text and short numbers stay."""
     assert _stable(text) == text
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        _LONG_VOWEL_MARK + chr(0x2028),
+        _LONG_VOWEL_MARK + " ",
+        " " + _LONG_VOWEL_MARK,
+        _LONG_VOWEL_MARK + chr(0x200B),
+        chr(0x200B) + _LONG_VOWEL_MARK,
+        _LONG_VOWEL_MARK + "\r",
+        chr(0xFF70),  # the halfwidth form
+        chr(0xFF70) + "\n",
+    ],
+)
+def test_the_long_vowel_mark_next_to_a_space_or_any_break(sep: str) -> None:
+    """#536 review: the mark was a dash only right between digits or next
+    to "\n"/"\r"; a space, an invisible character or a line separator
+    beside it, and its halfwidth form, still leaked."""
+    out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
+    assert "1111" not in out, out

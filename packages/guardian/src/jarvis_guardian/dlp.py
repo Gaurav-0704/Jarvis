@@ -613,8 +613,11 @@ _DASHES_NONE, _DASHES_LINE, _DASHES_ALL = 0, 1, 2
 # #536: the katakana long vowel mark written as a dash. Read as "-" in the
 # dashed views only, and only between digits or between a digit and a line
 # break ("4111<U+30FC>\n1111..."), so Japanese text is left as it is.
-_LONG_VOWEL = chr(0x30FC)
-_LONG_VOWEL_AT = re.compile(re.escape(_LONG_VOWEL))
+_LONG_VOWELS = frozenset((chr(0x30FC), chr(0xFF70)))  # and the halfwidth form
+_LONG_VOWEL_AT = re.compile("[" + "".join(sorted(_LONG_VOWELS)) + "]")
+_LONG_VOWEL_REACH = 3  # spaces or invisible characters looked past
+# Line breaks of any kind (#536 review: a line separator after the mark).
+_BREAKS = frozenset("\n\r\x0b\x0c\x85" + chr(0x2028) + chr(0x2029))
 _CARD_GROUPS_MAX = 5  # 4-4-4-4-3, the most groups a card is written in
 
 
@@ -1595,15 +1598,32 @@ def _view_char(ch: str, invisible: str) -> str:
 
 
 def _long_vowel_dash(text: str, i: int) -> bool:
-    """``text[i]`` is the katakana long vowel mark between digits, or
-    between a digit and a line break (#536)."""
-    if text[i] != _LONG_VOWEL:
+    """``text[i]`` is the katakana long vowel mark (or its halfwidth form)
+    between digits, or between a digit and a line break (#536). A space or
+    an invisible character next to it is looked past, a few at most (#536
+    review: "4111<U+30FC><ZWSP>1111..." and a line separator after it)."""
+    if text[i] not in _LONG_VOWELS:
         return False
-    before = text[i - 1] if i > 0 else ""
-    after = text[i + 1] if i + 1 < len(text) else ""
-    return (before.isdigit() and (after.isdigit() or after in ("\r", "\n"))) or (
-        before in ("\r", "\n") and after.isdigit()
+    before = _neighbour(text, i, -1)
+    after = _neighbour(text, i, 1)
+    return (before.isdigit() and (after.isdigit() or after in _BREAKS)) or (
+        before in _BREAKS and after.isdigit()
     )
+
+
+def _neighbour(text: str, i: int, step: int) -> str:
+    """The first character from ``text[i]`` in direction ``step`` that isn't
+    a space or invisible, within ``_LONG_VOWEL_REACH`` ("" if none)."""
+    j = i + step
+    for _ in range(_LONG_VOWEL_REACH):
+        if not 0 <= j < len(text):
+            return ""
+        ch = text[j]
+        if ch not in _BREAKS and (ch in " \t" or _invisible(ch) or ch.isspace()):
+            j += step
+            continue
+        return ch
+    return ""
 
 
 def _normalised(
