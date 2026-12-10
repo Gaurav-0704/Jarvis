@@ -30,6 +30,16 @@ for log in "${logs[@]}"; do
     clean=0
     continue
   fi
+  # A copy taken while the core writes can end partway through a line: half
+  # a secret that grep -F can't match but tail would print. Drop a last line
+  # with no newline before checking or showing anything.
+  if [ -s "$copy" ] && [ -n "$(tail -c 1 "$copy")" ]; then
+    if ! sed -i '$d' "$copy"; then
+      echo "FAIL  could not trim $(basename "$log"): not shown"
+      clean=0
+      continue
+    fi
+  fi
   # -F: fixed strings; -f: one per line from the list. Exit 1 is the only
   # clean answer: 0 is a match, anything else (an unreadable file) a failure.
   # Only the log's name is reported, never the matching line.
