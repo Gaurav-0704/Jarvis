@@ -619,14 +619,15 @@ def _verify_brief(
 CODE_ONLY = report(Stakes.LOW, Check(Level.L0, passed=True))
 
 
-def _email_lines_gone(
+def _lines_gone(
     lines: Sequence[tuple[str, str]], live: Sequence[tuple[str, str]]
 ) -> bool:
-    """Whether a line from an email item is no longer on the live list."""
+    """Whether any line read earlier is no longer on the live list. A
+    disconnect deletes email items and the suggestions made from them
+    (``commitment:`` lines that carry email text), so every ref counts, not
+    only ``email_item:`` ones (#509 review)."""
     now_there = {ref for ref, _ in live}
-    return any(
-        ref.startswith("email_item:") and ref not in now_there for ref, _ in lines
-    )
+    return any(ref not in now_there for ref, _ in lines)
 
 
 def handlers(
@@ -663,13 +664,16 @@ def handlers(
             )
             with factory() as db, db.begin():
                 # The model ran with no transaction open, so a disconnect may
-                # have deleted email items since the lines were read. Hold
-                # the connection as the build does, and if an email line is
-                # gone, post the code-rendered brief from the live lines
-                # instead (#509).
+                # have deleted email items, or suggestions made from them,
+                # since the lines were read. Hold the connection as the build
+                # does, and if any line is gone, post the code-rendered brief
+                # from the live lines instead (#509).
+                # The share lock is held until this transaction commits, and
+                # _post_and_finish sends the push inside it, so a disconnect
+                # started now waits behind the push service's timeouts too.
                 hold_google(db, job.owner_id)
                 live = checklist_lines(db, job.owner_id, day)
-                if _email_lines_gone(lines, live):
+                if _lines_gone(lines, live):
                     if not live:
                         _post_and_finish(
                             db, settings, job, NOTHING_TODAY, "empty", None, now()

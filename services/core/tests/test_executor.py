@@ -1742,15 +1742,22 @@ def test_a_calendar_proposal_waits_for_a_disconnect_in_progress(
     assert inside.wait(30)
     proposer = threading.Thread(target=propose)
     proposer.start()
-    # Either the proposal finishes (the bug) or it waits on the row lock.
+    # Either the proposal finishes (the bug) or it waits on the connection
+    # row lock. Only a wait on that row counts, so a parallel test's lock
+    # wait can't let the disconnect go on early.
     deadline = time.monotonic() + 30
+    waiting = 0
     with owner.factory.kw["bind"].connect() as probe:
         while proposer.is_alive() and time.monotonic() < deadline:
-            waiting = probe.scalar(
-                text(
-                    "SELECT count(*) FROM pg_stat_activity WHERE "
-                    "datname = current_database() AND wait_event_type = 'Lock'"
+            waiting = (
+                probe.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE "
+                        "datname = current_database() AND wait_event_type = 'Lock' "
+                        "AND query ILIKE '%google_connections%'"
+                    )
                 )
+                or 0
             )
             probe.rollback()
             if waiting:
@@ -1760,6 +1767,7 @@ def test_a_calendar_proposal_waits_for_a_disconnect_in_progress(
     remover.join(timeout=30)
     proposer.join(timeout=30)
     assert not remover.is_alive() and not proposer.is_alive() and not errors
+    assert waiting  # the proposal waited for the disconnect
     assert answers == [404]  # the item went with the disconnect
     with owner.factory() as db:
         left = db.scalars(

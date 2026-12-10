@@ -34,6 +34,7 @@ from jarvis_core.db.models import (
     AuditLogEntry,
     AuthSession,
     ChecklistItem,
+    Commitment,
     DeletionReceipt,
     Device,
     EmailItem,
@@ -2309,4 +2310,50 @@ def test_a_brief_posted_after_a_racing_disconnect_has_no_email_lines(
         bodies = [m.body for m in posted]  # decrypted on load
     assert job.status == "done"
     assert bodies  # something was posted
+    assert not any("power.example" in b or "84.20" in b for b in bodies)
+
+
+def test_a_brief_posted_after_a_racing_disconnect_has_no_inbox_suggestion(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#509 review: a suggestion made from an email and accepted is on the
+    checklist as a ``commitment:`` line carrying email text. A disconnect
+    during the brief's model call deletes it; the brief posted after must
+    not carry its line."""
+    owner = _synced(factory, g_settings, fake, gmail_message("a5", html=BILL_HTML))
+    what = "Pay the power.example bill of USD 84.20"
+    with factory() as db, db.begin():
+        db.add(
+            Commitment(
+                owner_id=owner,
+                who="me",
+                what=what,
+                due=date(2025, 12, 14),
+                direction="by_me",
+                status="open",  # accepted by the owner
+                source_ref=f"email_item:{uuid.uuid4()}",
+            )
+        )
+    seen: list[tuple[str, str]] = []
+
+    def disconnect_during_the_model_call(*args: Any) -> None:
+        seen.extend(args[-1])
+        disconnect(factory, g_settings, fake.client(), owner_id=owner, actor="user:t")
+        return None
+
+    monkeypatch.setattr(daily, "_model_brief", disconnect_during_the_model_call)
+    with factory() as db, db.begin():
+        jobs.enqueue(db, owner_id=owner, kind="morning_brief", key="2025-12-14")
+    _in_thread(lambda: jobs.run_due(factory, daily.handlers(None, g_settings)))
+    assert any(ref.startswith("commitment:") for ref, _ in seen)  # it raced
+    with factory() as db:
+        job = db.scalars(select(Job).where(Job.kind == "morning_brief")).one()
+        posted = db.scalars(select(Message).where(Message.owner_id == owner)).all()
+        bodies = [m.body for m in posted]  # decrypted on load
+        assert db.scalar(select(Commitment.id)) is None  # the disconnect ran
+    assert job.status == "done"
+    assert bodies
     assert not any("power.example" in b or "84.20" in b for b in bodies)
