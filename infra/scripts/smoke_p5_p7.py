@@ -363,10 +363,13 @@ def plan_pause_and_budget(o: Owner) -> None:
         lambda p: bool(p),
         WAIT,
     )
+    ran = [m for m in o.messages(task or None) if m.get("verification")]
     check(
         "turn above the amount pauses before its department",
-        bool(pending) and Decimal(pending.get("estimate_usd", "0")) > Decimal("0.01"),
-        str(pending),
+        bool(pending)
+        and Decimal(pending.get("estimate_usd", "0")) > Decimal("0.01")
+        and not ran,
+        f"{pending} {len(ran)} department results",
     )
     r = o.post(f"/tasks/{task.get('id')}/confirm/{(pending or {}).get('id')}")
     check("go ahead accepted", r.status_code == 202, str(r.status_code))
@@ -468,7 +471,7 @@ def engineering(o: Owner) -> None:
         a.get("action") == "github.issue.create"
         and (a.get("payload") or {}).get("repo") == "smoke-owner/smoke-repo"
         and "from-assistant" in (a.get("payload") or {}).get("labels", []),  # + kind
-        str(a.get("payload", {}).get("labels") if a else None),
+        str((a.get("payload") or {}).get("labels")),
     )
     _resume_outbound(o)
     r = o.approve(card)

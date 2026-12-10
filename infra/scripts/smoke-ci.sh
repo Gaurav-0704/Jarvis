@@ -131,7 +131,7 @@ if [ "$rc" -ne 0 ]; then
   tail -n 40 "$LOGS/smoke_core_$RUN.log" || true
 fi
 # The throwaway GitHub token (p5_p7) appears in no output or log.
-if [ -n "${JARVIS_GITHUB_TOKEN:-}" ] && grep -qF "$JARVIS_GITHUB_TOKEN" \
+if [ "$SCRIPT" = p5_p7 ] && grep -qF "$JARVIS_GITHUB_TOKEN" \
   "$AUDIT_OUT" "$LOGS/smoke_core_$RUN.log" "$LOGS/smoke_out_$RUN.log" "$SMOKE_FAKE_LOG" 2>/dev/null; then
   echo "FAIL  the GitHub token appears in an output or log"
   rc=1
