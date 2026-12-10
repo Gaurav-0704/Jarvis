@@ -164,6 +164,151 @@ jobs:
           SMOKE_LOG_DIR: ${{ runner.temp }}
         run: bash infra/scripts/smoke-ci.sh ci 8765
 
+  smoke-suites:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # The per-phase smoke suites (#571), each on its own fresh database, with
+    # the scripted fake model and fakes for every outside service: no model
+    # call, no Google, no push service, no tailnet, no keys. Any failed check
+    # fails its suite.
+    name: Smoke suite (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: phases 3, 4, 9
+            run: SMOKE_SCRIPT=p3_p4_p9 bash infra/scripts/smoke-ci.sh p3_p4_p9 8766
+            web: true
+          - name: phases 6, 8, 11
+            run: bash infra/scripts/smoke-p6-ci.sh p6 8767
+            web: false
+          - name: phase 10, two cores
+            run: bash infra/scripts/smoke-p10.sh 8791 8792
+            web: false
+    services:
+      postgres:
+        # Same digest as the jobs above. Disposable CI-only DB.
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis-ci
+          POSTGRES_DB: jarvis_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jarvis -d jarvis_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the Phase 6 suite's release and secret-scan checks
+          # read this repository's own history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            infra/requirements/dev.txt
+            services/*/requirements.txt
+      - name: Install locked deps and first-party packages
+        run: bash infra/scripts/install-dev.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.web
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - name: Build the web app (served at /app/ for the web checks)
+        if: matrix.web
+        working-directory: apps/mobile
+        run: |
+          npm ci --ignore-scripts
+          EXPO_PUBLIC_API_URL=same-origin npx --no-install expo export --platform web --output-dir "$RUNNER_TEMP/web"
+          echo "SMOKE_WEB_DIR=$RUNNER_TEMP/web" >> "$GITHUB_ENV"
+      - name: Smoke suite (any failed check fails the build)
+        env:
+          SMOKE_ADMIN_DATABASE_URL: postgresql://jarvis:jarvis-ci@localhost:5432/postgres
+          SMOKE_LOG_DIR: ${{ runner.temp }}
+          RUN: ${{ matrix.run }}
+        run: bash -c "$RUN"
+
+  ui-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # Every screen of the web build in headless Chrome (already on the runner;
+    # Playwright downloads no browser), at phone and desktop width, against
+    # the real core with the scripted fake model (e2e/ui-smoke/README.md).
+    # Passkeys come from the browser's virtual authenticator.
+    name: UI smoke (headless browser)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        # Same digest as the jobs above. Disposable CI-only DB.
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis-ci
+          POSTGRES_DB: jarvis_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jarvis -d jarvis_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            infra/requirements/dev.txt
+            services/*/requirements.txt
+      - name: Install locked deps and first-party packages
+        run: bash infra/scripts/install-dev.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            apps/mobile/package-lock.json
+            e2e/ui-smoke/package-lock.json
+      - name: Build the web app
+        working-directory: apps/mobile
+        run: |
+          npm ci --ignore-scripts
+          EXPO_PUBLIC_API_URL=same-origin npx --no-install expo export --platform web --output-dir dist
+      - name: Start the core (fresh database, fake model, loopback only)
+        env:
+          SMOKE_ADMIN_DATABASE_URL: postgresql://jarvis:jarvis-ci@localhost:5432/postgres
+          UI_SMOKE_HOST: 127.0.0.1
+        run: |
+          nohup bash e2e/ui-smoke/run-core.sh 8770 > "$RUNNER_TEMP/ui-core.out" 2>&1 &
+          for _ in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:8770/health > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "core did not start" >&2
+          tail -n 40 "$RUNNER_TEMP/ui-core.out" e2e/ui-smoke/.state/core.log || true
+          exit 1
+      - name: UI smoke (any failing screen fails the build)
+        working-directory: e2e/ui-smoke
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+          UI_SMOKE_CHANNEL: chrome
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright test
+      - name: Core log tail (on failure; it holds no tokens)
+        if: failure()
+        run: tail -n 60 e2e/ui-smoke/.state/core.log || true
+
   docker:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -329,7 +474,7 @@ jobs:
   ci-ok:
     name: CI result
     if: always()
-    needs: [changes, python, smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
+    needs: [changes, python, smoke, smoke-suites, ui-smoke, docker, typescript, secret-scan, migrations-immutable, dependency-audit, security-evals]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

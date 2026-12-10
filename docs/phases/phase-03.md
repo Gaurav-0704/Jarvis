@@ -202,7 +202,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | # | Item | Slice |
 |---|---|---|
 | 1 | #96 cause confirmed with a positive control before the fix; the regression test fails on the old code; 20 smoke runs in a row pass, each result recorded | 1 |
-| 2 | The smoke test runs in CI on every push and fails the build on any failed check | 1 |
+| 2 | The smoke test runs in CI on every pull request that changes code and on every push to main, and fails the build on any failed check. The Phase 3 suite (`SMOKE_SCRIPT=p3_p4_p9`) runs as its own CI job since #571 | 1 |
 | 3 | Public auth routes return 429 with `Retry-After` over the limit; a spoofed header can't spread the load locally; one address can't exhaust the global limit | 1 |
 | 4 | Recovery codes: shown once, hashed at rest, never in logs or the audit log; issue needs step-up; a code works once and is spent on a failed registration; recovery revokes every session; brute force, replay and cross-purpose evals pass with a control | 1 |
 | 5 | Recovery UI checked in the real web build under `/app`, and on the iPhone at the gate (owner) | 1 |

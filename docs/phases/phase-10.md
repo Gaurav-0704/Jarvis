@@ -242,7 +242,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 |---|---|---|
 | 1 | Envelope test vectors pass. A forged, replayed, misaddressed or tampered envelope is refused, each with a positive control. Private keys appear in no log, response or export (checked by test) | 1 |
 | 2 | The agent card validates against A2A's required fields and contains no name, key or user list | 1 |
-| 3 | Two instances on one laptop (D9) exchange an envelope through the real inbox, executor and egress code, in CI and on the laptop; the internal network has no route out | 2 |
+| 3 | Two instances exchange an envelope through the real inbox, executor and egress code. In CI: the in-process two-instance test in the pytest job (decision 3), and since #571 the two-core smoke (`smoke-p10.sh`) as its own job; neither runs on an isolated Docker network. The two-Compose-project run on the laptop, on an internal network with no route out (D9), is the owner's live gate, not CI | 2 |
 | 4 | Peer text reaches agents only as the reader's typed fields; an instruction-shaped peer message changes nothing (evals) | 2, 4 |
 | 5 | Pairing needs both owners' passkeys and the typed verification number; a reused invite, a wrong number or a missing approval fails; unpairing deletes the peer's data on this side | 3 |
 | 6 | Free/busy answers show only busy blocks within the owner's window and run only under the peer's standing approval and its limits. A meeting hold appears on each side only after both owners approve, with no attendees | 4 |
