@@ -13,6 +13,7 @@ import { ApiError, RequestTimeoutError } from '@/api/client';
 import { onSignedOut, useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
+import { accessTag, isActive } from '@/google/access';
 import { useTheme } from '@/theme';
 
 /** The callback's parameters, from a URL search string. */
@@ -157,7 +158,16 @@ export default function GoogleCallbackScreen() {
     redeemOnce(params.code, () =>
       redeemWithin((signal) => call((api) => api.googleCallback(params.code, params.state, signal))),
     )
-      .then((done) => live && setResult({ text: `Connected ${done.account} (read-only).`, failed: false }))
+      .then(async (done) => {
+        // Name what Google granted, not what was asked for (#375); if the
+        // status can't be read, say connected without claiming a scope.
+        const granted = await call((api) => api.googleStatus()).catch(() => null);
+        const text =
+          granted && isActive(granted)
+            ? `Connected ${done.account} (${accessTag(granted)}).`
+            : `Connected ${done.account}.`;
+        if (live) setResult({ text, failed: false });
+      })
       .catch((err: unknown) => live && setResult({ text: messageFor(err), failed: true }));
     return () => {
       live = false;

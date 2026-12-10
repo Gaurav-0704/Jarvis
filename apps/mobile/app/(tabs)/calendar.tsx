@@ -1,16 +1,66 @@
-import { useMemo } from 'react';
-import { SectionList, StyleSheet, Text } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, SectionList, StyleSheet, Text } from 'react-native';
 
 import type { CalendarEvent } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
 import { Screen } from '@/components/Screen';
 import { AGENDA_DAYS, groupByDay } from '@/calendar';
 import { formatTime } from '@/format';
+import { calendarAccess } from '@/google/access';
+import type { CalendarAccess } from '@/google/access';
 import { useTheme } from '@/theme';
 import { usePullToRefresh } from '@/refresh/usePullToRefresh';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { usePaged } from '@/usePaged';
+
+/**
+ * Where the assistant's calendar stands; null until known, or when the status
+ * can't be read (then no claim is made). Re-read whenever the tab is opened
+ * again, since tabs stay mounted and the switch lives in Settings (#375).
+ */
+function useCalendarAccess(): CalendarAccess | null {
+  const { call } = useAuth();
+  const [access, setAccess] = useState<CalendarAccess | null>(null);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const read = useCallback(
+    () =>
+      call((api) => api.googleStatus())
+        .then((s) => live.current && setAccess(calendarAccess(s)))
+        .catch(() => live.current && setAccess(null)),
+    [call],
+  );
+  useEffect(() => {
+    void read();
+  }, [read]);
+  useRefreshOnFocus(read);
+  return access;
+}
+
+/** The empty agenda's text: what the calendar's state really is, and where
+ * the owner can change it on this platform (#375). */
+export function emptyBody(access: CalendarAccess | null, web: boolean = Platform.OS === 'web'): string {
+  const where = web ? 'in Settings, under Gmail' : 'in the web app, under Settings › Gmail';
+  switch (access) {
+    case 'granted':
+      return 'Events you approve for the assistant’s calendar appear here.';
+    case 'off':
+      return `Calendar access is off. To see its events here, turn on the assistant’s calendar ${where}.`;
+    case 'not_connected':
+      return `Google isn’t connected. Connect Gmail ${where}, then turn on the assistant’s calendar.`;
+    case 'needs_reconnect':
+      return `Google no longer accepts the connection. Disconnect and connect again ${where}.`;
+    default:
+      return 'Events on the assistant’s calendar appear here.';
+  }
+}
 
 /** Calendar tab: the next two weeks as an agenda (#30). */
 export default function CalendarScreen() {
@@ -24,14 +74,12 @@ export default function CalendarScreen() {
   const sections = useMemo(() => groupByDay(list.items), [list.items]);
   const pull = usePullToRefresh(list.refresh, list.refreshing);
   useRefreshOnFocus(list.refresh);
+  const access = useCalendarAccess();
 
   if (!list.loading && sections.length === 0 && !list.error) {
     return (
       <Screen>
-        <EmptyState
-          title="Nothing in the next two weeks"
-          body="Events your assistant proposes appear here once calendar access is connected."
-        />
+        <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
       </Screen>
     );
   }

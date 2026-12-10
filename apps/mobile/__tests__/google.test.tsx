@@ -7,6 +7,7 @@ import { ApiError, RequestTimeoutError, StepUpRequiredError, UnauthorizedError }
 import type { ApiClient, DeletionReceipt, EmailView, GoogleStatus, Me } from '@/api/client';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
+import { accessSentence, accessTag } from '@/google/access';
 import { GoogleSettings, isGoogleConsentUrl, receiptSummary } from '@/google/GoogleSettings';
 import { routeFor, sourceLabel } from '@/sources';
 
@@ -62,6 +63,7 @@ async function mount(
     forgetKey: jest.fn(async () => undefined),
     stepUpOptions: jest.fn(async () => ({ challenge_id: 'c', options: {} })),
     stepUpVerify: jest.fn(async () => undefined),
+    googleStatus: jest.fn(async () => CONNECTED),
     ...api,
   };
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
@@ -132,6 +134,55 @@ describe('GoogleSettings', () => {
     expect(screen.queryByText(/couldn’t/)).toBe(line ? screen.getByText(/couldn’t/) : null);
   });
 
+  it.each([
+    [{}, 'Read-only.'],
+    [{ drafts_enabled: true }, 'Reads mail; creates drafts (never sends), each with your approval.'],
+    [
+      { drafts_enabled: true, calendar_enabled: true },
+      'Reads mail; creates drafts (never sends) and adds events to its own calendar, each with your approval.',
+    ],
+  ])('the card names what was granted (%o, #375)', async (granted, sentence) => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({ ...CONNECTED, ...granted })),
+    });
+    await waitFor(() => expect(screen.getByText(/12 emails synced/)).toBeTruthy());
+    expect(screen.getByText(new RegExp(`^${sentence.replace(/[().]/g, '\\$&')}`))).toBeTruthy();
+  });
+
+  it('the card with only the calendar granted names just that (#375)', async () => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({ ...CONNECTED, calendar_enabled: true })),
+    });
+    expect(
+      await screen.findByText(/^Reads mail; adds events to its own calendar, each with your approval\. 12 emails/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/drafts \(never sends\)/)).toBeNull();
+  });
+
+  it('a connection waiting for a reconnect claims no access, whatever the stored scope (#375)', async () => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({
+        ...CONNECTED,
+        status: 'needs_reconnect' as const,
+        drafts_enabled: true,
+        calendar_enabled: true,
+      })),
+    });
+    expect(await screen.findByText(/Google no longer accepts this connection/)).toBeTruthy();
+    expect(screen.queryByText(/Reads mail|Read-only/)).toBeNull();
+    expect(screen.queryByLabelText('Assistant calendar')).toBeNull();
+    expect(screen.queryByLabelText('Gmail drafts')).toBeNull();
+  });
+
+  it('short tags follow the grant (#375)', () => {
+    expect(accessTag({})).toBe('read-only');
+    expect(accessTag({ drafts_enabled: true })).toBe('read, drafts');
+    expect(accessTag({ calendar_enabled: true })).toBe('read, calendar');
+    expect(accessSentence({ calendar_enabled: true })).toBe(
+      'Reads mail; adds events to its own calendar, each with your approval.',
+    );
+  });
+
   it('says so when Google isn’t configured', async () => {
     await mount(<GoogleSettings open={jest.fn()} />, {
       googleStatus: jest.fn(async () => ({ ...DISCONNECTED, configured: false })),
@@ -200,6 +251,40 @@ describe('Google callback page', () => {
 
   const connected = () =>
     jest.fn(async () => ({ connected: true, account: 'owner@example.com', reconnected: false }));
+
+  it('names what Google granted, not "read-only", when drafts and calendar were granted (#375)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    await mount(<GoogleCallbackScreen />, {
+      googleCallback: connected(),
+      googleStatus: jest.fn(async () => ({ ...CONNECTED, drafts_enabled: true, calendar_enabled: true })),
+    });
+    expect(await screen.findByText('Connected owner@example.com (read, drafts, calendar).')).toBeTruthy();
+    expect(screen.queryByText(/read-only/)).toBeNull();
+  });
+
+  it('claims no scope when the connection isn’t active (#375)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    await mount(<GoogleCallbackScreen />, {
+      googleCallback: connected(),
+      googleStatus: jest.fn(async () => ({
+        ...CONNECTED,
+        status: 'needs_reconnect' as const,
+        calendar_enabled: true,
+      })),
+    });
+    expect(await screen.findByText('Connected owner@example.com.')).toBeTruthy();
+  });
+
+  it('claims no scope when the granted scopes can’t be read (#375)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    await mount(<GoogleCallbackScreen />, {
+      googleCallback: connected(),
+      googleStatus: jest.fn(async () => {
+        throw new ApiError(500, 'internal');
+      }),
+    });
+    expect(await screen.findByText('Connected owner@example.com.')).toBeTruthy();
+  });
   const tick = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
   it('a remount on the same page load redeems the code once and shows the result (#367)', async () => {
