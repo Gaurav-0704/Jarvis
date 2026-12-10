@@ -20,7 +20,7 @@ import { usePaged } from '@/usePaged';
  * can't be read (then no claim is made). Re-read whenever the tab is opened
  * again, since tabs stay mounted and the switch lives in Settings (#375).
  */
-function useCalendarAccess(): CalendarAccess | null {
+function useCalendarAccess(): { access: CalendarAccess | null; reread: () => Promise<unknown> } {
   const { call } = useAuth();
   const [access, setAccess] = useState<CalendarAccess | null>(null);
   const live = useRef(true);
@@ -41,7 +41,7 @@ function useCalendarAccess(): CalendarAccess | null {
     void read();
   }, [read]);
   useRefreshOnFocus(read);
-  return access;
+  return { access, reread: read };
 }
 
 /** The empty agenda's text: what the calendar's state really is, and where
@@ -72,17 +72,15 @@ export default function CalendarScreen() {
     return { items: await api.calendarEvents(start, end), next: null };
   });
   const sections = useMemo(() => groupByDay(list.items), [list.items]);
-  const pull = usePullToRefresh(list.refresh, list.refreshing);
+  const { access, reread } = useCalendarAccess();
+  const { refresh } = list;
+  // A pull re-reads the calendar's access too, not only the events (#582).
+  const pullBoth = useCallback(async () => {
+    await Promise.all([refresh(), reread()]);
+  }, [refresh, reread]);
+  const pull = usePullToRefresh(pullBoth, list.refreshing);
   useRefreshOnFocus(list.refresh);
-  const access = useCalendarAccess();
 
-  if (!list.loading && sections.length === 0 && !list.error) {
-    return (
-      <Screen>
-        <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
-      </Screen>
-    );
-  }
   return (
     <Screen>
       {list.error && (
@@ -96,6 +94,12 @@ export default function CalendarScreen() {
         sections={sections}
         keyExtractor={(e) => e.id}
         contentContainerStyle={styles.content}
+        // Inside the list, so a pull re-checks an empty agenda too (#582).
+        ListEmptyComponent={
+          list.loading || list.error ? undefined : (
+            <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
+          )
+        }
         renderSectionHeader={({ section }) => (
           <Text accessibilityRole="header" style={[styles.day, { color: t.text }]}>
             {section.title}
@@ -117,7 +121,7 @@ export default function CalendarScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 12, gap: 8 },
+  content: { padding: 12, gap: 8, flexGrow: 1 },
   day: { fontSize: 15, fontWeight: '600', marginTop: 8 },
   error: { padding: 8, textAlign: 'center' },
 });

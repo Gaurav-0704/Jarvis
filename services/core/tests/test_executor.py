@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core import approvals
@@ -40,6 +41,7 @@ from jarvis_core.db.models import (
     OutboundEvent,
     UserSettings,
 )
+from jarvis_core.google import disconnect as disconnect_mod
 from jarvis_core.google.client import GMAIL_READONLY
 from jarvis_core.google.connection import CALENDAR_APP, GMAIL_COMPOSE
 from jarvis_core.google.sync import sync
@@ -1692,3 +1694,83 @@ def test_two_concurrent_asks_leave_one_pending(owner: Owner, fake: FakeGoogle) -
     assert errors == []
     assert len(set(ids)) == 1
     assert list(_calendar_approvals(owner).values()) == ["pending"]
+
+
+def test_a_calendar_proposal_waits_for_a_disconnect_in_progress(
+    owner: Owner, fake: FakeGoogle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#507: a disconnect holds the connection row while it deletes. A
+    proposal made meanwhile must wait for it and then find the item gone,
+    not slip an approval in that names the deleted email."""
+
+    _connect(owner, fake, drafts=False, calendar=True)
+    _, item_id = _email_with_meeting(owner, fake)
+    inside, release = threading.Event(), threading.Event()
+    original = disconnect_mod._redact_briefs
+
+    def paused(db: Session, owner_id: uuid.UUID) -> int:
+        inside.set()  # the connection row is locked for the delete
+        assert release.wait(30)
+        return original(db, owner_id)
+
+    monkeypatch.setattr(disconnect_mod, "_redact_briefs", paused)
+    errors: list[BaseException] = []
+    answers: list[int] = []
+
+    def run_disconnect() -> None:
+        try:
+            disconnect_mod.disconnect(
+                owner.factory,
+                owner.app.state.settings,
+                fake.client(),
+                owner_id=owner.owner,
+                actor="user:t",
+            )
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+
+    def propose() -> None:
+        r = owner.client.post(
+            f"/email/items/{item_id}/propose-event",
+            json={"duration_minutes": 30},
+            headers=owner.auth,
+        )
+        answers.append(r.status_code)
+
+    remover = threading.Thread(target=run_disconnect)
+    remover.start()
+    assert inside.wait(30)
+    proposer = threading.Thread(target=propose)
+    proposer.start()
+    # Either the proposal finishes (the bug) or it waits on the connection
+    # row lock. Only a wait on that row counts, so a parallel test's lock
+    # wait can't let the disconnect go on early.
+    deadline = time.monotonic() + 30
+    waiting = 0
+    with owner.factory.kw["bind"].connect() as probe:
+        while proposer.is_alive() and time.monotonic() < deadline:
+            waiting = (
+                probe.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE "
+                        "datname = current_database() AND wait_event_type = 'Lock' "
+                        "AND query ILIKE '%google_connections%'"
+                    )
+                )
+                or 0
+            )
+            probe.rollback()
+            if waiting:
+                break
+            time.sleep(0.02)
+    release.set()
+    remover.join(timeout=30)
+    proposer.join(timeout=30)
+    assert not remover.is_alive() and not proposer.is_alive() and not errors
+    assert waiting  # the proposal waited for the disconnect
+    assert answers == [404]  # the item went with the disconnect
+    with owner.factory() as db:
+        left = db.scalars(
+            select(Approval).where(Approval.source_ref == f"email_item:{item_id}")
+        ).all()
+    assert left == []

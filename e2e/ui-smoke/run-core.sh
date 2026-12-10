@@ -7,7 +7,9 @@
 #     bash e2e/ui-smoke/run-core.sh [port]
 #
 # Writes the bootstrap token to e2e/ui-smoke/.state/bootstrap (git-ignored,
-# mode 0600) for the browser test; prints no key, token or password.
+# mode 0600) for the browser test, and this run's throwaway keys, token and
+# app password to .state/secrets (mode 0600) so log-tail.sh can check a log
+# for them before showing it; prints no key, token or password.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 PORT=${1:-8770}
@@ -44,6 +46,15 @@ export JARVIS_AUDIT_CHECKPOINT_PATH="$CHECKPOINT_DIR/checkpoints.jsonl"
 JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
 export JARVIS_BOOTSTRAP_TOKEN
 ( umask 077; printf '%s' "$JARVIS_BOOTSTRAP_TOKEN" > "$STATE/bootstrap" )
+# The secrets list is written before migrate, so a failed migrate's log can
+# still be checked and shown; the app password is added once it exists.
+(
+  umask 077
+  for secret in "$JARVIS_ENCRYPTION_KEYS" "$JARVIS_NAME_HASH_KEYS" "$JARVIS_AUDIT_KEYS" \
+    "$JARVIS_BOOTSTRAP_TOKEN"; do
+    printf '%s\n' "${secret#*:}"
+  done > "$STATE/secrets"
+)
 export JARVIS_RUN_JOBS=true
 # The browser opens the app on the host as http://localhost:PORT (WebAuthn
 # needs the host name "localhost" for a non-https origin).
@@ -74,6 +85,9 @@ PY
 )
 export JARVIS_MIGRATION_DATABASE_URL="$OWNER_URL"
 export JARVIS_DATABASE_URL="$APP_URL"
+APP_PASSWORD=${APP_URL#*jarvis_app:}
+APP_PASSWORD=${APP_PASSWORD%%@*}
+( umask 077; printf '%s\n' "$APP_PASSWORD" >> "$STATE/secrets" )
 trap 'rm -rf "$CHECKPOINT_DIR"' EXIT
 echo "core on port $PORT (log: $STATE/core.log); Ctrl+C stops it"
 # 0.0.0.0 inside the container, which publishes it on 127.0.0.1 only;
