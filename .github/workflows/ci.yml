@@ -184,8 +184,15 @@ jobs:
           - name: phases 5, 7
             run: SMOKE_SCRIPT=p5_p7 bash infra/scripts/smoke-ci.sh p5_p7 8768
             web: false
+          # The suite's prepublish path scan reads every ref in the repo. The
+          # full checkout fetches every branch on origin, so it gets a repo
+          # holding only this commit's history: the check covers what this
+          # change ships, not other branches (those are prepublish-scan.sh's).
           - name: phases 6, 8, 11
-            run: bash infra/scripts/smoke-p6-ci.sh p6 8767
+            run: >-
+              git init -q "$RUNNER_TEMP/scan" &&
+              git -C "$RUNNER_TEMP/scan" fetch -q --no-tags "$GITHUB_WORKSPACE" HEAD:refs/heads/scan &&
+              SMOKE_SCAN_REPO="$RUNNER_TEMP/scan" bash infra/scripts/smoke-p6-ci.sh p6 8767
             web: false
           - name: phase 10, two cores
             run: bash infra/scripts/smoke-p10.sh 8791 8792
