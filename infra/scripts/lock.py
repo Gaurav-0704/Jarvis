@@ -45,6 +45,11 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
         "Runtime lock for services/redactor (the local redaction model sidecar, #155).",
         ["./services/redactor"],
     ),
+    ROOT / "services/relay/requirements.txt": (
+        "Runtime lock for services/relay and the laptop connector in services/worker "
+        "(ADR 0030 Design A, #538).",
+        ["./services/relay", "./services/worker"],
+    ),
     ROOT / "services/core/requirements.txt": (
         "Runtime lock for services/core (includes packages/guardian and agents deps).",
         [
@@ -60,6 +65,12 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
 # Locks installed side by side in the dev venv must agree on shared packages:
 # the redactor lock is resolved within the core and dev pins (#155).
 CONSTRAINED_BY: dict[Path, list[Path]] = {
+    ROOT / "services/relay/requirements.txt": [
+        ROOT / "services/core/requirements.txt",
+        ROOT / "infra/requirements/dev.txt",
+        ROOT / "infra/requirements/audit.txt",
+        ROOT / "infra/requirements/build.txt",
+    ],
     ROOT / "services/redactor/requirements.txt": [
         ROOT / "services/core/requirements.txt",
         ROOT / "infra/requirements/dev.txt",

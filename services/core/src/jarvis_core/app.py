@@ -32,7 +32,10 @@ from jarvis_core import (
     egress_events,
     execute_job,
     federation,
+    federation_freebusy,
     federation_inbox,
+    federation_lists,
+    federation_meetings,
     federation_messages,
     federation_pairing,
     personal,
@@ -386,6 +389,9 @@ def include_api_routers(app: FastAPI) -> None:
     app.include_router(federation_pairing.public_router)
     app.include_router(federation_pairing.router)
     app.include_router(federation_messages.router)
+    app.include_router(federation_freebusy.router)
+    app.include_router(federation_meetings.router)
+    app.include_router(federation_lists.router)
     app.include_router(auth_routes.public_router)
     # Everything else: session required (router-level dependency).
     app.include_router(auth_routes.protected_router)

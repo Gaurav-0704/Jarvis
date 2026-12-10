@@ -2,6 +2,8 @@
 
 Owner decision, 2026-12-04 (ADR 0019). Goal: every phase of `docs/master-brief.md` section 10 built, tested, reviewed and running on staging. **Re-baselined 2026-12-08:** the original day-by-day dates (2026-12-04 to 2026-12-13) have passed and are dropped; no new dates are promised. Order and tracks below still hold. No app store work is planned (the app is not published; ADR 0044).
 
+**Where it stands (2026-12-08, `main` `71ff76b`):** Phases 3 to 9 and 11 are built and wait on the owner's gate checks. Phase 10 waits on slices 4c-4f (Track C). Phase 12 starts after every other phase. The tracks' "Waits on" entries below are met (Phase 12's is not). Per-phase state: `docs/BUILD_STATE.md`.
+
 This approval is the owner's word to start each phase below in this order. Scope is still the master brief; any change is shown side by side and waits for the owner (`docs/OPERATING_MODEL.md`).
 
 ## Sessions

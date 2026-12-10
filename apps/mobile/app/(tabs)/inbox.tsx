@@ -11,7 +11,7 @@ import type { InboxEmail } from '@/api/client';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
-import { itemLine } from '@/emailItems';
+import { closedLabel, itemLine } from '@/emailItems';
 import { formatDateTime } from '@/format';
 import { useTheme } from '@/theme';
 import { usePaged } from '@/usePaged';
@@ -79,11 +79,15 @@ function EmailRow({ email, onOpen }: { email: InboxEmail; onOpen(): void }) {
       <CardMeta>
         {email.sender_domain} · {formatDateTime(email.received_at)}
       </CardMeta>
-      {email.items.map((i) => (
-        <Text key={i.id} style={[styles.item, { color: t.text }]}>
-          {itemLine(i)}
-        </Text>
-      ))}
+      {email.items.map((i) => {
+        // A closed item stays listed, marked and muted, so it never reads as open (#160).
+        const closed = closedLabel(i);
+        return (
+          <Text key={i.id} style={[styles.item, { color: closed ? t.muted : t.text }]}>
+            {closed ? `${itemLine(i)} (${closed.toLowerCase()})` : itemLine(i)}
+          </Text>
+        );
+      })}
       <Badge label={status.label} tone={status.tone} />
     </Card>
   );

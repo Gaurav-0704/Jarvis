@@ -195,11 +195,16 @@ def test_recover_signs_in_with_a_new_passkey_and_ends_old_sessions(
     assert left.json()["remaining"] == CODE_COUNT - 1
     actions = _actions(migrated_engine, owner["user_id"])
     assert actions[-3:-1] == ["auth.recovery.redeem", "auth.recovery.complete"]
+    # This owner's entry: audit rows outlive each test (append-only), and an
+    # unordered read could return another test's recovery (#516).
     with Session(migrated_engine) as db:
         done = db.scalars(
-            select(AuditLogEntry).where(
-                AuditLogEntry.action == "auth.recovery.complete"
+            select(AuditLogEntry)
+            .where(
+                AuditLogEntry.owner_id == uuid.UUID(owner["user_id"]),
+                AuditLogEntry.action == "auth.recovery.complete",
             )
+            .order_by(AuditLogEntry.seq)
         ).all()[-1]
     assert done.details["sessions_revoked"] == 1
 

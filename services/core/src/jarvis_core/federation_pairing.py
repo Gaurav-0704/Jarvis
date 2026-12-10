@@ -94,6 +94,17 @@ MAX_PAIR_BODY = 4096
 PAIR_PATH = "/federation/pair"
 REFUSED = {"error": "refused"}
 TAILNET_SUFFIX = ".ts.net"
+# Open approvals that name a peer and end when it is unpaired: the standing
+# free/busy answer (slice 4c) and the meeting proposals (slice 4d).
+PEER_ACTIONS = (
+    "federation.freebusy_answer",
+    "federation.meeting_request",
+    "federation.meeting_accept",
+    "federation.meeting_decline",
+    "federation.list_change",
+    "federation.list_apply",
+)
+LIST_ACTIONS = ("federation.list_change", "federation.list_apply")
 
 public_router = APIRouter()
 router = APIRouter(dependencies=[Depends(require_principal)])
@@ -636,6 +647,14 @@ def level_route(
         raise HTTPException(status.HTTP_409_CONFLICT, "not_active")
     if body.level == "partner" and peer.level != "partner":
         require_recent_auth(settings, principal)
+    if body.level != "partner" and peer.level == "partner":
+        # Slice 4e: open list proposals end with the level (the executor
+        # also refuses them for a peer that isn't Partner).
+        now = datetime.now(UTC)
+        for action in LIST_ACTIONS:
+            approvals.withdraw_open(
+                db, principal.user_id, principal.actor, action, now, peer_id=peer.id
+            )
     peer.level = body.level
     audit.append(
         db,
@@ -656,6 +675,13 @@ def unpair_route(
     and pairing state go (D10). A session is enough. Telling the peer is a
     separate, approved send (``POST /federation/peers/{id}/notice``)."""
     peer = own_peer(db, principal.user_id, peer_id)
+    # Its standing free/busy approval (slice 4c) and any open meeting
+    # proposals (slice 4d) end with it; its meetings go with the row (D10).
+    now = datetime.now(UTC)
+    for action in PEER_ACTIONS:
+        approvals.withdraw_open(
+            db, principal.user_id, principal.actor, action, now, peer_id=peer.id
+        )
     db.execute(delete(FederationPeer).where(FederationPeer.id == peer.id))
     audit.append(
         db,

@@ -18,9 +18,9 @@ Synced email is stored as the converter's visible text, sealed at rest (ADR 0009
 | Kind | Detection | Check |
 |---|---|---|
 | `URL_TOKEN` | One-time tokens in URLs: the value of a token-named query or fragment parameter (`token`, `*_token`, `code`, `oobCode`, `key`, `sig`, `auth`, `ticket`, `session`, `reset`, `verify`, `confirm`, `magic`, `login`, ... at least 4 characters), long path segments after a reset, magic, verify, confirm, sign-in, token, auth, invite or unlock segment, or joined to such a word in its own segment (`/magic-<token>`, `/magic<token>`, #178: the run of token-like parts at the end goes, from the separator on, so `reset-password-` never sits against the marker; slugs like `/login-tips-2024-edition` stay); a percent-encoded link in a parameter or path segment is decoded up to three times and, if it carries a token, goes whole (#178) | A path segment must be 12+ URL-safe characters with a digit, or 20+. The scheme, host and parameter names stay |
-| `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four | Luhn |
+| `CARD` | 13-19 digits; spaces, dashes or a line break allowed between them, or dots or slashes between four groups of four (any Unicode space or dash, `_`, invisible characters and list bullets too, #504) | Luhn |
 | `IBAN` | Country code, check digits, then 4-character groups | mod 97; for the 76 countries in the IBAN table (from Presidio, #451) also the length and the letters/digits layout, and the IBAN is cut at its length, so a group written after it ("BE68 5390 0754 7034 1500 EUR") no longer hides it |
-| `SSN` | `123-45-6789`, or 9 digits after an SSN keyword | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
+| `SSN` | `123-45-6789`, or 9 digits after an SSN keyword, together or grouped 3-2-4 by spaces, dots or dashes (#504) | Invalid ranges excluded (000, 666, 9xx, group 00, serial 0000) |
 | `ACCOUNT` | Digits after account, acct, a/c, routing, ABA or sort code; a US routing number later in a sentence with routing or ABA (#451, from Presidio) | At least 4 digits; the later routing number must pass the ABA checksum (3-7-1) |
 | `OTP` | 4-8 digits near an OTP keyword (English and the languages below), in either order; or 6-8 digits alone on a line right under a line with a code word (code, sign in, enter, verify, ...) | none |
 | `PASSWORD` | The value after password, passcode, PIN or passphrase | none |
@@ -93,6 +93,134 @@ Over-redaction is preferred to a leak.
   - The recheck has no OTP skip. A first version of #473 skipped a code after an OTP marker on the recheck; a fresh review showed that turned the executor's refusal of "OTP 482913 or 551207" into a leak.
 - **IBAN separators:** a spaced dash ("DE89 - 3704") and a no-break space between groups now count.
 
+## The rules also read a normalised view (#504)
+Cards, SSNs and codes written with separators other than ASCII spaces and dashes leaked. That included a no-break space, a zero-width space, a soft hyphen, an en dash, thin spaces, `_`, a run of four or more spaces, and one group per list item. Each round of the rules now runs twice: on the text, as before, and on a view of it:
+- **Dropped:** invisible characters. That means format characters (category Cf: zero-width, bidi controls, the soft hyphen, invisible operators, tags), combining marks (Mn, Me, which include variation selectors), the Hangul fillers and the braille blank.
+- **A space:** any Unicode space, line or paragraph separator, vertical tab, form feed, next-line or lone carriage return.
+- **A dash:** any dash, minus sign, hyphenation point, modifier minus or middle dot.
+- **0-9:** any decimal digit, in any script.
+- **NFKC, one for one:** any other character is NFKC-normalised only when that gives one character and no digit, so full-width letters and punctuation become ASCII. A character that would become several characters or a digit stays as it is ("1/4" in one character, a circled or superscript digit, a ligature). That way it never glues digits onto a value.
+- **Folded:** a run of spaces and tabs is one space, and `_` next to a digit is a space.
+- **Bullets:** a list bullet (`-`, `*`, `+`, a bullet character) at the start of a line, before a digit, is dropped. One group per list item then reads as a card split across lines (#120).
+
+Each view character keeps the span of the original characters it came from. A round's spans are the union of what the text and the view give, in the original text. The text pass keeps every catch the rules made before: a separator the view drops could otherwise glue a value to its neighbour ("1", a zero-width space, then a card). The rounds run on the redacted text itself, so the executor's recheck agrees by construction. Findings point into the original text, and markers replace the original characters, including any invisible ones inside a value. Text with none of these characters skips the view.
+- **Rules:**
+  - After an SSN word, the groups may be separated by spaces, dots or dashes, the same one each time. Bare "123 45 6789" and "123.45.6789" stay: without the word they are too often something else (a ticket, "version 123.45.6789").
+  - A code may be written one digit at a time with spaces or tabs ("4 8 2 9 1 3", up to 16 digits) after a code word or a code noun ("code", "PIN"), not after a verb.
+- **Fresh review:** the first version mapped every character through NFKC and ran the rules on the view alone. It let "1/4" or a circled digit next to a card become digits and hide it, glued values together across a dropped character, and missed bidi controls and combining marks. Each case is now a test.
+- **Second review:** with odd separators only the view sees a card, and there a dropped invisible character glued a neighbouring digit onto it ("2", a zero-width space, then a card with no-break spaces), which main missed too. With an invisible character in the text, the view is now also read with a space for it, so each round reads the text up to three times. Digits one at a time no longer count after a verb ("Type 1 2 3 4 5"), only after a code word.
+- **Tests and evals:** every value is built at runtime (`chr()` for the odd characters). There are 16 new `data_leak.json` cases, each checked for recheck stability; 14 of them leaked on `main`, and the other two were already caught by other rules. `evals/dlp` is unchanged: 43/48 and 23/30, nothing ordinary lost (69/69, 40/40).
+- **Fuzz:**
+  - 20,000 random mixes of words, digit groups and separators, compared with `main`: no output is unstable, and no input redacts less.
+  - **Accepted over-redaction:** about 2% of inputs redact more. These are digit soups that become card-shaped once the separators are folded, which is what the change is for. A run of spaces no longer breaks a card, so a table row of four 4-digit numbers is redacted when it passes Luhn (1 in 10).
+  - 30,000 mixes with the review's characters (expanding, invisible, separators): none unstable.
+- **Cost:** text with odd characters is read twice per round. 200 KB takes 0.28-0.55 s, CJK being the slowest; plain ASCII with single spaces is unchanged at 0.16 s.
+- **Left:** a code split by a visible separator into groups that aren't a code shape ("48.2913", "48" then a middle dot then "2913") isn't caught. A value glued to a character that expands to a digit ("account 12345678" then a superscript 2) is as on `main`.
+
+### Lows from the #501 re-review (#504, slice 2)
+- **A code word's reach past markers.** The OTP rule reads up to 20 characters from the code word to the code, and a marker counts as one of them. A line break may come right before the code, or right before a marker (which stands for a code on its own line), but nowhere else in the gap and never as a blank line. "OTP 482913, card, card or 551207" left 551207 once the cards were markers. "OTP 482913 or\n551207 or\n773311" left everything after the first line. A code that ends a chain with text after it on its line ("...\n1029265 (ref 12)") is now taken as well. "Your verification code is below.\nOrder 12345678" and "otp is ready\nRoom 12345" are left alone.
+- **Codes one per line that pass Luhn together.** Three six-digit codes, one per line, can pass Luhn as one card, and that card marker hid the codes after it. The code-alone-on-a-line rule now also reads a card marker as its code word, so the rest of the list is taken. The card stays a card, so a card split one group per line is caught as on `main` (Amex 4-6-5, Diners 4-6-4, 5-5-5, 6-6-4), even after a code word.
+- **Cards with a group of two.** The chain rule (#473) now takes stretches with 2-digit groups (4-4-4-2-2, 4-2-6-4, 4-4-2-4-2). The exception is a chain glued to letters at its start: "De89 3704 0044 0532 0130 01", an IBAN that fails its check, keeps the old three-digit minimum. Otherwise its stretch ending in "01" passes Luhn by chance.
+- "codes" counts as a code word for the code-alone-on-a-line rule ("Your codes:").
+- **The sweep stays near the chain.** After 8 rounds (#473), the sweep used to take every digit run left in the text. An email listing a dozen backup codes then lost its dates, order numbers and totals too. Now the sweep takes a digit run only if all of these hold:
+  - it starts within 25 visible characters (spaces and line breaks don't count) of a code marker or of a run it just swept;
+  - no blank line comes between;
+  - the gap is at most 400 characters in all.
+
+  It repeats each round. From round 12 on, every digit run left is swept, as before, so a crafted chain still ends after a bounded number of rounds. Text on the line right after the last code can still be swept: that is over-redaction next to a long code chain, accepted.
+- **Tabs, cards one group per line, control characters (review of #521).**
+  - **A tab is a space.** The view folds a single tab to a space, and the grouped-code rule's "not the start of a longer number" check reads a tab as well as a space. After a code word, "code 4111<TAB>11<TAB>111111<TAB>1111" left up to 12 digits: the rule took the first group as a code, and nothing took the rest.
+  - **A line break joins a card after any group.** The chain rule (#473) joined lines only after a group of four or eight, so a 4-2-6-4, 4-4-2-4-2, 4-4-4-2-2 or Amex 4-6-5 card one group per line, after a number ("qty 2", "Room 12"), left all its digits. The chains are now also read with a line break joining after any group. Where some lines pass Luhn together as a card, those lines' chains are taken whole, under three conditions:
+    - the stretch is one group per line;
+    - it starts with a group of 4, 6 or 8 digits;
+    - every group has a card group length (2, 3, 4, 5, 6 or 8 digits);
+    - its groups aren't all one length other than 4 or 8 (6-6-6 is a column of ids).
+
+    So a table with two numbers a row, or a column of postal codes or 6-digit ids, is not read as a card any more often than before.
+  - **Control characters are dropped.** The view now drops these, as it already dropped format characters:
+    - ASCII and C1 control characters other than tab and line breaks (NUL, SOH, BS, DEL, 0x80-0x9F);
+    - private-use, unassigned and surrogate code points;
+    - U+FFFC, U+FFFD and the Arabic tatweel;
+    - a spacing mark (category Mc) next to a digit; a spacing mark inside a word stays.
+
+    The katakana middle dot now reads as a dash and the Tibetan tsheg as a space. A card, code or SSN with any of these between its digits or groups leaked.
+  - **A code rule never keeps one group of a card.** A code rule could take one group or line of a card as a code ("code 6011<TAB>1111
+11111117", "OTP 4111 1111 11 1111 11"). The chain rule then treated that code as a break and left the rest of the card. After the chain rule, the chains are now read again, through spans taken as codes. A card found there replaces those code spans with one span. That span keeps the OTP kind, so the next round still reads "OTP" in its marker and goes on to the codes after it ("code 25833092
+80645
+542622 sent").
+  - **Tests and evals:** there are 19 new `data_leak.json` cases, 16 of which leaked on the earlier head of this PR. The tests cover every shape, separator and code word above.
+- **Fresh reviews:**
+  - **First review** found three over-reaches, each now a test:
+    - a line break anywhere in the gap;
+    - the sweep over the whole text;
+    - a codes-per-line check that turned down 5-5-5 and 6-6-4 cards.
+  - **Second review** found a regression: narrowing that check to text after a code word left a card in plain text whenever no code rule took its lines ("PIN changed. Card:\n37828\n22463\n10005"). The check is gone; the card-marker code word above replaces it. It also found:
+    - codes indented past the sweep's reach were taken one per round with no cap;
+    - a card marker in a later paragraph started the sweep.
+
+  Each of these is now a test.
+  - **Third review** (the coordinator's, on #521) found the tab, line-break and control-character leaks above. It also found that this section's stated limit was wrong.
+  - **Fourth review** (of that fix) found these, each now a test:
+    - a code rule keeping one group of a card, partly a regression from reading a tab as a space;
+    - more hidden separators;
+    - two-column tables read across rows as cards (47% of random 5-row tables).
+  - **Fifth review** (of the fourth review's fix) found these, each now a test:
+    - a card found through code spans became a CARD marker, and the code after it lost the "OTP" its chain needed;
+    - columns of 6-digit ids were read as cards about twice as often as before.
+
+    Three lows from it are left; see Known gaps.
+- **Fuzz:** no output is unstable in any of these runs.
+  - **Against slice 1** (20,000 random mixes heavy in "OTP", line breaks and 2-8 digit groups):
+    - 532 inputs redact more. Most are a number on the line right after a code word, or a code after a code marker: over-redaction near codes, accepted. That includes "Your code is\n2025 was a great year".
+    - One input redacts differently: codes that slice 1 took together as a card are now taken one by one as codes.
+  - **The second review's mix** (30,000 inputs with code words, markers, tabs and split cards): none unstable. 20 inputs leave digits in plain text that slice 1 redacted. Each leaves the same digits that the earlier head of this PR leaves when the tab is written as a space. A tab now reads as a space, so a group after a tab that slice 1 took as a code is now read as part of a longer number ("your code 14731287<TAB>7"), as with a space.
+  - **Columns of numbers** (5,000 random columns of 3-10 numbers, one per line): 129 (2.6%) redact more than the earlier head of this PR. In those, consecutive lines pass Luhn together as a card by chance. Over-redaction, accepted. Random tables with two numbers a row, columns of four postal codes, and columns of 4 or 8 six-digit ids are redacted at the same rate as before #521 (about 20%, 9%, 10% and 20%). That comes from the CARD rule reading across lines, as on `main`. A tab-separated table now matches a space-separated one.
+  - **Separators** (20,000 mixes with tabs, NUL, DEL, NEL, U+FFFC and U+0903): none unstable. 1,617 redact more. 113 redact less than the earlier head of this PR; each is a tab now read as a space.
+- **Cost:** every case below is linear.
+  - A 100 KB chain of codes one per line, or a 100 KB column of 6-digit numbers, takes 1.7 s (1.2 s on slice 1); the extra time is the two extra chain readings.
+  - 200 KB of CJK takes 1.0 s (0.9 s before). 200 KB of tab-separated words and numbers takes 0.5 s (0.2 s before).
+  - 100 KB of digits separated by NUL or by a spacing mark takes 1.4-1.5 s (0.2-0.4 s before).
+  - 3,000 indented codes (110 KB) take 1.1 s.
+  - Crafted 160 KB inputs aimed at the OTP gap take 0.15 s.
+- 25 new `data_leak.json` cases in this slice.
+
+### A card after a PIN or password word (#522)
+- **Fixed in #527:** a card split by a dash and a line break (see below).
+- **What leaked:** a card right after "pin", "PIN:", "passcode", "password" or "pwd", with its groups split by a dash and spaces (" - ", " -", "- "). 4-12 of its digits stayed in plain text. The PASSWORD rule took the first group alone as the PIN, and its span split the card's chain. The second card retry (#504) read only through code spans.
+- **Fix:** the card retry can also read through password spans as well as code spans. A card found there replaces them, and the span keeps the kind it replaced, a code's first.
+  - **Never less than `main`.** That read changes what later rounds see. Run alone, it lost values that the rounds without it took: a card read through a password glued to letters ("pwd Xy7 - ..."), codes that the "OTP" markers' chain reached, and a card that a later round would find. So the rounds first run without it, exactly as on `main`. Only when they found a password do the rounds also run with it, from the original text. The union of the two then reruns to a fixed point, and the recheck reads with it. Every value that `main` takes stays taken.
+- **Same-span fix:** a card whose span was exactly the span it replaced was dropped along with it. That left nothing redacted ("pin -48412393-51144"). New spans are now added after the replaced ones are removed.
+- **Tests:** 112 combinations of 7 words, 4 card shapes and 4 dash separators. 100 of them leaked on `main`; none leak now. There are 5 new `data_leak.json` cases, all of which leak on `main`.
+- **Fresh reviews:** two rounds found 9 inputs where the read left digits that `main` redacted. That is why it now runs as a second fixed point. The reviewer's inputs are now tests.
+- **Fuzz:** no output is unstable, and no digit that `main` redacted is left. Digit groups next to a password value that pass Luhn with it are redacted as one span; that is over-redaction near a password, accepted.
+  - My fuzz (30,000 mixes of password words, digit groups and dash separators, compared with `main`): 83 inputs redact more.
+  - The reviewers' fuzz: 752 inputs redact more. A further 84,000 inputs mixed glued and spaced passwords, code words and separators: none redacts less.
+- **Cost:** text with no password costs the same as on `main`. Text with a password runs the rounds twice; the cost stays linear.
+  - 100 KB of "pin 4111 - ..." takes 1.2 s (0.45 s on `main`).
+  - 100 KB of "pin" followed by dashed groups takes 0.37 s (0.18 s on `main`).
+  - **#569:** the second run is skipped when the text has no decimal digit. It only lets the card retry read through password spans, and a card needs digits. Without a digit, the second run finds exactly what the first did. Text of passwords and no digits ("PIN " × 40,000) is back to its old cost: 0.66 s, down from 1.6 s. 200,000 fuzz inputs compared with `main` gave identical output. The speed test now checks how the cost grows, not a time in seconds: four times the text must cost under 8× (linear text costs about 4×, quadratic about 16×), measured in the same run, so a slow CI runner can't fail it. A fixed 3-second bound had failed once at 3.1 s with nothing quadratic. A 10-second ceiling, about 6 times the slowest case locally, still catches a large slowdown that stays linear. A fresh review fuzzed 122,000 more digit-free inputs (Unicode numerals that aren't decimal digits included) and found no difference. Partly quadratic code is caught once its share is about a third of the time (the #155 regression measured 11-12×).
+
+### A card one group per line with a dash at each break (#527)
+- **What leaked:** a card written one group per line with a dash at the end or start of each line ("4111-" then "1111-" on the next line, and so on), whole, with or without a word before it. The CARD rule and the card retry's chains read a dash or a line break between groups, but not both together.
+- **Fix:** a dashed reading where a dash next to a line break joins groups just as a line break does, with the same limits. A line break joins only after a group of four or eight, and one-group-per-line cards keep their group-length checks (#504).
+  - **Never less than `main`.** The dashed reading also changes what later rounds see: longer runs and other card stretches. Run alone, it left digits that `main` redacted in about 0.4% of mixed fuzz inputs. So it is a stage of its own, on top of `main`'s full fixed point (#522 included), and it runs only for text with a dash next to a line break, in the text or in a view the rules read (an en dash or a minus sign reads as a dash there, an NBSP as a space, and a ZWSP is gone). Without one, both readings are the same. The union then reruns to a fixed point, and the recheck reads with it.
+- **Tests:** 160 combinations: 8 dash-and-line-break separators, 5 card shapes (4-4-4-4, 4-2-6-4, 8-8, Amex 4-6-5, 4-4-4-3), and 4 lead-ins ("", "pin", "card:", "see"). All leaked on `main`; none leak now. Short numbers, dates, ranges and phone numbers with a dash at the line end are left alone. There are 4 new `data_leak.json` cases, all of which leak on `main`.
+- **Fresh review:** it found that the stage ran only for a dash-break in the raw text. A dash-break seen only in the normalised view ("4111" then an en dash and a line break, and so on) was left as on `main`, and the recheck then found the card. The stage now also checks the views, and the review's 9 separators are tests.
+- **Fuzz against `main`:** about 300,000 inputs, covering cards in every shape split by dashes, line breaks and both, Unicode dashes and invisible characters next to the breaks, short groups, code and password words, bullets, and the #522 reviewers' fuzzers. No input leaves a digit that `main` redacted. There are no recheck findings, no overlapping spans and no exceptions.
+- **Over-redaction:** ordinary lists with a dash at each line end (dates, ranges, phone numbers) are read like the same text with plain line breaks on `main`. Where some lines pass Luhn together as a card, they are redacted. On 20,000 such lists, 1,544 are redacted somewhere; with plain line breaks, `main` redacts 1,520.
+- **Cost:** text with no dash next to a line break costs the same as on `main`. Text with one runs `main`'s rounds and then the dashed rounds, still linear. 140 KB of dash-broken groups takes 0.70 s (0.28 s on `main`).
+- **Known gap:** a 4-4-4-2-2 card right after another number, whose first 14 digits pass Luhn by chance, leaves its last group of two. `main` does the same for this shape with plain line breaks.
+
+### A dash on both sides of a break, or a katakana dash (#536)
+- **What leaked:** a card whose groups had a dash on both sides of a break other than a line feed, whole: "4111-", a lone carriage return, "-1111-", and so on. The same happened with a line or paragraph separator, a next-line, a vertical tab or a form feed, and with " - - " written with spaces. The view reads the break as a space, which leaves "- -", and no gap took dash, space, dash. A card written with the katakana long vowel mark (U+30FC) as its dash leaked too, even with line breaks.
+- **Fix:** a third reading (`_DASHES_ALL`), where dash, space, dash joins groups. In that reading's views, the long vowel mark and its halfwidth form read as "-", but only between digits or between a digit and a line break of any kind, looking past up to 3 spaces or invisible characters. Japanese text is left as it is.
+  - **Never less than `main`.** It is one more stage on top of the #527 stage, in the same way: it runs only for text that has dash, space, dash or the mark between digits (in the text or a view), and the union reruns to a fixed point. The stages for passwords (#522) and for a dash next to a line break (#527) run exactly as on `main`.
+- **Tests:** 400 combinations of 20 separators, 5 card shapes and 4 lead-ins; 387 of them leaked on `main` and none leak now. Japanese text with the mark, and short numbers with " - - " between them, are left alone. There are 4 new `data_leak.json` cases, all of which leak on `main`.
+- **Fresh review:** about 112,000 fuzz inputs showed no regressions. It found near misses that also leak on `main`: the mark next to a space, an invisible character or a line separator, and the halfwidth form (U+FF70). These are fixed here and are now tests.
+- **Fuzz against `main`:** about 250,000 inputs. They covered every separator above, Unicode dashes and invisible characters, codes, passwords, bullets, and the earlier reviewers' fuzzers. No input leaves a digit that `main` redacted. There are no recheck findings, no overlapping spans and no exceptions. 20,000 ordinary lists with dashes at line ends are redacted exactly as on `main`.
+- **Cost:** text without these gaps costs the same as on `main`. Text with them runs one more stage, still linear. 140 KB of "4111-", carriage return, "-1111..." takes 1.0 s (0.52 s on `main`).
+- **Known gap, as on `main`:** a few other separators still leak a card: two dashes ("--"), "- - -", a dash on both sides of a blank line, "- -" followed by a line break, and a dash next to the mark ("-ー", "ーー").
+
 ## Known gaps (v0)
 - The local redaction model (ADR 0033) adds a second layer on the laptop. On `evals/dlp` the regex alone catches 43/48 (tuning) and 23/30 (held-out); with the model 46/48 and 27/30. It is a second layer, not a guarantee.
 - Street addresses are left to the model (a shipping address is pinned as ordinary text for the regex).
@@ -101,6 +229,29 @@ Over-redaction is preferred to a leak.
 - Keywords cover the languages above only.
 - URL tokens: a token in a parameter with an unusual name (`?x=...`), or in a path with no reset, sign-in or verify word, isn't caught. A link encoded four or more times isn't decoded. The inbox reader never sees URL paths or queries anyway (links become hosts only). Tracking parameters (`utm_*`) are left alone.
 - Government ids are caught after their keyword (and for UK NI and Indian PAN, on their shape); a bare id with no keyword is left to the model.
+- **DLP, #504:**
+  - An SSN with a space or tab before its first dash ("SSN 123 -45-6789") isn't an SSN shape the rules read.
+  - Groups after a code word that read as one longer number ("your code 14731287 7", with a space or a tab) are left alone. The same check keeps "code 555 123 4567" (a phone number).
+  - A code split by a visible separator into shapes that aren't a code shape ("48.2913") isn't caught.
+  - A card one group per paragraph, with blank lines between ("4111
+
+1111
+
+1111
+
+1111"), isn't caught: a blank line ends a chain.
+  - A card one group per line that starts with a group of 5 after another number ("qty 2 37828
+22463
+10005") isn't caught. On its own, 5-5-5 is still caught.
+  - A card one group per line after a number, written with single digits between its groups ("Room 12
+4 1 11 1111 1 1 1111 11"), isn't caught, as before #504.
+  - Dropping more characters can turn a code-shaped value into a shape that isn't one, and so lose a partial catch. "OTP 1<ZWSP>234<ZWSP>567<DEL>89" is left whole; it read as "1234567" before DEL was dropped.
+  - A short number on the line after a card that a code rule had reached (3 digits or fewer, "PIN
+896
+601108
+7349
+966664
+516") can be left; the card itself is redacted.
 - Over-redaction is accepted. For example, "PIN 1234" in a non-secret context gets redacted.
 
 ## Typed ids are not filtered

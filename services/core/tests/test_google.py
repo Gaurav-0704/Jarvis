@@ -28,18 +28,21 @@ from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import daily, sources
+from jarvis_core import approvals, daily, jobs, sources
 from jarvis_core.app import create_app
 from jarvis_core.db.models import (
+    Approval,
     AuditLogEntry,
     AuthSession,
     ChecklistItem,
+    Commitment,
     DeletionReceipt,
     Device,
     EmailItem,
     EmailMessage,
     GoogleConnection,
     Job,
+    Message,
     OAuthState,
     User,
     UserSettings,
@@ -919,6 +922,143 @@ def test_email_view_is_owner_only(
     assert r.status_code == 200 and HIDDEN not in r.json()["body"]
     assert r.json()["flags"] == ["hidden_text"]
     assert client.get(f"/email/{theirs}", headers=auth).status_code == 404
+
+
+def test_owner_marks_email_items_done_or_dismissed(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#160: done or dismissed items leave the checklist, the brief and the
+    nudges (all read ``checklist_lines`` after ``ensure_checklist``); the
+    change is audited by code; only the owner's own open items move."""
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connection(factory, owner)
+    fake.add(gmail_message("f1", html=BILL_HTML))
+    sync(factory, app.state.settings, owner, fake.client())
+    gateway, _ = _gateway(
+        _items({"date": "2025-12-15"}, {"kind": "deadline", "date": "2025-12-16"})
+    )
+    _in_thread(lambda: reader.run(factory, gateway, app.state.settings, owner))
+    day = date(2025, 12, 14)
+    with factory() as db, db.begin():
+        bill, deadline = db.scalars(
+            select(EmailItem.id)
+            .where(EmailItem.owner_id == owner)
+            .order_by(EmailItem.kind)  # bill, then deadline
+        ).all()
+        email_id = db.scalar(select(EmailItem.email_id).where(EmailItem.id == bill))
+        daily.build_checklist(db, owner, day)
+        assert len(daily.checklist_lines(db, owner, day)) == 2
+    bill_ref, deadline_ref = f"email_item:{bill}", f"email_item:{deadline}"
+
+    assert client.post(f"/email/items/{bill}/done").status_code == 401
+    r = client.post(f"/email/items/{bill}/done", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "done" and r.json()["id"] == str(bill)
+    with factory() as db, db.begin():
+        # The checklist already built reads the live status...
+        assert [ref for ref, _ in daily.checklist_lines(db, owner, day)] == [
+            deadline_ref
+        ]
+        # ...and the next brief or nudge rebuilds it without the item.
+        daily.ensure_checklist(db, owner, day)
+        assert [ref for ref, _ in daily.checklist_lines(db, owner, day)] == [
+            deadline_ref
+        ]
+    again = client.post(f"/email/items/{bill}/dismiss", headers=auth)
+    assert (again.status_code, again.json()["detail"]) == (409, "not_allowed_when_done")
+    # The same move again (a lost response, another device) is a no-op 200.
+    same = client.post(f"/email/items/{bill}/done", headers=auth)
+    assert (same.status_code, same.json()["status"]) == (200, "done")
+
+    r = client.post(f"/email/items/{deadline}/dismiss", headers=auth)
+    assert r.status_code == 200 and r.json()["status"] == "dismissed"
+    with factory() as db, db.begin():
+        daily.ensure_checklist(db, owner, day)
+        assert daily.checklist_lines(db, owner, day) == []
+        entries = db.scalars(
+            select(AuditLogEntry)
+            .where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action.like("email_item.%"),
+            )
+            .order_by(AuditLogEntry.seq)
+        ).all()
+    assert [(e.action, e.target) for e in entries] == [
+        ("email_item.done", bill_ref),
+        ("email_item.dismiss", deadline_ref),
+    ]
+    shown = client.get(f"/email/{email_id}", headers=auth).json()["items"]
+    assert {i["status"] for i in shown} == {"done", "dismissed"}
+
+    # Another owner can't see or move them (rule 10).
+    other_auth, _ = _another_owner(app)
+    with factory() as db, db.begin():
+        db.execute(update(EmailItem).where(EmailItem.id == bill).values(status="open"))
+    r = client.post(f"/email/items/{bill}/done", headers=other_auth)
+    assert (r.status_code, r.json()["detail"]) == (404, "not_found")
+    assert (
+        client.post(f"/email/items/{uuid.uuid4()}/done", headers=auth).status_code
+        == 404
+    )
+
+
+def test_closing_an_email_item_supersedes_its_waiting_proposals(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#160 review: a closed item can't be proposed from, and a proposal
+    still waiting for it is expired and audited, never signable."""
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connection(factory, owner)
+    fake.add(gmail_message("f2", html=BILL_HTML))
+    sync(factory, app.state.settings, owner, fake.client())
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    _in_thread(lambda: reader.run(factory, gateway, app.state.settings, owner))
+    payload = {
+        "title": "Meeting (power.example)",
+        "start": "2025-12-15T10:00:00+00:00",
+        "end": "2025-12-15T11:00:00+00:00",
+        "time_zone": "UTC",
+    }
+    with factory() as db, db.begin():
+        item = db.scalars(select(EmailItem.id).where(EmailItem.owner_id == owner)).one()
+        waiting, unrelated = (
+            approvals.propose(
+                db,
+                owner_id=owner,
+                actor="owner",
+                action="calendar.event.create",
+                payload=payload,
+                summary="Add to your assistant's calendar",
+                target="Assistant calendar",
+                source_ref=ref,
+            ).id
+            for ref in (f"email_item:{item}", f"email_item:{uuid.uuid4()}")
+        )
+
+    r = client.post(f"/email/items/{item}/dismiss", headers=auth)
+    assert r.status_code == 200, r.text
+    with factory() as db:
+        statuses = {
+            a.id: a.status
+            for a in db.scalars(select(Approval).where(Approval.owner_id == owner))
+        }
+        superseded = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "approval.superseded",
+            )
+        ).all()
+    assert statuses == {waiting: "expired", unrelated: "pending"}
+    assert [(e.target, e.details) for e in superseded] == [
+        (f"approval:{waiting}", {"by": f"email_item:{item}"})
+    ]
+
+    r = client.post(f"/email/items/{item}/propose-event", json={}, headers=auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "not_allowed_when_dismissed")
 
 
 # --- disconnect = delete (#164) ------------------------------------------------------
@@ -2269,3 +2409,89 @@ def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
             is None
         )
     assert receipts[0].counts["checklist_items"] == 1
+
+
+def test_a_brief_posted_after_a_racing_disconnect_has_no_email_lines(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#509: the brief reads its lines, calls the model with no transaction
+    open, then posts. A disconnect in between deletes the email items and
+    redacts posted briefs; the brief posted after it must not carry the
+    deleted email's line."""
+    owner = _synced(factory, g_settings, fake, gmail_message("a4", html=BILL_HTML))
+    gateway, _ = _gateway(
+        _items({"date": "2025-12-15", "amount": "84.20", "currency": "USD"})
+    )
+    assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
+        "read:1"
+    )
+    seen: list[tuple[str, str]] = []
+
+    def disconnect_during_the_model_call(*args: Any) -> None:
+        seen.extend(args[-1])  # the lines read in the first transaction
+        disconnect(factory, g_settings, fake.client(), owner_id=owner, actor="user:t")
+        return None  # no model answer: the code-rendered brief of those lines
+
+    monkeypatch.setattr(daily, "_model_brief", disconnect_during_the_model_call)
+    with factory() as db, db.begin():
+        jobs.enqueue(db, owner_id=owner, kind="morning_brief", key="2025-12-14")
+    _in_thread(lambda: jobs.run_due(factory, daily.handlers(None, g_settings)))
+    # The race happened: the brief had read the email's line before the
+    # disconnect deleted it.
+    assert any(ref.startswith("email_item:") for ref, _ in seen)
+    with factory() as db:
+        job = db.scalars(select(Job).where(Job.kind == "morning_brief")).one()
+        posted = db.scalars(select(Message).where(Message.owner_id == owner)).all()
+        bodies = [m.body for m in posted]  # decrypted on load
+    assert job.status == "done"
+    assert bodies  # something was posted
+    assert not any("power.example" in b or "84.20" in b for b in bodies)
+
+
+def test_a_brief_posted_after_a_racing_disconnect_has_no_inbox_suggestion(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#509 review: a suggestion made from an email and accepted is on the
+    checklist as a ``commitment:`` line carrying email text. A disconnect
+    during the brief's model call deletes it; the brief posted after must
+    not carry its line."""
+    owner = _synced(factory, g_settings, fake, gmail_message("a5", html=BILL_HTML))
+    what = "Pay the power.example bill of USD 84.20"
+    with factory() as db, db.begin():
+        db.add(
+            Commitment(
+                owner_id=owner,
+                who="me",
+                what=what,
+                due=date(2025, 12, 14),
+                direction="by_me",
+                status="open",  # accepted by the owner
+                source_ref=f"email_item:{uuid.uuid4()}",
+            )
+        )
+    seen: list[tuple[str, str]] = []
+
+    def disconnect_during_the_model_call(*args: Any) -> None:
+        seen.extend(args[-1])
+        disconnect(factory, g_settings, fake.client(), owner_id=owner, actor="user:t")
+        return None
+
+    monkeypatch.setattr(daily, "_model_brief", disconnect_during_the_model_call)
+    with factory() as db, db.begin():
+        jobs.enqueue(db, owner_id=owner, kind="morning_brief", key="2025-12-14")
+    _in_thread(lambda: jobs.run_due(factory, daily.handlers(None, g_settings)))
+    assert any(ref.startswith("commitment:") for ref, _ in seen)  # it raced
+    with factory() as db:
+        job = db.scalars(select(Job).where(Job.kind == "morning_brief")).one()
+        posted = db.scalars(select(Message).where(Message.owner_id == owner)).all()
+        bodies = [m.body for m in posted]  # decrypted on load
+        assert db.scalar(select(Commitment.id)) is None  # the disconnect ran
+    assert job.status == "done"
+    assert bodies
+    assert not any("power.example" in b or "84.20" in b for b in bodies)

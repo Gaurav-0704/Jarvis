@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phase 12 mockup C: Console</title>
+<!-- Static mockup for Phase 12 Step A (#537). Self-contained: no external
+     fonts, scripts, images or requests. Sample data only. "Jarvis" is the
+     default assistant name; the real app uses the owner's setting. -->
+<style>
+:root {
+  --page: #d9dce1;
+  --bg: #f3f4f6;
+  --panel: #ffffff;
+  --panel-2: #eceef1;
+  --text: #111418;
+  --muted: #555b66;
+  --line: #d6d9df;
+  --accent: #0a7d8c;
+  --on-accent: #ffffff;
+  --green: #127a3e;
+  --amber: #8a5300;
+  --red: #b42318;
+  --blue: #1f5fbf;
+  --add-bg: #e6f4ea;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page: #050607; --bg: #101215; --panel: #171a1f; --panel-2: #1f232a;
+    --text: #e8eaed; --muted: #9aa1ad; --line: #2a2f37;
+    --accent: #22c3d6; --on-accent: #06181b;
+    --green: #4ade80; --amber: #fbbf24; --red: #ff8a80; --blue: #7cb1ff; --add-bg: #12261a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --page: #050607; --bg: #101215; --panel: #171a1f; --panel-2: #1f232a;
+  --text: #e8eaed; --muted: #9aa1ad; --line: #2a2f37;
+  --accent: #22c3d6; --on-accent: #06181b;
+  --green: #4ade80; --amber: #fbbf24; --red: #ff8a80; --blue: #7cb1ff; --add-bg: #12261a; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--page); color: var(--text); font: 15px/1.4 var(--font); padding: 24px 16px 48px; }
+.intro { max-width: 1240px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+.intro h1 { margin: 0 0 4px; font-size: 24px; }
+.intro p { margin: 0; color: var(--muted); max-width: 720px; }
+.toggle { font: 600 15px var(--font); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+.phones { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; }
+figure { margin: 0; }
+figcaption { text-align: center; color: var(--muted); margin-top: 12px; font-size: 14px; }
+.phone { width: min(390px, 100%); height: 844px; border-radius: 50px; border: 10px solid #111; overflow: hidden; background: var(--bg); box-shadow: 0 20px 50px rgba(0,0,0,.2); }
+.screen { height: 100%; display: flex; flex-direction: column; }
+.status { height: 47px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 6px 28px 0; font-weight: 600; }
+.status svg { width: 64px; height: 14px; fill: var(--text); }
+.top { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 4px 12px 8px; border-bottom: 1px solid var(--line); }
+.top h1 { margin: 0; font-size: 20px; font-weight: 700; }
+.top .sys { font: 12px var(--mono); color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.light { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.g { background: var(--green); } .a { background: var(--amber); } .r { background: var(--red); } .b { background: var(--blue); }
+.scroll { flex: 1; overflow-y: auto; scrollbar-width: none; padding: 10px 12px; }
+.cap { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 12px 2px 6px; display: flex; justify-content: space-between; }
+.cap span:last-child { font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-height: 64px; }
+.tile .n { font: 700 22px/1.1 var(--mono); font-variant-numeric: tabular-nums; }
+.tile .l { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; margin-top: 2px; }
+.tile.hot { border-color: var(--amber); }
+.table { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tr { display: grid; grid-template-columns: 10px 1fr auto; gap: 10px; align-items: center; padding: 0 10px; min-height: 44px; }
+.tr + .tr { border-top: 1px solid var(--line); }
+.tr .t { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tr .m { font: 12px var(--mono); color: var(--muted); }
+.tr .w { font: 12px var(--mono); color: var(--muted); text-align: right; }
+.seg { display: flex; background: var(--panel-2); border-radius: 8px; padding: 2px; margin-top: 12px; }
+.seg span { flex: 1; text-align: center; font-size: 13px; font-weight: 600; min-height: 36px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); }
+.seg span.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+.tabbar { flex: none; display: flex; border-top: 1px solid var(--line); background: var(--panel); padding: 4px 2px 26px; }
+.tab { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 48px; font-size: 11px; font-weight: 600; color: var(--muted); position: relative; }
+.tab svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tab.on { color: var(--accent); }
+.tab.on::before { content: ""; position: absolute; top: -5px; left: 30%; right: 30%; height: 2px; background: var(--accent); }
+.tab .badge { position: absolute; top: 2px; left: 54%; font: 700 11px/16px var(--mono); background: var(--amber); color: #1a1200; border-radius: 4px; padding: 0 5px; }
+/* Chat */
+.log { flex: 1; overflow: hidden; padding: 8px 12px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; }
+.entry .who { font: 600 12px var(--mono); color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.entry .who b { color: var(--text); }
+.entry .who.me b { color: var(--accent); }
+.entry .body { font-size: 15px; margin-top: 2px; padding-left: 10px; border-left: 2px solid var(--line); }
+.entry.bot .body { border-left-color: var(--accent); }
+sup.fn { font: 700 11px var(--mono); color: var(--accent); background: var(--panel-2); border-radius: 4px; padding: 1px 4px; margin-left: 2px; }
+.vline { margin-top: 4px; padding-left: 12px; font: 12px var(--mono); color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.vline .ok { color: var(--green); font-weight: 700; }
+.running { font: 12px var(--mono); color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.bar { flex: 1; height: 3px; background: var(--panel-2); border-radius: 2px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 40%; background: var(--accent); animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+.composer { flex: none; display: flex; gap: 6px; padding: 8px 10px 28px; border-top: 1px solid var(--line); background: var(--panel); }
+.composer .f { flex: 1; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: center; padding: 0 10px; color: var(--muted); font-size: 15px; background: var(--bg); }
+.composer .s { min-width: 64px; min-height: 44px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 700; display: grid; place-items: center; }
+/* Approval detail */
+.crumb { font-size: 14px; color: var(--accent); }
+.kv { display: grid; grid-template-columns: 96px 1fr; }
+.kv > div { padding: 8px 10px; font-size: 14px; min-height: 36px; border-top: 1px solid var(--line); }
+.kv > div:nth-child(-n+2) { border-top: none; }
+.kv .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+.kv .mono { font: 13px var(--mono); }
+.riskv { color: var(--amber); font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.lv { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.lv span { font: 700 12px var(--mono); border: 1px solid var(--green); color: var(--green); border-radius: 4px; padding: 1px 5px; }
+.diff { font: 13px/1.5 var(--mono); }
+.diff .h { display: flex; justify-content: space-between; padding: 6px 10px; color: var(--muted); border-bottom: 1px solid var(--line); font-size: 12px; }
+.diff .ln { display: grid; grid-template-columns: 16px 64px 1fr; padding: 3px 10px; background: var(--add-bg); }
+.diff .ln + .ln { border-top: 1px solid var(--panel); }
+.diff .p { color: var(--green); font-weight: 700; }
+.diff .fk { color: var(--muted); }
+.note { font-size: 13px; color: var(--muted); margin: 8px 2px 0; }
+.note b { color: var(--text); }
+.pinned { flex: none; display: flex; gap: 8px; padding: 10px 12px 28px; border-top: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+.pinned .rej { flex: 1; min-height: 48px; border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; font-weight: 700; color: var(--red); }
+.pinned .ok { flex: 2; min-height: 48px; border-radius: 8px; background: var(--accent); color: var(--on-accent); display: flex; gap: 8px; align-items: center; justify-content: center; font-weight: 700; }
+.pinned .ok svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; }
+.pinned .hint { flex-basis: 100%; text-align: center; font-size: 12px; color: var(--muted); }
+.notes { max-width: 1240px; margin: 32px auto 0; color: var(--muted); font-size: 14px; }
+.notes li { margin: 4px 0; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="intro">
+  <div>
+    <h1>Direction C: Console</h1>
+    <p>A dense control room. Numbers first, status lights, monospace for ids, payloads and times, hairline borders and almost no motion. 44 pt rows are kept; the density comes from fewer wrappers. Shown at iPhone width (390 pt).</p>
+  </div>
+  <button class="toggle" type="button" data-toggle>Light / Dark</button>
+</header>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="i-records" viewBox="0 0 24 24"><path d="M6 3.5h9l3 3v14H6z"/><path d="M9 11h6M9 15h6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></symbol>
+  <symbol id="i-status" viewBox="0 0 64 14"><rect x="0" y="6" width="3" height="6" rx="1"/><rect x="5" y="4" width="3" height="8" rx="1"/><rect x="10" y="2" width="3" height="10" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/><rect x="36" y="1" width="24" height="12" rx="3" fill="none" stroke="currentColor"/><rect x="38" y="3" width="17" height="8" rx="1.5"/><rect x="61" y="5" width="2" height="4" rx="1"/></symbol>
+</svg>
+
+<main class="phones">
+  <!-- 1. Home -->
+  <figure>
+    <div class="phone"><div class="screen">
+      <div class="status"><span>9:41</span><svg><use href="#i-status"/></svg></div>
+      <div class="top"><h1>Home</h1><span class="sys"><span class="light g"></span>laptop online · 09:41</span></div>
+      <div class="scroll">
+        <div class="tiles">
+          <div class="tile hot"><div class="n">2</div><div class="l"><span class="light a"></span>approvals</div></div>
+          <div class="tile"><div class="n">1</div><div class="l"><span class="light b"></span>due today</div></div>
+          <div class="tile"><div class="n">5</div><div class="l">open tasks</div></div>
+          <div class="tile"><div class="n">OK</div><div class="l"><span class="light g"></span>guardian</div></div>
+          <div class="tile"><div class="n">$0.41</div><div class="l">spend today</div></div>
+          <div class="tile"><div class="n">3</div><div class="l">suggestions</div></div>
+        </div>
+        <div class="cap"><span>Queue</span><span>oldest first</span></div>
+        <div class="table">
+          <div class="tr"><span class="light a"></span><div><div class="t">Gmail draft: reply to Sam</div><div class="m">email.draft · medium</div></div><span class="w">9m</span></div>
+          <div class="tr"><span class="light g"></span><div><div class="t">Calendar hold: Friday review</div><div class="m">calendar.event · low</div></div><span class="w">22m</span></div>
+          <div class="tr"><span class="light b"></span><div><div class="t">Send Priya the venue list</div><div class="m">you promised · due 18:00</div></div><span class="w">today</span></div>
+        </div>
+        <div class="cap"><span>Today</span><span>2 events</span></div>
+        <div class="table">
+          <div class="tr"><span class="light b"></span><div class="t">Design review</div><span class="w">10:00–11:00</span></div>
+          <div class="tr"><span class="light b"></span><div class="t">Dentist</div><span class="w">14:30–15:15</span></div>
+        </div>
+        <div class="seg"><span class="on">Open</span><span>Done</span><span>All</span></div>
+        <div class="table" style="margin-top:6px">
+          <div class="tr"><span class="light b"></span><div><div class="t">Plan Q1 content calendar</div><div class="m">business · 2 drafts</div></div><span class="w">2d</span></div>
+          <div class="tr"><span class="light b"></span><div><div class="t">Renew passport</div><div class="m">personal</div></div><span class="w">5d</span></div>
+        </div>
+      </div>
+      <nav class="tabbar">
+        <span class="tab on"><svg><use href="#i-home"/></svg>Home</span>
+        <span class="tab"><svg><use href="#i-chat"/></svg>Chat</span>
+        <span class="tab"><svg><use href="#i-queue"/></svg><span class="badge">3</span>Queue</span>
+        <span class="tab"><svg><use href="#i-records"/></svg>Records</span>
+        <span class="tab"><svg><use href="#i-gear"/></svg>Settings</span>
+      </nav>
+    </div></div>
+    <figcaption>Home: tiles, the queue and today as tables</figcaption>
+  </figure>
+
+  <!-- 2. Chat -->
+  <figure>
+    <div class="phone"><div class="screen">
+      <div class="status"><span>9:41</span><svg><use href="#i-status"/></svg></div>
+      <div class="top"><h1>Chat</h1><span class="sys"><span class="light g"></span>Jarvis</span></div>
+      <div class="log">
+        <div class="entry"><div class="who me"><b>You</b>09:30</div><div class="body">Draft a reply to Sam saying Friday at 3 pm works.</div></div>
+        <div class="entry bot"><div class="who"><b>Jarvis</b>09:31</div><div class="body">I drafted a reply to Sam confirming Friday at 3 pm<sup class="fn">1</sup>. It's in the queue. Nothing is sent.</div>
+          <div class="vline"><span class="ok">✓ verified</span> L0 L1 L2 · high · [1] email 7 Dec · [2] calendar</div></div>
+        <div class="entry"><div class="who me"><b>You</b>09:33</div><div class="body">What did Priya ask for last week?</div></div>
+        <div class="entry bot"><div class="who"><b>Jarvis</b>09:33</div><div class="body">The list of venues for the offsite, by Wednesday<sup class="fn">1</sup>.</div>
+          <div class="vline"><span class="ok">✓ verified</span> L0 L1 L2 · high · [1] email 2 Dec</div></div>
+        <div class="entry"><div class="who me"><b>You</b>09:40</div><div class="body">Remind me tomorrow at 9.</div></div>
+        <div class="running">task running <span class="bar"><i></i></span> 4s</div>
+      </div>
+      <div class="composer"><span class="f">Message</span><span class="s">Send</span></div>
+      <nav class="tabbar">
+        <span class="tab"><svg><use href="#i-home"/></svg>Home</span>
+        <span class="tab on"><svg><use href="#i-chat"/></svg>Chat</span>
+        <span class="tab"><svg><use href="#i-queue"/></svg><span class="badge">3</span>Queue</span>
+        <span class="tab"><svg><use href="#i-records"/></svg>Records</span>
+        <span class="tab"><svg><use href="#i-gear"/></svg>Settings</span>
+      </nav>
+    </div></div>
+    <figcaption>Chat: a labelled log with footnote sources</figcaption>
+  </figure>
+
+  <!-- 3. Approval -->
+  <figure>
+    <div class="phone"><div class="screen">
+      <div class="status"><span>9:41</span><svg><use href="#i-status"/></svg></div>
+      <div class="top"><span class="crumb">‹ Queue</span><span class="sys">approval 1 of 2</span></div>
+      <div class="scroll">
+        <h2 style="margin:4px 2px 10px;font-size:19px">Gmail draft: reply to Sam</h2>
+        <div class="table kv">
+          <div class="k">Risk</div><div class="riskv"><span class="light a"></span>Medium · writes to Gmail</div>
+          <div class="k">Verifier</div><div><div class="lv"><span>L0 ✓</span><span>L1 ✓</span><span>L2 ✓</span>&nbsp;high</div></div>
+          <div class="k">Source</div><div class="mono">email · sam@example.com · 7 Dec</div>
+          <div class="k">Action</div><div class="mono">email.draft.create</div>
+          <div class="k">Target</div><div class="mono">gmail draft</div>
+          <div class="k">Expires</div><div class="mono">in 23h 02m</div>
+        </div>
+        <div class="cap"><span>Diff</span><span>3 fields added</span></div>
+        <div class="table diff">
+          <div class="h"><span>new draft</span><span>not sent</span></div>
+          <div class="ln"><span class="p">+</span><span class="fk">to</span><span>sam@example.com</span></div>
+          <div class="ln"><span class="p">+</span><span class="fk">subject</span><span>Re: Friday review</span></div>
+          <div class="ln"><span class="p">+</span><span class="fk">body</span><span>Hi Sam, Friday at 3 pm works for me. See you then.</span></div>
+        </div>
+        <p class="note"><b>Draft only. Not sent.</b> Nobody is contacted.</p>
+      </div>
+      <div class="pinned">
+        <span class="rej">Reject</span>
+        <span class="ok"><svg><use href="#i-key"/></svg>Approve with passkey</span>
+        <span class="hint">Your passkey signs exactly what is shown above.</span>
+      </div>
+    </div></div>
+    <figcaption>Approval: a key-value table, verifier levels and a monospace diff</figcaption>
+  </figure>
+</main>
+
+<section class="notes">
+  <ul>
+    <li>Queue rows open this detail view; there is no approve in the list. High risk adds an "I've read what will be sent" tick before Approve. Approve always asks for the passkey.</li>
+    <li>Status lights always come with a word. Rows stay 44 pt tall. At large text sizes the tiles become one column. Use the button above for light and dark.</li>
+    <li>Sample data only. "Jarvis" is the default assistant name; the app uses the owner's setting.</li>
+  </ul>
+</section>
+
+<script>
+  // Light / Dark toggle for comparing; nothing is stored or sent.
+  document.querySelector('[data-toggle]').addEventListener('click', function () {
+    var root = document.documentElement;
+    var dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+</script>
+</body>
+</html>

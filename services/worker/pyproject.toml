@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-worker"
+version = "0.0.1"
+description = "Laptop side of the relay (ADR 0030 Design A): an outbound-only, key-authenticated connector."
+requires-python = ">=3.13"
+license = "MIT"
+# Direct dependencies, pinned. The lock (shared with the relay) is
+# services/relay/requirements.txt.
+dependencies = [
+  "jarvis-relay==0.0.1",
+  "cryptography==50.0.2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_worker"]

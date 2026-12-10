@@ -109,6 +109,21 @@ describe('Inbox (#391)', () => {
     expect(READ_LABEL.failed!.label).toBe('Couldn’t be read');
   });
 
+  it('marks closed items, so none reads as open (#160)', async () => {
+    await mount([
+      email({
+        items: [
+          { ...BILL, status: 'done' },
+          { ...BILL, id: 'i2', status: 'dismissed' },
+          { ...BILL, id: 'i3' },
+        ],
+      }),
+    ]);
+    expect(screen.getByText('Bill USD 84.20, due 2026-12-20 (done)')).toBeTruthy();
+    expect(screen.getByText('Bill USD 84.20, due 2026-12-20 (dismissed)')).toBeTruthy();
+    expect(screen.getByText('Bill USD 84.20, due 2026-12-20')).toBeTruthy();
+  });
+
   it('says what to do when there are no emails', async () => {
     await mount([]);
     expect(screen.getByText('No emails yet')).toBeTruthy();

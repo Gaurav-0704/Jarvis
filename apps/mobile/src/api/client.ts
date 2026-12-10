@@ -519,6 +519,15 @@ export class ApiClient {
     );
   }
 
+  /** Close an open email item (#160): done, or dismissed. It leaves the
+   * checklist, briefs and nudges; the core records it in the activity log. */
+  closeEmailItem(itemId: string, how: 'done' | 'dismiss') {
+    return this.request<EmailView['items'][number]>(
+      'POST',
+      `/email/items/${encodeURIComponent(itemId)}/${how}`,
+    );
+  }
+
   /** Propose reading up to five web pages for research (ADR 0028). Nothing
    * is fetched until the owner signs the card; then only the executor fetches. */
   proposeWebFetch(urls: string[], taskId?: string) {
@@ -942,6 +951,122 @@ export class ApiClient {
     );
   }
 
+  /** Free/busy with a paired assistant (Phase 10 slice 4c). */
+  peerFreeBusy(id: string) {
+    return this.request<FreeBusy>('GET', `/federation/peers/${encodeURIComponent(id)}/freebusy`);
+  }
+
+  /** Propose the standing approval to answer this peer's free/busy
+   * questions (busy times only). Signed in Approvals. */
+  shareFreeBusy(id: string, rule: Partial<FreeBusyRule> = {}) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/freebusy/standing`,
+      rule,
+    );
+  }
+
+  /** Stop answering this peer at once (no passkey). */
+  stopFreeBusy(id: string) {
+    return this.request<void>(
+      'DELETE',
+      `/federation/peers/${encodeURIComponent(id)}/freebusy/standing`,
+    );
+  }
+
+  /** Ask this peer when its owner is busy: a proposal for a passkey approval. */
+  askFreeBusy(id: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/freebusy/query`,
+    );
+  }
+
+  /** Meeting requests with a paired assistant, either way (slice 4d). */
+  peerMeetings(id: string) {
+    return this.request<Meetings>('GET', `/federation/peers/${encodeURIComponent(id)}/meetings`);
+  }
+
+  /** Propose asking this peer's owner to meet at a time free in their
+   * latest busy times. Signed in Approvals; covers your own hold too. */
+  proposeMeeting(id: string, start: string, end: string) {
+    return this.request<{ approval_id: string; meeting_id: string }>(
+      'POST',
+      `/federation/peers/${encodeURIComponent(id)}/meetings`,
+      { start, end },
+    );
+  }
+
+  /** Propose accepting a received request: a hold on your calendar, then the reply. */
+  acceptMeeting(meetingId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/meetings/${encodeURIComponent(meetingId)}/accept`,
+    );
+  }
+
+  /** Cancel a request you proposed, until it is sent. No passkey. */
+  cancelMeeting(meetingId: string) {
+    return this.request<void>(
+      'POST',
+      `/federation/meetings/${encodeURIComponent(meetingId)}/cancel`,
+    );
+  }
+
+  /** Propose declining a received request: the reply only. */
+  declineMeeting(meetingId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/meetings/${encodeURIComponent(meetingId)}/decline`,
+    );
+  }
+
+  // Shared lists with a Partner peer (Phase 10 slice 4e). A change is sent
+  // and applied only once signed; a peer's change only by your signed apply.
+  peerLists(id: string) {
+    return this.request<SharedLists>('GET', `/federation/peers/${encodeURIComponent(id)}/lists`);
+  }
+
+  /** Start a list to share with this Partner peer. Nothing is sent yet. */
+  newList(id: string, name: string) {
+    return this.request<SharedList>('POST', `/federation/peers/${encodeURIComponent(id)}/lists`, {
+      name,
+    });
+  }
+
+  /** Propose a change to a shared list (signed in Approvals). */
+  changeList(listId: string, ops: ListOpIn[]) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/lists/${encodeURIComponent(listId)}/changes`,
+      { ops },
+    );
+  }
+
+  /** Propose applying a change the peer sent (signed in Approvals). */
+  applyListChange(changeId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/list-changes/${encodeURIComponent(changeId)}/apply`,
+    );
+  }
+
+  /** Propose sending a failed change again, unchanged (same lines). */
+  sendListAgain(approvalId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/list-retries/${encodeURIComponent(approvalId)}/again`,
+    );
+  }
+
+  /** Decline a change the peer sent. No passkey; the peer isn't told. */
+  declineListChange(changeId: string) {
+    return this.request<void>(
+      'POST',
+      `/federation/list-changes/${encodeURIComponent(changeId)}/decline`,
+    );
+  }
+
   // Engineering items (Phase 7, #212, #214): read, discard, and propose
   // filing (an approval card; the executor files only after a passkey).
   engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
@@ -1150,6 +1275,125 @@ export interface PeerMessage {
   words: number;
   text: string;
   untrusted: true;
+}
+
+/** What the owner shares with one peer: days ahead, the owner's hours
+ * (minutes from local midnight) and the daily cap. */
+export interface FreeBusyRule {
+  days: number;
+  day_start: number;
+  day_end: number;
+  max_per_day: number;
+}
+
+/** Free/busy with one paired assistant (Phase 10 slice 4c). ``latest`` is
+ * the peer's newest answer: busy times only, with its source. */
+export interface FreeBusy {
+  standing: (FreeBusyRule & { approval_id: string; status: 'pending' | 'approved' }) | null;
+  answered_today: number;
+  refused_today: number;
+  latest: {
+    id: string;
+    ref: string;
+    received_at: string;
+    start: string;
+    end: string;
+    busy: [string, string][];
+  } | null;
+}
+
+/** A meeting request with a paired assistant (Phase 10 slice 4d). `ref` is
+ * your request approval (sent) or the request as it arrived (received). */
+export interface Meeting {
+  id: string;
+  role: 'sent' | 'received';
+  status:
+    | 'open'
+    | 'answering'
+    | 'accepted'
+    | 'declined'
+    | 'cancelled'
+    | 'holding'
+    | 'held'
+    | 'failed';
+  reason: string | null;
+  start: string;
+  end: string;
+  created_at: string;
+  replied_at: string | null;
+  ref: string;
+  approval_status: string | null;
+  sent: boolean;
+  can_answer: boolean;
+}
+
+export interface Meetings {
+  meetings: Meeting[];
+}
+
+/** A line of a shared list (Phase 10 slice 4e). `ref` is the approval that
+ * added it, or the peer's change it came in (`peer_message:`, their text). */
+export interface SharedListItem {
+  item_id: string;
+  text: string;
+  done: boolean;
+  ref: string;
+}
+
+export interface SharedList {
+  id: string;
+  list_id: string;
+  name: string;
+  origin: 'mine' | 'theirs';
+  items: SharedListItem[];
+}
+
+export interface ListOp {
+  op: 'add' | 'done' | 'remove';
+  item: string;
+  text?: string | null;
+  done?: boolean | null;
+  /** For a tick or removal: the line on your copy it affects (null: not there). */
+  line?: string | null;
+}
+
+export type ListOpIn =
+  | { op: 'add'; text: string }
+  | { op: 'done'; item: string; done: boolean }
+  | { op: 'remove'; item: string };
+
+/** A change the peer sent: shown as data, applied only by your signed apply. */
+export interface ListChange {
+  id: string;
+  list_id: string;
+  name: string;
+  ops: ListOp[];
+  status: 'open' | 'applying' | 'applied' | 'declined' | 'failed';
+  reason: string | null;
+  /** Once applied: lines that didn't match your copy (the copies may differ). */
+  skipped: number | null;
+  created_at: string;
+  ref: string;
+  approval_status: string | null;
+  can_apply: boolean;
+}
+
+/** A change you signed that failed (their assistant may have it already) or
+ * that their assistant refused (it doesn't have it). */
+export interface UnsentListChange {
+  approval_id: string;
+  list_id: string;
+  name: string;
+  ops: ListOp[];
+  error: string | null;
+  /** Their assistant answered and refused it, so it doesn't have it. */
+  refused: boolean;
+}
+
+export interface SharedLists {
+  lists: SharedList[];
+  changes: ListChange[];
+  unsent: UnsentListChange[];
 }
 
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,

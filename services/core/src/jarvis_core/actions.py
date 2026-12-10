@@ -11,13 +11,22 @@ owner's own emergency call); stop-all outbound stops every kind.
 from __future__ import annotations
 
 import re
+import secrets
+import string
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from jarvis_core.google.connection import CALENDAR_APP, GMAIL_COMPOSE
 from jarvis_core.google.mail import MESSAGE_ID
@@ -358,6 +367,251 @@ class FederationMessage(BaseModel):
         return value
 
 
+# Free/busy (Phase 10 slice 4c, D6, D7): blocks are on a 15-minute grid.
+FREEBUSY_GRID_MINUTES = 15
+FREEBUSY_MAX_DAYS = 28
+
+
+class FreeBusyQuery(BaseModel):
+    """Ask a paired assistant when its owner is busy (Phase 10 slice 4c). It
+    carries nothing of this owner's, but it is still a send to someone else:
+    one signed approval per query (rule 1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+
+
+class FreeBusyRule(BaseModel):
+    """The standing approval to answer one peer's free/busy queries (D7,
+    ADR 0038's standing mode): which peer, how many days ahead, the owner's
+    hours (minutes from local midnight, on the 15-minute grid) and a daily
+    cap. The owner signs it once; the executor re-verifies it before every
+    answer. An answer holds busy blocks only, from the Jarvis calendar and
+    the hours outside the owner's day (D6): no titles, places, attendees or
+    calendar names."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+    days: int = Field(default=14, ge=1, le=FREEBUSY_MAX_DAYS)
+    day_start: int = Field(default=8 * 60, ge=0, le=24 * 60)
+    day_end: int = Field(default=20 * 60, ge=0, le=24 * 60)
+    # At most the per-recipient daily outbound limit (#70), so the rule
+    # never promises more than the executor would send.
+    max_per_day: int = Field(default=5, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _hours(self) -> FreeBusyRule:
+        grid = FREEBUSY_GRID_MINUTES
+        if self.day_start % grid or self.day_end % grid:
+            msg = "the hours must be on the 15-minute grid"
+            raise ValueError(msg)
+        if self.day_start >= self.day_end:
+            msg = "the day must start before it ends"
+            raise ValueError(msg)
+        return self
+
+
+# Meetings (Phase 10 slice 4d, D8): a hold on each owner's own Jarvis
+# calendar, made by each side's executor. Never attendees, never a Google
+# invitation: nobody's Google emails anyone.
+MEETING_MIN = timedelta(minutes=15)
+MEETING_MAX = timedelta(hours=8)
+
+
+class _Hold(BaseModel):
+    """The hold an owner signs for: a title made by code, the times on the
+    15-minute grid, and the owner's own time zone."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1, max_length=200)
+    start: datetime
+    end: datetime
+    time_zone: str = Field(max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        return _one_line(value, "title")
+
+    @field_validator("time_zone")
+    @classmethod
+    def _zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            msg = "time_zone must be an IANA zone"
+            raise ValueError(msg) from None
+        return value
+
+    @model_validator(mode="after")
+    def _times(self) -> _Hold:
+        if self.start.tzinfo is None or self.end.tzinfo is None:
+            msg = "start and end need a time zone offset"
+            raise ValueError(msg)
+        grid = FREEBUSY_GRID_MINUTES * 60
+        if int(self.start.timestamp()) % grid or int(self.end.timestamp()) % grid:
+            msg = "a meeting is on the 15-minute grid"
+            raise ValueError(msg)
+        if not MEETING_MIN <= self.end - self.start <= MEETING_MAX:
+            msg = "a meeting lasts 15 minutes to 8 hours"
+            raise ValueError(msg)
+        return self
+
+    def hold(self) -> CalendarEventDraft:
+        """The event the executor writes: no attendees (D8)."""
+        return CalendarEventDraft(
+            title=self.title, start=self.start, end=self.end, time_zone=self.time_zone
+        )
+
+
+class MeetingRequest(_Hold):
+    """Ask a paired assistant's owner to meet (slice 4d). One signed approval
+    covers sending the request (the times only) and, if the peer's owner
+    accepts in time, the hold on this owner's own Jarvis calendar."""
+
+    peer_id: uuid.UUID
+
+
+class MeetingAccept(_Hold):
+    """Accept a peer's meeting request: the hold on this owner's own Jarvis
+    calendar, then the reply. Nothing is added without this signature."""
+
+    meeting_id: uuid.UUID
+    peer_id: uuid.UUID
+
+
+class MeetingDecline(BaseModel):
+    """Decline a peer's meeting request: the reply only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    meeting_id: uuid.UUID
+    peer_id: uuid.UUID
+
+
+# Shared lists with a Partner peer (Phase 10 slice 4e, D5). Ids are made by
+# code: 24 lower-case letters (about 113 bits), so the DLP filter, which
+# redacts digit runs, never touches them. Names and lines are one line.
+LIST_NAME_MAX = 60
+LIST_TEXT_MAX = 200
+LIST_OPS_MAX = 20
+_LIST_ID = re.compile(r"[a-z]{24}")
+_LINE_BREAKS = re.compile("[\u0085\u2028\u2029]")
+
+
+def new_list_id() -> str:
+    """A new list or line id."""
+    return "".join(secrets.choice(string.ascii_lowercase) for _ in range(24))
+
+
+def _list_id(value: str) -> str:
+    if not _LIST_ID.fullmatch(value):
+        msg = "id must be 24 lower-case letters"
+        raise ValueError(msg)
+    return value
+
+
+ListId = Annotated[str, AfterValidator(_list_id)]
+
+
+def list_text(value: str, field: str) -> str:
+    """A list name or line: one line, not blank (slice 4e). Unicode line
+    and paragraph separators count as a second line; tabs become spaces
+    (review of #548)."""
+    value = value.replace("\t", " ")
+    _one_line(value, field)
+    if _LINE_BREAKS.search(value):
+        msg = f"{field} must be one line"
+        raise ValueError(msg)
+    if not value.strip():
+        msg = f"{field} must not be blank"
+        raise ValueError(msg)
+    return value
+
+
+class ListAdd(BaseModel):
+    """Add a line."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    op: Literal["add"]
+    item: ListId
+    text: str = Field(min_length=1, max_length=LIST_TEXT_MAX)
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        return list_text(value, "text")
+
+
+class ListDone(BaseModel):
+    """Tick a line, or untick it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    op: Literal["done"]
+    item: ListId
+    done: bool
+
+
+class ListRemove(BaseModel):
+    """Remove a line."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    op: Literal["remove"]
+    item: ListId
+
+
+ListOp = Annotated[ListAdd | ListDone | ListRemove, Field(discriminator="op")]
+
+
+class ListChange(BaseModel):
+    """A change to a list shared with a Partner peer (slice 4e, D5): sent to
+    the peer, then applied to this owner's own copy. One signed approval per
+    change (rule 1); outbound DLP runs on the text when proposed and again
+    before sending. The peer's owner applies it only by their own approval."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    peer_id: uuid.UUID
+    list_id: ListId
+    name: str = Field(min_length=1, max_length=LIST_NAME_MAX)
+    ops: tuple[ListOp, ...] = Field(min_length=1, max_length=LIST_OPS_MAX)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return list_text(value, "name")
+
+    @model_validator(mode="after")
+    def _one_op_per_item(self) -> ListChange:
+        items = [op.item for op in self.ops]
+        if len(set(items)) != len(items):
+            msg = "one change per line at a time"
+            raise ValueError(msg)
+        return self
+
+    def wire(self) -> dict[str, Any]:
+        """The envelope payload: the list, its name and the changes only."""
+        return {
+            "list": self.list_id,
+            "name": self.name,
+            "ops": [op.model_dump(mode="json") for op in self.ops],
+        }
+
+
+class ListApply(ListChange):
+    """Apply a change a Partner peer sent to this owner's own copy of the
+    list: a local write, nothing is sent. It carries the change as shown to
+    the owner; the executor checks it is the one that arrived."""
+
+    change_id: uuid.UUID
+
+
 # GitHub issues filed from Engineering items (Phase 7 slice 2, ADR 0040).
 ISSUE_LABELS = ("fix", "feature", "owner-only-review", "from-assistant")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
@@ -448,8 +702,20 @@ class ActionKind:
             return [f"test-number:{payload.number_id}"]
         if isinstance(payload, (FederationMessage, FederationAccept)):
             return [f"peer:{payload.peer_id}"]
-        if isinstance(payload, FederationUnpairNotice):
+        if isinstance(payload, (FederationUnpairNotice, FreeBusyQuery)):
             return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, (MeetingRequest, MeetingAccept, MeetingDecline)):
+            return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, ListApply):
+            # Nothing is sent: its own key, so applying never uses up the
+            # owner's sends to that peer.
+            return [f"lists:{payload.peer_id}"]
+        if isinstance(payload, ListChange):
+            return [f"peer:{payload.peer_id}"]
+        if isinstance(payload, FreeBusyRule):
+            # Its own key: answers never use up the owner's messages to
+            # that peer (#70 per-recipient limits).
+            return [f"freebusy:{payload.peer_id}"]
         if isinstance(payload, FederationPair):
             return ["federation:pairing"]
         if isinstance(payload, FederationKeyRotation):
@@ -493,8 +759,36 @@ KINDS: dict[str, ActionKind] = {
     "call.owner_emergency": ActionKind(
         "call.owner_emergency", StandingCallRule, None, owner_alarm=True, risk="high"
     ),
+    # Phase 10 slice 4c: ask a peer for free/busy (once), and answer one
+    # peer's queries (standing only; the kill switch stops it).
+    "federation.freebusy_query": ActionKind(
+        "federation.freebusy_query", FreeBusyQuery, None, risk="low"
+    ),
+    "federation.freebusy_answer": ActionKind(
+        "federation.freebusy_answer", FreeBusyRule, None, risk="medium"
+    ),
+    # Phase 10 slice 4d (D8): a meeting request, and the answer to one. The
+    # request and the accept each cover a hold on the signer's own Jarvis
+    # calendar, so they need its scope; a decline is a reply only.
+    "federation.meeting_request": ActionKind(
+        "federation.meeting_request", MeetingRequest, CALENDAR_APP, risk="medium"
+    ),
+    "federation.meeting_accept": ActionKind(
+        "federation.meeting_accept", MeetingAccept, CALENDAR_APP, risk="medium"
+    ),
+    "federation.meeting_decline": ActionKind(
+        "federation.meeting_decline", MeetingDecline, None, risk="low"
+    ),
+    # Slice 4e (D5): a change sent to a Partner peer, and applying one the
+    # peer sent (a local write).
+    "federation.list_change": ActionKind(
+        "federation.list_change", ListChange, None, risk="medium"
+    ),
+    "federation.list_apply": ActionKind(
+        "federation.list_apply", ListApply, None, risk="low"
+    ),
 }
-STANDING_KINDS = frozenset({"call.owner_emergency"})
+STANDING_KINDS = frozenset({"call.owner_emergency", "federation.freebusy_answer"})
 
 
 def parse_payload(action: str, data: dict[str, Any]) -> BaseModel:

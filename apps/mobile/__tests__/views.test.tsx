@@ -1,16 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
+import { AppState, Platform } from 'react-native';
 
 import type { ActivityEntry, ApiClient, Approval, CalendarEvent, Decision, Me, Task } from '@/api/client';
 import { ApprovalCard, NOT_YET } from '@/approvals/ApprovalCard';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { groupByDay } from '@/calendar';
+import { PULL_DISTANCE } from '@/refresh/usePullToRefresh';
 import { actionLabel } from '@/format';
 
 import ActivityScreen from '../app/(tabs)/activity';
 import ApprovalsScreen from '../app/(tabs)/approvals';
-import CalendarScreen from '../app/(tabs)/calendar';
+import CalendarScreen, { emptyBody } from '../app/(tabs)/calendar';
 import DecisionsScreen from '../app/(tabs)/decisions';
 import TasksScreen from '../app/(tabs)/tasks';
 
@@ -206,5 +208,114 @@ describe('Calendar', () => {
     await waitFor(() => expect(screen.getByText('Nothing in the next two weeks')).toBeTruthy());
     const [start, end] = calendarEvents.mock.calls[0] as unknown as [Date, Date];
     expect(Math.round((end.getTime() - start.getTime()) / 86_400_000)).toBe(14);
+  });
+
+  const os = Platform.OS;
+  beforeEach(() => {
+    Platform.OS = 'web'; // the switches are in the web app's Settings
+  });
+  afterEach(() => {
+    Platform.OS = os;
+  });
+  const status = (over: object) => ({ connected: true, status: 'active', calendar_enabled: false, ...over });
+  const calendar = (googleStatus: jest.Mock) =>
+    mount(<CalendarScreen />, { calendarEvents: jest.fn(async () => []), googleStatus } as unknown as Partial<ApiClient>);
+
+  it.each([
+    [{ calendar_enabled: true }, 'Events you approve for the assistant’s calendar appear here.'],
+    [{}, 'Calendar access is off. To see its events here, turn on the assistant’s calendar in Settings, under Gmail.'],
+    [{ connected: false, status: null }, 'Google isn’t connected. Connect Gmail in Settings, under Gmail, then turn on the assistant’s calendar.'],
+    // The stored scope still says calendar, but Google no longer accepts it.
+    [{ status: 'needs_reconnect', calendar_enabled: true }, 'Google no longer accepts the connection. Disconnect and connect again in Settings, under Gmail.'],
+  ])('the empty state follows the calendar state (%o, #375)', async (over, body) => {
+    await calendar(jest.fn(async () => status(over)));
+    expect(await screen.findByText(body)).toBeTruthy();
+    expect(screen.queryByText(/once calendar access is connected/)).toBeNull();
+  });
+
+  it('claims nothing while the status loads or when it can’t be read (#375)', async () => {
+    let fail: (e: Error) => void = () => undefined;
+    await calendar(jest.fn(() => new Promise((_resolve, reject) => (fail = reject))));
+    const neutral = 'Events on the assistant’s calendar appear here.';
+    expect(await screen.findByText(neutral)).toBeTruthy(); // still loading
+    await act(async () => fail(new Error('offline')));
+    expect(screen.getByText(neutral)).toBeTruthy();
+    expect(screen.queryByText(/approve|is off|isn’t connected/)).toBeNull();
+  });
+
+  it('on native, points to the web app, where the switches are (#375)', () => {
+    expect(emptyBody('off', false)).toBe(
+      'Calendar access is off. To see its events here, turn on the assistant’s calendar in the web app, under Settings › Gmail.',
+    );
+    expect(emptyBody('not_connected', false)).toMatch(/^Google isn’t connected. Connect Gmail in the web app/);
+  });
+
+  it('an empty agenda can be pulled to re-check the calendar access (#582)', async () => {
+    const googleStatus = jest
+      .fn()
+      .mockResolvedValueOnce(status({}))
+      .mockResolvedValue(status({ calendar_enabled: true }));
+    await calendar(googleStatus);
+    const off = await screen.findByText(/Calendar access is off/);
+    let list = off.parent;
+    while (list && !list.props.onTouchEnd) list = list.parent;
+    if (!list) throw new Error('the empty agenda is not pullable');
+    const at = (pageY: number) => ({ nativeEvent: { pageY, touches: [{ pageY }] } });
+    await fireEvent(list, 'touchStart', at(0));
+    await fireEvent(list, 'touchMove', at(PULL_DISTANCE + 5));
+    await act(async () => {
+      await fireEvent(list, 'touchEnd');
+    });
+    expect(googleStatus).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('Events you approve for the assistant’s calendar appear here.')).toBeTruthy();
+  });
+
+  it('a pull re-reads the calendar access as well as the events (#582)', async () => {
+    const googleStatus = jest
+      .fn()
+      .mockResolvedValueOnce(status({}))
+      .mockResolvedValue(status({ calendar_enabled: true }));
+    const calendarEvents = jest
+      .fn()
+      .mockResolvedValueOnce([ev('a', '2099-01-01T09:00:00')])
+      .mockResolvedValue([]);
+    await mount(<CalendarScreen />, { calendarEvents, googleStatus } as unknown as Partial<ApiClient>);
+    await screen.findByText('a');
+    // The web pull: a touch dragged down from the top of the agenda.
+    let list = screen.getByText('a').parent;
+    while (list && !list.props.onTouchEnd) list = list.parent;
+    if (!list) throw new Error('no pullable list');
+    const at = (pageY: number) => ({ nativeEvent: { pageY, touches: [{ pageY }] } });
+    await fireEvent(list, 'touchStart', at(0));
+    await fireEvent(list, 'touchMove', at(PULL_DISTANCE + 5));
+    await act(async () => {
+      await fireEvent(list, 'touchEnd');
+    });
+    expect(googleStatus).toHaveBeenCalledTimes(2);
+    expect(calendarEvents).toHaveBeenCalledTimes(2);
+    // The emptied agenda now says what the fresh status says, not the old one.
+    expect(await screen.findByText('Events you approve for the assistant’s calendar appear here.')).toBeTruthy();
+  });
+
+  it('re-reads the calendar state when the app comes back, after the switch changed in Settings (#375)', async () => {
+    const listeners: ((s: string) => void)[] = [];
+    const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((_: string, fn: (s: string) => void) => {
+      listeners.push(fn);
+      return { remove: () => undefined };
+    }) as never);
+    try {
+      const googleStatus = jest
+        .fn()
+        .mockResolvedValueOnce(status({}))
+        .mockResolvedValue(status({ calendar_enabled: true }));
+      await calendar(googleStatus);
+      expect(await screen.findByText(/Calendar access is off/)).toBeTruthy();
+      await act(async () => {
+        listeners.forEach((fn) => fn('active'));
+      });
+      expect(await screen.findByText('Events you approve for the assistant’s calendar appear here.')).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

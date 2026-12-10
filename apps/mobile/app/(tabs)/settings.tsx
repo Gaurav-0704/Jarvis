@@ -17,7 +17,7 @@ import { GoogleSettings } from '@/google/GoogleSettings';
 import { OutboundSwitch } from '@/google/OutboundSwitch';
 import { PushSettings } from '@/push/PushSettings';
 import { SecurityReport } from '@/security/SecurityReport';
-import { isValidAssistantName } from '@/settings';
+import { isValidAssistantName, NAME_CHARACTERS_MESSAGE, plainPunctuation } from '@/settings';
 import { AskFirst } from '@/spend/AskFirst';
 import { SpendSummary, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { useTheme } from '@/theme';
@@ -27,7 +27,7 @@ import { VerifierEval } from '@/verifier/VerifierEval';
 function messageFor(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return "That's your only device. Add another passkey before revoking it.";
-    if (err.status === 422) return 'Use letters, numbers, spaces, dots, apostrophes or hyphens (up to 64).';
+    if (err.status === 422) return NAME_CHARACTERS_MESSAGE;
     if (err.status === 403) return "Your passkey check expired. Confirm it's you again, then retry.";
     if (err.status === 400) {
       return 'The new passkey was not accepted: it may already be registered on this device. Try again, or link the other device instead.';
@@ -101,7 +101,8 @@ export default function SettingsScreen() {
 
   const trimmed = name.trim();
   const nameValid = isValidAssistantName(trimmed);
-  const nameChanged = settings !== null && trimmed !== settings.assistant_name;
+  // The server stores curly apostrophes and dashes plain (#528).
+  const nameChanged = settings !== null && plainPunctuation(trimmed) !== settings.assistant_name;
 
   return (
     <Screen>
@@ -251,7 +252,8 @@ export default function SettingsScreen() {
             Add a passkey on this device: step 1, confirm it&apos;s you; step 2, create the new passkey (your
             browser or system asks). For another device, use Link a new device instead.
           </Text>
-          <View style={styles.row}>
+          {/* Wraps so the button drops under the name on a phone (#558). */}
+          <View style={[styles.row, styles.wrap]}>
             <TextInput
               accessibilityLabel="Name for the new passkey on this device"
               placeholder="Name, e.g. Laptop (work profile)"
@@ -259,7 +261,7 @@ export default function SettingsScreen() {
               value={newDevice}
               maxLength={100}
               onChangeText={setNewDevice}
-              style={[styles.input, styles.grow, { color: t.text, borderColor: t.border }]}
+              style={[styles.input, styles.wrapGrow, { color: t.text, borderColor: t.border }]}
             />
             <Button
               label="Add a passkey on this device"
@@ -280,7 +282,7 @@ export default function SettingsScreen() {
 
         <Section
           title="Gmail"
-          help="Read-only. Bills, meeting invites, orders and deadlines from your inbox go on your checklist. Connecting needs a passkey check; disconnecting deletes everything synced."
+          help="Reads your inbox: bills, meeting invites, orders and deadlines go on your checklist. Once connected, drafts and the assistant’s calendar can be turned on from the web app. Connecting needs a passkey check; disconnecting deletes everything synced."
         >
           <GoogleSettings />
         </Section>
@@ -338,4 +340,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   grow: { flex: 1 },
+  wrap: { flexWrap: 'wrap' },
+  wrapGrow: { flexGrow: 1, flexBasis: 200 },
 });

@@ -44,3 +44,19 @@ export function useTheme(): Theme {
 
 /** Width at which the tab bar moves to the side (tablet and desktop). */
 export const WIDE_BREAKPOINT = 768;
+
+/**
+ * Background of the selected item in the wide-screen side rail: a light tint
+ * of the primary colour over the rail's surface. It is solid, so its contrast
+ * with the primary-coloured label can be checked (#557).
+ */
+export function railSelectedBackground(t: Theme, amount = 0.1): string {
+  const channel = (hex: string, i: number) => parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16);
+  return (
+    '#' +
+    [0, 1, 2]
+      .map((i) => Math.round(channel(t.surface, i) * (1 - amount) + channel(t.primary, i) * amount))
+      .map((v) => v.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}

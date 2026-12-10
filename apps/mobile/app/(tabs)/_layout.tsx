@@ -7,7 +7,7 @@ import { approvalsLabel, useApprovalsWaiting } from '@/badges';
 import { inBar, MORE, TABS } from '@/navigation';
 import { pageTitle, setDocumentTitle } from '@/pageTitle';
 import { TabIcon } from '@/TabIcon';
-import { useTheme, WIDE_BREAKPOINT } from '@/theme';
+import { railSelectedBackground, useTheme, WIDE_BREAKPOINT } from '@/theme';
 import { useAssistantName } from '@/useAssistantName';
 
 /**
@@ -46,6 +46,8 @@ export default function TabsLayout() {
         tabBarPosition: wide ? 'left' : 'bottom',
         tabBarLabelPosition: wide ? 'beside-icon' : 'below-icon',
         tabBarActiveTintColor: t.primary,
+        // The library's sidebar default is its own blue, under our blue label (#557).
+        tabBarActiveBackgroundColor: wide ? railSelectedBackground(t) : undefined,
         tabBarInactiveTintColor: t.muted,
         tabBarLabelStyle: wide ? undefined : { fontSize: 10 },
         tabBarItemStyle: wide ? undefined : { paddingHorizontal: 0 },

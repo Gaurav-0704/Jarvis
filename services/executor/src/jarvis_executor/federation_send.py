@@ -99,8 +99,35 @@ class FederationSender:
     ) -> str:
         """Send ``typed`` to its peer. Returns the message id; raises
         :class:`WriteError` with a short code on anything else."""
+        return self.send_kind(
+            factory,
+            owner_id,
+            typed.peer_id,
+            kind="message",
+            payload={"text": typed.text},
+            msg_id=approval_id.hex,
+            now=now,
+            own_origin=own_origin,
+        )
+
+    def send_kind(
+        self,
+        factory: sessionmaker[Session],
+        owner_id: uuid.UUID,
+        peer_id: uuid.UUID,
+        *,
+        kind: str,
+        payload: dict[str, Any],
+        msg_id: str,
+        now: datetime,
+        own_origin: str | None,
+    ) -> str:
+        """Seal ``payload`` as one ``kind`` envelope to an active peer of
+        ``owner_id`` and POST it. Every caller has verified a signed
+        approval first (a once approval, or a standing one checked for this
+        use). Returns ``msg_id``; raises :class:`WriteError` otherwise."""
         with factory() as db:
-            peer = db.get(FederationPeer, typed.peer_id)
+            peer = db.get(FederationPeer, peer_id)
             if peer is None or peer.owner_id != owner_id or peer.status != "active":
                 raise WriteError("no_peer")
             me = identity_for(db, owner_id)
@@ -111,10 +138,9 @@ class FederationSender:
             except IdentityError:
                 raise WriteError("bad_peer_key") from None
             origin, mine, theirs = peer.origin, peer.my_handle, peer.their_handle
-        msg_id = approval_id.hex
         wire = seal_envelope(
-            kind="message",
-            payload={"text": typed.text},
+            kind=kind,
+            payload=payload,
             sender=me,
             sender_handle=mine,
             recipient=their,
@@ -136,7 +162,7 @@ class FederationSender:
         except egress.HTTPError as exc:
             raise WriteError(f"transport_{type(exc).__name__}"[:64]) from None
         if not _accepted(response):
-            raise WriteError("peer_refused")
+            raise WriteError(_refusal(response))
         return msg_id
 
 
@@ -164,6 +190,30 @@ def _own_tailnet(host: str, own_origin: str | None) -> bool:
     domain = own.split(".", 1)[1]  # tail1234.ts.net
     host = host.lower().rstrip(".")
     return host == domain or host.endswith("." + domain)
+
+
+def _refusal(response: Any) -> str:
+    """``peer_refused`` only for the peer inbox's own explicit refusal: a 400
+    whose body is its JSON-RPC "refused" error (every inbox refusal looks
+    the same on the wire, ADR 0034), so the peer doesn't have it.
+    ``peer_unavailable`` for anything else: any other 4xx or 5xx, a 400
+    from something else (a proxy), an oversized or unreadable answer, a rate
+    limit. The peer may or may not have it. Shown to the owner (reviews of
+    #548 and #550)."""
+    if response.status_code != 400 or len(response.content) > MAX_ANSWER_BYTES:
+        return "peer_unavailable"
+    try:
+        body = response.json()
+    except ValueError:
+        return "peer_unavailable"
+    error = body.get("error") if isinstance(body, dict) else None
+    if (
+        isinstance(error, dict)
+        and body.get("jsonrpc") == "2.0"
+        and error.get("message") == "refused"
+    ):
+        return "peer_refused"
+    return "peer_unavailable"
 
 
 def _accepted(response: Any) -> bool:

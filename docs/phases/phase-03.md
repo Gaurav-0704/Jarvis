@@ -1,6 +1,6 @@
 # Phase 3: Google integration
 
-Status: **in progress**. Slices 1, 2, the slice 2 follow-up (#107) and slice 2b (#112) are merged (`main` `a473e15`, 2026-12-02). Slice 3 is **in progress** in Track A (`phase-03/slice-3-google-readonly`, `docs/ROADMAP.md`).
+Status (2026-12-08): **built; at the phase gate.** Slices 1, 2, 2b, the slice 2 follow-up and slices 3, 4 and 5 are merged (#101, #102, #112, #107, #182, #232, #247), and the fix slice (#256) and the gate pack (#318). The gate waits on the owner's checks (Owner actions, item 7). 12 follow-up issues remain open in the milestone.
 Milestone: `Phase 3 - Google`
 Base: `main` at `a601d8d` (`v0.2.0`).
 Release tag at completion: `v0.3.0`, tagged only after slice 5 and the phase gate.
@@ -83,7 +83,7 @@ No Google account, no network, fixture emails only. No migrations.
 16. **ADR 0017** "v1.0 hosting: the user's laptop is the server" (accepted by the owner 2026-11-30; design at Phase 4), a note in the master brief, Phase 4 marked as needing redesign.
 17. Shared docs for slice 2 and slice 2b: `BUILD_STATE.md`, `CHANGELOG.md`, this file.
 
-### Slice 3: Google read-only (`phase-03/slice-3-google-readonly`, PR #182; issues #161-#165, #69, #106)
+### Slice 3: Google read-only (`phase-03/slice-3-google-readonly`, PR #182, merged 2026-12-05; issues #161-#165, #69, #106)
 - OAuth: Gmail read-only; never `gmail.send`. No Calendar scope in this slice (owner decision 2026-12-04).
 - Gmail read-only incremental sync.
 - The quarantined reader: no tools, returns typed fields that code validates (ADR 0014), into the checklist.
@@ -92,7 +92,7 @@ No Google account, no network, fixture emails only. No migrations.
 - **#106** flag-only.
 - Data-loss filter for email (master brief, Phase 3): a DLP rule for one-time tokens in URLs (password-reset and magic sign-in links), and `docs/security/dlp.md` brought up to date.
 
-### Slice 4: Drafts and calendar (Step A done 2026-12-05; code starts after the slice 3 live checks and the owner's answers to ADR 0022)
+### Slice 4: Drafts and calendar (PR #232, merged 2026-12-06)
 - Gmail drafts (compose scope).
 - The app-created calendar scope (OAuth) and Jarvis calendar event proposals on that calendar.
 - First use of approval to executor.
@@ -148,7 +148,7 @@ Acceptance criteria (to be checked row by row in the slice 4 PR):
 | S4-10 | Approval card (risk, verifier result, diff) and the two Settings switches are checked in the web build under `/app`, and on the iPhone at the gate |
 | S4-11 | No transaction is open during any Google call (probe test with a control); exactly-once across a crash (draft marker adoption, calendar id) |
 
-### Slice 5: Departments (`phase-03/slice-5-departments`)
+### Slice 5: Departments (`phase-03/slice-5-departments`, PR #247, merged 2026-12-06)
 - Personal Finance (from email) and Career.
 
 #### Slice 5 Step A (2026-12-05)
@@ -179,7 +179,7 @@ Acceptance criteria:
 | S5-6 | A fact line can't close its data block |
 | S5-7 | Prompt pins bumped (`personal_ceo_plan@2`, `personal_ceo_review@3`, `personal_finance@1`, `career@1`); CI green, fresh-context review |
 
-### Fix slice before the gate (owner decision 2026-12-04; not started)
+### Fix slice before the gate (owner decision 2026-12-04; PR #256, merged 2026-12-06)
 - #113 device clock skew, #114 time formats, #116 entrypoint root path in CI, #117 pre-#112 sessions, #118 routine verifier lost claims, #120 DLP v0 gaps for email.
 - At the gate: #122 OWASP names, #123 benchmark categories.
 
@@ -202,7 +202,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 | # | Item | Slice |
 |---|---|---|
 | 1 | #96 cause confirmed with a positive control before the fix; the regression test fails on the old code; 20 smoke runs in a row pass, each result recorded | 1 |
-| 2 | The smoke test runs in CI on every push and fails the build on any failed check | 1 |
+| 2 | The smoke test runs in CI on every pull request that changes code and on every push to main, and fails the build on any failed check. The Phase 3 suite (`SMOKE_SCRIPT=p3_p4_p9`) runs as its own CI job since #571 | 1 |
 | 3 | Public auth routes return 429 with `Retry-After` over the limit; a spoofed header can't spread the load locally; one address can't exhaust the global limit | 1 |
 | 4 | Recovery codes: shown once, hashed at rest, never in logs or the audit log; issue needs step-up; a code works once and is spent on a failed registration; recovery revokes every session; brute force, replay and cross-purpose evals pass with a control | 1 |
 | 5 | Recovery UI checked in the real web build under `/app`, and on the iPhone at the gate (owner) | 1 |
@@ -222,6 +222,7 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 5. After slice 2b merges: `docs/OWNER_ACTIONS.md` #11 in order, then the iPhone check of signing in again. #11 done (2026-12-02 to 2026-12-04).
 6. After the slice 2 follow-up merges: re-run the #66 eval on staging. Done: run 2 passed (2026-12-04).
 7. **At the gate:** the iPhone and laptop checks in `docs/phases/phase-03-gate-checks.md` (DoD 5 and 10, S4-10), and the #118 high-tier re-run. #122 and #123 are done (2026-12-06); the gaps #123 found are in #315.
+   Still pending (2026-12-08): the gate-check form in `phase-03-gate-checks.md`; the slice 4 click-through (drafts, the calendar and stop-all); the #118 high-tier re-run, after the `anthropic` SDK upgrade to 2.17 (#518, Dependabot PR #338).
 
 ## Results
 

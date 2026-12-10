@@ -17,3 +17,10 @@ export function itemLine(item: EmailView['items'][number]): string {
       return `Deadline ${when}`;
   }
 }
+
+/** How a closed item is marked where it's still listed (#160); null while open. */
+export function closedLabel(item: EmailView['items'][number]): string | null {
+  if (item.status === 'done') return 'Done';
+  if (item.status === 'dismissed') return 'Dismissed';
+  return null;
+}

@@ -116,6 +116,10 @@ DLP_EXEMPT_KEYS: frozenset[str] = frozenset(
         # or a code to the filter and be silently redacted.
         "peer_id",
         "invite",
+        # Phase 10 slice 4d/4e: the row ids a meeting answer or a list
+        # apply names (review of 4e): a UUID can hold a digit run.
+        "meeting_id",
+        "change_id",
     }
 )
 
@@ -420,15 +424,22 @@ def _approve_verify(
 
 
 def withdraw_open(
-    db: Session, owner_id: uuid.UUID, actor: str, action: str, now: datetime
+    db: Session,
+    owner_id: uuid.UUID,
+    actor: str,
+    action: str,
+    now: datetime,
+    *,
+    peer_id: uuid.UUID | None = None,
 ) -> int:
     """End the owner's open approvals for ``action``: pending ones of any
     mode, and approved standing ones (ADR 0038), at once and without a
     passkey (withdrawing must be easy). The stored signature and nonce are
     cleared, so flipping the status back can't revive it, and the
     ``approval.withdrawn`` entry makes the executor refuse it for good.
-    Returns how many."""
-    rows = db.scalars(
+    ``peer_id``: only those whose payload names that peer (a per-peer
+    standing approval, Phase 10 slice 4c). Returns how many."""
+    found = db.scalars(
         select(Approval)
         .where(
             Approval.owner_id == owner_id,
@@ -438,6 +449,7 @@ def withdraw_open(
         )
         .with_for_update()
     ).all()
+    rows = [r for r in found if peer_id is None or names_peer(r, peer_id)]
     for row in rows:
         row.status = "rejected"
         row.decided_at = now
@@ -453,6 +465,16 @@ def withdraw_open(
             now=now,
         )
     return len(rows)
+
+
+def names_peer(row: Approval, peer_id: uuid.UUID) -> bool:
+    """Whether the approval's payload (sealed, opened on load) is for
+    ``peer_id``."""
+    try:
+        payload = json.loads(row.payload or "{}")
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("peer_id") == str(peer_id)
 
 
 def reject(db: Session, principal: auth.Principal, approval_id: uuid.UUID) -> Approval:

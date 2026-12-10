@@ -45,7 +45,13 @@ from jarvis_core.actions import (
     FederationMessage,
     FederationPair,
     FederationUnpairNotice,
+    FreeBusyQuery,
     GitHubIssue,
+    ListApply,
+    ListChange,
+    MeetingAccept,
+    MeetingDecline,
+    MeetingRequest,
     OwnerTestCall,
     OwnerVerifyCall,
     WebFetch,
@@ -66,7 +72,7 @@ from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import access_token, lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
-from jarvis_executor import federation_send, limits
+from jarvis_executor import federation_send, limits, lists, meetings
 from jarvis_executor.federation_send import FederationSender
 from jarvis_executor.github_write import GitHubWriter
 from jarvis_executor.google_write import GoogleWriter, WriteError
@@ -236,8 +242,15 @@ def prepare(
                 FederationAccept,
                 FederationUnpairNotice,
                 FederationKeyRotation,
+                FreeBusyQuery,
+                MeetingRequest,
+                MeetingAccept,
+                MeetingDecline,
+                ListChange,
             ),
         )
+        # Applying a change already received is a local write (review of 4e).
+        and not isinstance(typed, ListApply)
         and settings.federation_origin is None
     ):
         # Review of #323: without its own origin the own-tailnet guard can't
@@ -261,13 +274,34 @@ def prepare(
         peer = db.get(FederationPeer, typed.peer_id)
         if peer is None or peer.owner_id != row.owner_id or peer.status != "active":
             return _refuse(db, row, "no_peer", at)
-    if isinstance(typed, FederationMessage):
+    if isinstance(
+        typed,
+        (
+            FederationMessage,
+            FreeBusyQuery,
+            MeetingRequest,
+            MeetingAccept,
+            MeetingDecline,
+            ListChange,  # and ListApply
+        ),
+    ):
         # Phase 10 (review of slice 2): another owner's peer, or one no
         # longer active, is refused here, before execute.started and before
         # the outbound limits are charged. The send step checks again.
         peer = db.get(FederationPeer, typed.peer_id)
         if peer is None or peer.owner_id != row.owner_id or peer.status != "active":
             return _refuse(db, row, "no_peer", at)
+    if isinstance(typed, (MeetingRequest, MeetingAccept, MeetingDecline)):
+        # Slice 4d: the meeting row must still allow it (open, in time, at
+        # the signed times).
+        refusal = meetings.check(db, typed, row, at)
+        if refusal is not None:
+            return _refuse(db, row, refusal, at)
+    if isinstance(typed, ListChange):
+        # Slice 4e: the peer at Partner here, the list or the change as signed.
+        refusal = lists.check(db, typed, row.owner_id)
+        if refusal is not None:
+            return _refuse(db, row, refusal, at)
     if kind.scope is not None:  # a Google write: the grant must allow it
         conn = db.scalar(
             select(GoogleConnection).where(GoogleConnection.owner_id == row.owner_id)
@@ -291,6 +325,8 @@ def prepare(
     )
     if code is not None:
         return _refuse(db, row, code, at)
+    meetings.claim(db, typed, at)  # slice 4d: an answer takes the request
+    lists.claim(db, typed, row.id, at)  # slice 4e: an apply takes the change
     row.exec_status = "executing"
     row.exec_started_at = at
     audit.append(
@@ -305,7 +341,7 @@ def prepare(
     return Plan(row.id, row.owner_id, row.action, payload)
 
 
-def _calendar_id(
+def calendar_id(
     factory: sessionmaker[Session],
     owner_id: uuid.UUID,
     writer: GoogleWriter,
@@ -432,6 +468,40 @@ def _perform(
             datetime.now(UTC),
             own_origin=settings.federation_origin,
         )
+    if isinstance(typed, FreeBusyQuery):
+        # Slice 4c: an empty query; the message id is the approval's, so the
+        # peer's answer can only match a query this owner approved.
+        return (sender or FederationSender()).send_kind(
+            factory,
+            plan.owner_id,
+            typed.peer_id,
+            kind="freebusy_query",
+            payload={},
+            msg_id=plan.approval_id.hex,
+            now=datetime.now(UTC),
+            own_origin=settings.federation_origin,
+        )
+    if isinstance(typed, (MeetingRequest, MeetingAccept, MeetingDecline)):
+        return meetings.perform(
+            factory,
+            settings,
+            plan.approval_id,
+            plan.owner_id,
+            typed,
+            writer=writer,
+            reader=reader,
+            sender=sender,
+        )
+    if isinstance(typed, ListChange):
+        return lists.perform(
+            factory,
+            settings,
+            plan.approval_id,
+            plan.owner_id,
+            typed,
+            sender=sender,
+            at=datetime.now(UTC),
+        )
     if isinstance(typed, WebFetch):
         return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)
     if isinstance(typed, GitHubIssue):
@@ -452,7 +522,7 @@ def _perform(
     if isinstance(typed, EmailDraft):
         return writer.create_draft(access.token, plan.approval_id, typed)
     if isinstance(typed, CalendarEventDraft):
-        calendar = _calendar_id(factory, plan.owner_id, writer, access.token)
+        calendar = calendar_id(factory, plan.owner_id, writer, access.token)
         return writer.create_event(access.token, calendar, plan.approval_id, typed)
     raise WriteError("unknown_kind")
 
@@ -495,6 +565,10 @@ def execute(
             if row is not None and row.exec_status == "executing":
                 row.exec_status = "failed"
                 row.exec_error = code[:64]
+                meetings.answer_failed(
+                    db, plan.action, plan.payload, plan.owner_id, code
+                )
+                lists.apply_failed(db, plan.action, plan.payload, plan.owner_id)
                 audit.append(
                     db,
                     owner_id=plan.owner_id,
@@ -524,11 +598,15 @@ def execute(
                 },
             )
             _record_event(db, plan)  # Google has it, so the Calendar tab shows it
+            meetings.record(db, plan.action, plan.payload, plan.owner_id)
+            lists.record(db, plan.action, plan.payload, plan.owner_id, plan.approval_id)
             return f"late:{row.exec_status}"
         row.exec_status = "executed"
         row.executed_at = now()
         row.exec_ref = object_id[:128]
         _record_event(db, plan)
+        meetings.record(db, plan.action, plan.payload, plan.owner_id)
+        lists.record(db, plan.action, plan.payload, plan.owner_id, plan.approval_id)
         audit.append(
             db,
             owner_id=plan.owner_id,

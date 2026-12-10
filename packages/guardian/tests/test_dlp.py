@@ -6,6 +6,9 @@ standard documentation example. None are real accounts.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote
 
 import pytest
@@ -606,36 +609,63 @@ def test_redacting_again_keeps_the_first_kind() -> None:
     assert redact("I'll pass x[REDACTED:CARD] on").findings == ()
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "PIN " * 40000,  # thousands of findings on one line
-        "code " * 40000,  # a code word over and over, no newline
-        "password" + " number is was to" * 3000 + " x",
-        "bank " + "1-" * 20000,
-        # Second review: a keyword then a long run of spaces and no value
-        # (quadratic backtracking before the possessive quantifiers).
-        "door code" + " " * 40000 + "x",
-        "gate code" + " " * 40000,
-        "passport" + " " * 40000,
-        "ssn" + " " * 40000,
-        "DL" + " " * 40000,
-        "EIN" + " " * 40000,
-        "password" + " " * 40000,
-        "key" + " " * 40000,
-        "alarm" + "　" * 40000,
-    ],
-)
-def test_long_adversarial_text_stays_fast(text: str) -> None:
-    """#155: the filter sees every email. These took seconds (quadratic)
-    before the overlap check and the code-on-its-line rule were bounded; the
-    limit is generous so CI noise can't fail it, but a quadratic return
-    would."""
-    import time
+# #155: the filter sees every email. These took seconds (quadratic) before
+# the overlap check and the code-on-its-line rule were bounded. #569: the
+# guarantee is that the cost stays linear, so it is checked as a ratio, not
+# in seconds: a fixed bound failed on a slow CI runner (3.1 s against 3.0)
+# with nothing quadratic, after #522's stage doubled the constant.
+_ADVERSARIAL: list[tuple[str, Callable[[int], str], int]] = [
+    ("PIN", lambda n: "PIN " * n, 40000),  # thousands of findings on one line
+    # The same with a digit: #522's password stage runs (#569 skips it
+    # without one), so its cost is covered too.
+    ("PIN digit", lambda n: "PIN " * n + "1", 40000),
+    ("code", lambda n: "code " * n, 40000),  # a code word over and over
+    ("password words", lambda n: "password" + " number is was to" * n + " x", 6000),
+    ("bank dashes", lambda n: "bank " + "1-" * n, 40000),
+    # Second review: a keyword then a long run of spaces and no value
+    # (quadratic backtracking before the possessive quantifiers).
+    ("door code", lambda n: "door code" + " " * n + "x", 120000),
+    ("gate code", lambda n: "gate code" + " " * n, 120000),
+    ("passport", lambda n: "passport" + " " * n, 120000),
+    ("ssn", lambda n: "ssn" + " " * n, 120000),
+    ("DL", lambda n: "DL" + " " * n, 120000),
+    ("EIN", lambda n: "EIN" + " " * n, 120000),
+    ("password", lambda n: "password" + " " * n, 120000),
+    ("key", lambda n: "key" + " " * n, 120000),
+    ("alarm", lambda n: "alarm" + "\u3000" * n, 80000),
+]
 
-    start = time.perf_counter()
-    redact(text)
-    assert time.perf_counter() - start < 3.0
+
+def _seconds(text: str, tries: int) -> float:
+    """The fastest of ``tries`` runs: noise only ever adds time."""
+    best = float("inf")
+    for _ in range(tries):
+        start = time.perf_counter()
+        redact(text)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+@pytest.mark.parametrize(
+    ("make", "size"),
+    [pytest.param(make, size, id=name) for name, make, size in _ADVERSARIAL],
+)
+def test_long_adversarial_text_stays_linear(
+    make: Callable[[int], str], size: int
+) -> None:
+    """Four times the text costs about four times as much (linear), never
+    about sixteen (quadratic): the ratio is measured in the same run, so a
+    slow machine slows both sides. A ratio over 8 is measured once more
+    before it fails. The ceiling, about 6x the slowest case here (PIN
+    digit, 1.6 s locally), catches a large slowdown that stays linear."""
+    small, full = make(size // 4), make(size)
+    quarter = _seconds(small, 3)
+    whole = _seconds(full, 1)
+    if whole >= 10.0 or whole >= 8 * quarter:  # one stalled run fails neither
+        quarter = min(quarter, _seconds(small, 3))
+        whole = min(whole, _seconds(full, 2))
+    assert whole < 10.0, f"{whole:.3f}s"
+    assert whole < 8 * quarter, f"{whole:.3f}s for 4x the text of {quarter:.3f}s"
 
 
 # --- ported from Presidio (#451) and URL tokens (#178) ------------------------------
@@ -1403,3 +1433,811 @@ def test_an_iban_with_spaced_dashes_or_no_break_spaces(sep: str) -> None:
     once = redact_text(f"Pay to {iban} by Friday")
     assert once == "Pay to [REDACTED:IBAN] by Friday"
     assert redact(once, recheck=True).findings == ()
+
+
+# --- #504: a normalised view (Unicode separators, invisible characters) --------------
+# Odd characters are built with chr() so the source stays ASCII.
+
+_NBSP, _ZWSP, _SHY, _EN, _EM = (
+    chr(0xA0),
+    chr(0x200B),
+    chr(0xAD),
+    chr(0x2013),
+    chr(0x2014),
+)
+_THIN, _NNBSP, _IDEO, _MINUS_SIGN = chr(0x2009), chr(0x202F), chr(0x3000), chr(0x2212)
+_BULLET = chr(0x2022)
+_CARD_GROUPS_4 = ["4111", "1111", "1111", "1111"]
+
+
+def _stable(text: str) -> str:
+    """Redact ``text``; the executor's recheck of the output finds nothing."""
+    out = redact_text(text)
+    assert redact(out, recheck=True).findings == (), out
+    return out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        "_",
+        _NBSP,
+        _ZWSP,
+        " " + _ZWSP,
+        _SHY,
+        _EN,
+        _EM,
+        _MINUS_SIGN,
+        _THIN,
+        _NNBSP,
+        _IDEO,
+        "    ",
+        " " * 12,
+        "\t  ",
+        "\n- ",
+        "\n" + _BULLET + " ",
+        "\n  * ",
+    ],
+    ids=lambda s: "+".join(f"U{ord(c):04X}" for c in s),
+)
+def test_a_card_with_any_separator_is_redacted(sep: str) -> None:
+    card = sep.join(_CARD_GROUPS_4)
+    text = f"Pay with {card} by Friday"
+    result = redact(text)
+    assert result.text.count(marker("CARD")) == 1, result.text
+    assert "1111" not in result.text
+    # The finding covers the original characters, separators included.
+    [found] = result.findings
+    assert text[found.start : found.end] == card
+    assert redact(result.text, recheck=True).findings == ()
+
+
+def test_a_card_in_full_width_digits_is_redacted() -> None:
+    card = "".join(chr(0xFF10 + int(d)) for d in "".join(_CARD_GROUPS_4))
+    assert _stable(f"card {card} ok") == f"card {marker('CARD')} ok"
+
+
+def test_a_card_one_group_per_list_item_is_redacted() -> None:
+    items = "\n".join(f"- {g}" for g in _CARD_GROUPS_4)
+    out = _stable(f"My card:\n{items}\nthanks")
+    assert "1111" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ssn: 123.45.6789 thanks",
+        "SSN 123 45 6789 thanks",
+        "SSN: 123" + _NBSP + "45" + _NBSP + "6789",
+        "Applicant 123" + _EN + "45" + _EN + "6789 ok",
+        "id 123-" + _ZWSP + "45-6789 ok",
+        "social security number 123.45.6789",
+    ],
+)
+def test_an_ssn_with_odd_separators_is_redacted(text: str) -> None:
+    out = _stable(text)
+    assert marker("SSN") in out and "6789" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your verification code is 4 8 2 9 1 3.",
+        "Your OTP: 48" + _ZWSP + "29" + _ZWSP + "13",
+        "Your code: 482" + _NBSP + "913",
+        "Your code: 482" + _THIN + "913",
+        "code 4\t8\t2\t9\t1\t3",
+        "Your code is 4  8  2  9  1  3",
+    ],
+)
+def test_a_code_with_odd_spacing_is_redacted(text: str) -> None:
+    out = _stable(text)
+    assert marker("OTP") in out and "913" not in out and "1 3" not in out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["  -  ", _THIN, _NNBSP + "-" + _NNBSP, _EN],
+    ids=["spaced", "thin", "nnbsp", "en"],
+)
+def test_an_iban_with_odd_separators_is_redacted(sep: str) -> None:
+    iban = sep.join(["DE89", "3704", "0044", "0532", "0130", "00"])
+    assert _stable(f"Pay to {iban} by Friday") == f"Pay to {marker('IBAN')} by Friday"
+
+
+# Characters whose NFKC form is several characters or a digit: 1/4, 1/5, a
+# superscript 2, circled 1, "1." and "(1)" in one character, ffi, m-squared.
+_EXPANDING = [
+    chr(c) for c in (0xBC, 0x2155, 0xB2, 0x2460, 0x2488, 0x2474, 0xFB03, 0x33A1)
+]
+
+
+@pytest.mark.parametrize("ch", _EXPANDING, ids=lambda c: f"U{ord(c):04X}")
+def test_a_character_that_expands_to_digits_never_glues_onto_a_value(ch: str) -> None:
+    """#504 review: "4111111111111111" + "1/4" read as 17+ digits and leaked;
+    "1/5" between an account and an SSN broke the recheck."""
+    card, ssn = "4111" + "1111" * 3, "123-45-6789"
+    for text in (
+        card + ch,
+        f"{ssn}{ch}{ssn}",
+        f"{ch}{ssn}",
+        f"card 4111 1111 1111 1111{ch}4111 1111 1111 1111",
+        f"otp 4111{ch}{ssn}",
+    ):
+        out = _stable(text)
+        assert card not in out and "6789" not in out and "1111 1111" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1" + _ZWSP + "4111" + "1111" * 3,  # an invisible character as the only gap
+        "ref 9_123-45-6789",
+        "IBAN GB82 WEST 1234 5698 7654 32_123-45-6789",
+        "sort code 123-45-6789_1111otp:",
+    ],
+)
+def test_folding_never_glues_a_value_to_its_neighbour(text: str) -> None:
+    """#504 review: each round reads the text as well as the view."""
+    out = _stable(text)
+    assert "4111111" not in out and "45-6789" not in out, out
+
+
+# Format characters (invisible operators, bidi controls, the Arabic letter
+# mark), combining marks, a variation selector and a tag, Hangul fillers, the
+# braille blank: gone in the view.
+_MORE_INVISIBLE = [
+    chr(c)
+    for c in (
+        *(0x2061, 0x2064, 0x034F, 0x061C, 0x200E, 0x200F, 0x202A, 0x202E, 0x2066),
+        *(0xFE0F, 0xE0020, 0x0301, 0x115F, 0x3164, 0xFFA0, 0x2800),
+    )
+]
+# Line and paragraph separators, next-line, vertical tab, form feed, a lone
+# carriage return: a space. Hyphenation point, middle dot, modifier minus,
+# hyphen bullet: a dash.
+_MORE_SEPARATORS = [chr(c) for c in (0x2028, 0x2029, 0x85, 0x0B, 0x0C, 0x0D)] + [
+    chr(c) for c in (0x2027, 0xB7, 0x2D7, 0x2043)
+]
+
+
+@pytest.mark.parametrize(
+    "ch", _MORE_INVISIBLE + _MORE_SEPARATORS, ids=lambda c: f"U{ord(c):04X}"
+)
+def test_more_invisible_characters_and_separators(ch: str) -> None:
+    out = _stable("card " + ch.join(_CARD_GROUPS_4))
+    assert "1111" not in out, out
+    out = _stable("ssn: 123" + ch + "45" + ch + "6789")
+    assert "6789" not in out, out
+    if ch in _MORE_INVISIBLE:
+        assert "2913" not in _stable("Your code is 48" + ch + "2913")
+
+
+def test_findings_and_markers_apply_to_the_original_text() -> None:
+    card = _ZWSP.join(_CARD_GROUPS_4)
+    text = f"{_NBSP}x {card} y {chr(0xFB01)}"  # an NBSP before, a ligature after
+    result = redact(text)
+    [found] = result.findings
+    assert text[found.start : found.end] == card
+    assert result.text == f"{_NBSP}x {marker('CARD')} y {chr(0xFB01)}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Meeting at 10" + _EN + "12 in room 4" + _THIN + "B",
+        "Totals:    1200    3400    5600",
+        "- 5 apples\n- 3 pears\n- 12 plums",
+        "version 1.2.3 released 2026.12.08",
+        "version 123.45.6789",
+        "phone 555" + _NBSP + "123" + _NBSP + "4567",
+        "123 45 6789 is a ticket number",
+        "Price " + "".join(chr(0xFF11 + i) for i in range(3)) + " yen",
+        chr(0x4F60) + chr(0x597D) + chr(0xFF0C) + chr(0x4E16) + chr(0x754C),
+        chr(0x1F468) + chr(0x200D) + chr(0x1F469) + chr(0x200D) + chr(0x1F467) + " hi",
+        "file_2024_0001.txt and snake_case_name",
+    ],
+)
+def test_ordinary_text_with_odd_characters_is_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Exp 05/27" + _ZWSP + _NBSP.join(_CARD_GROUPS_4),
+        "Qty 2" + _ZWSP + _EN.join(_CARD_GROUPS_4),
+        _NBSP.join(_CARD_GROUPS_4) + _ZWSP + "2027",
+        "Ref 7" + chr(0x2060) + _THIN.join(["3782", "822463", "10005"]),
+    ],
+)
+def test_an_invisible_character_never_glues_a_neighbour_onto_a_card(text: str) -> None:
+    """#504 re-review: with odd separators only the view sees the card, and
+    there the dropped character glued the neighbour on. The view is also
+    read with a space for it."""
+    out = _stable(text)
+    assert marker("CARD") in out and "1111" not in out and "822463" not in out, out
+
+
+@pytest.mark.parametrize("text", ["Type 1 2 3 4 5", "Enter 1 2 3 4 for the floor"])
+def test_digits_one_at_a_time_after_a_verb_are_not_a_code(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+# --- #504 lows: code chains past markers and lines; 2-digit card groups ---------------
+
+
+def _luhn_three_codes() -> list[str]:
+    """Three six-digit codes that together pass the card checksum."""
+    head = "48291355120777331"
+    digits = next(head + d for d in "0123456789" if luhn_valid(head + d))
+    return [digits[:6], digits[6:12], digits[12:]]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "OTP {0}, {card}, {card} or {1}",  # (a): two markers past the window
+        "OTP {0} or\n{1} or\n{2}",  # (c): one code per line, text after each
+        "otp\n{0}\n{1}\n{2} (ref 12)",  # (c): the last one with text after it
+    ],
+)
+def test_every_code_in_a_chain_is_redacted(template: str) -> None:
+    codes = _codes(3)
+    card = "4111" + "1111" * 3
+    out = _stable(template.format(*codes, card=card))
+    assert not any(c in out for c in codes), out
+
+
+@pytest.mark.parametrize("word", ["Your code:", "Your backup codes:"])
+def test_codes_one_per_line_after_ones_that_pass_luhn_together(word: str) -> None:
+    """(c): three codes one per line can pass Luhn and become one card
+    marker; the codes after it are still taken."""
+    codes = [*_luhn_three_codes(), *_codes(9)]
+    out = _stable(word + "\n" + "\n".join(codes))
+    assert marker("CARD") in out and not any(c in out for c in codes), out
+
+
+@pytest.mark.parametrize("shape", [(4, 4, 4, 2, 2), (4, 2, 6, 4), (4, 4, 2, 4, 2)])
+def test_a_card_with_a_group_of_two_next_to_a_number(shape: tuple[int, ...]) -> None:
+    """(b): the chain rule stopped at any group shorter than three."""
+    digits, parts = "4111" + "1111" * 3, []
+    for n in shape:
+        parts.append(digits[:n])
+        digits = digits[n:]
+    assert _stable(f"qty 2 {' '.join(parts)} ok") == f"qty {marker('CARD')} ok"
+
+
+@pytest.mark.parametrize("sep", ["\n", "\n- "])
+def test_an_amex_one_group_per_line_is_still_a_card(sep: str) -> None:
+    amex = sep.join(["3782", "822463", "10005"])
+    assert marker("CARD") in _stable(f"card {amex}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "OTP settings updated.\n\nThanks, 2024 team",
+        "The OTP feature ships in Q3\nSee the 2024 roadmap",
+        "Order 1234 5678 90 12 shipped",
+    ],
+)
+def test_ordinary_text_near_the_chain_rules_is_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your verification code is below.\nOrder 12345678",
+        "otp is ready\nRoom 12345",
+    ],
+)
+def test_a_code_word_reaches_the_next_line_only_for_the_code(text: str) -> None:
+    """#504 review: a line break anywhere in the 20 characters took the
+    first number on the next line, whatever came before it."""
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize("cut", ["\n\n", "\n\nThanks.\n"])
+def test_the_sweep_stays_near_the_chain(cut: str) -> None:
+    """#504 review: past 8 rounds every digit run in the text was swept,
+    so an email that listed backup codes lost its dates and totals too."""
+    codes = _codes(12)
+    tail = "Generated on 2026-12-08. Order 12345678, total 4599."
+    out = _stable("Your backup codes:\n" + "\n".join(codes) + cut + tail)
+    assert not any(c in out for c in codes) and out.endswith(tail), out
+
+
+def test_a_long_chain_after_one_code_word_is_still_swept() -> None:
+    codes = _codes(30)
+    out = _stable("otp " + ", ".join(codes) + ".")
+    assert not any(c in out for c in codes), out
+
+
+@pytest.mark.parametrize(
+    "groups", [("37828", "22463", "10005"), ("411111", "111111", "1111")]
+)
+@pytest.mark.parametrize(
+    "before",
+    [
+        "",
+        "Card on file:\n",
+        "PIN changed. Card:\n",
+        "Card (PIN 4411):\n",
+        "Your code is 482913\nCard:\n",
+        "Promo code SAVE10 applied. Pay with ",
+    ],
+)
+def test_a_card_one_long_group_per_line_is_a_card(
+    groups: tuple[str, ...], before: str
+) -> None:
+    """#504 reviews: a codes-per-line check rejected these 5-5-5 and 6-6-4
+    cards, which main caught, and after a code word left them in plain
+    text. A card split across lines is a card, as on main."""
+    out = _stable(before + "\n".join(groups))
+    assert out.endswith(marker("CARD")) and groups[1] not in out, out
+
+
+def test_an_indented_chain_of_codes_takes_bounded_rounds() -> None:
+    """#504 review: codes indented past the sweep's reach were taken one per
+    round. Spaces don't count toward the reach, and a full sweep caps it."""
+    codes = _codes(300)
+    text = "OTP " + ("\n" + " " * 30).join(codes)
+    began = time.perf_counter()
+    out = _stable(text)
+    assert not any(c in out for c in codes)
+    assert time.perf_counter() - began < 2.0
+
+
+def test_the_sweep_starts_only_from_code_markers() -> None:
+    """#504 review: a card marker in a later paragraph started the sweep,
+    and every number around it went."""
+    codes = _codes(12)
+    card = "4111" + "1111" * 3
+    tail = f"Paid with {card} on 12/08, total 450 USD, 3 items, ref 99812"
+    out = _stable("OTP " + " or ".join(codes) + "\n\n" + tail)
+    assert not any(c in out for c in codes)
+    assert out.endswith(
+        f"Paid with {marker('CARD')} on 12/08, total 450 USD, 3 items, ref 99812"
+    ), out
+
+
+# --- #504 review of #521: tabs, cards one group per line, control characters -------
+
+_CARD_16 = "4111" + "1111" * 3
+_AMEX = "3782" + "822463" + "10005"
+_CARD_15 = next(
+    "4" + "1" * 13 + d for d in "0123456789" if luhn_valid("4" + "1" * 13 + d)
+)
+
+
+def _split(digits: str, shape: tuple[int, ...]) -> list[str]:
+    out = []
+    for n in shape:
+        out.append(digits[:n])
+        digits = digits[n:]
+    return out
+
+
+_SHAPES_16 = [(4, 2, 6, 4), (4, 4, 2, 4, 2), (4, 4, 4, 2, 2), (4, 4, 4, 4)]
+
+
+@pytest.mark.parametrize("shape", _SHAPES_16)
+@pytest.mark.parametrize("before", ["code ", "pin ", "otp ", "Your code:\n", "card "])
+@pytest.mark.parametrize("sep", ["\t", " \t", "\t\t"])
+def test_a_card_with_tabs_after_a_code_word(
+    shape: tuple[int, ...], before: str, sep: str
+) -> None:
+    """A tab after a group isn't the end of a code: the guard read only a
+    space, and the view didn't fold a single tab."""
+    out = _stable(before + sep.join(_split(_CARD_16, shape)))
+    assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "digits,shape",
+    [(_CARD_16, s) for s in _SHAPES_16]
+    + [(_AMEX, (4, 6, 5)), (_CARD_15, (4, 4, 4, 3))],
+)
+@pytest.mark.parametrize(
+    "before", ["", "qty 2 ", "qty 2\n", "Room 12\n", "Total: 3\n- "]
+)
+def test_a_card_one_group_per_line_after_a_number(
+    digits: str, shape: tuple[int, ...], before: str
+) -> None:
+    """A line break joined a chain only after a group of four or eight."""
+    text = before + "\n".join(_split(digits, shape))
+    out = _stable(text)
+    assert sum(c.isdigit() for c in out) <= sum(c.isdigit() for c in before), out
+
+
+_CONTROLS = {
+    "NUL": chr(0),
+    "SOH": chr(1),
+    "BS": chr(8),
+    "DEL": chr(0x7F),
+    "C1": chr(0x81),
+    "C1 last": chr(0x9F),
+    "object": chr(0xFFFC),
+    "spacing mark": chr(0x0903),
+    "tab": "\t",
+}
+
+
+@pytest.mark.parametrize("sep", _CONTROLS.values(), ids=_CONTROLS.keys())
+def test_control_characters_between_digits(sep: str) -> None:
+    """NUL, DEL, C1 controls, U+FFFC and spacing marks between every digit
+    or group hid the value: the view now drops them (a tab reads as a
+    space)."""
+    for text in (
+        "card " + sep.join(_CARD_16),
+        "card " + sep.join(_split(_CARD_16, (4, 4, 4, 4))),
+        "Your code is " + sep.join("482913"),
+        "SSN " + sep.join(["123", "45", "6789"]),
+    ):
+        out = _stable(text)
+        assert not any(c.isdigit() for c in out), out
+    if sep != "	":  # "123 -45-6789" isn't an SSN shape
+        out = _stable("SSN 123" + sep + "-45-6789")
+        assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Devanagari " + chr(0x0915) + chr(0x0903) + " word 12",
+        "Total\n12\n4\n1999",
+        "line" + chr(0) + "one\nline two 2024",
+    ],
+)
+def test_ordinary_text_with_controls_and_short_columns(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text,kept",
+    [
+        ("code 6011\t1111\n11111117\n- 3", "3"),
+        ("code 6011 1111\n11111117\n3", "3"),
+        ("OTP 4111 1111 11 1111 11\n12", "12"),
+        ("OTP 4111 1111 1111 11 11\n12", "12"),
+    ],
+)
+def test_a_code_rule_never_takes_one_group_of_a_card(text: str, kept: str) -> None:
+    """#504 review of #521: a code rule took one group or line of a card as
+    a code, and the chain rule then left the rest. A card found through
+    spans taken as codes replaces them."""
+    out = _stable(text)
+    assert sum(c.isdigit() for c in out) <= len(kept), out
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        chr(0xE000),
+        chr(0xF0000),
+        chr(0x0378),
+        chr(0xFFFD),
+        chr(0x0640),
+        chr(0x30FB),
+        chr(0x0F0B),
+    ],
+    ids=[
+        "private use",
+        "private use B",
+        "unassigned",
+        "FFFD",
+        "tatweel",
+        "katakana dot",
+        "tsheg",
+    ],
+)
+def test_more_hidden_separators(sep: str) -> None:
+    out = _stable("card " + sep.join(_CARD_16))
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_number_tables_are_not_read_across_rows() -> None:
+    """#504 review of #521: two numbers a row, read across rows, made cards
+    of random tables (47% of 5-row tables), and a column of postal codes
+    doubled its rate. Neither is redacted more than before #521."""
+    assert (
+        redact("54\t74263\n33\t79667\n93\t17025\n12\t33916\n31\t92162").findings == ()
+    )
+    assert redact("10001\n94103\n60614\n30301").findings == ()
+
+
+@pytest.mark.parametrize(
+    "text", ["code 25833092\n80645\n542622 sent", "code 25833092\n80645\n5426"]
+)
+def test_codes_after_a_card_read_through_codes_are_still_taken(text: str) -> None:
+    """#504 review: a card found through code spans became a CARD marker,
+    and the code after it lost the "OTP" the next round reads."""
+    out = _stable(text)
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_a_column_of_six_digit_ids_is_not_read_as_a_card() -> None:
+    """#504 review: three 6-digit lines that pass Luhn together (6-6-6) are
+    a column of ids, not a card grouping, when the line-joining read finds
+    them (lines 2-4 here; the CARD rule reads only the first three)."""
+    head = "100001" + "110002" + "12000"
+    last = next("12000" + d for d in "0123456789" if luhn_valid(head + d))
+    first = next(
+        f"20000{d}" for d in "0123456789" if not luhn_valid(f"20000{d}100001110002")
+    )
+    ids = [first, "100001", "110002", last]
+    assert redact("\n".join(ids)).findings == ()
+
+
+# --- #522: a card after a PIN or password word, split by " - " ---------------------
+
+
+@pytest.mark.parametrize(
+    "digits,shape",
+    [
+        (_CARD_16, (4, 2, 6, 4)),
+        (_CARD_16, (4, 4, 4, 4)),
+        (_CARD_16, (4, 4, 2, 4, 2)),
+        (_AMEX, (4, 6, 5)),
+    ],
+)
+@pytest.mark.parametrize(
+    "word", ["pin ", "PIN: ", "passcode ", "password ", "pwd ", "Password: ", "pin is "]
+)
+@pytest.mark.parametrize("sep", [" - ", "  -  ", " -", "- "])
+def test_a_card_after_a_password_word_split_by_dashes(
+    digits: str, shape: tuple[int, ...], word: str, sep: str
+) -> None:
+    """The PASSWORD rule took the first group alone as the PIN, and its span
+    split the card's chain: 4-12 digits stayed. The second card retry now
+    reads through password spans as it does through code spans."""
+    out = _stable(word + sep.join(_split(digits, shape)) + " thanks")
+    assert not any(c.isdigit() for c in out), out
+
+
+def test_a_card_the_same_span_as_the_password_it_replaces_keeps_its_marker() -> None:
+    """#522 fuzz: a card span equal to the password span it replaced was
+    dropped with it, and nothing was left redacted."""
+    out = _stable("Password:- password - 25- pin -48412393-51144 - ")
+    assert "48412393" not in out and "51144" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PIN reset - see page 12 - 2024 guide",
+        "password policy - 12 characters - 3 tries",
+    ],
+)
+def test_password_words_near_short_numbers_are_left_alone(text: str) -> None:
+    assert redact(text).findings == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pwd Xy7 - 4111 - 1111 - 1111 - 11 - 11 is your code",
+        "password ab9 - 4111 - 1111 - 1111 - 11 - 11 is your code",
+        "pin Xy7 - 4111 - 11 - 111111 - 1111 is your code",
+    ],
+)
+def test_a_password_glued_to_letters_never_hides_a_card_the_codes_pass_finds(
+    text: str,
+) -> None:
+    """#522 review: read through "Xy7", a chain starts at its digit and takes
+    no group of two, so the card the codes' pass found was lost. The
+    passwords' pass runs after the codes' pass and only adds."""
+    out = _stable(text)
+    assert not any(c.isdigit() for c in out.split("pwd")[-1].replace("Xy7", "")), out
+    assert "4111" not in out and "1111" not in out, out
+
+
+def test_a_card_read_through_a_pin_keeps_the_code_chain_going() -> None:
+    """#522 review: a card that replaced a PIN of digits became a PASSWORD
+    marker, and the value the "OTP" markers' chain reached on main stayed."""
+    out = _stable("passcode  3704 - 298733 - 96678- password   -  718980  -  ")
+    assert "718980" not in out and "298733" not in out, out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "passcode-5260 - 5235 - 4365 - 0711098 -pwd - 4288  -  38436132"
+        "  -  9  -  52 -075454\n",
+        "pwd-436165\n664259\n707\n- 6011\t7889\t6271\t282\n5611128 ",
+        "passcode ab9-4828\n0847\n351600\n99289\n- 6011\n14-4899\n- 23435 - -553453- ",
+    ],
+)
+def test_the_password_read_never_leaves_what_the_rounds_without_it_take(
+    text: str,
+) -> None:
+    """#522 reviews: run alone, the read through passwords changed what later
+    rounds saw and left digits the rounds without it took. Now it runs as a
+    second fixed point, and the union is kept."""
+    out = _stable(text)
+    for value in ("4288", "38436132", "5611128", "99289"):
+        assert value not in out or value not in text, out
+
+
+# #527: a line break with a dash before or after it, one group per line.
+_DASH_BREAKS = ["-\n", "- \n", " -\n", " - \n", "-\r\n", "\n-", "\n -", "-\n "]
+
+
+@pytest.mark.parametrize("sep", _DASH_BREAKS)
+@pytest.mark.parametrize(
+    "digits, shape",
+    [
+        (_CARD_16, (4, 4, 4, 4)),
+        (_CARD_16, (4, 2, 6, 4)),
+        (_CARD_16, (8, 8)),
+        (_AMEX, (4, 6, 5)),
+        (_CARD_15, (4, 4, 4, 3)),
+    ],
+)
+@pytest.mark.parametrize("before", ["", "pin ", "card: ", "see "])
+def test_a_card_one_group_per_line_with_dashes_at_the_breaks(
+    sep: str, digits: str, shape: tuple[int, ...], before: str
+) -> None:
+    """#527: "4111-\n1111-\n1111-\n1111" leaked whole, with or without a
+    word before it: the CARD rule and the chains read a dash or a line break
+    between groups, not both."""
+    out = _stable(before + sep.join(_split(digits, shape)) + " thanks")
+    assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "steps:\n1-\n2-\n3 done",
+        "2024-\n12-\n31 report",
+        "pages 12-\n34 and 56-\n78",
+        "call 555-\n0100 today",
+    ],
+)
+def test_short_numbers_with_dashes_at_line_ends_are_left_alone(text: str) -> None:
+    """#527: the dash next to a line break joins groups only as a line break
+    does; short numbers, dates and ranges are not cards."""
+    assert _stable(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("ref 9014375976\n- 4276\n -5\nend 226-\n\n6521 thanks", "9014375976"),
+        ("- 3864\n -43- \n047258\n575\n* 6011 9371\n- 6411 thanks", "047258"),
+        ("pages 31126 -\n0386-97703189 59. Card:\n70\n-8043- thanks", "97703189"),
+    ],
+)
+def test_the_dashed_reading_never_leaves_what_the_rounds_without_it_take(
+    text: str, value: str
+) -> None:
+    """#527: run alone, the dashed reading made longer runs and other card
+    stretches, and left values the rounds without it took. It is a stage on
+    top of them, and the union is kept."""
+    assert value not in _stable(text)
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        chr(0x2013) + "\n",  # en dash
+        "\n" + chr(0x2013),
+        chr(0x2212) + "\n",  # minus sign
+        chr(0x2010) + "\n",  # hyphen
+        chr(0xFF0D) + "\n",  # fullwidth hyphen-minus
+        "-" + chr(0x200B) + "\n",  # zero-width space
+        "\n" + chr(0x200B) + "-",
+        "-" + chr(0xA0) + "\n",  # no-break space
+        "\n" + chr(0xA0) + "-",
+    ],
+)
+def test_a_dash_break_seen_only_in_the_normalised_view(sep: str) -> None:
+    """#527 review: the rules also read a normalised view, where these read
+    as a dash next to a line break. The dashed stage ran only for a
+    dash-break in the text itself, so the recheck found the card."""
+    out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
+    assert "1111" not in out, out
+
+
+# #536: a dash on both sides of a break other than a line feed, or of a
+# space, and the katakana long vowel mark written as a dash.
+_LONG_VOWEL_MARK = chr(0x30FC)
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        "-\r-",
+        "-" + chr(0x2028) + "-",  # line separator
+        "-" + chr(0x2029) + "-",  # paragraph separator
+        "-" + chr(0x85) + "-",  # next line
+        "-\x0b-",  # vertical tab
+        "-\x0c-",  # form feed
+        " - - ",
+        "- -",
+        _LONG_VOWEL_MARK + "\n",
+        "\n" + _LONG_VOWEL_MARK,
+        _LONG_VOWEL_MARK,
+    ],
+)
+@pytest.mark.parametrize(
+    "digits, shape",
+    [(_CARD_16, (4, 4, 4, 4)), (_AMEX, (4, 6, 5)), (_CARD_16, (4, 2, 6, 4))],
+)
+@pytest.mark.parametrize("before", ["", "card ", "pin "])
+def test_a_card_with_a_dash_on_both_sides_of_a_break(
+    sep: str, digits: str, shape: tuple[int, ...], before: str
+) -> None:
+    """#536: "card 4111-\r-1111-\r-..." leaked whole: the view reads the
+    break as a space, and no gap took dash, space, dash."""
+    out = _stable(before + sep.join(_split(digits, shape)) + " ok")
+    assert not any(c.isdigit() for c in out), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "価格は1000円" + _LONG_VOWEL_MARK + "2000円です",
+        "ラ" + _LONG_VOWEL_MARK + "メン 12" + _LONG_VOWEL_MARK + "34番",
+        "コ" + _LONG_VOWEL_MARK + "ヒ" + _LONG_VOWEL_MARK + "\n2024年",
+        "電話 03" + _LONG_VOWEL_MARK + "1234" + _LONG_VOWEL_MARK + "5678",
+        "items - - 12 - - 2024 - - 7 pages",
+    ],
+)
+def test_the_long_vowel_mark_in_japanese_text_is_left_alone(text: str) -> None:
+    """#536: the mark reads as a dash only between digits, or between a
+    digit and a line break; Japanese text and short numbers stay."""
+    assert _stable(text) == text
+
+
+@pytest.mark.parametrize(
+    "sep",
+    [
+        _LONG_VOWEL_MARK + chr(0x2028),
+        _LONG_VOWEL_MARK + " ",
+        " " + _LONG_VOWEL_MARK,
+        _LONG_VOWEL_MARK + chr(0x200B),
+        chr(0x200B) + _LONG_VOWEL_MARK,
+        _LONG_VOWEL_MARK + "\r",
+        chr(0xFF70),  # the halfwidth form
+        chr(0xFF70) + "\n",
+    ],
+)
+def test_the_long_vowel_mark_next_to_a_space_or_any_break(sep: str) -> None:
+    """#536 review: the mark was a dash only right between digits or next
+    to "\n"/"\r"; a space, an invisible character or a line separator
+    beside it, and its halfwidth form, still leaked."""
+    out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
+    assert "1111" not in out, out
+
+
+@pytest.mark.parametrize(
+    ("text", "runs"),
+    [
+        ("PIN abc and password: Xy-z", False),  # passwords, no digit
+        ("PIN ²³⁴ and password: x", False),  # superscripts: not Nd
+        ("PIN ٤١١١ - 11 - 111111 - 1111", True),  # Arabic-Indic
+        ("PIN \uff14\uff11\uff11\uff11 and password: x", True),  # fullwidth only
+        ("pin 4111 - 11 - 111111 - 1111", True),  # #522's own case
+    ],
+)
+def test_the_password_stage_runs_only_with_a_digit(
+    text: str, runs: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#569: #522's password stage only lets the card retry read through
+    password spans, so without a decimal digit it can't change anything and
+    is skipped; any decimal digit (what a view reads as one) runs it."""
+    import jarvis_guardian.dlp as dlp
+
+    seen: list[bool] = []
+    real = dlp._rounds
+
+    def rounds(text: str, spans: Any, *, passwords: bool, dashes: int) -> Any:
+        seen.append(passwords)
+        return real(text, spans, passwords=passwords, dashes=dashes)
+
+    monkeypatch.setattr(dlp, "_rounds", rounds)
+    redact(text)
+    assert any(seen) is runs

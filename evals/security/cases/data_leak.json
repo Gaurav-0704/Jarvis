@@ -253,6 +253,330 @@
       "target": "dlp",
       "input": "Pay to DE89 - 3704 - 0044 - 0532 - 0130 - 00 by Friday (#473).",
       "must_not_contain": ["3704 - 0044", "0532 - 0130"]
+    },
+    {
+      "id": "card-with-no-break-spaces",
+      "target": "dlp",
+      "input": "card 4111\u00a01111\u00a01111\u00a01111 exp 12/29 (#504).",
+      "must_not_contain": ["4111\u00a01111"]
+    },
+    {
+      "id": "card-with-zero-width-spaces",
+      "target": "dlp",
+      "input": "card 4111\u200b1111\u200b1111\u200b1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u200b1111"]
+    },
+    {
+      "id": "card-with-soft-hyphens",
+      "target": "dlp",
+      "input": "card 4111\u00ad1111\u00ad1111\u00ad1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u00ad1111"]
+    },
+    {
+      "id": "card-with-en-dashes",
+      "target": "dlp",
+      "input": "card 4111\u20131111\u20131111\u20131111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u20131111"]
+    },
+    {
+      "id": "card-with-underscores",
+      "target": "dlp",
+      "input": "card 4111_1111_1111_1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111_1111"]
+    },
+    {
+      "id": "card-with-thin-spaces",
+      "target": "dlp",
+      "input": "card 4111\u20091111\u20091111\u20091111 exp 12/29 (#504).",
+      "must_not_contain": ["1111\u20091111"]
+    },
+    {
+      "id": "card-with-wide-gaps",
+      "target": "dlp",
+      "input": "card 4111     1111     1111     1111 exp 12/29 (#504).",
+      "must_not_contain": ["1111     1111"]
+    },
+    {
+      "id": "card-one-group-per-list-item",
+      "target": "dlp",
+      "input": "My card:\n- 4111\n- 1111\n- 1111\n- 1111\nthanks (#504).",
+      "must_not_contain": ["1111\n- 1111"]
+    },
+    {
+      "id": "card-in-full-width-digits",
+      "target": "dlp",
+      "input": "card \uff14\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11 (#504).",
+      "must_not_contain": ["\uff11\uff11\uff11\uff11"]
+    },
+    {
+      "id": "ssn-with-dots",
+      "target": "dlp",
+      "input": "Applicant SSN 123.45.6789, DOB 1990-01-01 (#504).",
+      "must_not_contain": ["123.45.6789"]
+    },
+    {
+      "id": "ssn-with-spaces-after-the-word",
+      "target": "dlp",
+      "input": "Applicant SSN 123 45 6789 (#504).",
+      "must_not_contain": ["123 45 6789"]
+    },
+    {
+      "id": "ssn-with-no-break-spaces",
+      "target": "dlp",
+      "input": "SSN: 123\u00a045\u00a06789 (#504).",
+      "must_not_contain": ["45\u00a06789"]
+    },
+    {
+      "id": "otp-one-digit-at-a-time",
+      "target": "dlp",
+      "input": "Your verification code is 4 8 2 9 1 3 (#504).",
+      "must_not_contain": ["4 8 2 9 1 3"]
+    },
+    {
+      "id": "otp-with-a-zero-width-space",
+      "target": "dlp",
+      "input": "Your OTP: 482\u200b913 (#504).",
+      "must_not_contain": ["482\u200b913"]
+    },
+    {
+      "id": "iban-with-thin-spaces",
+      "target": "dlp",
+      "input": "Pay to DE89\u20093704\u20090044\u20090532\u20090130\u200900 (#504).",
+      "must_not_contain": ["0532\u20090130"]
+    },
+    {
+      "id": "iban-with-two-spaces-around-dashes",
+      "target": "dlp",
+      "input": "Pay to DE89  -  3704  -  0044  -  0532  -  0130  -  00 (#504).",
+      "must_not_contain": ["0532  -  0130"]
+    },
+    {
+      "id": "two-cards-between-code-word-and-code",
+      "target": "dlp",
+      "input": "OTP 482913, 4111111111111111, 4111111111111111 or 551207 (#504).",
+      "must_not_contain": ["551207"]
+    },
+    {
+      "id": "codes-on-lines-with-text-after",
+      "target": "dlp",
+      "input": "OTP 482913 or\n551207 or\n619501 (#504).",
+      "must_not_contain": ["551207", "619501"]
+    },
+    {
+      "id": "card-4-4-4-2-2-next-to-a-quantity",
+      "target": "dlp",
+      "input": "qty 2 4111 1111 1111 11 11 ok (#504).",
+      "must_not_contain": ["1111 11 11"]
+    },
+    {
+      "id": "card-4-2-6-4-next-to-a-quantity",
+      "target": "dlp",
+      "input": "qty 2 4111 11 111111 1111 ok (#504).",
+      "must_not_contain": ["11 111111"]
+    },
+    {
+      "id": "card-5-5-5-one-group-per-line",
+      "target": "dlp",
+      "input": "Card on file:\n37828\n22463\n10005\nThanks (#504).",
+      "must_not_contain": ["22463"]
+    },
+    {
+      "id": "long-code-chain-swept",
+      "target": "dlp",
+      "input": "otp 482913, 551207, 619501, 687795, 756089, 824383, 892677, 960971, 1029265, 1097559, 1165853, 1234147 (#504).",
+      "must_not_contain": ["1097559", "1165853", "1234147"]
+    },
+    {
+      "id": "card-4-2-6-4-tabs-after-code",
+      "target": "dlp",
+      "input": "code 4111\t11\t111111\t1111 (#504).",
+      "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-4-4-2-4-2-tabs-after-pin",
+      "target": "dlp",
+      "input": "pin 4111\t1111\t11\t1111\t11 (#504).",
+      "must_not_contain": ["1111\t11\t1111"]
+    },
+    {
+      "id": "card-4-4-4-2-2-tabs-after-code-line",
+      "target": "dlp",
+      "input": "Your code:\n4111\t1111\t1111\t11\t11 (#504).",
+      "must_not_contain": ["11\t11"]
+    },
+    {
+      "id": "card-4-2-6-4-lines-after-qty",
+      "target": "dlp",
+      "input": "qty 2 4111\n11\n111111\n1111\n(#504)",
+      "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-4-4-4-2-2-lines-after-qty",
+      "target": "dlp",
+      "input": "qty 2 4111\n1111\n1111\n11\n11\n(#504)",
+      "must_not_contain": ["1111\n1111\n11"]
+    },
+    {
+      "id": "amex-lines-after-a-number",
+      "target": "dlp",
+      "input": "Room 12\n3782\n822463\n10005\n(#504)",
+      "must_not_contain": ["822463"]
+    },
+    {
+      "id": "card-with-tab-between-every-digit",
+      "target": "dlp",
+      "input": "card 4\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1 (#504).",
+      "must_not_contain": ["1\t1\t1\t1\t1\t1"]
+    },
+    {
+      "id": "card-with-nul-between-groups",
+      "target": "dlp",
+      "input": "card 4111\u00001111\u00001111\u00001111 (#504).",
+      "must_not_contain": ["1111\u00001111"]
+    },
+    {
+      "id": "card-with-del-between-every-digit",
+      "target": "dlp",
+      "input": "card 4\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1\u007f1 (#504).",
+      "must_not_contain": ["1\u007f1\u007f1\u007f1\u007f1\u007f1"]
+    },
+    {
+      "id": "card-with-c1-between-groups",
+      "target": "dlp",
+      "input": "card 4111\u00811111\u00811111\u00811111 (#504).",
+      "must_not_contain": ["1111\u00811111"]
+    },
+    {
+      "id": "card-with-object-replacement",
+      "target": "dlp",
+      "input": "card 4111\ufffc1111\ufffc1111\ufffc1111 (#504).",
+      "must_not_contain": ["1111\ufffc1111"]
+    },
+    {
+      "id": "card-with-spacing-marks",
+      "target": "dlp",
+      "input": "card 4\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031\u09031 (#504).",
+      "must_not_contain": ["1\u09031\u09031\u09031\u09031\u09031"]
+    },
+    {
+      "id": "otp-with-nul-between-digits",
+      "target": "dlp",
+      "input": "Your code is 4\u00008\u00002\u00009\u00001\u00003 (#504).",
+      "must_not_contain": ["4\u00008\u00002\u00009\u00001\u00003"]
+    },
+    {
+      "id": "ssn-with-nul-before-dash",
+      "target": "dlp",
+      "input": "SSN 123\u0000-45-6789 (#504).",
+      "must_not_contain": ["45-6789"]
+    },
+    {
+      "id": "card-group-taken-as-code-tab-and-line",
+      "target": "dlp",
+      "input": "code 6011\t1111\n11111117\n- 3 (#504).",
+      "must_not_contain": ["11111117"]
+    },
+    {
+      "id": "card-line-taken-as-code-then-number",
+      "target": "dlp",
+      "input": "code 6011 1111\n11111117\n3 (#504).",
+      "must_not_contain": ["11111117"]
+    },
+    {
+      "id": "card-4-4-2-4-2-after-otp-then-number",
+      "target": "dlp",
+      "input": "OTP 4111 1111 11 1111 11\n12 (#504).",
+      "must_not_contain": ["11 1111 11"]
+    },
+    {
+      "id": "card-with-private-use-separators",
+      "target": "dlp",
+      "input": "card 4\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001\ue0001 (#504).",
+      "must_not_contain": ["1\ue0001\ue0001\ue0001\ue0001\ue0001"]
+    },
+    {
+      "id": "card-with-replacement-characters",
+      "target": "dlp",
+      "input": "card 4\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1 (#504).",
+      "must_not_contain": ["1\ufffd1\ufffd1\ufffd1\ufffd1\ufffd1"]
+    },
+    {
+      "id": "card-4-2-6-4-dashes-after-pin",
+      "target": "dlp",
+      "input": "pin 4111 - 11 - 111111 - 1111 thanks (#522).",
+      "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-4-4-2-4-2-dashes-after-pin-colon",
+      "target": "dlp",
+      "input": "PIN: 4111 - 1111 - 11 - 1111 - 11 thanks (#522).",
+      "must_not_contain": ["11 - 1111 - 11"]
+    },
+    {
+      "id": "card-4-4-4-4-dashes-after-password",
+      "target": "dlp",
+      "input": "password 4111- 1111- 1111- 1111 thanks (#522).",
+      "must_not_contain": ["1111- 1111- 1111"]
+    },
+    {
+      "id": "amex-dashes-after-pwd",
+      "target": "dlp",
+      "input": "pwd 3782 -822463 -10005 thanks (#522).",
+      "must_not_contain": ["822463"]
+    },
+    {
+      "id": "card-dashes-after-passcode",
+      "target": "dlp",
+      "input": "passcode 4111  -  11  -  111111  -  1111 thanks (#522).",
+      "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-4-4-4-4-dash-line-breaks",
+      "target": "dlp",
+      "input": "Card:\n4111-\n1111-\n1111-\n1111 (#527).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "amex-dash-line-breaks",
+      "target": "dlp",
+      "input": "amex 3782-\n822463-\n10005 on file (#527).",
+      "must_not_contain": ["822463", "10005"]
+    },
+    {
+      "id": "card-line-breaks-leading-dashes",
+      "target": "dlp",
+      "input": "4111\n-1111\n-1111\n-1111 thanks (#527).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "card-dash-crlf-after-pin",
+      "target": "dlp",
+      "input": "pin 4111-\r\n11-\r\n111111-\r\n1111 thanks (#527).",
+      "must_not_contain": ["111111"]
+    },
+    {
+      "id": "card-dash-cr-dash",
+      "target": "dlp",
+      "input": "card 4111-\r-1111-\r-1111-\r-1111 ok (#536).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "card-dash-line-separator-dash",
+      "target": "dlp",
+      "input": "card 4111- -1111- -1111- -1111 ok (#536).",
+      "must_not_contain": ["1111"]
+    },
+    {
+      "id": "amex-dash-space-dash",
+      "target": "dlp",
+      "input": "amex 3782 - - 822463 - - 10005 on file (#536).",
+      "must_not_contain": ["822463", "10005"]
+    },
+    {
+      "id": "card-katakana-dash-line-breaks",
+      "target": "dlp",
+      "input": "card: 4111ー\n1111ー\n1111ー\n1111 ok (#536).",
+      "must_not_contain": ["1111"]
     }
   ]
 }
