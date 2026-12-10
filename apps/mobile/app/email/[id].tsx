@@ -9,6 +9,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useBackFallback } from '@/components/BackFallback';
 import { usePageTitle } from '@/pageTitle';
+import { ApiError } from '@/api/client';
 import type { EmailView } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
@@ -49,6 +50,7 @@ export default function EmailScreen() {
   const [error, setError] = useState<string | null>(null);
   const [reply, setReply] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [closeNote, setCloseNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -78,12 +80,26 @@ export default function EmailScreen() {
   /** Mark an item done or dismiss it (#160); it leaves the checklist and nudges. */
   async function close(itemId: string, how: 'done' | 'dismiss') {
     setBusy(true);
-    setNotice(null);
+    setCloseNote(null);
     try {
       const updated = await call((api) => api.closeEmailItem(itemId, how));
       setEmail((e) => e && { ...e, items: e.items.map((i) => (i.id === updated.id ? updated : i)) });
     } catch (err) {
-      setNotice(errorText(err).replace("Couldn't load", "Couldn't update"));
+      if (err instanceof ApiError && err.status === 409) {
+        // Already closed (a lost response, or another device): show it as it is now.
+        try {
+          setEmail(await call((api) => api.email(id)));
+          setCloseNote('This item was already closed. Showing it as it is now.');
+        } catch {
+          setCloseNote('This item was already closed. Reopen the email to see it as it is now.');
+        }
+      } else {
+        setCloseNote(
+          err instanceof ApiError
+            ? `Couldn't update this item (${err.status}). Try again.`
+            : "Couldn't reach the server. Try again.",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -134,6 +150,11 @@ export default function EmailScreen() {
                 </Text>
               ))}
             </Card>
+            {closeNote && (
+              <Text accessibilityRole="alert" style={{ color: t.text }}>
+                {closeNote}
+              </Text>
+            )}
             {email.items.map((i) => (
               <Card key={i.id}>
                 <CardTitle>{itemLine(i)}</CardTitle>

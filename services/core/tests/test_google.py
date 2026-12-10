@@ -28,9 +28,10 @@ from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import daily, sources
+from jarvis_core import approvals, daily, sources
 from jarvis_core.app import create_app
 from jarvis_core.db.models import (
+    Approval,
     AuditLogEntry,
     AuthSession,
     ChecklistItem,
@@ -965,6 +966,9 @@ def test_owner_marks_email_items_done_or_dismissed(
         ]
     again = client.post(f"/email/items/{bill}/dismiss", headers=auth)
     assert (again.status_code, again.json()["detail"]) == (409, "not_allowed_when_done")
+    # The same move again (a lost response, another device) is a no-op 200.
+    same = client.post(f"/email/items/{bill}/done", headers=auth)
+    assert (same.status_code, same.json()["status"]) == (200, "done")
 
     r = client.post(f"/email/items/{deadline}/dismiss", headers=auth)
     assert r.status_code == 200 and r.json()["status"] == "dismissed"
@@ -996,6 +1000,63 @@ def test_owner_marks_email_items_done_or_dismissed(
         client.post(f"/email/items/{uuid.uuid4()}/done", headers=auth).status_code
         == 404
     )
+
+
+def test_closing_an_email_item_supersedes_its_waiting_proposals(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#160 review: a closed item can't be proposed from, and a proposal
+    still waiting for it is expired and audited, never signable."""
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connection(factory, owner)
+    fake.add(gmail_message("f2", html=BILL_HTML))
+    sync(factory, app.state.settings, owner, fake.client())
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    _in_thread(lambda: reader.run(factory, gateway, app.state.settings, owner))
+    payload = {
+        "title": "Meeting (power.example)",
+        "start": "2025-12-15T10:00:00+00:00",
+        "end": "2025-12-15T11:00:00+00:00",
+        "time_zone": "UTC",
+    }
+    with factory() as db, db.begin():
+        item = db.scalars(select(EmailItem.id).where(EmailItem.owner_id == owner)).one()
+        waiting, unrelated = (
+            approvals.propose(
+                db,
+                owner_id=owner,
+                actor="owner",
+                action="calendar.event.create",
+                payload=payload,
+                summary="Add to your assistant's calendar",
+                target="Assistant calendar",
+                source_ref=ref,
+            ).id
+            for ref in (f"email_item:{item}", f"email_item:{uuid.uuid4()}")
+        )
+
+    r = client.post(f"/email/items/{item}/dismiss", headers=auth)
+    assert r.status_code == 200, r.text
+    with factory() as db:
+        statuses = {
+            a.id: a.status
+            for a in db.scalars(select(Approval).where(Approval.owner_id == owner))
+        }
+        superseded = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "approval.superseded",
+            )
+        ).all()
+    assert statuses == {waiting: "expired", unrelated: "pending"}
+    assert [(e.target, e.details) for e in superseded] == [
+        (f"approval:{waiting}", {"by": f"email_item:{item}"})
+    ]
+
+    r = client.post(f"/email/items/{item}/propose-event", json={}, headers=auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "not_allowed_when_dismissed")
 
 
 # --- disconnect = delete (#164) ------------------------------------------------------
