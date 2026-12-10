@@ -22,6 +22,7 @@ PORT=18800
 NET=172.30.48  # its own subnet, so it runs next to a live stack
 TMP=$(mktemp -d)
 AGE_IMAGE=jarvis-age-test:local
+SS_IMAGE=jarvis-ss-test:local
 # alpine:3.21, pinned by digest; age from Alpine's signed package repository.
 ALPINE=alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 
@@ -61,6 +62,11 @@ trap cleanup EXIT
 
 docker image inspect "$IMAGE" >/dev/null || fail "build $IMAGE first"
 printf 'FROM %s\nRUN apk add --no-cache age\n' "$ALPINE" | docker build -q -t "$AGE_IMAGE" - >/dev/null
+# ss (iproute2), to list listeners inside each container's network namespace.
+printf 'FROM %s\nRUN apk add --no-cache iproute2-ss\n' "$ALPINE" | docker build -q -t "$SS_IMAGE" - >/dev/null
+command -v ss >/dev/null || fail "ss (iproute2) is needed on the host"
+listening() { ss -ltnH | awk '{print $4}' | sort -u; }
+host_before=$(listening)  # the host's listeners before this stack starts
 cat >"$JARVIS_ENV_FILE" <<EOF
 JARVIS_RP_ID=laptop.test.ts.net
 JARVIS_ALLOWED_ORIGINS=["https://laptop.test.ts.net"]
@@ -114,6 +120,24 @@ core_ports=$(docker port "$PROJECT-core-1")
 [ "$core_ports" = "8000/tcp -> 127.0.0.1:$PORT" ] || fail "core published as: $core_ports"
 [ -z "$(docker port "$PROJECT-db-1")" ] || fail "db is published"
 ok "core published on 127.0.0.1:$PORT only; db not published"
+
+# 3d. ss -ltn (rule 13, the laptop profile). On the host, every listener the
+# stack added is on loopback. Inside each container, a listener is either
+# on loopback (Docker's DNS on 127.0.0.11 included) or the service's own
+# port on the stack's internal networks, which 3 shows aren't published
+# beyond 127.0.0.1: the core's 8000, the db's 5432.
+new=$(comm -13 <(echo "$host_before") <(listening))
+public=$(echo "$new" | grep -v -e '^$' -e '^127\.' -e '^\[::1\]:' || true)
+[ -z "$public" ] || fail "the stack added non-loopback host listeners: $public"
+inside() { # container service-port
+  docker run --rm --network "container:$1" "$SS_IMAGE" ss -ltnH | awk '{print $4}' | sort -u \
+    | grep -v -e '^127\.' -e '^\[::1\]:' -e "^0\.0\.0\.0:$2\$" -e "^\[::\]:$2\$" -e "^\*:$2\$" || true
+}
+for c in core:8000 db:5432; do
+  other=$(inside "$PROJECT-${c%%:*}-1" "${c##*:}")
+  [ -z "$other" ] || fail "${c%%:*} listens beyond loopback and its port: $other"
+done
+ok "ss -ltn: the host's new listeners are loopback only ($(echo "$new" | grep -c . || true)); core and db listen only on loopback and their own port"
 
 # 3a. the sidecar refuses a prefix that disagrees with serve.json (it never
 # reaches containerboot, so nothing contacts Tailscale). This stack's own
@@ -271,6 +295,115 @@ ok "the sealed card decrypts with the same keyring after restore"
 "${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
 healthy || fail "health after restore"
 ok "core starts again after restore"
+
+# 8. laptop profile. The probes run in one-off core containers with the
+# core stopped: it holds its fixed tailnet address, and its job worker must
+# not run the jobs the brief probe counts.
+"${COMPOSE[@]}" stop redactor core >/dev/null 2>&1
+[ -z "$("${COMPOSE[@]}" ps -q redactor core)" ] || fail "redactor or core still running"
+probe_core() { "${COMPOSE[@]}" run --rm -T --no-deps core python -c "$@" 2>/dev/null | sed -n "s/^RESULT //p" | tail -n 1; }
+
+# 8a. the redaction model is down: the gateway the app builds refuses every
+# model call (fail closed) before anything reaches the provider. The
+# provider is a recorder (no key, nothing leaves); the redactor's address
+# answers nothing. Control: the same gateway with a working second layer
+# reaches the provider, so the refusal is the redactor's.
+probe_fail_closed='
+import asyncio, sys, uuid
+from pydantic import SecretStr
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from jarvis_agents.gateway import Message, ModelRequest, ProviderError, RedactionUnavailableError
+from jarvis_agents.roles import Role
+from jarvis_core.llm.spend import build_gateway
+from jarvis_core.settings import Settings
+s = Settings()
+assert s.require_redactor and s.redactor_url is not None, "the laptop requires the redactor"
+s = s.model_copy(update={"anthropic_api_key": SecretStr("stack-test-not-a-key")})
+gw = build_gateway(s, sessionmaker(create_engine(s.sqlalchemy_url())))
+sent = []
+class Recorder:
+    async def complete(self, call):
+        sent.append(call)
+        raise ProviderError("the stack test calls no model", may_be_billed=False)
+gw._provider = Recorder()
+class Working:  # the control: a second layer that answers
+    async def redact(self, texts, *, scope):
+        return [(t.replace("14 Willow Lane", "[ADDRESS]"), ["MODEL_STREET_ADDRESS"]) for t in texts]
+text = "Her place is 14 Willow Lane, Springfield."
+def call():
+    req = ModelRequest(owner_id=uuid.UUID(sys.argv[1]), role=Role.ROUTER, system="stack test",
+                       messages=[Message(role="user", content=text)])
+    try:
+        asyncio.run(gw.complete(req))
+        return "answered"
+    except RedactionUnavailableError:
+        return "refused"
+    except Exception:
+        return "provider-error"
+down = call()
+leaked = sum(text in m.content for c in sent for m in c.messages)
+reached_down = len(sent)
+gw._second_layer = Working()
+up = call()
+leaked += sum(text in m.content for c in sent for m in c.messages)
+print("RESULT", down, reached_down, up, len(sent), leaked)
+'
+fout=$(probe_core "$probe_fail_closed" "$owner")
+[ "$fout" = "refused 0 provider-error 1 0" ] || fail "redactor down: expected a refusal before the provider, got: $fout"
+ok "redaction model stopped: model calls fail closed, nothing reaches the provider (control: a working layer reaches it, redacted)"
+
+# 8b. the laptop slept through the 07:30 morning brief and woke at 09:40:
+# the scheduler's catch-up runs it exactly once, across repeated and
+# concurrent passes after the clock jump. Control: woken after 12:00, the
+# day's brief is dropped (daily.py's grace window).
+probe_brief='
+import threading, uuid
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
+from sqlalchemy import create_engine, func, or_, select, update
+from sqlalchemy.orm import sessionmaker
+from jarvis_core import audit, daily
+from jarvis_core.db import sealed
+from jarvis_core.db.models import Job, Message, User, UserSettings
+from jarvis_core.settings import Settings
+s = Settings()
+audit.configure(s.audit_keyring())
+sealed.configure(s.keyring(), s.name_hash_keyring())
+f = sessionmaker(create_engine(s.sqlalchemy_url()))
+zone = "America/New_York"
+uid = uuid.uuid4()
+with f() as db, db.begin():
+    db.add(User(id=uid, owner_id=uid, display_name="Sleeper"))
+    db.flush()
+    db.add(UserSettings(owner_id=uid, kill_switch=False, time_zone=zone))
+day, next_day = date(2031, 3, 4), date(2031, 3, 5)
+def at(d, h, m):
+    return datetime.combine(d, time(h, m), tzinfo=ZoneInfo(zone))
+def jobs(d):
+    with f() as db:
+        return db.execute(select(Job.status).where(Job.owner_id == uid, Job.kind == "morning_brief", Job.key == d.isoformat())).scalars().all()
+def posted():
+    with f() as db:
+        return db.scalar(select(func.count()).select_from(Message).where(Message.owner_id == uid, or_(Message.body == daily.NOTHING_TODAY, Message.body.like("Morning brief%"))))
+daily.tick(f, None, s, at(day, 6, 50))  # the last pass before the lid closed
+before = len(jobs(day))
+daily.tick(f, None, s, at(day, 9, 40))  # wake: the clock jumped
+both = [threading.Thread(target=daily.tick, args=(f, None, s, at(day, 9, 41))) for _ in range(2)]
+for t in both: t.start()
+for t in both: t.join()
+daily.tick(f, None, s, at(day, 11, 59))
+done = jobs(day)
+daily.tick(f, None, s, at(next_day, 12, 5))  # control: woken after the window
+with f() as db, db.begin():
+    db.execute(update(UserSettings).where(UserSettings.owner_id == uid).values(kill_switch=True))
+print("RESULT", before, len(done), ",".join(done), posted(), len(jobs(next_day)))
+'
+brout=$(probe_core "$probe_brief")
+[ "$brout" = "0 1 done 1 0" ] || fail "missed morning brief: expected it once after the clock jump, got: $brout"
+ok "missed morning brief after sleep: the catch-up runs it exactly once (control: woken after 12:00, none)"
+"${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
+healthy || fail "health after the laptop-profile probes"
 
 # 7b. restore over data is refused
 bout=$(bash restore.sh "$base" "$TMP/age.key" 2>&1) && fail "restore over a live database"
