@@ -1,6 +1,6 @@
 # UI smoke test
 
-Walks every screen of the web app in a real browser, at iPhone width (390x844) and desktop width (1440x900), against the real core. It runs locally only; it isn't in CI yet.
+Walks every screen of the web app in a real browser, at iPhone width (390x844) and desktop width (1440x900), against the real core. It runs locally, and in CI as the "UI smoke (headless browser)" job (#571), which uses the runner's Chrome and binds the core to 127.0.0.1 (`UI_SMOKE_HOST`).
 
 What it uses:
 - **The core:** the real core from source with the scripted fake model (`infra/scripts/smoke_core.py`'s answers), a fresh local Postgres database, and the web build served at `/app/`. No model API is called and nothing costs money.

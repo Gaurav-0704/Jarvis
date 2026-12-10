@@ -76,5 +76,6 @@ export JARVIS_MIGRATION_DATABASE_URL="$OWNER_URL"
 export JARVIS_DATABASE_URL="$APP_URL"
 trap 'rm -rf "$CHECKPOINT_DIR"' EXIT
 echo "core on port $PORT (log: $STATE/core.log); Ctrl+C stops it"
-# 0.0.0.0 inside the container; the container publishes it on 127.0.0.1 only.
-python e2e/ui-smoke/serve.py 0.0.0.0 "$PORT" >"$STATE/core.log" 2>&1
+# 0.0.0.0 inside the container, which publishes it on 127.0.0.1 only;
+# UI_SMOKE_HOST=127.0.0.1 where the browser runs on the same machine (CI).
+python e2e/ui-smoke/serve.py "${UI_SMOKE_HOST:-0.0.0.0}" "$PORT" >"$STATE/core.log" 2>&1
