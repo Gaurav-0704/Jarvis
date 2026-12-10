@@ -137,7 +137,11 @@ class Owner:
         """Wait for the executor to run an approval; its exec status."""
         row = wait_for(
             lambda: self.get(f"/approvals/{approval_id}"),
-            lambda a: a.get("exec_status") not in (None, "none", "running"),
+            # "executing" is in flight too: a slow runner can read it between
+            # the claim and the result (CI, #587).
+            lambda a: (
+                a.get("exec_status") not in (None, "none", "running", "executing")
+            ),
         )
         status = str(row.get("exec_status"))
         error = row.get("exec_error")

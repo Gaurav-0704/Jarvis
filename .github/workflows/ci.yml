@@ -181,9 +181,15 @@ jobs:
           - name: phases 3, 4, 9
             run: SMOKE_SCRIPT=p3_p4_p9 bash infra/scripts/smoke-ci.sh p3_p4_p9 8766
             web: true
+            history: 1
           - name: phases 5, 7
             run: SMOKE_SCRIPT=p5_p7 bash infra/scripts/smoke-ci.sh p5_p7 8768
             web: false
+            history: 1
+          - name: review gaps
+            run: SMOKE_SCRIPT=gaps bash infra/scripts/smoke-ci.sh gaps 8769
+            web: false
+            history: 1
           # The suite's prepublish path scan reads every ref in the repo. The
           # full checkout fetches every branch on origin, so it gets a repo
           # holding only this commit's history: the check covers what this
@@ -194,9 +200,13 @@ jobs:
               git -C "$RUNNER_TEMP/scan" fetch -q --no-tags "$GITHUB_WORKSPACE" HEAD:refs/heads/scan &&
               SMOKE_SCAN_REPO="$RUNNER_TEMP/scan" bash infra/scripts/smoke-p6-ci.sh p6 8767
             web: false
+            # Full history: its release and secret-scan checks read this
+            # repository's own history.
+            history: 0
           - name: phase 10, two cores
             run: bash infra/scripts/smoke-p10.sh 8791 8792
             web: false
+            history: 1
     services:
       postgres:
         # Same digest as the jobs above. Disposable CI-only DB.
@@ -213,9 +223,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: the Phase 6 suite's release and secret-scan checks
-          # read this repository's own history.
-          fetch-depth: 0
+          # 0 (full history) for the Phase 6 suite only; 1 for the rest.
+          fetch-depth: ${{ matrix.history }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -305,7 +314,7 @@ jobs:
             sleep 1
           done
           echo "core did not start" >&2
-          tail -n 40 "$RUNNER_TEMP/ui-core.out" e2e/ui-smoke/.state/core.log || true
+          bash e2e/ui-smoke/log-tail.sh 40 "$RUNNER_TEMP/ui-core.out" || true
           exit 1
       - name: UI smoke (any failing screen fails the build)
         working-directory: e2e/ui-smoke
@@ -315,9 +324,9 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx --no-install playwright test
-      - name: Core log tail (on failure; it holds no tokens)
+      - name: Core log tail (on failure; checked for this run's secrets first)
         if: failure()
-        run: tail -n 60 e2e/ui-smoke/.state/core.log || true
+        run: bash e2e/ui-smoke/log-tail.sh 60 "$RUNNER_TEMP/ui-core.out"
 
   docker:
     needs: changes
