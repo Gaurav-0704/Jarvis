@@ -8,7 +8,10 @@
 #
 # Needs a Postgres with pgvector the URL's user can create databases on.
 # Generates throwaway keys and a bootstrap token per run; prints none of them.
-# Exit code: smoke.py's (0 only when every check passed).
+# With SMOKE_EXTRA=1 it runs the Phase 3, 4 and 9 smoke instead: the core
+# with the fake Google and no real network (smoke_core_extra.py), then
+# smoke_p3_p4_p9.py. SMOKE_WEB_DIR (an Expo web export) adds the web checks.
+# Exit code: the smoke script's (0 only when every check passed).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 RUN=${1:-ci}
@@ -72,7 +75,14 @@ PY
 )
 export JARVIS_MIGRATION_DATABASE_URL="$OWNER_URL"
 export JARVIS_DATABASE_URL="$APP_URL"
-python infra/scripts/smoke_core.py "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
+if [ "${SMOKE_EXTRA:-0}" = 1 ]; then
+  export SMOKE_FAKE_STATE="$CHECKPOINT_DIR/fake.json"
+  CORE_SCRIPT=infra/scripts/smoke_core_extra.py
+  if [ -n "${SMOKE_WEB_DIR:-}" ]; then export JARVIS_WEB_DIR="$SMOKE_WEB_DIR"; fi
+else
+  CORE_SCRIPT=infra/scripts/smoke_core.py
+fi
+python "$CORE_SCRIPT" "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
 CORE=$!
 trap 'kill $CORE 2>/dev/null || true; wait $CORE 2>/dev/null || true; rm -rf "$CHECKPOINT_DIR"' EXIT
 for _ in $(seq 1 60); do
@@ -82,10 +92,16 @@ for _ in $(seq 1 60); do
 done
 
 rc=0
-SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
-  SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
-  SMOKE_EXPECT_KEYED_AUDIT=1 SMOKE_APP_ROLE=1 \
-  python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+if [ "${SMOKE_EXTRA:-0}" = 1 ]; then
+  SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+    SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=$([ -n "${SMOKE_WEB_DIR:-}" ] && echo 1 || echo 0) \
+    python infra/scripts/smoke_p3_p4_p9.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+else
+  SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+    SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
+    SMOKE_EXPECT_KEYED_AUDIT=1 SMOKE_APP_ROLE=1 \
+    python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+fi
 
 # The security self-audit (#140) against the same core, as the app's role.
 # Its output must hold no failure and none of this run's secrets.
