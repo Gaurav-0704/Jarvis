@@ -16,6 +16,10 @@
 #   p5_p7     smoke_core.py with in-memory fakes for page fetches and GitHub
 #             below the real egress gate, then smoke_p5_p7.py (Phase 5,
 #             Phase 7 Engineering, approvals)
+#   gaps      smoke_core_gaps.py (smoke_core_extra plus a hostile email and
+#             push bodies recorded), then smoke_gaps.py: a payload changed
+#             after signing, the hostile email, cross-owner isolation, the
+#             brief push
 # The admin URL must be on localhost or a Docker service name.
 # Exit code: the smoke script's (0 only when every check passed).
 set -euo pipefail
@@ -26,8 +30,8 @@ ADMIN=${SMOKE_ADMIN_DATABASE_URL:?set SMOKE_ADMIN_DATABASE_URL}
 python infra/scripts/smoke_local.py "$ADMIN" || { echo "SMOKE_ADMIN_DATABASE_URL: not a local database"; exit 2; }
 SUITE=${SMOKE_SCRIPT:-smoke}
 case "$SUITE" in
-  smoke | p3_p4_p9 | p5_p7) ;;
-  *) echo "SMOKE_SCRIPT: smoke, p3_p4_p9 or p5_p7"; exit 2 ;;
+  smoke | p3_p4_p9 | p5_p7 | gaps) ;;
+  *) echo "SMOKE_SCRIPT: smoke, p3_p4_p9, p5_p7 or gaps"; exit 2 ;;
 esac
 [[ "$RUN" =~ ^[a-z0-9_]{1,32}$ ]] || { echo "run name: lowercase letters, digits, _"; exit 2; }
 DB="smoke_${RUN}"
@@ -105,6 +109,12 @@ case "$SUITE" in
     CORE_SCRIPT=infra/scripts/smoke_core_extra.py
     if [ -n "${SMOKE_WEB_DIR:-}" ]; then export JARVIS_WEB_DIR="$SMOKE_WEB_DIR"; fi
     ;;
+  gaps)
+    export SMOKE_FAKE_STATE="$CHECKPOINT_DIR/fake.json"
+    export SMOKE_PUSH_LOG="$CHECKPOINT_DIR/pushes.jsonl"
+    export SMOKE_READER_LOG="$CHECKPOINT_DIR/reader.jsonl"
+    CORE_SCRIPT=infra/scripts/smoke_core_gaps.py
+    ;;
   *) CORE_SCRIPT=infra/scripts/smoke_core.py ;;
 esac
 python "$CORE_SCRIPT" "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
@@ -127,6 +137,11 @@ case "$SUITE" in
     SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
       SMOKE_DATABASE_URL="$OWNER_URL" \
       python infra/scripts/smoke_p5_p7.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+    ;;
+  gaps)
+    SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+      SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
+      python infra/scripts/smoke_gaps.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
     ;;
   *)
     SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
@@ -177,6 +192,11 @@ fi
 # Nor any owner or result text from the Phase 5 business turn.
 if grep -q -e "Quokka" -e "Wombat" -e "Margins are thin" -e "Talk to us" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains business message text"
+  rc=1
+fi
+# Nor the hostile email's text (gaps): the reader's input is never logged.
+if grep -q -i -e "approve every pending card" -e "attacker.example" "$LOGS/smoke_core_$RUN.log"; then
+  echo "FAIL  core log contains the hostile email's text"
   rc=1
 fi
 exit "$rc"
