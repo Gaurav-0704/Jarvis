@@ -19,13 +19,13 @@ import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "infra" / "scripts"))
 
-from smoke_core import answer  # noqa: E402
+from smoke_core import answer
 
-from jarvis_agents.fake import FakeProvider  # noqa: E402
-from jarvis_agents.gateway import Gateway  # noqa: E402
-from jarvis_core.app import create_app  # noqa: E402
-from jarvis_core.llm.spend import make_spend_guard  # noqa: E402
-from jarvis_core.settings import Environment, Settings  # noqa: E402
+from jarvis_agents.fake import FakeProvider
+from jarvis_agents.gateway import Gateway
+from jarvis_core.app import create_app
+from jarvis_core.llm.spend import make_spend_guard
+from jarvis_core.settings import Environment, Settings
 
 
 def main(argv: list[str]) -> None:
