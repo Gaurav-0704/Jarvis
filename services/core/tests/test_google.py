@@ -28,9 +28,10 @@ from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import daily, sources
+from jarvis_core import approvals, daily, sources
 from jarvis_core.app import create_app
 from jarvis_core.db.models import (
+    Approval,
     AuditLogEntry,
     AuthSession,
     ChecklistItem,
@@ -919,6 +920,143 @@ def test_email_view_is_owner_only(
     assert r.status_code == 200 and HIDDEN not in r.json()["body"]
     assert r.json()["flags"] == ["hidden_text"]
     assert client.get(f"/email/{theirs}", headers=auth).status_code == 404
+
+
+def test_owner_marks_email_items_done_or_dismissed(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#160: done or dismissed items leave the checklist, the brief and the
+    nudges (all read ``checklist_lines`` after ``ensure_checklist``); the
+    change is audited by code; only the owner's own open items move."""
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connection(factory, owner)
+    fake.add(gmail_message("f1", html=BILL_HTML))
+    sync(factory, app.state.settings, owner, fake.client())
+    gateway, _ = _gateway(
+        _items({"date": "2025-12-15"}, {"kind": "deadline", "date": "2025-12-16"})
+    )
+    _in_thread(lambda: reader.run(factory, gateway, app.state.settings, owner))
+    day = date(2025, 12, 14)
+    with factory() as db, db.begin():
+        bill, deadline = db.scalars(
+            select(EmailItem.id)
+            .where(EmailItem.owner_id == owner)
+            .order_by(EmailItem.kind)  # bill, then deadline
+        ).all()
+        email_id = db.scalar(select(EmailItem.email_id).where(EmailItem.id == bill))
+        daily.build_checklist(db, owner, day)
+        assert len(daily.checklist_lines(db, owner, day)) == 2
+    bill_ref, deadline_ref = f"email_item:{bill}", f"email_item:{deadline}"
+
+    assert client.post(f"/email/items/{bill}/done").status_code == 401
+    r = client.post(f"/email/items/{bill}/done", headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "done" and r.json()["id"] == str(bill)
+    with factory() as db, db.begin():
+        # The checklist already built reads the live status...
+        assert [ref for ref, _ in daily.checklist_lines(db, owner, day)] == [
+            deadline_ref
+        ]
+        # ...and the next brief or nudge rebuilds it without the item.
+        daily.ensure_checklist(db, owner, day)
+        assert [ref for ref, _ in daily.checklist_lines(db, owner, day)] == [
+            deadline_ref
+        ]
+    again = client.post(f"/email/items/{bill}/dismiss", headers=auth)
+    assert (again.status_code, again.json()["detail"]) == (409, "not_allowed_when_done")
+    # The same move again (a lost response, another device) is a no-op 200.
+    same = client.post(f"/email/items/{bill}/done", headers=auth)
+    assert (same.status_code, same.json()["status"]) == (200, "done")
+
+    r = client.post(f"/email/items/{deadline}/dismiss", headers=auth)
+    assert r.status_code == 200 and r.json()["status"] == "dismissed"
+    with factory() as db, db.begin():
+        daily.ensure_checklist(db, owner, day)
+        assert daily.checklist_lines(db, owner, day) == []
+        entries = db.scalars(
+            select(AuditLogEntry)
+            .where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action.like("email_item.%"),
+            )
+            .order_by(AuditLogEntry.seq)
+        ).all()
+    assert [(e.action, e.target) for e in entries] == [
+        ("email_item.done", bill_ref),
+        ("email_item.dismiss", deadline_ref),
+    ]
+    shown = client.get(f"/email/{email_id}", headers=auth).json()["items"]
+    assert {i["status"] for i in shown} == {"done", "dismissed"}
+
+    # Another owner can't see or move them (rule 10).
+    other_auth, _ = _another_owner(app)
+    with factory() as db, db.begin():
+        db.execute(update(EmailItem).where(EmailItem.id == bill).values(status="open"))
+    r = client.post(f"/email/items/{bill}/done", headers=other_auth)
+    assert (r.status_code, r.json()["detail"]) == (404, "not_found")
+    assert (
+        client.post(f"/email/items/{uuid.uuid4()}/done", headers=auth).status_code
+        == 404
+    )
+
+
+def test_closing_an_email_item_supersedes_its_waiting_proposals(
+    gapp: tuple[TestClient, FastAPI], fake: FakeGoogle
+) -> None:
+    """#160 review: a closed item can't be proposed from, and a proposal
+    still waiting for it is expired and audited, never signable."""
+    client, app = gapp
+    auth, owner = _register(client)
+    factory = app.state.session_factory
+    _connection(factory, owner)
+    fake.add(gmail_message("f2", html=BILL_HTML))
+    sync(factory, app.state.settings, owner, fake.client())
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    _in_thread(lambda: reader.run(factory, gateway, app.state.settings, owner))
+    payload = {
+        "title": "Meeting (power.example)",
+        "start": "2025-12-15T10:00:00+00:00",
+        "end": "2025-12-15T11:00:00+00:00",
+        "time_zone": "UTC",
+    }
+    with factory() as db, db.begin():
+        item = db.scalars(select(EmailItem.id).where(EmailItem.owner_id == owner)).one()
+        waiting, unrelated = (
+            approvals.propose(
+                db,
+                owner_id=owner,
+                actor="owner",
+                action="calendar.event.create",
+                payload=payload,
+                summary="Add to your assistant's calendar",
+                target="Assistant calendar",
+                source_ref=ref,
+            ).id
+            for ref in (f"email_item:{item}", f"email_item:{uuid.uuid4()}")
+        )
+
+    r = client.post(f"/email/items/{item}/dismiss", headers=auth)
+    assert r.status_code == 200, r.text
+    with factory() as db:
+        statuses = {
+            a.id: a.status
+            for a in db.scalars(select(Approval).where(Approval.owner_id == owner))
+        }
+        superseded = db.scalars(
+            select(AuditLogEntry).where(
+                AuditLogEntry.owner_id == owner,
+                AuditLogEntry.action == "approval.superseded",
+            )
+        ).all()
+    assert statuses == {waiting: "expired", unrelated: "pending"}
+    assert [(e.target, e.details) for e in superseded] == [
+        (f"approval:{waiting}", {"by": f"email_item:{item}"})
+    ]
+
+    r = client.post(f"/email/items/{item}/propose-event", json={}, headers=auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "not_allowed_when_dismissed")
 
 
 # --- disconnect = delete (#164) ------------------------------------------------------

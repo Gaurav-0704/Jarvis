@@ -458,6 +458,8 @@ def propose_event(
     item = db.get(EmailItem, item_id, with_for_update=True)
     if item is None or item.owner_id != principal.user_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    if item.status != "open":  # closed by the owner (#160): nothing to propose
+        raise HTTPException(status.HTTP_409_CONFLICT, f"not_allowed_when_{item.status}")
     if item.kind != "meeting" or item.on_date is None or item.at_time is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "needs_meeting_time")
     if CALENDAR_APP not in _connection_scopes(db, principal.user_id):
@@ -539,6 +541,100 @@ def propose_event(
             details={"by": Ref.of("approval", proposal.id)},
         )
     return ProposalOut(approval_id=proposal.id)
+
+
+# --- the owner closes an email item (#160) -----------------------------------------
+
+_ITEM_MOVES: dict[str, str] = {"done": "done", "dismiss": "dismissed"}
+
+
+def _close_item(
+    action: Literal["done", "dismiss"],
+    item_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> EmailItemOut:
+    """Move an open email item to done or dismissed and record it, by code
+    (rule 5). Only open items move; another owner's id is a 404 (rule 10).
+    The same move again (a lost response, another device) returns the item
+    as it is and records nothing; the other move on a closed item is a 409.
+
+    The checklist, brief and nudges read only open items, so it drops out
+    of the next one; a checklist already built reads the live status.
+    Proposals still waiting for this item (an event on the assistant's
+    calendar) are superseded: marked expired, audited, never runnable."""
+    item = db.get(EmailItem, item_id, with_for_update=True)
+    if item is None or item.owner_id != principal.user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    target = _ITEM_MOVES[action]
+    if item.status != "open" and item.status != target:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"not_allowed_when_{item.status}")
+    if item.status == "open":
+        item.status = target
+        db.flush()
+        item_ref = Ref.of("email_item", item.id)
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action=f"email_item.{action}",
+            target=item_ref,
+            details={"from": "open", "to": item.status, "kind": item.kind},
+        )
+        _supersede_waiting(db, principal, f"email_item:{item.id}", item_ref)
+    return EmailItemOut(
+        id=item.id,
+        kind=item.kind,
+        on_date=item.on_date.isoformat() if item.on_date else None,
+        at_time=item.at_time,
+        amount=item.amount,
+        currency=item.currency,
+        status=item.status,
+    )
+
+
+def _supersede_waiting(
+    db: Session, principal: CurrentPrincipal, source_ref: str, by: Ref
+) -> None:
+    """Expire the owner's proposals still waiting on ``source_ref``, each
+    audited as ``approval.superseded`` (as in ``propose_event``)."""
+    waiting = db.scalars(
+        select(Approval)
+        .where(
+            Approval.owner_id == principal.user_id,
+            Approval.source_ref == source_ref,
+            Approval.status == "pending",
+        )
+        .with_for_update()
+    ).all()
+    now = datetime.now(UTC)
+    for old in waiting:
+        old.status = "expired"
+        old.decided_at = now
+        audit.append(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action="approval.superseded",
+            target=Ref.of("approval", old.id),
+            details={"by": by},
+        )
+
+
+@email_router.post("/items/{item_id}/done")
+def mark_item_done(
+    item_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> EmailItemOut:
+    """The owner handled this item (paid the bill, met the deadline)."""
+    return _close_item("done", item_id, principal, db)
+
+
+@email_router.post("/items/{item_id}/dismiss")
+def dismiss_item(
+    item_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> EmailItemOut:
+    """The owner doesn't want this item on the checklist."""
+    return _close_item("dismiss", item_id, principal, db)
 
 
 class EmailCheckOut(BaseModel):
