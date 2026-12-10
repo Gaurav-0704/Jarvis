@@ -1369,13 +1369,16 @@ export interface ListChange {
   can_apply: boolean;
 }
 
-/** A change you signed that failed: their assistant may have it already. */
+/** A change you signed that failed (their assistant may have it already) or
+ * that their assistant refused (it doesn't have it). */
 export interface UnsentListChange {
   approval_id: string;
   list_id: string;
   name: string;
   ops: ListOp[];
   error: string | null;
+  /** Their assistant answered and refused it, so it doesn't have it. */
+  refused: boolean;
 }
 
 export interface SharedLists {

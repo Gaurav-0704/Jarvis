@@ -25,6 +25,7 @@ import {
   TOO_MANY_LINES_NOTE,
   addOps,
   changeStatus,
+  unsentStatus,
   opText,
 } from '@/federation/Lists';
 import { ANSWER_NOTE, ASK_FIRST_NOTE, PROPOSED_NOTE, freeSlots } from '@/federation/Meetings';
@@ -655,6 +656,19 @@ describe('Shared lists: review of #548', () => {
     expect(changeStatus(base)).toBe('Applied to your list.');
   });
 
+  it('a change their assistant refused is labelled refused, not "not delivered"', () => {
+    const u = {
+      approval_id: 'a4',
+      list_id: 'groceriesgroceriesgrocer',
+      name: 'Groceries',
+      ops: [],
+      error: 'peer_refused',
+      refused: true,
+    };
+    expect(unsentStatus(u)).toBe("Refused by their assistant: it doesn't have this change.");
+    expect(unsentStatus({ ...u, error: 'peer_unavailable', refused: false })).toMatch(/^Not delivered \(peer_unavailable\)/);
+  });
+
   it('a change that was not delivered can be sent again, as a proposal', async () => {
     const sendListAgain = jest.fn(async () => ({ approval_id: 'a5' }));
     await mount(<AssistantsScreen />, {
@@ -668,13 +682,16 @@ describe('Shared lists: review of #548', () => {
             list_id: 'groceriesgroceriesgrocer',
             name: 'Groceries',
             ops: [{ op: 'add' as const, item: 'eggseggseggseggseggseggs', text: 'Eggs' }],
-            error: 'http_503',
+            error: 'peer_unavailable',
+            refused: false,
           },
         ],
       })),
       sendListAgain,
     });
-    expect(await screen.findByText(/Failed \(http_503\)\. Their assistant may have it already/)).toBeTruthy();
+    expect(
+      await screen.findByText(/Not delivered \(peer_unavailable\)\. Their assistant may have it already/),
+    ).toBeTruthy();
     await press('Send again');
     expect(sendListAgain).toHaveBeenCalledWith('a4');
     expect(screen.getByText(PROPOSED_LIST_NOTE)).toBeTruthy();

@@ -162,7 +162,7 @@ class FederationSender:
         except egress.HTTPError as exc:
             raise WriteError(f"transport_{type(exc).__name__}"[:64]) from None
         if not _accepted(response):
-            raise WriteError("peer_refused")
+            raise WriteError(_refusal(response))
         return msg_id
 
 
@@ -190,6 +190,30 @@ def _own_tailnet(host: str, own_origin: str | None) -> bool:
     domain = own.split(".", 1)[1]  # tail1234.ts.net
     host = host.lower().rstrip(".")
     return host == domain or host.endswith("." + domain)
+
+
+def _refusal(response: Any) -> str:
+    """``peer_refused`` only for the peer inbox's own explicit refusal: a 400
+    whose body is its JSON-RPC "refused" error (every inbox refusal looks
+    the same on the wire, ADR 0034), so the peer doesn't have it.
+    ``peer_unavailable`` for anything else: any other 4xx or 5xx, a 400
+    from something else (a proxy), an oversized or unreadable answer, a rate
+    limit. The peer may or may not have it. Shown to the owner (reviews of
+    #548 and #550)."""
+    if response.status_code != 400 or len(response.content) > MAX_ANSWER_BYTES:
+        return "peer_unavailable"
+    try:
+        body = response.json()
+    except ValueError:
+        return "peer_unavailable"
+    error = body.get("error") if isinstance(body, dict) else None
+    if (
+        isinstance(error, dict)
+        and body.get("jsonrpc") == "2.0"
+        and error.get("message") == "refused"
+    ):
+        return "peer_refused"
+    return "peer_unavailable"
 
 
 def _accepted(response: Any) -> bool:

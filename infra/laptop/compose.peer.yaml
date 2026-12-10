@@ -1,0 +1,16 @@
+# The second test instance for the Phase 10 live gate (slice 4f, D9). Used
+# only by test-federation.sh, on top of compose.yaml, as the Compose project
+# "jarvis-b": its own database, secrets, keys, tailnet nodes and test owner.
+#
+# The one difference from the live stack: the two sidecars read serve
+# configs that test-federation.sh writes for this instance's own subnet
+# (JARVIS_TAILNET_PREFIX), because the shipped ones point at the live
+# stack's core. The sidecars' own checks (check-serve.sh, check-serve-fed.sh)
+# still run at every start and refuse anything else.
+services:
+  tailscale:
+    volumes:
+      - ${JARVIS_PEER_SERVE_DIR:?run this through test-federation.sh}/serve.json:/config/serve.json:ro
+  tailscale-fed:
+    volumes:
+      - ${JARVIS_PEER_SERVE_DIR:?run this through test-federation.sh}/serve-fed.json:/config/serve.json:ro
