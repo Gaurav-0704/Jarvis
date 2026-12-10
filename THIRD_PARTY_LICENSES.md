@@ -11,7 +11,7 @@ Each package's own licence text ships with the package.
 | alembic | 1.20.1 | MIT |
 | annotated-doc | 0.0.7 | MIT |
 | annotated-types | 0.8.0 | MIT |
-| anthropic | 2.8.0 | Apache-2.0 |
+| anthropic | 2.17.0 | Apache-2.0 |
 | anyio | 4.16.0 | MIT |
 | cbor2 | 6.3.0 | MIT |
 | cffi | 2.1.1 | MIT-0 |
