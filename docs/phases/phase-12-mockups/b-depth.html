@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phase 12 mockup B: Depth</title>
+<!-- Static mockup for Phase 12 Step A (#537). Self-contained: no external
+     fonts, scripts, images or requests. Sample data only. "Jarvis" is the
+     default assistant name; the real app uses the owner's setting.
+     Guardrails shown here: at most two glass layers per screen (tab bar and
+     the open sheet), no blur on lists, transform/opacity animations only,
+     everything still under prefers-reduced-motion. -->
+<style>
+:root {
+  --page: #dfe3f0;
+  --ink: #f4f6fb;
+  --aurora-1: rgba(109, 124, 255, .28);
+  --aurora-2: rgba(20, 184, 166, .22);
+  --aurora-3: rgba(236, 72, 153, .12);
+  --glass: rgba(255, 255, 255, .72);
+  --glass-rim: rgba(255, 255, 255, .9);
+  --solid: rgba(255, 255, 255, .92);
+  --solid-2: #eef0f8;
+  --text: #10121c;
+  --muted: #4f5469;
+  --hair: rgba(16, 18, 28, .08);
+  --accent: #4b57e8;
+  --accent-2: #0f9e8f;
+  --on-accent: #ffffff;
+  --warn: #8a4b00;
+  --warn-glow: rgba(245, 158, 11, .35);
+  --warn-soft: #fff1d6;
+  --ok: #0f7a52;
+  --ok-soft: #dcf5ea;
+  --danger: #b42318;
+  --code: #141726;
+  --code-text: #e7e9f5;
+  --code-muted: #9aa0bd;
+  --add: #5ee0a3;
+  --add-bg: rgba(94, 224, 163, .12);
+  --shadow: 0 10px 30px rgba(31, 38, 90, .14), 0 2px 6px rgba(31, 38, 90, .08);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page: #05060a; --ink: #0b0d14;
+    --aurora-1: rgba(109, 124, 255, .30); --aurora-2: rgba(20, 184, 166, .20); --aurora-3: rgba(236, 72, 153, .14);
+    --glass: rgba(24, 27, 42, .66); --glass-rim: rgba(255, 255, 255, .10);
+    --solid: rgba(22, 25, 38, .92); --solid-2: #1b1f30;
+    --text: #f1f3fb; --muted: #a9afc8; --hair: rgba(255, 255, 255, .08);
+    --accent: #8f9bff; --accent-2: #2dd4bf; --on-accent: #0b0d14;
+    --warn: #fbbf5b; --warn-soft: rgba(251, 191, 91, .14); --ok: #6ee7b7; --ok-soft: rgba(110, 231, 183, .14); --danger: #ffb4ab;
+    --code: #070910; --shadow: 0 16px 40px rgba(0, 0, 0, .45); color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --page: #05060a; --ink: #0b0d14;
+  --aurora-1: rgba(109, 124, 255, .30); --aurora-2: rgba(20, 184, 166, .20); --aurora-3: rgba(236, 72, 153, .14);
+  --glass: rgba(24, 27, 42, .66); --glass-rim: rgba(255, 255, 255, .10);
+  --solid: rgba(22, 25, 38, .92); --solid-2: #1b1f30;
+  --text: #f1f3fb; --muted: #a9afc8; --hair: rgba(255, 255, 255, .08);
+  --accent: #8f9bff; --accent-2: #2dd4bf; --on-accent: #0b0d14;
+  --warn: #fbbf5b; --warn-soft: rgba(251, 191, 91, .14); --ok: #6ee7b7; --ok-soft: rgba(110, 231, 183, .14); --danger: #ffb4ab;
+  --code: #070910; --shadow: 0 16px 40px rgba(0, 0, 0, .45); color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--page); color: var(--text); font: 15px/1.4 var(--font); padding: 24px 16px 48px; }
+.intro { max-width: 1240px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+.intro h1 { margin: 0 0 4px; font-size: 24px; }
+.intro p { margin: 0; color: var(--muted); max-width: 760px; }
+.toggle { font: 600 15px var(--font); color: var(--text); background: var(--solid); border: 1px solid var(--hair); border-radius: 16px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+.phones { display: flex; flex-wrap: wrap; gap: 32px; justify-content: center; }
+figure { margin: 0; }
+figcaption { text-align: center; color: var(--muted); margin-top: 12px; font-size: 14px; }
+.phone { width: min(390px, 100%); height: 844px; border-radius: 50px; border: 10px solid #0a0a0d; overflow: hidden; position: relative; background: var(--ink); box-shadow: 0 24px 60px rgba(0,0,0,.28); isolation: isolate; }
+/* The aurora: one static gradient layer, drifting slowly; still under reduced motion. Decorative. */
+.aurora { position: absolute; inset: -20%; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(40% 30% at 20% 15%, var(--aurora-1), transparent 70%),
+    radial-gradient(45% 35% at 85% 30%, var(--aurora-2), transparent 70%),
+    radial-gradient(50% 40% at 50% 95%, var(--aurora-3), transparent 70%);
+  animation: drift 24s ease-in-out infinite alternate; }
+@keyframes drift { to { transform: translate3d(4%, -3%, 0) scale(1.05); } }
+.screen { height: 100%; display: flex; flex-direction: column; position: relative; }
+.status { height: 47px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 6px 28px 0; font-weight: 600; }
+.status svg { width: 64px; height: 14px; fill: var(--text); }
+.scroll { flex: 1; overflow-y: auto; scrollbar-width: none; padding: 0 20px 110px; }
+.date { color: var(--muted); font-size: 14px; font-weight: 600; letter-spacing: .02em; margin-top: 6px; }
+.display { font-size: 34px; font-weight: 800; letter-spacing: -.03em; margin: 2px 0 14px; display: flex; align-items: center; justify-content: space-between; }
+.plus { width: 44px; height: 44px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--on-accent); display: grid; place-items: center; font-size: 26px; font-weight: 500; box-shadow: 0 6px 18px rgba(75, 87, 232, .35); }
+.rise { animation: rise .32s cubic-bezier(.2, .9, .3, 1.15) both; }
+.rise:nth-child(2) { animation-delay: .03s; } .rise:nth-child(3) { animation-delay: .06s; } .rise:nth-child(4) { animation-delay: .09s; } .rise:nth-child(5) { animation-delay: .12s; } .rise:nth-child(6) { animation-delay: .15s; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.98); } }
+.hero { border-radius: 24px; padding: 18px; color: #fff; position: relative; overflow: hidden;
+  background: linear-gradient(140deg, #4b57e8 0%, #6d4fe0 45%, #0b7f73 100%); box-shadow: 0 14px 36px rgba(75, 87, 232, .35); }
+.hero::after { content: ""; position: absolute; width: 180px; height: 180px; right: -50px; top: -60px; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.35), transparent 65%); }
+.hero .big { font-size: 44px; font-weight: 800; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.hero .lbl { font-size: 17px; font-weight: 600; margin-top: 4px; }
+.hero .items { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.hero .items span { background: rgba(255,255,255,.16); border-radius: 12px; padding: 8px 10px; display: flex; justify-content: space-between; }
+.hlabel { font-size: 13px; font-weight: 700; color: var(--muted); letter-spacing: .05em; text-transform: uppercase; margin: 20px 2px 10px; }
+.strip { display: flex; gap: 10px; }
+.ev { flex: 1; background: var(--solid); border-radius: 18px; padding: 12px; box-shadow: var(--shadow); border: 1px solid var(--hair); }
+.ev .t { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ev .n { font-weight: 700; font-size: 15px; }
+.ev.now { outline: 2px solid var(--accent); outline-offset: -2px; }
+.list { background: var(--solid); border-radius: 20px; box-shadow: var(--shadow); border: 1px solid var(--hair); overflow: hidden; }
+.row { display: flex; gap: 12px; align-items: center; padding: 12px 14px; min-height: 56px; }
+.row + .row { border-top: 1px solid var(--hair); }
+.row .main { flex: 1; min-width: 0; }
+.row .title { font-weight: 600; font-size: 16px; }
+.row .meta { color: var(--muted); font-size: 13px; }
+.shieldbadge { width: 36px; height: 36px; border-radius: 12px; display: grid; place-items: center; background: var(--ok-soft); color: var(--ok); }
+.shieldbadge svg, .ring svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.tick { width: 24px; height: 24px; border-radius: 8px; border: 2px solid var(--hair); flex: none; }
+.tag { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--solid-2); color: var(--accent); }
+/* Floating glass tab bar (glass layer 1) */
+.tabbar { position: absolute; left: 14px; right: 14px; bottom: 24px; height: 68px; border-radius: 26px; display: flex; align-items: center; padding: 6px;
+  background: var(--glass); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--glass-rim); box-shadow: var(--shadow); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .tabbar, .sheet { background: var(--solid); } }
+.tab { flex: 1; height: 56px; border-radius: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; font-weight: 600; color: var(--muted); position: relative; }
+.tab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.tab.on { color: var(--accent); background: var(--solid-2); box-shadow: inset 0 0 0 1px var(--hair); }
+.tab .badge { position: absolute; top: 4px; left: 54%; background: linear-gradient(135deg, #f97316, #ef4444); color: #fff; font-size: 11px; font-weight: 800; border-radius: 9px; padding: 0 6px; line-height: 18px; box-shadow: 0 2px 8px rgba(239, 68, 68, .45); }
+/* Chat */
+.chathead { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 20px 12px; }
+.orb { width: 40px; height: 40px; border-radius: 50%; flex: none; position: relative;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #b8c0ff 18%, #6d7cff 45%, #0f9e8f 85%);
+  box-shadow: 0 0 0 4px rgba(109, 124, 255, .15), 0 6px 20px rgba(109, 124, 255, .45); }
+.orb.busy { animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.08); box-shadow: 0 0 0 8px rgba(109, 124, 255, .10), 0 6px 26px rgba(45, 212, 191, .55); } }
+.chathead .name { font-weight: 800; font-size: 20px; letter-spacing: -.01em; }
+.chathead .state { color: var(--muted); font-size: 13px; }
+.thread { flex: 1; overflow: hidden; padding: 0 16px 8px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; }
+.me { align-self: flex-end; max-width: 80%; padding: 11px 15px; border-radius: 22px 22px 8px 22px; color: #fff; font-size: 16px; background: linear-gradient(135deg, #4b57e8, #6d4fe0); box-shadow: 0 6px 16px rgba(75, 87, 232, .3); }
+.them { align-self: flex-start; max-width: 86%; padding: 12px 14px; border-radius: 22px 22px 22px 8px; background: var(--solid); border: 1px solid var(--hair); box-shadow: var(--shadow); font-size: 16px; }
+.vchip { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--ok); background: var(--ok-soft); border-radius: 999px; padding: 6px 10px; min-height: 32px; }
+.vchip svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.vchip em { font-style: normal; color: var(--muted); font-weight: 500; }
+.composer { flex: none; margin: 0 14px 110px; display: flex; align-items: center; gap: 8px; background: var(--solid); border: 1px solid var(--hair); border-radius: 26px; padding: 6px 6px 6px 18px; box-shadow: var(--shadow); color: var(--muted); }
+.composer span:first-child { flex: 1; }
+.sendb { width: 44px; height: 44px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: grid; place-items: center; }
+.sendb svg { width: 20px; height: 20px; fill: none; stroke: var(--on-accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+/* Approval: the screen behind is scaled back; the sheet is glass layer 2 */
+.behind { position: absolute; inset: 47px 12px auto; height: 120px; border-radius: 26px; background: var(--solid); opacity: .5; transform: scale(.94); transform-origin: top; }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; top: 64px; border-radius: 30px 30px 0 0; display: flex; flex-direction: column;
+  background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(160%); backdrop-filter: blur(24px) saturate(160%);
+  border-top: 1px solid var(--glass-rim); box-shadow: 0 -10px 40px rgba(0,0,0,.25); animation: up .34s cubic-bezier(.2, .9, .3, 1.05) both; }
+@keyframes up { from { transform: translateY(40px); opacity: 0; } }
+.grab { width: 40px; height: 5px; border-radius: 3px; background: var(--muted); opacity: .4; margin: 10px auto 6px; }
+.sbody { flex: 1; overflow-y: auto; scrollbar-width: none; padding: 4px 18px 0; }
+.sbody h2 { margin: 6px 0 12px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tile { background: var(--solid); border: 1px solid var(--hair); border-radius: 20px; padding: 12px; }
+.tile .k { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.tile .v { font-size: 17px; font-weight: 800; margin-top: 6px; display: flex; align-items: center; gap: 8px; }
+.tile .s { font-size: 13px; color: var(--muted); margin-top: 2px; }
+.risk { color: var(--warn); }
+.risk i { width: 12px; height: 12px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px var(--warn-soft), 0 0 14px var(--warn-glow); }
+.ring { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--ok); background: conic-gradient(var(--ok) 0 100%, transparent 0); position: relative; }
+.ring::before { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--solid); }
+.ring svg { position: relative; width: 16px; height: 16px; }
+.srcs { margin-top: 10px; font-size: 13px; color: var(--accent); font-weight: 600; min-height: 32px; display: flex; align-items: center; }
+.code { margin-top: 12px; background: var(--code); color: var(--code-text); border-radius: 20px; padding: 12px 0; font: 14px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; border: 1px solid rgba(255,255,255,.06); }
+.code .h { padding: 0 14px 8px; color: var(--code-muted); display: flex; justify-content: space-between; font-family: var(--font); font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.code .l { display: grid; grid-template-columns: 22px 70px 1fr; padding: 4px 14px; background: var(--add-bg); }
+.code .l + .l { margin-top: 2px; }
+.code .p { color: var(--add); font-weight: 700; }
+.code .f { color: var(--code-muted); }
+.never { margin: 12px 2px 0; font-size: 14px; color: var(--muted); }
+.never b { color: var(--text); }
+.details { margin-top: 8px; font-size: 13px; color: var(--muted); min-height: 32px; display: flex; align-items: center; }
+.sactions { flex: none; padding: 12px 18px 30px; display: flex; gap: 10px; align-items: center; }
+.reject { flex: 1; min-height: 56px; border-radius: 20px; display: grid; place-items: center; font-weight: 700; color: var(--danger); background: var(--solid); border: 1px solid var(--hair); }
+.approve { flex: 2.4; white-space: nowrap; min-height: 56px; border-radius: 20px; display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 800; font-size: 15px; color: #fff; background: linear-gradient(135deg, #4b57e8, #6d4fe0 55%, #0b7f73); box-shadow: 0 10px 24px rgba(75, 87, 232, .4); }
+.approve svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+.shint { text-align: center; font-size: 12px; color: var(--muted); padding: 0 18px 10px; margin-top: -18px; }
+.notes { max-width: 1240px; margin: 32px auto 0; color: var(--muted); font-size: 14px; }
+.notes li { margin: 4px 0; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="intro">
+  <div>
+    <h1>Direction B: Depth</h1>
+    <p>Bold and modern: layered glass, soft light, a slow aurora and motion that explains what happens. Cards rise in, the approval sheet slides up, and the assistant's orb breathes while it works. No WebGL. Shown at iPhone width (390 pt).</p>
+  </div>
+  <button class="toggle" type="button" data-toggle>Light / Dark</button>
+</header>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-today" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="16" rx="4"/><path d="M3.5 9.5h17M8 2.5v4M16 2.5v4"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 6.5a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H9l-5 4z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 8-7.5 9.5-4.3-1.5-7.5-5-7.5-9.5V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="5"/><path d="M8 12l3 3 5-6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></symbol>
+  <symbol id="i-status" viewBox="0 0 64 14"><rect x="0" y="6" width="3" height="6" rx="1"/><rect x="5" y="4" width="3" height="8" rx="1"/><rect x="10" y="2" width="3" height="10" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/><rect x="36" y="1" width="24" height="12" rx="3" fill="none" stroke="currentColor"/><rect x="38" y="3" width="17" height="8" rx="1.5"/><rect x="61" y="5" width="2" height="4" rx="1"/></symbol>
+</svg>
+
+<main class="phones">
+  <!-- 1. Today -->
+  <figure>
+    <div class="phone"><div class="aurora" aria-hidden="true"></div><div class="screen">
+      <div class="status"><span>9:41</span><svg><use href="#i-status"/></svg></div>
+      <div class="scroll">
+        <div class="date">TUESDAY 8 DECEMBER</div>
+        <div class="display">Today <span class="plus" aria-label="Capture">+</span></div>
+        <div class="hero rise">
+          <div class="big">3</div>
+          <div class="lbl">things need you</div>
+          <div class="items">
+            <span>2 approvals waiting <b>›</b></span>
+            <span>Send Priya the venue list · due today <b>›</b></span>
+          </div>
+        </div>
+        <div class="hlabel">Schedule</div>
+        <div class="strip rise">
+          <div class="ev now"><div class="t">10:00 – 11:00</div><div class="n">Design review</div></div>
+          <div class="ev"><div class="t">14:30 – 15:15</div><div class="n">Dentist</div></div>
+        </div>
+        <div class="hlabel">Security and tasks</div>
+        <div class="list rise">
+          <div class="row"><span class="shieldbadge"><svg><use href="#i-shield"/></svg></span><div class="main"><div class="title">All clear</div><div class="meta">Guardian checked 07:58 · outbound on</div></div><span style="color:var(--muted)">›</span></div>
+          <div class="row"><span class="tick"></span><div class="main"><div class="title">Plan Q1 content calendar</div><div class="meta"><span class="tag">Business</span> 2 drafts ready</div></div></div>
+          <div class="row"><span class="tick"></span><div class="main"><div class="title">Renew passport</div><div class="meta">Collect documents</div></div></div>
+        </div>
+      </div>
+      <nav class="tabbar">
+        <span class="tab on"><svg><use href="#i-today"/></svg>Today</span>
+        <span class="tab"><svg><use href="#i-chat"/></svg>Chat</span>
+        <span class="tab"><svg><use href="#i-shield"/></svg><span class="badge">2</span>Approvals</span>
+        <span class="tab"><svg><use href="#i-check"/></svg>Tasks</span>
+        <span class="tab"><svg><use href="#i-more"/></svg>More</span>
+      </nav>
+    </div></div>
+    <figcaption>Today: a hero count, the day as a strip, solid lists</figcaption>
+  </figure>
+
+  <!-- 2. Chat -->
+  <figure>
+    <div class="phone"><div class="aurora" aria-hidden="true"></div><div class="screen">
+      <div class="status"><span>9:41</span><svg><use href="#i-status"/></svg></div>
+      <div class="chathead"><span class="orb busy" aria-hidden="true"></span><div><div class="name">Jarvis</div><div class="state">Working on your reminder…</div></div></div>
+      <div class="thread">
+        <div class="me">Draft a reply to Sam saying Friday at 3 pm works.</div>
+        <div class="them">I drafted a reply to Sam confirming Friday at 3 pm. It's waiting in Approvals. Nothing is sent.
+          <div><span class="vchip"><svg><use href="#i-ok"/></svg>Verified <em>· high · 2 sources</em></span></div></div>
+        <div class="me">What did Priya ask for last week?</div>
+        <div class="them">Priya asked for the list of venues for the offsite, by Wednesday.
+          <div><span class="vchip"><svg><use href="#i-ok"/></svg>Verified <em>· high · 1 source</em></span></div></div>
+        <div class="me">Remind me tomorrow at 9.</div>
+      </div>
+      <div class="composer"><span>Message Jarvis</span><span class="sendb" aria-label="Send"><svg><use href="#i-send"/></svg></span></div>
+      <nav class="tabbar">
+        <span class="tab"><svg><use href="#i-today"/></svg>Today</span>
+        <span class="tab on"><svg><use href="#i-chat"/></svg>Chat</span>
+        <span class="tab"><svg><use href="#i-shield"/></svg><span class="badge">2</span>Approvals</span>
+        <span class="tab"><svg><use href="#i-check"/></svg>Tasks</span>
+        <span class="tab"><svg><use href="#i-more"/></svg>More</span>
+      </nav>
+    </div></div>
+    <figcaption>Chat: glass replies, a verification chip, the orb shows work</figcaption>
+  </figure>
+
+  <!-- 3. Approval -->
+  <figure>
+    <div class="phone"><div class="aurora" aria-hidden="true"></div><div class="screen">
+      <div class="status"><span>9:41</span><svg><use href="#i-status"/></svg></div>
+      <div class="behind" aria-hidden="true"></div>
+      <div class="sheet">
+        <div class="grab"></div>
+        <div class="sbody">
+          <h2>Gmail draft: reply to Sam</h2>
+          <div class="pair">
+            <div class="tile"><div class="k">Risk</div><div class="v risk"><i></i>Medium</div><div class="s">Writes to your Gmail</div></div>
+            <div class="tile"><div class="k">Verifier</div><div class="v"><span class="ring"><svg><use href="#i-ok"/></svg></span>Verified</div><div class="s">L0 · L1 · L2 · high</div></div>
+          </div>
+          <div class="srcs">Source: email from sam@example.com, 7 Dec ›</div>
+          <div class="code">
+            <div class="h"><span>What will be created</span><span>Expires in 23 h</span></div>
+            <div class="l"><span class="p">+</span><span class="f">to</span><span>sam@example.com</span></div>
+            <div class="l"><span class="p">+</span><span class="f">subject</span><span>Re: Friday review</span></div>
+            <div class="l"><span class="p">+</span><span class="f">body</span><span>Hi Sam, Friday at 3 pm works for me. See you then.</span></div>
+          </div>
+          <p class="never"><b>Draft only. Not sent.</b> Nobody is contacted.</p>
+          <div class="details">Details: email.draft.create → gmail draft ›</div>
+        </div>
+        <div class="sactions">
+          <span class="reject">Reject</span>
+          <span class="approve"><svg><use href="#i-key"/></svg>Approve with passkey</span>
+        </div>
+        <div class="shint">Your passkey signs exactly what is shown above.</div>
+      </div>
+    </div></div>
+    <figcaption>Approval: a sheet with risk, verifier ring and a code-style diff</figcaption>
+  </figure>
+</main>
+
+<section class="notes">
+  <ul>
+    <li>Approve is enabled only once the whole diff has been shown; at high risk an "I've read what will be sent" tick comes first. It always asks for the passkey. The list shows summaries only: no swipe or one-tap approve.</li>
+    <li>Glass is limited to two layers on screen (the tab bar and an open sheet), never on scrolling lists. Text sits on near-solid surfaces for 4.5:1 contrast. Without backdrop-filter support, surfaces fall back to solid.</li>
+    <li>Turn on the OS "reduce motion" setting to see the still version: no rise-in, no orb pulse, no aurora drift. Use the button above for light and dark.</li>
+    <li>Sample data only. "Jarvis" is the default assistant name; the app uses the owner's setting.</li>
+  </ul>
+</section>
+
+<script>
+  // Light / Dark toggle for comparing; nothing is stored or sent.
+  document.querySelector('[data-toggle]').addEventListener('click', function () {
+    var root = document.documentElement;
+    var dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+</script>
+</body>
+</html>
