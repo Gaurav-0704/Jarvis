@@ -13,6 +13,9 @@
 #   p3_p4_p9  smoke_core_extra.py (fake Google, no real network), then
 #             smoke_p3_p4_p9.py; SMOKE_WEB_DIR (an Expo web export) adds
 #             the web checks
+#   p5_p7     smoke_core.py with in-memory fakes for page fetches and GitHub
+#             below the real egress gate, then smoke_p5_p7.py (Phase 5,
+#             Phase 7 Engineering, approvals)
 #   gaps      smoke_core_gaps.py (smoke_core_extra plus a hostile email and
 #             push bodies recorded), then smoke_gaps.py: a payload changed
 #             after signing, the hostile email, cross-owner isolation, the
@@ -27,8 +30,8 @@ ADMIN=${SMOKE_ADMIN_DATABASE_URL:?set SMOKE_ADMIN_DATABASE_URL}
 python infra/scripts/smoke_local.py "$ADMIN" || { echo "SMOKE_ADMIN_DATABASE_URL: not a local database"; exit 2; }
 SUITE=${SMOKE_SCRIPT:-smoke}
 case "$SUITE" in
-  smoke | p3_p4_p9 | gaps) ;;
-  *) echo "SMOKE_SCRIPT: smoke, p3_p4_p9 or gaps"; exit 2 ;;
+  smoke | p3_p4_p9 | p5_p7 | gaps) ;;
+  *) echo "SMOKE_SCRIPT: smoke, p3_p4_p9, p5_p7 or gaps"; exit 2 ;;
 esac
 [[ "$RUN" =~ ^[a-z0-9_]{1,32}$ ]] || { echo "run name: lowercase letters, digits, _"; exit 2; }
 DB="smoke_${RUN}"
@@ -61,6 +64,18 @@ export JARVIS_AUDIT_CHECKPOINT_PATH="$CHECKPOINT_DIR/checkpoints.jsonl"
 JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
 export JARVIS_BOOTSTRAP_TOKEN
 export JARVIS_RUN_JOBS=true
+# p5_p7: in-memory fakes for page fetches and GitHub (no network), the fake
+# telephony provider, and a throwaway GitHub token made here (never printed).
+if [ "$SUITE" = p5_p7 ]; then
+  export SMOKE_FAKES=1
+  export SMOKE_FAKE_LOG="$CHECKPOINT_DIR/fakes.jsonl"
+  export SMOKE_OPERATOR_FILE="$CHECKPOINT_DIR/operator"
+  export JARVIS_ENGINEERING_REPO=smoke-owner/smoke-repo
+  JARVIS_GITHUB_TOKEN="smoke-$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+  export JARVIS_GITHUB_TOKEN
+  export JARVIS_TELEPHONY_PROVIDER=fake
+  export JARVIS_EMERGENCY_CALLS_ENABLED=true
+fi
 
 python -m jarvis_core.migrate >"$LOGS/smoke_migrate_$RUN.log" 2>&1
 
@@ -118,6 +133,11 @@ case "$SUITE" in
       SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=$([ -n "${SMOKE_WEB_DIR:-}" ] && echo 1 || echo 0) \
       python infra/scripts/smoke_p3_p4_p9.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
     ;;
+  p5_p7)
+    SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+      SMOKE_DATABASE_URL="$OWNER_URL" \
+      python infra/scripts/smoke_p5_p7.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+    ;;
   gaps)
     SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
       SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
@@ -158,13 +178,19 @@ if [ "$rc" -ne 0 ]; then
   echo "--- last lines of the core log (no tokens are logged) ---"
   tail -n 40 "$LOGS/smoke_core_$RUN.log" || true
 fi
+# The throwaway GitHub token (p5_p7) appears in no output or log.
+if [ "$SUITE" = p5_p7 ] && grep -qF "$JARVIS_GITHUB_TOKEN" \
+  "$AUDIT_OUT" "$LOGS/smoke_core_$RUN.log" "$LOGS/smoke_out_$RUN.log" "$SMOKE_FAKE_LOG" 2>/dev/null; then
+  echo "FAIL  the GitHub token appears in an output or log"
+  rc=1
+fi
 # The core log must hold no session tokens.
 if grep -q "jvs_" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains a session token"
   rc=1
 fi
 # Nor any owner or result text from the Phase 5 business turn.
-if grep -q -e "Quokka" -e "Margins are thin" -e "Talk to us" "$LOGS/smoke_core_$RUN.log"; then
+if grep -q -e "Quokka" -e "Wombat" -e "Margins are thin" -e "Talk to us" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains business message text"
   rc=1
 fi
