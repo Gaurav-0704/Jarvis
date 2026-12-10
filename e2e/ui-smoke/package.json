@@ -1,0 +1,12 @@
+{
+  "name": "jarvis-e2e-ui-smoke",
+  "private": true,
+  "description": "UI smoke test of the web app in a real browser (dev only; not part of the app)",
+  "type": "module",
+  "scripts": {
+    "smoke": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

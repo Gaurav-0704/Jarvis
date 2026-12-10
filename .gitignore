@@ -48,3 +48,7 @@ data/
 
 # Owner's local copies of old review-chat docs (never committed)
 _import/
+
+# UI smoke test (e2e/ui-smoke/README.md): screenshots and run state
+e2e/screenshots/
+e2e/ui-smoke/.state/
