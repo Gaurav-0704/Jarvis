@@ -528,6 +528,66 @@ describe('email view', () => {
     expect(screen.getByRole('button', { name: 'Mark done' })).toBeTruthy();
   });
 
+  const MEETING: EmailView = {
+    ...EMAIL,
+    items: [{ ...EMAIL.items[0]!, kind: 'meeting', at_time: '15:00', amount: null, currency: null }],
+  };
+  const withCalendar = jest.fn(async () => ({ ...CONNECTED, calendar_enabled: true }));
+
+  it('closing an item clears the notice of the proposal it just expired (#582)', async () => {
+    const proposeEvent = jest.fn(async () => ({ approval_id: 'a1' }));
+    const closeEmailItem = jest.fn(async () => ({ ...MEETING.items[0]!, status: 'done' }));
+    await mount(<EmailScreen />, {
+      email: jest.fn(async () => MEETING),
+      googleStatus: withCalendar,
+      proposeEvent,
+      closeEmailItem,
+    });
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: "Add to my assistant's calendar" }));
+    });
+    expect(screen.getByText(/Waiting for your approval/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Mark done' }));
+    });
+    expect(screen.getByText('Done. Off your checklist.')).toBeTruthy();
+    expect(screen.queryByText(/Waiting for your approval/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Approvals' })).toBeNull();
+  });
+
+  it('a proposal refused because the item was closed elsewhere reloads the email (#582)', async () => {
+    const proposeEvent = jest.fn(async () => {
+      throw new ApiError(409, 'not_allowed_when_done');
+    });
+    const email = jest
+      .fn()
+      .mockResolvedValueOnce(MEETING)
+      .mockResolvedValue({ ...MEETING, items: [{ ...MEETING.items[0]!, status: 'done' }] });
+    await mount(<EmailScreen />, { email, googleStatus: withCalendar, proposeEvent });
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: "Add to my assistant's calendar" }));
+    });
+    expect(email).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('This item is closed, so nothing was proposed. Showing it as it is now.')).toBeTruthy();
+    expect(screen.getByText('Done. Off your checklist.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: "Add to my assistant's calendar" })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Approvals' })).toBeNull();
+    expect(screen.queryByText(/Pull to retry/)).toBeNull();
+  });
+
+  it('other refusals still say the proposal failed (#582)', async () => {
+    const proposeEvent = jest.fn(async () => {
+      throw new ApiError(409, 'calendar_not_enabled');
+    });
+    const email = jest.fn(async () => MEETING);
+    await mount(<EmailScreen />, { email, googleStatus: withCalendar, proposeEvent });
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: "Add to my assistant's calendar" }));
+    });
+    expect(email).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Couldn't propose/)).toBeTruthy();
+  });
+
   it('routes email sources to the email screen', () => {
     expect(routeFor('/email/e1')).toEqual({ pathname: '/email/[id]', params: { id: 'e1' } });
     expect(sourceLabel('email_item')).toBe('Email');

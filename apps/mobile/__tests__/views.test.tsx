@@ -7,6 +7,7 @@ import { ApprovalCard, NOT_YET } from '@/approvals/ApprovalCard';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { groupByDay } from '@/calendar';
+import { PULL_DISTANCE } from '@/refresh/usePullToRefresh';
 import { actionLabel } from '@/format';
 
 import ActivityScreen from '../app/(tabs)/activity';
@@ -247,6 +248,33 @@ describe('Calendar', () => {
       'Calendar access is off. To see its events here, turn on the assistant’s calendar in the web app, under Settings › Gmail.',
     );
     expect(emptyBody('not_connected', false)).toMatch(/^Google isn’t connected. Connect Gmail in the web app/);
+  });
+
+  it('a pull re-reads the calendar access as well as the events (#582)', async () => {
+    const googleStatus = jest
+      .fn()
+      .mockResolvedValueOnce(status({}))
+      .mockResolvedValue(status({ calendar_enabled: true }));
+    const calendarEvents = jest
+      .fn()
+      .mockResolvedValueOnce([ev('a', '2099-01-01T09:00:00')])
+      .mockResolvedValue([]);
+    await mount(<CalendarScreen />, { calendarEvents, googleStatus } as unknown as Partial<ApiClient>);
+    await screen.findByText('a');
+    // The web pull: a touch dragged down from the top of the agenda.
+    let list = screen.getByText('a').parent;
+    while (list && !list.props.onTouchEnd) list = list.parent;
+    if (!list) throw new Error('no pullable list');
+    const at = (pageY: number) => ({ nativeEvent: { pageY, touches: [{ pageY }] } });
+    await fireEvent(list, 'touchStart', at(0));
+    await fireEvent(list, 'touchMove', at(PULL_DISTANCE + 5));
+    await act(async () => {
+      await fireEvent(list, 'touchEnd');
+    });
+    expect(googleStatus).toHaveBeenCalledTimes(2);
+    expect(calendarEvents).toHaveBeenCalledTimes(2);
+    // The emptied agenda now says what the fresh status says, not the old one.
+    expect(await screen.findByText('Events you approve for the assistant’s calendar appear here.')).toBeTruthy();
   });
 
   it('re-reads the calendar state when the app comes back, after the switch changed in Settings (#375)', async () => {

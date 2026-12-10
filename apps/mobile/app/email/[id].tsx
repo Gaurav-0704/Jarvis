@@ -84,11 +84,13 @@ export default function EmailScreen() {
     try {
       const updated = await call((api) => api.closeEmailItem(itemId, how));
       setEmail((e) => e && { ...e, items: e.items.map((i) => (i.id === updated.id ? updated : i)) });
+      setNotice(null); // a proposal still waiting for this item was just expired (#582)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         // Already closed (a lost response, or another device): show it as it is now.
         try {
           setEmail(await call((api) => api.email(id)));
+          setNotice(null); // closed elsewhere: its waiting proposal was expired too
           setCloseNote('This item was already closed. Showing it as it is now.');
         } catch {
           setCloseNote('This item was already closed. Reopen the email to see it as it is now.');
@@ -108,11 +110,23 @@ export default function EmailScreen() {
   async function propose(run: () => Promise<unknown>) {
     setBusy(true);
     setNotice(null);
+    setCloseNote(null);
     try {
       await run();
       setNotice('Waiting for your approval in Approvals. Nothing is created until you approve.');
       setReply('');
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.detail.startsWith('not_allowed_when_')) {
+        // The item was closed (on another device, or just now): nothing was
+        // proposed. Show the email as it is now instead of a stale card (#582).
+        try {
+          setEmail(await call((api) => api.email(id)));
+          setCloseNote('This item is closed, so nothing was proposed. Showing it as it is now.');
+        } catch {
+          setCloseNote('This item is closed, so nothing was proposed. Reopen the email to see it as it is now.');
+        }
+        return;
+      }
       setNotice(errorText(err).replace("Couldn't load", "Couldn't propose"));
     } finally {
       setBusy(false);
