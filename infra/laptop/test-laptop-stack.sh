@@ -65,7 +65,8 @@ printf 'FROM %s\nRUN apk add --no-cache age\n' "$ALPINE" | docker build -q -t "$
 # ss (iproute2), to list listeners inside each container's network namespace.
 printf 'FROM %s\nRUN apk add --no-cache iproute2-ss\n' "$ALPINE" | docker build -q -t "$SS_IMAGE" - >/dev/null
 command -v ss >/dev/null || fail "ss (iproute2) is needed on the host"
-listening() { ss -ltnH | awk '{print $4}' | sort -u; }
+# TCP and UDP listeners as "proto address:port" (ss -ltun, rule 13).
+listening() { ss -ltunH | awk '{print $1" "$5}' | sort -u; }
 host_before=$(listening)  # the host's listeners before this stack starts
 cat >"$JARVIS_ENV_FILE" <<EOF
 JARVIS_RP_ID=laptop.test.ts.net
@@ -121,23 +122,38 @@ core_ports=$(docker port "$PROJECT-core-1")
 [ -z "$(docker port "$PROJECT-db-1")" ] || fail "db is published"
 ok "core published on 127.0.0.1:$PORT only; db not published"
 
-# 3d. ss -ltn (rule 13, the laptop profile). On the host, every listener the
-# stack added is on loopback. Inside each container, a listener is either
-# on loopback (Docker's DNS on 127.0.0.11 included) or the service's own
+# 3d. ss -ltun, TCP and UDP (rule 13, the laptop profile). On the host, every
+# listener the stack added is on loopback, and the published port is among
+# them (a positive control). Inside each container, a listener is either on
+# loopback (Docker's DNS on 127.0.0.11 included) or the service's own TCP
 # port on the stack's internal networks, which 3 shows aren't published
-# beyond 127.0.0.1: the core's 8000, the db's 5432.
-new=$(comm -13 <(echo "$host_before") <(listening))
-public=$(echo "$new" | grep -v -e '^$' -e '^127\.' -e '^\[::1\]:' || true)
+# beyond 127.0.0.1: the core's 8000, the db's 5432. Each container's own
+# port must be seen too, so a failing or empty ss can't pass.
+host_after=$(listening)
+new=$(comm -13 <(echo "$host_before") <(echo "$host_after"))
+public=$(echo "$new" | grep -v -e '^$' -e ' 127\.' -e ' \[::1\]:' || true)
 [ -z "$public" ] || fail "the stack added non-loopback host listeners: $public"
+if echo "$host_after" | grep -qx "tcp 127\.0\.0\.1:$PORT"; then
+  host_note="the host's new listeners are loopback only, 127.0.0.1:$PORT among them"
+else
+  # Docker Desktop (WSL) or userland-proxy off: the published port has no
+  # listener this host's ss can see. Step 3 checked the publication itself.
+  echo "SKIP - host listeners: 127.0.0.1:$PORT is not visible to ss on this host (Docker Desktop, or userland-proxy off); 3 checked the published address"
+  host_note="host half skipped"
+fi
 inside() { # container service-port
-  docker run --rm --network "container:$1" "$SS_IMAGE" ss -ltnH | awk '{print $4}' | sort -u \
-    | grep -v -e '^127\.' -e '^\[::1\]:' -e "^0\.0\.0\.0:$2\$" -e "^\[::\]:$2\$" -e "^\*:$2\$" || true
+  local out
+  out=$(docker run --rm --network "container:$1" "$SS_IMAGE" ss -ltunH) || fail "ss failed in $1"
+  out=$(echo "$out" | awk '{print $1" "$5}' | sort -u)
+  [ -n "$out" ] || fail "ss saw no listener in $1"
+  echo "$out" | grep -qE "^tcp (0\.0\.0\.0|\[::\]|\*):$2\$" || fail "$1 doesn't listen on its own port $2: $out"
+  other=$(echo "$out" | grep -v -e ' 127\.' -e ' \[::1\]:' -E -e "^tcp (0\.0\.0\.0|\[::\]|\*):$2\$" || true)
+  [ -z "$other" ] || fail "$1 listens beyond loopback and its port $2: $other"
 }
 for c in core:8000 db:5432; do
-  other=$(inside "$PROJECT-${c%%:*}-1" "${c##*:}")
-  [ -z "$other" ] || fail "${c%%:*} listens beyond loopback and its port: $other"
+  inside "$PROJECT-${c%%:*}-1" "${c##*:}"
 done
-ok "ss -ltn: the host's new listeners are loopback only ($(echo "$new" | grep -c . || true)); core and db listen only on loopback and their own port"
+ok "ss -ltun: $host_note; core and db listen (TCP and UDP) only on loopback and their own port"
 
 # 3a. the sidecar refuses a prefix that disagrees with serve.json (it never
 # reaches containerboot, so nothing contacts Tailscale). This stack's own
@@ -178,7 +194,8 @@ rout=$("${COMPOSE[@]}" exec -T core python -c "$probe_redact")
 if "${COMPOSE[@]}" exec -T redactor python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=3)' >/dev/null 2>&1; then
   fail "the redactor reached the internet"
 fi
-ok "redactor: redacts for the core with the token, 401 without, no port, no route out"
+inside "$PROJECT-redactor-1" 8080
+ok "redactor: redacts for the core with the token, 401 without, no port, no route out, listens only on loopback and 8080"
 else
   echo "skip - redactor checks: model not fetched (bash infra/redactor/fetch-model.sh)"
 fi
@@ -301,7 +318,14 @@ ok "core starts again after restore"
 # not run the jobs the brief probe counts.
 "${COMPOSE[@]}" stop redactor core >/dev/null 2>&1
 [ -z "$("${COMPOSE[@]}" ps -q redactor core)" ] || fail "redactor or core still running"
-probe_core() { "${COMPOSE[@]}" run --rm -T --no-deps core python -c "$@" 2>/dev/null | sed -n "s/^RESULT //p" | tail -n 1; }
+probe_core() { # name code [args]: sets $result, or fails with the probe's output
+  local name=$1 out
+  shift
+  out=$("${COMPOSE[@]}" run --rm -T --no-deps core python -c "$@" 2>&1) \
+    || { echo "$out" | tail -n 25 >&2; fail "the $name probe crashed"; }
+  result=$(echo "$out" | sed -n "s/^RESULT //p" | tail -n 1)
+  [ -n "$result" ] || { echo "$out" | tail -n 25 >&2; fail "the $name probe printed no result"; }
+}
 
 # 8a. the redaction model is down: the gateway the app builds refuses every
 # model call (fail closed) before anything reaches the provider. The
@@ -348,7 +372,8 @@ up = call()
 leaked += sum(text in m.content for c in sent for m in c.messages)
 print("RESULT", down, reached_down, up, len(sent), leaked)
 '
-fout=$(probe_core "$probe_fail_closed" "$owner")
+probe_core fail-closed "$probe_fail_closed" "$owner"
+fout=$result
 [ "$fout" = "refused 0 error:ProviderError 1 0" ] || fail "redactor down: expected a refusal before the provider, got: $fout"
 ok "redaction model stopped: model calls fail closed, nothing reaches the provider (control: a working layer reaches it, redacted)"
 
@@ -399,7 +424,8 @@ with f() as db, db.begin():
     db.execute(update(UserSettings).where(UserSettings.owner_id == uid).values(kill_switch=True))
 print("RESULT", before, len(done), ",".join(done), posted(), len(jobs(next_day)))
 '
-brout=$(probe_core "$probe_brief")
+probe_core missed-brief "$probe_brief"
+brout=$result
 [ "$brout" = "0 1 done 1 0" ] || fail "missed morning brief: expected it once after the clock jump, got: $brout"
 ok "missed morning brief after sleep: the catch-up runs it exactly once (control: woken after 12:00, none)"
 "${COMPOSE[@]}" up -d --wait --wait-timeout 180 core >/dev/null 2>&1
