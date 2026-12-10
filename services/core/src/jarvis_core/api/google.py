@@ -382,6 +382,19 @@ def _connection_scopes(db: Session, owner_id: uuid.UUID) -> set[str]:
     )
 
 
+def _held_connection_scopes(db: Session, owner_id: uuid.UUID) -> set[str]:
+    """``_connection_scopes``, with the connection row share-locked until the
+    transaction ends, so a disconnect can't run in between (#507)."""
+    row = db.scalar(
+        select(GoogleConnection)
+        .where(GoogleConnection.owner_id == owner_id)
+        .with_for_update(read=True)
+    )
+    return (
+        set(row.scope.split()) if row is not None and row.status == "active" else set()
+    )
+
+
 CALENDAR_KIND = "calendar.event.create"
 _HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
@@ -454,7 +467,12 @@ def propose_event(
     is built first; a waiting proposal with the same canonical payload is
     returned as it is. A waiting one that differs (another duration, zone,
     re-read time) is superseded: marked expired, audited, never runnable.
-    The item row is locked, so two quick taps can't both pass."""
+    The item row is locked, so two quick taps can't both pass.
+
+    The Google connection is held first (a share lock, the order every
+    path takes): a disconnect in progress makes this wait, then finds the
+    item gone; one that starts later waits for this proposal (#507)."""
+    scopes = _held_connection_scopes(db, principal.user_id)
     item = db.get(EmailItem, item_id, with_for_update=True)
     if item is None or item.owner_id != principal.user_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
@@ -462,7 +480,7 @@ def propose_event(
         raise HTTPException(status.HTTP_409_CONFLICT, f"not_allowed_when_{item.status}")
     if item.kind != "meeting" or item.on_date is None or item.at_time is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "needs_meeting_time")
-    if CALENDAR_APP not in _connection_scopes(db, principal.user_id):
+    if CALENDAR_APP not in scopes:
         raise HTTPException(status.HTTP_409_CONFLICT, "calendar_not_enabled")
     email = db.get(EmailMessage, item.email_id)
     zone_name = (
