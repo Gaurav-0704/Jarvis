@@ -823,21 +823,26 @@ def test_a_failed_change_can_be_sent_again_with_the_same_lines(pair: Pair) -> No
     signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
     handle = pair.bridge.handle
     pair.bridge.handle = lambda request: httpx2.Response(503)  # type: ignore[method-assign]
-    assert _run(pair, signed).startswith("failed:")
+    assert _run(pair, signed) == "failed:peer_unavailable"
     pair.bridge.handle = handle  # type: ignore[method-assign]
     [unsent] = _lists(pair)["unsent"]
-    assert unsent["approval_id"] == signed
+    assert (unsent["approval_id"], unsent["refused"]) == (signed, False)
     r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
     assert r.status_code == 200, r.text
     again = r.json()["approval_id"]
+    # Asking twice returns the proposal still waiting, as "Propose again" does.
     r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
-    assert (r.status_code, r.json()["detail"]) == (409, "already_again")
+    assert (r.status_code, r.json()["approval_id"]) == (200, again)
     assert _lists(pair)["unsent"] == []
     with pair.factory() as db:
         first, second = (db.get(Approval, uuid.UUID(a)) for a in (signed, again))
         assert first is not None and second is not None
         assert json.loads(first.payload or "") == json.loads(second.payload or "")
+        assert second.proposed_from == first.id and second.mode == "once"
+        assert (second.target, second.source_ref) == (first.target, first.source_ref)
     approve(pair, again)
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "already_again")
     assert _run(pair, again) == "executed"
     assert [i.text for i in _items(pair, pair.alice_id)] == ["Eggs"]
     [bobs] = _changes(pair, pair.bob_id)
@@ -856,3 +861,86 @@ def test_only_a_failed_change_of_alices_can_be_sent_again(pair: Pair) -> None:
         f"/federation/list-retries/{uuid.uuid4()}/again", headers=pair.auth
     )
     assert r.status_code == 404
+
+
+def test_a_change_the_peer_refused_is_labelled_refused(pair: Pair) -> None:
+    """Coordinator re-review of #548: a 4xx from the peer means it answered
+    and didn't take the change, so it is "refused", not "not delivered"."""
+    mine = _new_list(pair)
+    signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
+    handle = pair.bridge.handle
+    pair.bridge.handle = lambda request: httpx2.Response(400)  # type: ignore[method-assign]
+    assert _run(pair, signed) == "failed:peer_refused"
+    pair.bridge.handle = handle  # type: ignore[method-assign]
+    [unsent] = _lists(pair)["unsent"]
+    assert (unsent["error"], unsent["refused"]) == ("peer_refused", True)
+    # It can still be sent again (a rate limit, say), under a new approval.
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert r.status_code == 200, r.text
+
+
+def _failed_send(pair: Pair, status_code: int = 503) -> str:
+    mine = _new_list(pair)
+    signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
+    handle = pair.bridge.handle
+    pair.bridge.handle = lambda request: httpx2.Response(status_code)  # type: ignore[method-assign]
+    assert _run(pair, signed).startswith("failed:")
+    pair.bridge.handle = handle  # type: ignore[method-assign]
+    return signed
+
+
+def test_a_rejected_send_again_can_be_asked_for_again(pair: Pair) -> None:
+    """Review of 4f: as with "Propose again", a rejected or expired send-again
+    doesn't count; the owner may ask again (a new passkey approval)."""
+    signed = _failed_send(pair)
+    first = pair.alice.post(
+        f"/federation/list-retries/{signed}/again", headers=pair.auth
+    )
+    with pair.factory() as db, db.begin():
+        row = db.get(Approval, uuid.UUID(first.json()["approval_id"]))
+        assert row is not None
+        row.status = "rejected"
+    assert [u["approval_id"] for u in _lists(pair)["unsent"]] == [signed]
+    second = pair.alice.post(
+        f"/federation/list-retries/{signed}/again", headers=pair.auth
+    )
+    assert second.status_code == 200
+    assert second.json()["approval_id"] != first.json()["approval_id"]
+
+
+def test_a_send_again_linked_the_old_way_still_counts(pair: Pair) -> None:
+    """Review of 4f: #548 linked a send-again by ``source_ref`` only. One of
+    those, approved, still hides its parent and refuses a third send."""
+    signed = _failed_send(pair)
+    again = pair.alice.post(
+        f"/federation/list-retries/{signed}/again", headers=pair.auth
+    )
+    with pair.factory() as db, db.begin():
+        row = db.get(Approval, uuid.UUID(again.json()["approval_id"]))
+        assert row is not None
+        row.proposed_from = None
+        row.source_ref = f"approval:{signed}"
+    approve(pair, again.json()["approval_id"])
+    assert _lists(pair)["unsent"] == []
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "already_again")
+
+
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [
+        (400, "peer_refused"),
+        (429, "peer_refused"),
+        (404, "peer_unavailable"),
+        (408, "peer_unavailable"),
+        (502, "peer_unavailable"),
+    ],
+)
+def test_only_the_inbox_own_refusals_count_as_refused(
+    pair: Pair, code: int, error: str
+) -> None:
+    """Review of 4f: a proxy's 404 or 408 doesn't mean the peer refused it."""
+    signed = _failed_send(pair, code)
+    [unsent] = _lists(pair)["unsent"]
+    assert (unsent["approval_id"], unsent["error"]) == (signed, error)
+    assert unsent["refused"] is (error == "peer_refused")

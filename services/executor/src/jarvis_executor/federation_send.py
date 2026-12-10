@@ -162,7 +162,7 @@ class FederationSender:
         except egress.HTTPError as exc:
             raise WriteError(f"transport_{type(exc).__name__}"[:64]) from None
         if not _accepted(response):
-            raise WriteError("peer_refused")
+            raise WriteError(_refusal(response))
         return msg_id
 
 
@@ -190,6 +190,16 @@ def _own_tailnet(host: str, own_origin: str | None) -> bool:
     domain = own.split(".", 1)[1]  # tail1234.ts.net
     host = host.lower().rstrip(".")
     return host == domain or host.endswith("." + domain)
+
+
+def _refusal(response: Any) -> str:
+    """``peer_refused`` when the peer's inbox answered and didn't take the
+    envelope, so it doesn't have it: its refusal (400, every reason), its
+    rate limit (429), or a 200 that isn't "accepted". ``peer_unavailable``
+    for anything else (a 5xx, or another 4xx such as a proxy's 404 or 408:
+    it may or may not have it). Shown to the owner (review of #548)."""
+    status = response.status_code
+    return "peer_refused" if status in (200, 400, 429) else "peer_unavailable"
 
 
 def _accepted(response: Any) -> bool:
