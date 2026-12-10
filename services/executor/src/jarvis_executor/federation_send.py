@@ -193,13 +193,27 @@ def _own_tailnet(host: str, own_origin: str | None) -> bool:
 
 
 def _refusal(response: Any) -> str:
-    """``peer_refused`` when the peer's inbox answered and didn't take the
-    envelope, so it doesn't have it: its refusal (400, every reason), its
-    rate limit (429), or a 200 that isn't "accepted". ``peer_unavailable``
-    for anything else (a 5xx, or another 4xx such as a proxy's 404 or 408:
-    it may or may not have it). Shown to the owner (review of #548)."""
-    status = response.status_code
-    return "peer_refused" if status in (200, 400, 429) else "peer_unavailable"
+    """``peer_refused`` only for the peer inbox's own explicit refusal: a 400
+    whose body is its JSON-RPC "refused" error (every inbox refusal looks
+    the same on the wire, ADR 0034), so the peer doesn't have it.
+    ``peer_unavailable`` for anything else: any other 4xx or 5xx, a 400
+    from something else (a proxy), an oversized or unreadable answer, a rate
+    limit. The peer may or may not have it. Shown to the owner (reviews of
+    #548 and #550)."""
+    if response.status_code != 400 or len(response.content) > MAX_ANSWER_BYTES:
+        return "peer_unavailable"
+    try:
+        body = response.json()
+    except ValueError:
+        return "peer_unavailable"
+    error = body.get("error") if isinstance(body, dict) else None
+    if (
+        isinstance(error, dict)
+        and body.get("jsonrpc") == "2.0"
+        and error.get("message") == "refused"
+    ):
+        return "peer_refused"
+    return "peer_unavailable"
 
 
 def _accepted(response: Any) -> bool:

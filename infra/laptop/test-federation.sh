@@ -24,6 +24,10 @@
 # and the same local redaction model, read-only. About 1 GB more memory
 # while it runs. No cost.
 set -euo pipefail
+# The peer's folder as an absolute path, resolved once, before the cd below:
+# a relative JARVIS_PEER_HOME means the caller's folder, and an absolute path
+# can never be read by docker as a named volume (wipe mounts it).
+PEER=$(realpath -m "${JARVIS_PEER_HOME:-$HOME/.jarvis-b}")
 SELF=$(realpath "$0")
 cd "$(dirname "$SELF")"
 
@@ -33,7 +37,6 @@ PORT=8001        # 127.0.0.1 only, like the live core's 8000
 APP_NODE=jarvis-b
 FED_NODE=jarvis-b-fed
 LIVE=$HOME/.jarvis
-PEER=${JARVIS_PEER_HOME:-$HOME/.jarvis-b}
 IMAGE=${JARVIS_IMAGE:-jarvis-core:laptop}
 REDACTOR_IMAGE=${JARVIS_REDACTOR_IMAGE:-jarvis-redactor:laptop}
 ENV_FILE=$PEER/laptop.env
@@ -69,10 +72,13 @@ check_tailnet() {
   local tailnet=$1 live_rp
   [[ $tailnet =~ ^[a-z0-9-]+\.ts\.net$ ]] \
     || die "JARVIS_PEER_TAILNET must be a tailnet name like tail5678.ts.net (Tailscale admin console > DNS)"
-  live_rp=
-  if [ -r "$LIVE/laptop.env" ]; then
-    live_rp=$(sed -n 's/^JARVIS_RP_ID=//p' "$LIVE/laptop.env" | tr -d '"\r' | head -1)
-  fi
+  # Fail closed: without the live tailnet's name there is no way to tell the
+  # two apart, so nothing starts.
+  [ -r "$LIVE/laptop.env" ] \
+    || die "refusing: can't read $LIVE/laptop.env, so can't check $tailnet isn't the live instance's tailnet (set up the live stack first)"
+  live_rp=$(sed -n 's/^JARVIS_RP_ID=//p' "$LIVE/laptop.env" | tr -d '"\r' | head -1)
+  [[ $live_rp =~ ^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$ ]] \
+    || die "refusing: $LIVE/laptop.env has no JARVIS_RP_ID=<name>.<tailnet>.ts.net, so can't check $tailnet isn't the live instance's tailnet"
   case "$live_rp" in
     *".$tailnet")
       die "refusing: $tailnet is the live instance's tailnet. Each instance refuses a peer on its own tailnet (own_tailnet), so the second instance needs a second Tailscale account and its own tailnet."
@@ -213,7 +219,7 @@ wipe() {
   compose down -v --remove-orphans
   # Its files are owned by the containers' users (10001, 999): remove them
   # through a short-lived container, as init-secrets.sh sets them.
-  docker run --rm --user 0 -v "$PEER:/p" --entrypoint sh "$IMAGE" -c 'rm -rf /p/* /p/.[!.]*'
+  docker run --rm --user 0 -v "$PEER:/p" --entrypoint find "$IMAGE" /p -mindepth 1 -delete
   rmdir "$PEER"
   echo "wiped. Remove jarvis-b and jarvis-b-fed in the second account's admin console, and the shares of your nodes with it."
 }

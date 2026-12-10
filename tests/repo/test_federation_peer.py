@@ -130,7 +130,7 @@ def test_the_second_instance_has_its_own_project_subnet_port_and_nodes() -> None
         "jarvis-b",
         "jarvis-b-fed",
     )
-    assert _constant("PEER") == "${JARVIS_PEER_HOME:-$HOME/.jarvis-b}"
+    assert 'PEER=$(realpath -m "${JARVIS_PEER_HOME:-$HOME/.jarvis-b}")' in TEXT
     assert '-p "$PROJECT"' in TEXT and "--profile federation" in TEXT
 
 
@@ -232,12 +232,22 @@ def test_commands_without_a_second_instance_do_nothing(tmp_path: Path) -> None:
 
 
 @needs_bash
-def test_without_a_live_stack_the_checks_still_run(tmp_path: Path) -> None:
-    """Smoke-run finding: with no live laptop.env, reading it failed under
-    pipefail and the script stopped with no message."""
+@pytest.mark.parametrize(
+    "live_env", [None, "", "JARVIS_RP_ID=\n", "JARVIS_LOG_LEVEL=INFO\n"]
+)
+def test_without_the_live_tailnet_nothing_starts(
+    tmp_path: Path, live_env: str | None
+) -> None:
+    """Review of #550: the live-tailnet check fails closed. With no readable
+    live laptop.env, or no JARVIS_RP_ID in it, the script refuses."""
+    if live_env is not None:
+        live = tmp_path / "home" / ".jarvis"
+        live.mkdir(parents=True)
+        (live / "laptop.env").write_text(live_env)
     result = _run(tmp_path, "up", JARVIS_PEER_TAILNET="tail5678.ts.net")
     assert result.returncode == 1
-    assert "docker not found" in result.stderr
+    assert "refusing" in result.stderr and "live instance's tailnet" in result.stderr
+    assert "docker" not in result.stderr  # stopped before anything else
 
 
 def _instance(tmp_path: Path, tailnet: str = "tail5678.ts.net") -> Path:
@@ -321,6 +331,7 @@ def test_wipe_needs_the_typed_name(tmp_path: Path) -> None:
 @needs_bash
 def test_a_second_up_for_another_tailnet_is_refused(tmp_path: Path) -> None:
     _instance(tmp_path, "tail5678.ts.net")
+    _live(tmp_path)
     result = _run(tmp_path, "up", docker=True, JARVIS_PEER_TAILNET="tail9999.ts.net")
     assert result.returncode == 1
     assert "is for another tailnet" in result.stderr
@@ -344,3 +355,73 @@ def test_usage_works_from_a_relative_path(tmp_path: Path) -> None:
     result = _run(tmp_path, "nonsense", script="sub/test-federation.sh")
     assert result.returncode == 2
     assert "test-federation.sh up" in result.stderr
+
+
+def _live(tmp_path: Path) -> None:
+    live = tmp_path / "home" / ".jarvis"
+    live.mkdir(parents=True, exist_ok=True)
+    (live / "laptop.env").write_text("JARVIS_RP_ID=jarvis.tail1234.ts.net\n")
+
+
+@needs_bash
+def test_a_relative_peer_folder_is_made_absolute(tmp_path: Path) -> None:
+    """Review of #550: the folder is resolved once, from the caller's folder,
+    so wipe always mounts a path (never a named volume) and the guards see
+    the real path."""
+    peer = _instance(tmp_path)
+    (peer / "keep").write_text("x")
+    result = _run(
+        tmp_path,
+        "wipe",
+        docker=True,
+        stdin="jarvis-b\n",
+        JARVIS_PEER_HOME="home/.jarvis-b",
+    )
+    log = (tmp_path / "docker.log").read_text()
+    assert (
+        f"-v {peer}:/p" in log
+        and "--entrypoint find jarvis-core:laptop /p -mindepth 1 -delete" in log
+    )
+    assert "-v home/.jarvis-b" not in log
+    assert result.returncode != 0 or not peer.exists()
+    # A relative name that resolves to the live folder is refused too.
+    _live(tmp_path)
+    live = _run(
+        tmp_path / "x",
+        "wipe",
+        stdin="jarvis-b\n",
+        HOME=str(tmp_path / "home"),
+        JARVIS_PEER_HOME="../home/.jarvis",
+    )
+    assert (live.returncode, "refusing" in live.stderr) == (1, True)
+
+
+COMPOSE = LAPTOP / "compose.yaml"
+
+
+def _top_level(name: str) -> list[str]:
+    """The lines of one top-level section of compose.yaml."""
+    lines = COMPOSE.read_text().splitlines()
+    start = lines.index(f"{name}:")
+    block = []
+    for line in lines[start + 1 :]:
+        if line and not line.startswith((" ", "#")):
+            break
+        block.append(line)
+    return block
+
+
+def test_the_live_volumes_and_networks_stay_per_project() -> None:
+    """Review of #550: jarvis-b is a second project of the same compose.yaml,
+    so its database is its own only while every volume and network is named
+    by Compose per project: no fixed ``name:`` and nothing ``external``."""
+    volumes = _top_level("volumes")
+    networks = _top_level("networks")
+    assert any(line.strip() == "db-data:" for line in volumes)  # control
+    assert any(line.strip() == "backend:" for line in networks)  # control
+    for line in volumes + networks:
+        key = line.split("#", 1)[0].strip()
+        assert not key.startswith(("name:", "external")), line
+    # The overlay adds no volume or network of its own.
+    assert "volumes:\n" not in OVERRIDE.read_text().replace("    volumes:\n", "")
+    assert "networks:" not in OVERRIDE.read_text()

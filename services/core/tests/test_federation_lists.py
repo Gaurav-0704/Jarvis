@@ -32,6 +32,7 @@ from jarvis_core.db.models import (
     SharedListChange,
     SharedListItem,
 )
+from jarvis_core.federation_inbox import REFUSED
 from jarvis_core.federation_lists import MAX_LISTS, MAX_OPEN, parse_change
 from jarvis_core.settings import Settings
 from jarvis_executor import execute, sweep_applies
@@ -864,17 +865,17 @@ def test_only_a_failed_change_of_alices_can_be_sent_again(pair: Pair) -> None:
 
 
 def test_a_change_the_peer_refused_is_labelled_refused(pair: Pair) -> None:
-    """Coordinator re-review of #548: a 4xx from the peer means it answered
-    and didn't take the change, so it is "refused", not "not delivered"."""
+    """Review of #550: only the peer inbox's own refusal is "refused" (it
+    doesn't have the change). Here Bob's real inbox refuses it: on his
+    side Alice is only a Friend, and lists are Partner-only."""
     mine = _new_list(pair)
     signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
-    handle = pair.bridge.handle
-    pair.bridge.handle = lambda request: httpx2.Response(400)  # type: ignore[method-assign]
+    _level(pair, "friend", side="bob")
     assert _run(pair, signed) == "failed:peer_refused"
-    pair.bridge.handle = handle  # type: ignore[method-assign]
     [unsent] = _lists(pair)["unsent"]
     assert (unsent["error"], unsent["refused"]) == ("peer_refused", True)
-    # It can still be sent again (a rate limit, say), under a new approval.
+    assert _changes(pair, pair.bob_id) == []  # Bob really has nothing
+    # It can still be sent again, under a new approval.
     r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
     assert r.status_code == 200, r.text
 
@@ -927,20 +928,33 @@ def test_a_send_again_linked_the_old_way_still_counts(pair: Pair) -> None:
 
 
 @pytest.mark.parametrize(
-    ("code", "error"),
+    ("answer", "error"),
     [
-        (400, "peer_refused"),
-        (429, "peer_refused"),
-        (404, "peer_unavailable"),
-        (408, "peer_unavailable"),
-        (502, "peer_unavailable"),
+        (httpx2.Response(400, json=REFUSED), "peer_refused"),
+        (httpx2.Response(400), "peer_unavailable"),  # a 400 from something else
+        (httpx2.Response(400, json={"error": "bad"}), "peer_unavailable"),
+        (
+            httpx2.Response(400, json={**REFUSED, "pad": "x" * 5000}),
+            "peer_unavailable",  # oversized
+        ),
+        (httpx2.Response(429, json=REFUSED), "peer_unavailable"),
+        (httpx2.Response(404), "peer_unavailable"),
+        (httpx2.Response(408), "peer_unavailable"),
+        (httpx2.Response(502), "peer_unavailable"),
+        (httpx2.Response(200, json={"result": "no"}), "peer_unavailable"),
     ],
 )
-def test_only_the_inbox_own_refusals_count_as_refused(
-    pair: Pair, code: int, error: str
+def test_only_the_inbox_explicit_refusal_counts_as_refused(
+    pair: Pair, answer: httpx2.Response, error: str
 ) -> None:
-    """Review of 4f: a proxy's 404 or 408 doesn't mean the peer refused it."""
-    signed = _failed_send(pair, code)
+    """Reviews of 4f and #550: a proxy's 400, 404 or 408, an oversized answer
+    or a rate limit doesn't say the peer refused it."""
+    mine = _new_list(pair)
+    signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
+    handle = pair.bridge.handle
+    pair.bridge.handle = lambda request: answer  # type: ignore[method-assign]
+    assert _run(pair, signed) == f"failed:{error}"
+    pair.bridge.handle = handle  # type: ignore[method-assign]
     [unsent] = _lists(pair)["unsent"]
     assert (unsent["approval_id"], unsent["error"]) == (signed, error)
     assert unsent["refused"] is (error == "peer_refused")
