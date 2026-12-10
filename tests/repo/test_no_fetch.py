@@ -3,8 +3,9 @@
 Static checks over the shipped code:
 * only an allowlist of modules may import an HTTP or socket client: the
   egress allowlist (the one place outbound clients are built, #69), the model
-  provider adapter (the Anthropic SDK, given an egress client) and the
-  redactor sidecar client (ADR 0033). The self-audit's probe uses the egress
+  provider adapter (the Anthropic SDK, given an egress client), the
+  redactor sidecar client (ADR 0033) and the relay connector (#538). The
+  self-audit's probe uses the egress
   `self` purpose since #185. Agents,
   departments, the verification desk, the Gmail reader and the
   untrusted-content module have none, so none can fetch anything;
@@ -35,6 +36,10 @@ ALLOWED = {
     # The redactor sidecar on the internal network: one configured http://
     # name:port, no redirects, no proxy (#155, ADR 0033).
     "services/core/src/jarvis_core/llm/redactor_client.py",
+    # The relay connector, a separate process from the core: it dials only the
+    # relay named in its config file and the core's loopback listener, never
+    # an address taken from content (#538, ADR 0030 Design A).
+    "services/worker/src/jarvis_worker/connector.py",
 }
 UNTRUSTED = ROOT / "services/core/src/jarvis_core/untrusted"
 NETWORK_CALL = re.compile(r"\b(urlopen|create_connection|getaddrinfo|\.get\(\s*url)\b")

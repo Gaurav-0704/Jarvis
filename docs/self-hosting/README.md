@@ -11,6 +11,7 @@ Everything runs on **your own computer**: your data, your keys, your accounts. N
 | [Backups](backups.md) | Encrypted nightly backups, the off-site folder, restoring |
 | [Safety switches and the self-audit](safety.md) | Kill switch, stop all outbound, the Guardian, the self-audit |
 | [Emergency calls](../emergency-calls.md) | Your own Twilio account, so the server can phone you when a serious alert goes unanswered |
+| [A public address (optional, not live yet)](relay.md) | Your own relay on a small VPS, so assistants outside your tailnet can reach you; costs first |
 
 ## Before you start
 - **A computer that stays on:** Windows 11 with WSL2 (Ubuntu) and Docker Desktop, or Linux with Docker Engine and Compose v2. The assistant only works, and only alerts you, while it is on and awake.
