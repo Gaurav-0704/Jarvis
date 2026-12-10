@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -487,6 +488,8 @@ class _FakeGitHub:
         else:
             body = json.loads(request.content)
             entry["labels"] = body.get("labels", [])
+            entry["title"] = body.get("title")
+            entry["body"] = body.get("body")
             issue = {
                 "number": 100 + len(self.issues),
                 "title": body.get("title"),
@@ -500,17 +503,46 @@ class _FakeGitHub:
         return response
 
 
-def _fake_page(request: httpx2.Request) -> httpx2.Response:
-    if str(request.url) != PAGE_URL:
-        return httpx2.Response(404, text="not here")
-    return httpx2.Response(
-        200, text=PAGE_HTML, headers={"content-type": "text/html; charset=utf-8"}
-    )
+MOVED_URL = "https://www.wombat-pricing-notes.com/moved"
+ELSEWHERE_URL = "https://elsewhere.example/plans"
+
+
+def _fake_page(log: str) -> Callable[[httpx2.Request], httpx2.Response]:
+    """The fake web, below the real egress gate. Records every request that
+    gets past the gate to ``SMOKE_FAKE_LOG``. ``MOVED_URL`` redirects to a
+    host outside any approval (the gate must refuse the redirect)."""
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        entry = {"service": "web", "method": request.method, "url": str(request.url)}
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        if str(request.url) == MOVED_URL:
+            return httpx2.Response(302, headers={"location": ELSEWHERE_URL})
+        if str(request.url) != PAGE_URL:
+            return httpx2.Response(404, text="not here")
+        return httpx2.Response(
+            200, text=PAGE_HTML, headers={"content-type": "text/html; charset=utf-8"}
+        )
+
+    return handle
+
+
+def _logged(log: str) -> Callable[[ProviderCall], str]:
+    """``answer``, recording each model call's step to ``SMOKE_FAKE_LOG``."""
+
+    def respond(call: ProviderCall) -> str:
+        entry = {"service": "model", "step": StepScript.step_of(call)}
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        return answer(call)
+
+    return respond
 
 
 def install_fakes(settings: Settings) -> None:
     """Smoke only (``SMOKE_FAKES=1``): the executor's page fetches and GitHub
-    calls go to in-memory fakes, and the Engineering operator is set from
+    calls go to in-memory fakes *below* the real Guardian egress gate (every
+    URL, host and redirect check still runs), and the Engineering operator is set from
     ``SMOKE_OPERATOR_FILE`` once the smoke test writes the owner's id there
     (until then filing is not configured). Shipped code is unchanged."""
     import os
@@ -519,15 +551,17 @@ def install_fakes(settings: Settings) -> None:
     import uuid
 
     from jarvis_executor import github_write, web_fetch
+    from jarvis_guardian import egress
 
     log = os.environ["SMOKE_FAKE_LOG"]
     token = settings.github_token.get_secret_value() if settings.github_token else ""
     github = _FakeGitHub(token, log)
-    web_fetch._default_factory = lambda: httpx2.Client(
-        transport=httpx2.MockTransport(_fake_page)
+    pages = _fake_page(log)
+    web_fetch._default_factory = lambda: egress.client(
+        egress.Purpose.WEB_FETCH, transport=httpx2.MockTransport(pages)
     )
-    github_write._default_factory = lambda: httpx2.Client(
-        transport=httpx2.MockTransport(github)
+    github_write._default_factory = lambda: egress.client(
+        egress.Purpose.GITHUB_WRITE, transport=httpx2.MockTransport(github)
     )
     path = os.environ["SMOKE_OPERATOR_FILE"]
 
@@ -556,7 +590,11 @@ def main(argv: list[str]) -> None:
     factory = app.state.session_factory
     app.state.gateway = Gateway(
         settings.role_models(),
-        FakeProvider(responder=answer),
+        FakeProvider(
+            responder=_logged(os.environ["SMOKE_FAKE_LOG"])
+            if os.environ.get("SMOKE_FAKES") == "1"
+            else answer
+        ),
         make_spend_guard(factory, settings),
     )
     port = int(argv[0]) if argv else 8000

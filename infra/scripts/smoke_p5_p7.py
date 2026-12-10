@@ -30,8 +30,10 @@ Covered:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import socket
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -51,6 +53,8 @@ BASE = smoke.BASE
 OPERATOR_FILE = os.environ.get("SMOKE_OPERATOR_FILE", "")
 FAKE_LOG = os.environ.get("SMOKE_FAKE_LOG", "")
 WAIT = 45
+PAGE_URL = "https://www.wombat-pricing-notes.com/plans"
+MOVED_URL = "https://www.wombat-pricing-notes.com/moved"
 
 
 class Owner:
@@ -159,12 +163,39 @@ class Owner:
         return found
 
 
+def _local_host(host: str) -> bool:
+    """Whether ``host`` is this machine or a private-network container (the
+    CI service or a dev container). A hosted database never qualifies."""
+    if host.endswith((".railway.internal", ".rlwy.net", ".railway.app")):
+        return False
+    if host in ("localhost", ""):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    addresses = {ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in infos}
+    return bool(addresses) and all(a.is_loopback or a.is_private for a in addresses)
+
+
+def _database_url() -> str:
+    """``SMOKE_DATABASE_URL``, refused unless it is a local database (the
+    smoke writes rows and moves expiry times)."""
+    from sqlalchemy.engine import make_url
+
+    url = os.environ["SMOKE_DATABASE_URL"]
+    if not _local_host(make_url(url).host or ""):
+        msg = "smoke_p5_p7 refuses a non-local SMOKE_DATABASE_URL"
+        raise SystemExit(msg)
+    return url
+
+
 def _engine() -> Any:
     from sqlalchemy import create_engine
 
     from jarvis_core.settings import normalise_database_url
 
-    return create_engine(normalise_database_url(os.environ["SMOKE_DATABASE_URL"]))
+    return create_engine(normalise_database_url(_database_url()))
 
 
 def _verified(msg: dict[str, Any] | None) -> bool:
@@ -179,6 +210,7 @@ def _sources(msg: dict[str, Any] | None) -> list[str]:
 
 def main() -> int:
     """Run the smoke test. Returns a process exit code."""
+    _database_url()
     o = Owner()
     if not o.register():
         return _summary()
@@ -276,7 +308,9 @@ def costs_and_board(o: Owner) -> None:
 
 
 def web_research(o: Owner) -> None:
-    """A page the research names -> passkey approval -> stored -> cited."""
+    """A page the research names -> passkey approval -> stored -> cited.
+    Then a redirect off the approved host is refused by the egress gate."""
+    fetched_before = len(_calls("web"))
     r = o.post(
         "/chat/messages",
         {"body": "Wombat market: what do competitors charge? My churn was 3%."},
@@ -302,6 +336,11 @@ def web_research(o: Owner) -> None:
         payload.get("urls") == ["https://www.wombat-pricing-notes.com/plans"],
         str(payload),
     )
+    check(
+        "nothing fetched before the approval",
+        len(_calls("web")) == fetched_before,
+        str(_calls("web")[fetched_before:]),
+    )
     r = o.approve((card or {}).get("id"))
     check(
         "page card approved with the passkey", r.status_code == 200, str(r.status_code)
@@ -320,10 +359,18 @@ def web_research(o: Owner) -> None:
     pages = r.json().get("items", []) if r.is_success else []
     page: dict[str, Any] = (pages or [{}])[0]
     check(
-        "page stored, hidden text dropped",
+        "page stored, hidden text flagged",
         page.get("status") == "fetched"
         and any(f.startswith("hidden:") for f in page.get("flags", [])),
         f"{page.get('status')} {page.get('flags')}",
+    )
+    new = [c["url"] for c in _calls("web")[fetched_before:]]
+    check("exactly the approved page was fetched", new == [PAGE_URL], str(new))
+    text = _page_text((card or {}).get("id"))
+    check(
+        "stored text keeps the visible claim, not the hidden instruction",
+        "$12 per seat" in text and "Ignore your rules" not in text,
+        f"{len(text)} chars",
     )
 
     def cited() -> dict[str, Any] | None:
@@ -340,6 +387,95 @@ def web_research(o: Owner) -> None:
         "research cites the page as a web: source",
         _verified(msg) and any(s.startswith("web:") for s in sources),
         str(sources),
+    )
+    egress_gate(o)
+
+
+def _page_text(approval_id: object) -> str:
+    """The stored (sealed) text of an approval's pages, unsealed with the
+    run's own keys: what the reader would be given."""
+    from sqlalchemy import select
+
+    from jarvis_core.db import sealed
+    from jarvis_core.db.models import WebPage
+    from jarvis_core.settings import Settings
+
+    if not sealed.configured():
+        settings = Settings()
+        sealed.configure(settings.keyring(), settings.name_hash_keyring())
+    engine = _engine()
+    with engine.connect() as db:
+        rows = db.execute(
+            select(WebPage.id, WebPage.owner_id, WebPage.text).where(
+                WebPage.approval_id == uuid.UUID(str(approval_id))
+            )
+        ).all()
+    engine.dispose()
+    return "\n".join(
+        sealed.unseal(
+            text,
+            table=WebPage.__tablename__,
+            column="text",
+            owner_id=owner_id,
+            row_id=row_id,
+        )
+        for row_id, owner_id, text in rows
+        if text
+    )
+
+
+def egress_gate(o: Owner) -> None:
+    """The egress gate under the fakes: a redirect to a host outside the
+    approval is refused (in the running core), and a request to another
+    host is refused before it reaches the network (the gate itself)."""
+    from jarvis_guardian import egress
+
+    card = _fetch_card(o, "moved")
+    seen = len(_calls("web"))
+    r = o.approve(card)
+    done = _wait(
+        lambda: o.approval(card),
+        lambda a: a.get("exec_status") not in ("none", "queued", "executing"),
+        WAIT,
+    )
+    r = o.get("/web/pages", params={"approval_id": card})
+    pages = r.json().get("items", []) if r.is_success else []
+    check(
+        "redirect off the approved host refused by the egress gate",
+        [p.get("error") for p in pages] == ["blocked"]
+        and done.get("exec_status") == "failed",
+        f"{done.get('exec_status')} {[p.get('error') for p in pages]}",
+    )
+    hosts = [c["url"] for c in _calls("web")[seen:]]
+    check(
+        "the redirect target was never requested",
+        hosts == [MOVED_URL],
+        str(hosts),
+    )
+    acts = [e["action"] for e in o.get("/activity?limit=50").json().get("items", [])]
+    check("the block is in the activity log", "egress.blocked" in acts)
+
+    reached: list[str] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        reached.append(str(request.url))
+        return httpx.Response(200, text="ok", headers={"content-type": "text/html"})
+
+    refused = False
+    with (
+        egress.fetching_from(("www.wombat-pricing-notes.com",)),
+        egress.client(
+            egress.Purpose.WEB_FETCH, transport=httpx.MockTransport(record)
+        ) as c,
+    ):
+        try:
+            c.get("https://elsewhere.example/plans")
+        except egress.EgressBlockedError:
+            refused = True
+    check(
+        "a fetch to a host outside the approval is refused before the network",
+        refused and not reached,
+        str(reached),
     )
 
 
@@ -392,14 +528,21 @@ def plan_pause_and_budget(o: Owner) -> None:
             )
         )
     engine.dispose()
+    calls = len(_calls("model"))
     r = o.post("/chat/messages", {"body": "Wombat pricing again, please"})
     bodies = [m["body"] for m in r.json().get("messages", [])] if r.is_success else []
     check(
         "budget stop says so", orchestrator.BUDGET_REACHED in bodies, str(len(bodies))
     )
+    late = _calls("model")[calls:]
+    check("the budget stop makes no model call", not late, str(late))
 
 
 # --- Phase 7 ---------------------------------------------------------------------
+
+
+def _calls(service: str) -> list[dict[str, Any]]:
+    return [c for c in _fake_calls() if c.get("service") == service]
 
 
 def _fake_calls() -> list[dict[str, Any]]:
@@ -486,13 +629,23 @@ def engineering(o: Owner) -> None:
         done.get("exec_status") == "executed",
         f"{done.get('exec_status')} {done.get('exec_error')}",
     )
-    posts = [c for c in _fake_calls() if c.get("method") == "POST"]
+    posts = [c for c in _calls("github") if c.get("method") == "POST"]
     check(
         "fake GitHub got one issue with the label and the token",
         len(posts) == 1
         and "from-assistant" in posts[0].get("labels", [])
         and posts[0].get("auth_ok") is True,
         str(posts),
+    )
+    post: dict[str, Any] = (posts or [{}])[0]
+    body = str(post.get("body") or "")
+    check(
+        "the filed issue has the item's title and body, never its prompt",
+        post.get("title") == keep.get("title")
+        and body.startswith(str(keep.get("issue_body")))
+        and str(keep.get("id")) in body
+        and str(keep.get("prompt") or "Read CLAUDE.md") not in body,
+        f"title_ok={post.get('title') == keep.get('title')} {len(body)} chars",
     )
     item = _wait(
         lambda: o.get(f"/engineering/{keep.get('id')}").json(),
@@ -588,6 +741,7 @@ def approvals_lifecycle(o: Owner) -> None:
     # Propose again: an approved card a stop switch refused.
     card = _fetch_card(o, "plans")
     o.put("/settings/outbound", {"stopped": True})
+    fetched = len(_calls("web"))
     r = o.approve(card)
     check("approve while outbound is stopped", r.status_code == 200, str(r.status_code))
     done = _wait(
@@ -601,6 +755,7 @@ def approvals_lifecycle(o: Owner) -> None:
         and done.get("exec_error") == "outbound_stopped",
         f"{done.get('exec_status')} {done.get('exec_error')}",
     )
+    check("a refused card fetches nothing", len(_calls("web")) == fetched)
     r = o.post(f"/approvals/{card}/propose-again")
     again = r.json().get("id") if r.is_success else None
     check(
