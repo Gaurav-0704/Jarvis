@@ -47,6 +47,8 @@ from jarvis_core.actions import (
     FederationUnpairNotice,
     FreeBusyQuery,
     GitHubIssue,
+    ListApply,
+    ListChange,
     MeetingAccept,
     MeetingDecline,
     MeetingRequest,
@@ -70,7 +72,7 @@ from jarvis_core.google.client import GoogleClient
 from jarvis_core.google.connection import access_token, lock_connection
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.settings import Settings
-from jarvis_executor import federation_send, limits, meetings
+from jarvis_executor import federation_send, limits, lists, meetings
 from jarvis_executor.federation_send import FederationSender
 from jarvis_executor.github_write import GitHubWriter
 from jarvis_executor.google_write import GoogleWriter, WriteError
@@ -244,8 +246,11 @@ def prepare(
                 MeetingRequest,
                 MeetingAccept,
                 MeetingDecline,
+                ListChange,
             ),
         )
+        # Applying a change already received is a local write (review of 4e).
+        and not isinstance(typed, ListApply)
         and settings.federation_origin is None
     ):
         # Review of #323: without its own origin the own-tailnet guard can't
@@ -277,6 +282,7 @@ def prepare(
             MeetingRequest,
             MeetingAccept,
             MeetingDecline,
+            ListChange,  # and ListApply
         ),
     ):
         # Phase 10 (review of slice 2): another owner's peer, or one no
@@ -289,6 +295,11 @@ def prepare(
         # Slice 4d: the meeting row must still allow it (open, in time, at
         # the signed times).
         refusal = meetings.check(db, typed, row, at)
+        if refusal is not None:
+            return _refuse(db, row, refusal, at)
+    if isinstance(typed, ListChange):
+        # Slice 4e: the peer at Partner here, the list or the change as signed.
+        refusal = lists.check(db, typed, row.owner_id)
         if refusal is not None:
             return _refuse(db, row, refusal, at)
     if kind.scope is not None:  # a Google write: the grant must allow it
@@ -315,6 +326,7 @@ def prepare(
     if code is not None:
         return _refuse(db, row, code, at)
     meetings.claim(db, typed, at)  # slice 4d: an answer takes the request
+    lists.claim(db, typed, row.id, at)  # slice 4e: an apply takes the change
     row.exec_status = "executing"
     row.exec_started_at = at
     audit.append(
@@ -480,6 +492,16 @@ def _perform(
             reader=reader,
             sender=sender,
         )
+    if isinstance(typed, ListChange):
+        return lists.perform(
+            factory,
+            settings,
+            plan.approval_id,
+            plan.owner_id,
+            typed,
+            sender=sender,
+            at=datetime.now(UTC),
+        )
     if isinstance(typed, WebFetch):
         return fetch_pages(factory, plan.approval_id, plan.owner_id, typed, fetcher)
     if isinstance(typed, GitHubIssue):
@@ -546,6 +568,7 @@ def execute(
                 meetings.answer_failed(
                     db, plan.action, plan.payload, plan.owner_id, code
                 )
+                lists.apply_failed(db, plan.action, plan.payload, plan.owner_id)
                 audit.append(
                     db,
                     owner_id=plan.owner_id,
@@ -576,12 +599,14 @@ def execute(
             )
             _record_event(db, plan)  # Google has it, so the Calendar tab shows it
             meetings.record(db, plan.action, plan.payload, plan.owner_id)
+            lists.record(db, plan.action, plan.payload, plan.owner_id, plan.approval_id)
             return f"late:{row.exec_status}"
         row.exec_status = "executed"
         row.executed_at = now()
         row.exec_ref = object_id[:128]
         _record_event(db, plan)
         meetings.record(db, plan.action, plan.payload, plan.owner_id)
+        lists.record(db, plan.action, plan.payload, plan.owner_id, plan.approval_id)
         audit.append(
             db,
             owner_id=plan.owner_id,

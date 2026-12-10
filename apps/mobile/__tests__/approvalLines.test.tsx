@@ -114,3 +114,32 @@ describe('meeting approvals (Phase 10 slice 4d)', () => {
     );
   });
 });
+
+describe('shared list approvals (Phase 10 slice 4e)', () => {
+  const change = {
+    peer_id: 'p1',
+    list_id: 'groceriesgroceriesgrocer',
+    name: 'Groceries',
+    ops: [
+      { op: 'add', item: 'eggseggseggseggseggseggs', text: 'Eggs' },
+      { op: 'done', item: 'breadbreadbreadbreadbrea', done: true },
+      { op: 'remove', item: 'milkmilkmilkmilkmilkmilk' },
+    ],
+  };
+
+  it('a change lists every line, and says it is sent then made on your copy', () => {
+    const lines = card('federation.list_change', change).join('\n');
+    expect(lines).toMatch(/Changes the list "Groceries"/);
+    expect(lines).toMatch(/- Add "Eggs"/);
+    expect(lines).toMatch(/- Tick a line/);
+    expect(lines).toMatch(/- Remove a line/);
+    expect(lines).toMatch(/Their owner decides whether to apply it/);
+  });
+
+  it('an apply changes only your copy and sends nothing', () => {
+    const lines = card('federation.list_apply', { ...change, change_id: 'c1' }).join('\n');
+    expect(lines).toMatch(/Applies a paired assistant's change to your list "Groceries"/);
+    expect(lines).toMatch(/- Add "Eggs"/);
+    expect(lines).toMatch(/Nothing is sent/);
+  });
+});

@@ -262,6 +262,12 @@ With slice 4 merged, the owner, on the laptop:
 
 The exact steps come with slice 4's "Your checks". Results are the owner's; none are pre-filled.
 
+## Known gaps (slice 4e, shared lists)
+- **The two copies of a list can differ.** Each side applies changes in the order its owner approves them, and a tick is absolute. A change whose lines don't match the receiver's copy (a tick for a line not added yet, a line already ticked, an id already used) is applied in part and shown as "Applied, except N that didn't match your list. Your copies may differ." There is no automatic resync. Removing and re-adding the line brings the copies back together.
+- **A change sent but not recorded.** If the executor fails after the peer has received a change (the record step crashes, or the run is swept), the peer has it and the sender's copy doesn't. The change shows under "Not delivered" with **Send again**: the same payload and the same line ids, under a new passkey approval. The peer's copy adds no line twice.
+- **No rename or delete of a shared list.** A list goes when the peers unpair.
+- **The approval card names the line only for an add.** For a tick or a removal it says only "a line": the signed payload carries ids only. The Assistants screen, where Apply is pressed, names the line on the owner's copy.
+
 ## Owner actions
 1. Decisions D1-D12 above.
 2. With slice 2: nothing new (the second instance uses throwaway secrets made by the test script).

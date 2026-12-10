@@ -173,6 +173,13 @@ NOT_SENSITIVE: dict[str, str] = {
     "federation_meetings.reason": "a refusal or error code, never text",
     "federation_meetings.msg_id": "an envelope id (128-bit hex, checked)",
     "federation_meetings.event_ref": "the Google event id (from the row's own id)",
+    "shared_lists.list_id": "an id of 24 lower-case letters (checked)",
+    "shared_lists.origin": "which side started the list (a code)",
+    "shared_list_items.item_id": "an id of 24 lower-case letters (checked)",
+    "shared_list_items.source_ref": "a ref (approval: or peer_message: and an id)",
+    "shared_list_changes.list_id": "an id of 24 lower-case letters (checked)",
+    "shared_list_changes.status": "a status code",
+    "shared_list_changes.reason": "a reason code",
     "google_connections.calendar_id": "the id Google gave the assistant's own calendar",
     "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "

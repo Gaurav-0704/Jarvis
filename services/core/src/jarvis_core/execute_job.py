@@ -21,6 +21,7 @@ def sweep(factory: sessionmaker[Session], now: datetime | None = None) -> int:
     """Mark stuck executions failed (ADR 0022 D4). Run by the app's sweeper."""
     from jarvis_executor import (
         sweep_answers,
+        sweep_applies,
         sweep_calls,
         sweep_holds,
         sweep_interrupted,
@@ -32,6 +33,7 @@ def sweep(factory: sessionmaker[Session], now: datetime | None = None) -> int:
         + sweep_calls(factory, older_than=STALE_AFTER, now=at)
         + sweep_answers(factory, older_than=STALE_AFTER, now=at)
         + sweep_holds(factory, older_than=STALE_AFTER, now=at)
+        + sweep_applies(factory, older_than=STALE_AFTER, now=at)
     )
 
 
