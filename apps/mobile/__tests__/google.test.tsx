@@ -149,6 +149,31 @@ describe('GoogleSettings', () => {
     expect(screen.getByText(new RegExp(`^${sentence.replace(/[().]/g, '\\$&')}`))).toBeTruthy();
   });
 
+  it('the card with only the calendar granted names just that (#375)', async () => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({ ...CONNECTED, calendar_enabled: true })),
+    });
+    expect(
+      await screen.findByText(/^Reads mail; adds events to its own calendar, each with your approval\. 12 emails/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/drafts \(never sends\)/)).toBeNull();
+  });
+
+  it('a connection waiting for a reconnect claims no access, whatever the stored scope (#375)', async () => {
+    await mount(<GoogleSettings open={jest.fn()} />, {
+      googleStatus: jest.fn(async () => ({
+        ...CONNECTED,
+        status: 'needs_reconnect' as const,
+        drafts_enabled: true,
+        calendar_enabled: true,
+      })),
+    });
+    expect(await screen.findByText(/Google no longer accepts this connection/)).toBeTruthy();
+    expect(screen.queryByText(/Reads mail|Read-only/)).toBeNull();
+    expect(screen.queryByLabelText('Assistant calendar')).toBeNull();
+    expect(screen.queryByLabelText('Gmail drafts')).toBeNull();
+  });
+
   it('short tags follow the grant (#375)', () => {
     expect(accessTag({})).toBe('read-only');
     expect(accessTag({ drafts_enabled: true })).toBe('read, drafts');
@@ -235,6 +260,19 @@ describe('Google callback page', () => {
     });
     expect(await screen.findByText('Connected owner@example.com (read, drafts, calendar).')).toBeTruthy();
     expect(screen.queryByText(/read-only/)).toBeNull();
+  });
+
+  it('claims no scope when the connection isn’t active (#375)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    await mount(<GoogleCallbackScreen />, {
+      googleCallback: connected(),
+      googleStatus: jest.fn(async () => ({
+        ...CONNECTED,
+        status: 'needs_reconnect' as const,
+        calendar_enabled: true,
+      })),
+    });
+    expect(await screen.findByText('Connected owner@example.com.')).toBeTruthy();
   });
 
   it('claims no scope when the granted scopes can’t be read (#375)', async () => {

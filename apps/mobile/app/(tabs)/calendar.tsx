@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { SectionList, StyleSheet, Text } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, SectionList, StyleSheet, Text } from 'react-native';
 
 import type { CalendarEvent } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
@@ -8,34 +8,58 @@ import { EmptyState } from '@/components/EmptyState';
 import { Screen } from '@/components/Screen';
 import { AGENDA_DAYS, groupByDay } from '@/calendar';
 import { formatTime } from '@/format';
+import { calendarAccess } from '@/google/access';
+import type { CalendarAccess } from '@/google/access';
 import { useTheme } from '@/theme';
 import { usePullToRefresh } from '@/refresh/usePullToRefresh';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { usePaged } from '@/usePaged';
 
-/** Whether Google granted the assistant's calendar; null until known or if it can't be read. */
-function useCalendarGranted(): boolean | null {
+/**
+ * Where the assistant's calendar stands; null until known, or when the status
+ * can't be read (then no claim is made). Re-read whenever the tab is opened
+ * again, since tabs stay mounted and the switch lives in Settings (#375).
+ */
+function useCalendarAccess(): CalendarAccess | null {
   const { call } = useAuth();
-  const [granted, setGranted] = useState<boolean | null>(null);
+  const [access, setAccess] = useState<CalendarAccess | null>(null);
+  const live = useRef(true);
   useEffect(() => {
-    let live = true;
-    call((api) => api.googleStatus())
-      .then((s) => live && setGranted(s.connected && Boolean(s.calendar_enabled)))
-      .catch(() => undefined);
+    live.current = true;
     return () => {
-      live = false;
+      live.current = false;
     };
-  }, [call]);
-  return granted;
+  }, []);
+  const read = useCallback(
+    () =>
+      call((api) => api.googleStatus())
+        .then((s) => live.current && setAccess(calendarAccess(s)))
+        .catch(() => live.current && setAccess(null)),
+    [call],
+  );
+  useEffect(() => {
+    void read();
+  }, [read]);
+  useRefreshOnFocus(read);
+  return access;
 }
 
-/** The empty agenda's text, following what was granted (#375). */
-export function emptyBody(calendarOn: boolean | null): string {
-  if (calendarOn === true) return 'Events you approve for the assistant’s calendar appear here.';
-  if (calendarOn === false) {
-    return 'Calendar access is off. Turn on the assistant’s calendar in Settings, under Gmail, to see its events here.';
+/** The empty agenda's text: what the calendar's state really is, and where
+ * the owner can change it on this platform (#375). */
+export function emptyBody(access: CalendarAccess | null, web: boolean = Platform.OS === 'web'): string {
+  const where = web ? 'in Settings, under Gmail' : 'in the web app, under Settings › Gmail';
+  switch (access) {
+    case 'granted':
+      return 'Events you approve for the assistant’s calendar appear here.';
+    case 'off':
+      return `Calendar access is off. To see its events here, turn on the assistant’s calendar ${where}.`;
+    case 'not_connected':
+      return `Google isn’t connected. Connect Gmail ${where}, then turn on the assistant’s calendar.`;
+    case 'needs_reconnect':
+      return `Google no longer accepts the connection. Disconnect and connect again ${where}.`;
+    default:
+      return 'Events on the assistant’s calendar appear here.';
   }
-  return 'Events you approve for the assistant’s calendar appear here.';
 }
 
 /** Calendar tab: the next two weeks as an agenda (#30). */
@@ -50,12 +74,12 @@ export default function CalendarScreen() {
   const sections = useMemo(() => groupByDay(list.items), [list.items]);
   const pull = usePullToRefresh(list.refresh, list.refreshing);
   useRefreshOnFocus(list.refresh);
-  const calendarOn = useCalendarGranted();
+  const access = useCalendarAccess();
 
   if (!list.loading && sections.length === 0 && !list.error) {
     return (
       <Screen>
-        <EmptyState title="Nothing in the next two weeks" body={emptyBody(calendarOn)} />
+        <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
       </Screen>
     );
   }
