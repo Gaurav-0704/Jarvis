@@ -252,7 +252,8 @@ export default function SettingsScreen() {
             Add a passkey on this device: step 1, confirm it&apos;s you; step 2, create the new passkey (your
             browser or system asks). For another device, use Link a new device instead.
           </Text>
-          <View style={styles.row}>
+          {/* Wraps so the button drops under the name on a phone (#558). */}
+          <View style={[styles.row, styles.wrap]}>
             <TextInput
               accessibilityLabel="Name for the new passkey on this device"
               placeholder="Name, e.g. Laptop (work profile)"
@@ -260,7 +261,7 @@ export default function SettingsScreen() {
               value={newDevice}
               maxLength={100}
               onChangeText={setNewDevice}
-              style={[styles.input, styles.grow, { color: t.text, borderColor: t.border }]}
+              style={[styles.input, styles.wrapGrow, { color: t.text, borderColor: t.border }]}
             />
             <Button
               label="Add a passkey on this device"
@@ -339,4 +340,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   grow: { flex: 1 },
+  wrap: { flexWrap: 'wrap' },
+  wrapGrow: { flexGrow: 1, flexBasis: 200 },
 });

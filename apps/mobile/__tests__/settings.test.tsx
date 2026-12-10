@@ -305,6 +305,14 @@ describe('SettingsScreen', () => {
     expect(addDeviceVerify).toHaveBeenCalledWith('c9', { id: 'n' });
     expect(screen.getByText('Passkey added for Tablet.')).toBeTruthy();
   });
+
+  it('lets the add-passkey row wrap, so its button fits on a phone (#558)', async () => {
+    await mount({});
+    // The nearest host View around the name field is the row.
+    let row = screen.getByLabelText('Name for the new passkey on this device').parent;
+    while (row && row.type !== 'View') row = row.parent;
+    expect(row).toHaveStyle({ flexDirection: 'row', flexWrap: 'wrap' });
+  });
 });
 
 describe('Recovery codes card (#16)', () => {

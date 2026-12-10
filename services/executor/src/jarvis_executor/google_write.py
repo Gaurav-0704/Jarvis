@@ -152,8 +152,9 @@ class GoogleWriter:
         approval_id: uuid.UUID,
         event: CalendarEventDraft,
     ) -> str:
-        """Insert the event: no attendees, ``sendUpdates=none``, id derived
-        from the approval (a retry finds it already there)."""
+        """Insert the event: no attendees, ``sendUpdates=none``, guests can't
+        invite others, id derived from the approval (a retry finds it already
+        there)."""
         base = f"{CALENDARS}/{quote(calendar_id, safe='')}/events"
         body = {
             "id": event_id(approval_id),
@@ -161,6 +162,9 @@ class GoogleWriter:
             "start": {"dateTime": event.start.isoformat(), "timeZone": event.time_zone},
             "end": {"dateTime": event.end.isoformat(), "timeZone": event.time_zone},
             "description": "Added by your assistant after you approved it.",
+            # Google defaults this to true: anyone the owner adds later could
+            # then invite others to an event the assistant made (#560).
+            "guestsCanInviteOthers": False,
         }
         status, data = self._call(
             "POST", base, token, json=body, params={"sendUpdates": "none"}

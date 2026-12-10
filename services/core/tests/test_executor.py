@@ -260,6 +260,7 @@ def test_a_calendar_event_has_no_attendees_and_survives_a_retry(
     (event,) = fake.events.values()
     assert event["summary"] == "Meeting (power.example)"  # code-written, no email text
     assert "attendees" not in event
+    assert event["guestsCanInviteOthers"] is False  # #560
     assert fake.event_params[-1]["sendUpdates"] == "none"
     assert len(fake.calendars) == 1
     # It shows on the Calendar tab (#365), from the approved payload.
