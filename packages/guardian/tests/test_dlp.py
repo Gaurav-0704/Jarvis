@@ -661,10 +661,10 @@ def test_long_adversarial_text_stays_linear(
     small, full = make(size // 4), make(size)
     quarter = _seconds(small, 3)
     whole = _seconds(full, 1)
-    assert whole < 10.0
-    if whole >= 8 * quarter:
+    if whole >= 10.0 or whole >= 8 * quarter:  # one stalled run fails neither
         quarter = min(quarter, _seconds(small, 3))
         whole = min(whole, _seconds(full, 2))
+    assert whole < 10.0, f"{whole:.3f}s"
     assert whole < 8 * quarter, f"{whole:.3f}s for 4x the text of {quarter:.3f}s"
 
 
@@ -2219,6 +2219,7 @@ def test_the_long_vowel_mark_next_to_a_space_or_any_break(sep: str) -> None:
         ("PIN abc and password: Xy-z", False),  # passwords, no digit
         ("PIN ²³⁴ and password: x", False),  # superscripts: not Nd
         ("PIN ٤١١١ - 11 - 111111 - 1111", True),  # Arabic-Indic
+        ("PIN \uff14\uff11\uff11\uff11 and password: x", True),  # fullwidth only
         ("pin 4111 - 11 - 111111 - 1111", True),  # #522's own case
     ],
 )
