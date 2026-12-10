@@ -207,4 +207,14 @@ describe('Calendar', () => {
     const [start, end] = calendarEvents.mock.calls[0] as unknown as [Date, Date];
     expect(Math.round((end.getTime() - start.getTime()) / 86_400_000)).toBe(14);
   });
+
+  it.each([
+    [true, 'Events you approve for the assistant’s calendar appear here.'],
+    [false, 'Calendar access is off. Turn on the assistant’s calendar in Settings, under Gmail, to see its events here.'],
+  ])('the empty state follows the calendar grant (granted: %s, #375)', async (granted, body) => {
+    const googleStatus = jest.fn(async () => ({ connected: true, calendar_enabled: granted }));
+    await mount(<CalendarScreen />, { calendarEvents: jest.fn(async () => []), googleStatus } as unknown as Partial<ApiClient>);
+    expect(await screen.findByText(body)).toBeTruthy();
+    expect(screen.queryByText(/once calendar access is connected/)).toBeNull();
+  });
 });

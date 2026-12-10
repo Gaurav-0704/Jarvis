@@ -282,7 +282,7 @@ export default function SettingsScreen() {
 
         <Section
           title="Gmail"
-          help="Read-only. Bills, meeting invites, orders and deadlines from your inbox go on your checklist. Connecting needs a passkey check; disconnecting deletes everything synced."
+          help="Reads your inbox: bills, meeting invites, orders and deadlines go on your checklist. Drafts and the assistant's calendar are optional switches below. Connecting needs a passkey check; disconnecting deletes everything synced."
         >
           <GoogleSettings />
         </Section>

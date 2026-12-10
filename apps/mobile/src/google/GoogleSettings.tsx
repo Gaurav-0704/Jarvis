@@ -1,5 +1,6 @@
 /**
- * Settings card for the Gmail read-only connection (#161, #164).
+ * Settings card for the Google connection: Gmail read, plus optional drafts
+ * and the assistant's calendar (#161, #164). Labels follow the grant (#375).
  *
  * Connect needs a passkey check (step-up, handled by `call`) and then opens
  * Google's consent page in this tab. Only a URL the core built for Google's
@@ -16,6 +17,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Card, CardMeta, CardTitle } from '@/components/Card';
 import { formatDateTime } from '@/format';
+import { accessSentence } from '@/google/access';
 import { onEmailChecked } from '@/google/emailCheck';
 import { useTheme } from '@/theme';
 
@@ -172,7 +174,7 @@ export function GoogleSettings({ open = openConsentPage }: { open?: (url: string
           <CardMeta>
             {status.status === 'needs_reconnect'
               ? 'Google no longer accepts this connection. Disconnect, then connect again.'
-              : `Read-only. ${status.emails} emails synced, ${status.open_items} open items.` +
+              : `${accessSentence(status)} ${status.emails} emails synced, ${status.open_items} open items.` +
                 (status.last_sync_at ? ` Last sync ${formatDateTime(status.last_sync_at)}.` : '') +
                 syncNote(status.last_sync_outcome)}
           </CardMeta>
