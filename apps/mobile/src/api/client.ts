@@ -519,6 +519,15 @@ export class ApiClient {
     );
   }
 
+  /** Close an open email item (#160): done, or dismissed. It leaves the
+   * checklist, briefs and nudges; the core records it in the activity log. */
+  closeEmailItem(itemId: string, how: 'done' | 'dismiss') {
+    return this.request<EmailView['items'][number]>(
+      'POST',
+      `/email/items/${encodeURIComponent(itemId)}/${how}`,
+    );
+  }
+
   /** Propose reading up to five web pages for research (ADR 0028). Nothing
    * is fetched until the owner signs the card; then only the executor fetches. */
   proposeWebFetch(urls: string[], taskId?: string) {
