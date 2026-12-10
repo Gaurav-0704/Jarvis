@@ -49,7 +49,11 @@ export default function EmailScreen() {
   const [features, setFeatures] = useState({ drafts: false, calendar: false });
   const [error, setError] = useState<string | null>(null);
   const [reply, setReply] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
+  // The last proposal's notice, and the item it was proposed from (null for
+  // a reply draft): closing that item expires the proposal, so only then is
+  // the notice cleared (#582).
+  const [notice, setNotice] = useState<{ text: string; itemId: string | null } | null>(null);
+  const clearNoticeFor = (itemId: string) => setNotice((n) => (n?.itemId === itemId ? null : n));
   const [closeNote, setCloseNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -84,13 +88,14 @@ export default function EmailScreen() {
     try {
       const updated = await call((api) => api.closeEmailItem(itemId, how));
       setEmail((e) => e && { ...e, items: e.items.map((i) => (i.id === updated.id ? updated : i)) });
-      setNotice(null); // a proposal still waiting for this item was just expired (#582)
+      clearNoticeFor(itemId); // its waiting proposal was just expired (#582)
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        // Already closed (a lost response, or another device): show it as it is now.
+        // Already closed (a lost response, or another device): its waiting
+        // proposal was expired too. Show the email as it is now.
+        clearNoticeFor(itemId);
         try {
           setEmail(await call((api) => api.email(id)));
-          setNotice(null); // closed elsewhere: its waiting proposal was expired too
           setCloseNote('This item was already closed. Showing it as it is now.');
         } catch {
           setCloseNote('This item was already closed. Reopen the email to see it as it is now.');
@@ -107,13 +112,13 @@ export default function EmailScreen() {
     }
   }
 
-  async function propose(run: () => Promise<unknown>) {
+  async function propose(run: () => Promise<unknown>, itemId: string | null) {
     setBusy(true);
     setNotice(null);
     setCloseNote(null);
     try {
       await run();
-      setNotice('Waiting for your approval in Approvals. Nothing is created until you approve.');
+      setNotice({ text: 'Waiting for your approval in Approvals. Nothing is created until you approve.', itemId });
       setReply('');
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.detail.startsWith('not_allowed_when_')) {
@@ -127,7 +132,7 @@ export default function EmailScreen() {
         }
         return;
       }
-      setNotice(errorText(err).replace("Couldn't load", "Couldn't propose"));
+      setNotice({ text: errorText(err).replace("Couldn't load", "Couldn't propose"), itemId });
     } finally {
       setBusy(false);
     }
@@ -183,7 +188,7 @@ export default function EmailScreen() {
                   <Button
                     label="Add to my assistant's calendar"
                     disabled={busy}
-                    onPress={() => void propose(() => call((api) => api.proposeEvent(i.id)))}
+                    onPress={() => void propose(() => call((api) => api.proposeEvent(i.id)), i.id)}
                   />
                 )}
               </Card>
@@ -203,14 +208,14 @@ export default function EmailScreen() {
                 <Button
                   label="Propose draft"
                   disabled={busy || !reply.trim()}
-                  onPress={() => void propose(() => call((api) => api.replyDraft(email.id, reply)))}
+                  onPress={() => void propose(() => call((api) => api.replyDraft(email.id, reply)), null)}
                 />
               </Card>
             )}
             {notice && (
               <View style={{ gap: 8 }}>
                 <Text accessibilityRole="alert" style={{ color: t.text }}>
-                  {notice}
+                  {notice.text}
                 </Text>
                 <Button label="Open Approvals" onPress={() => router.push(appHref('/approvals') as never)} />
               </View>

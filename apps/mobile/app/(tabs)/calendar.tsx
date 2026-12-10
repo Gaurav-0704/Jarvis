@@ -81,13 +81,6 @@ export default function CalendarScreen() {
   const pull = usePullToRefresh(pullBoth, list.refreshing);
   useRefreshOnFocus(list.refresh);
 
-  if (!list.loading && sections.length === 0 && !list.error) {
-    return (
-      <Screen>
-        <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
-      </Screen>
-    );
-  }
   return (
     <Screen>
       {list.error && (
@@ -101,6 +94,12 @@ export default function CalendarScreen() {
         sections={sections}
         keyExtractor={(e) => e.id}
         contentContainerStyle={styles.content}
+        // Inside the list, so a pull re-checks an empty agenda too (#582).
+        ListEmptyComponent={
+          list.loading || list.error ? undefined : (
+            <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
+          )
+        }
         renderSectionHeader={({ section }) => (
           <Text accessibilityRole="header" style={[styles.day, { color: t.text }]}>
             {section.title}
@@ -122,7 +121,7 @@ export default function CalendarScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 12, gap: 8 },
+  content: { padding: 12, gap: 8, flexGrow: 1 },
   day: { fontSize: 15, fontWeight: '600', marginTop: 8 },
   error: { padding: 8, textAlign: 'center' },
 });

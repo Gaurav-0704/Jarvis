@@ -250,6 +250,26 @@ describe('Calendar', () => {
     expect(emptyBody('not_connected', false)).toMatch(/^Google isn’t connected. Connect Gmail in the web app/);
   });
 
+  it('an empty agenda can be pulled to re-check the calendar access (#582)', async () => {
+    const googleStatus = jest
+      .fn()
+      .mockResolvedValueOnce(status({}))
+      .mockResolvedValue(status({ calendar_enabled: true }));
+    await calendar(googleStatus);
+    const off = await screen.findByText(/Calendar access is off/);
+    let list = off.parent;
+    while (list && !list.props.onTouchEnd) list = list.parent;
+    if (!list) throw new Error('the empty agenda is not pullable');
+    const at = (pageY: number) => ({ nativeEvent: { pageY, touches: [{ pageY }] } });
+    await fireEvent(list, 'touchStart', at(0));
+    await fireEvent(list, 'touchMove', at(PULL_DISTANCE + 5));
+    await act(async () => {
+      await fireEvent(list, 'touchEnd');
+    });
+    expect(googleStatus).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('Events you approve for the assistant’s calendar appear here.')).toBeTruthy();
+  });
+
   it('a pull re-reads the calendar access as well as the events (#582)', async () => {
     const googleStatus = jest
       .fn()
