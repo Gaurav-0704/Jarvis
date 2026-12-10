@@ -28,8 +28,10 @@ from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import approvals, daily, sources
+from jarvis_core import approvals, audit, daily, sources
+from jarvis_core.api import google as google_api
 from jarvis_core.app import create_app
+from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
@@ -1057,6 +1059,94 @@ def test_closing_an_email_item_supersedes_its_waiting_proposals(
 
     r = client.post(f"/email/items/{item}/propose-event", json={}, headers=auth)
     assert (r.status_code, r.json()["detail"]) == (409, "not_allowed_when_dismissed")
+
+
+def test_closing_an_item_while_its_proposal_is_rejected_does_not_deadlock(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#588: a reject (Approval row, then the audit lock) racing a close of
+    the item it came from. The close must take the Approval rows before the
+    audit lock too, or each waits on the other and Postgres aborts one.
+
+    The steps are pinned: the reject has locked its approval before the
+    close starts, and the reject's audit entry waits until the close has
+    written its own (or 1.5 s, when the close is rightly blocked first)."""
+    owner = _synced(factory, g_settings, fake, gmail_message("f3", html=BILL_HTML))
+    gateway, _ = _gateway(_items({"date": "2025-12-15"}))
+    _in_thread(lambda: reader.run(factory, gateway, g_settings, owner))
+    with factory() as db, db.begin():
+        item = db.scalars(select(EmailItem.id).where(EmailItem.owner_id == owner)).one()
+        proposal = approvals.propose(
+            db,
+            owner_id=owner,
+            actor=f"user:{owner}",
+            action="calendar.event.create",
+            payload={
+                "title": "Meeting (power.example)",
+                "start": "2025-12-15T10:00:00+00:00",
+                "end": "2025-12-15T11:00:00+00:00",
+                "time_zone": "UTC",
+            },
+            summary="Add to your assistant's calendar",
+            target="Assistant calendar",
+            source_ref=f"email_item:{item}",
+        ).id
+    principal = Principal(
+        user_id=owner,
+        device_id=uuid.uuid4(),
+        session_id=uuid.uuid4(),
+        authenticated_at=datetime.now(UTC),
+    )
+
+    reject_holds_approval = threading.Event()
+    close_logged = threading.Event()
+    real_append = audit.append
+
+    def append(*args: Any, **kwargs: Any) -> Any:
+        name = threading.current_thread().name
+        if name == "reject":
+            reject_holds_approval.set()  # _pending has locked the approval
+            close_logged.wait(timeout=1.5)
+        entry = real_append(*args, **kwargs)
+        if name == "close":
+            close_logged.set()
+        return entry
+
+    monkeypatch.setattr(audit, "append", append)
+    errors: dict[str, BaseException] = {}
+
+    def run(name: str, work: Any) -> threading.Thread:
+        def body() -> None:
+            try:
+                with factory() as db, db.begin():
+                    work(db)
+            except BaseException as exc:
+                errors[name] = exc
+
+        thread = threading.Thread(target=body, name=name, daemon=True)
+        thread.start()
+        return thread
+
+    rejecting = run("reject", lambda db: approvals.reject(db, principal, proposal))
+    assert reject_holds_approval.wait(timeout=10)
+    closing = run(
+        "close", lambda db: google_api._close_item("done", item, principal, db)
+    )
+    rejecting.join(timeout=30)
+    closing.join(timeout=30)
+    assert not rejecting.is_alive() and not closing.is_alive(), "hung"
+    assert errors == {}
+
+    with factory() as db:
+        assert db.get(Approval, proposal).status == "rejected"  # type: ignore[union-attr]
+        assert db.get(EmailItem, item).status == "done"  # type: ignore[union-attr]
+        actions = _actions(factory, owner)
+    # The reject won the row, so there was nothing left to supersede.
+    assert "approval.rejected" in actions and "email_item.done" in actions
+    assert "approval.superseded" not in actions
 
 
 # --- disconnect = delete (#164) ------------------------------------------------------
