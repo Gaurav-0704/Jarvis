@@ -181,6 +181,9 @@ jobs:
           - name: phases 3, 4, 9
             run: SMOKE_SCRIPT=p3_p4_p9 bash infra/scripts/smoke-ci.sh p3_p4_p9 8766
             web: true
+          - name: phases 5, 7
+            run: SMOKE_SCRIPT=p5_p7 bash infra/scripts/smoke-ci.sh p5_p7 8768
+            web: false
           - name: phases 6, 8, 11
             run: bash infra/scripts/smoke-p6-ci.sh p6 8767
             web: false
