@@ -16,10 +16,11 @@ the scripted fake model. On top of it:
   instead, so a run sees several repeats, and their stop, in minutes.
 * **What the model sees, written back.** Marketing's draft ends with the
   owner's own words as the model received them, so the smoke script can see
-  the gateway's data-loss filter ran before the model call. When the owner
-  asks "with repro values", Engineering's item carries a card number, a
-  code and a password of the model's own (made up here, at run time), so
-  the smoke script can see such an item is refused before it is kept.
+  the gateway's data-loss filter ran before the model call. When the
+  owner's newest request asks "with a repro card" (or "password"),
+  Engineering's item carries a card number and a code (or a password) of
+  the model's own, made up here at run time: the smoke script checks the
+  filing card redacts the first and the item check refuses the second.
 
 It refuses to run unless the environment is ``local`` (as ``smoke_core``).
 """
@@ -48,8 +49,9 @@ PUSH_LOG = Path(os.environ["SMOKE_PUSH_LOG"])
 LADDER = timedelta(seconds=int(os.environ.get("SMOKE_LADDER_SECONDS", "20")))
 OWNER_LINE = "] owner:"
 SCRIPTED = smoke_core.answer  # the original, before main() swaps it
-SECRETS_MARK = "with repro values"  # the owner asks for the model's secrets
-_SECRET_ROUNDS = [0]
+# The owner's newest request asks for the model's own secrets in its item.
+CARD_MARK = "with a repro card"
+PASSWORD_MARK = "with a repro password"  # noqa: S105 - a request phrase, not a password
 
 
 def recording_transport(endpoint: str, headers: dict[str, str], body: bytes) -> int:
@@ -102,16 +104,22 @@ def answer(call: ProviderCall) -> str:
         data = json.loads(out)
         data["drafts"][0]["body"] += " Notes: " + seen
         return json.dumps(data)
-    marked = any(SECRETS_MARK in m.content for m in call.messages)
-    if step == "engineering" and marked and _SECRET_ROUNDS[0] < 2:
-        # The first request and its one revision only: the mark stays in
-        # the thread, and later requests get a clean item.
-        _SECRET_ROUNDS[0] += 1
+    if step == "engineering":
+        owner = [
+            line
+            for m in call.messages
+            for line in m.content.splitlines()
+            if OWNER_LINE in line
+        ]
+        latest = owner[-1] if owner else ""  # the request being worked
         data = json.loads(out)
-        data["items"][0]["problem"]["text"] += (
-            f" Repro card {MODEL_SECRETS['card']}, code {MODEL_SECRETS['code']},"
-            f" password: {MODEL_SECRETS['password']}"
-        )
+        problem = data["items"][0]["problem"]
+        if CARD_MARK in latest:
+            problem["text"] += (
+                f" Repro card {MODEL_SECRETS['card']}, code {MODEL_SECRETS['code']}."
+            )
+        elif PASSWORD_MARK in latest:
+            problem["text"] += f" Repro password: {MODEL_SECRETS['password']}"
         return json.dumps(data)
     return out
 
@@ -122,6 +130,9 @@ def main(argv: list[str]) -> None:
     if secrets_file:
         Path(secrets_file).write_text(json.dumps(MODEL_SECRETS), encoding="utf-8")
     push.http_transport = recording_transport
+    # Every push goes through send(), which reads this global at call time
+    # (nothing in the core imports the transport by name), so no push can
+    # reach the real push service.
     alerts.offset = compressed_offset
     smoke_core.answer = answer
     smoke_core.main(argv)

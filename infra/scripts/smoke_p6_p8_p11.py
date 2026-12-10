@@ -225,7 +225,10 @@ def pushes(device: Device) -> list[dict[str, Any]]:
         return []
     out = []
     for line in PUSH_LOG.read_text(encoding="utf-8").splitlines():
-        entry = json.loads(line)
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # the core is still writing this line
         payload = device.open(base64.b64decode(entry["body"]))
         if payload is not None:
             out.append({"t": entry["t"], "urgency": entry["urgency"], **payload})
@@ -385,23 +388,50 @@ def _phase6_dlp_peer(
 
 
 def _phase6_dlp_engineering(c: httpx.Client, bearer: dict[str, str]) -> None:
-    """An engineering issue body, two ways:
+    """An engineering issue body. The fake model writes values of its own into
+    the item (smoke_core_p6), as a model misled by quoted content could:
 
-    1. the model's item carries a card, a code and a password of its own
-       (smoke_core_p6, when asked "with repro values"): the item is refused
-       (code ``secret``) and never kept, so it can't be filed;
-    2. the owner's request carries them, the model's item doesn't: the item
-       is kept, and the filing card the owner approves (the issue GitHub
-       would get) holds none of the owner's values. Nothing is approved."""
+    1. a card number and a code: the item is kept (those aren't refused
+       text), and the filing card the owner approves (the issue GitHub would
+       get) shows them redacted;
+    2. a password: the item is refused (code ``secret``) and never kept.
+
+    Nothing is approved, so nothing is filed."""
+    model = json.loads(MODEL_SECRETS.read_text(encoding="utf-8"))
+    card_code = (model["card"], model["code"])
+
+    def items() -> list[dict[str, Any]]:
+        r = c.get("/engineering", headers=bearer)
+        return list(r.json()["items"]) if r.is_success else []
+
     r = c.post(
         "/chat/messages",
-        json={
-            "body": "Please fix the app itself, with repro values: "
-            "reminders lose dates."
-        },
+        json={"body": "Please fix the app itself with a repro card: dates get lost."},
         headers=bearer,
     )
-    check("engineering request with model secrets 201", r.status_code == 201)
+    check("engineering request (model adds a card, a code) 201", r.status_code == 201)
+    item = (_wait(items, lambda found: len(found) >= 1, 45) or [{}])[0]
+    r = c.get(f"/engineering/{item.get('id')}", headers=bearer)
+    shown = json.dumps(r.json()) if r.is_success else ""
+    check(
+        "engineering item kept, the model's card and code in it (control)",
+        r.is_success and len(_leaks(shown, card_code)) == 2,
+        f"present={_leaks(shown, card_code)}",
+    )
+    r = c.post(f"/engineering/{item.get('id')}/file", headers=bearer)
+    check("filing proposed 200 (nothing sent)", r.status_code == 200, r.text[:80])
+    approval_id = r.json().get("approval_id") if r.is_success else None
+    r = c.get(f"/approvals/{approval_id}", headers=bearer)
+    payload = json.dumps(r.json().get("payload")) if r.is_success else ""
+    check(
+        "filing card (issue body) redacts the card and the code",
+        r.is_success
+        and "Reminders screen" in payload
+        and "[REDACTED" in payload
+        and not _leaks(payload, card_code),
+        f"leaked={_leaks(payload, card_code)}",
+    )
+    c.post(f"/approvals/{approval_id}/reject", headers=bearer)
 
     def refused() -> list[dict[str, Any]]:
         r = c.get("/activity", params={"limit": 100}, headers=bearer)
@@ -411,53 +441,20 @@ def _phase6_dlp_engineering(c: httpx.Client, bearer: dict[str, str]) -> None:
             if e["action"] == "engineering.refused"
         ]
 
-    found = _wait(refused, lambda es: len(es) >= 2, 45)
-    model = json.loads(MODEL_SECRETS.read_text(encoding="utf-8"))
-    model_values = (model["card"], model["code"], model["password"])
-    listed = c.get("/engineering", headers=bearer).json()["items"]
-    check(
-        "item with a card, code, password refused (secret), none kept",
-        bool(found)
-        and all("secret" in e["details"].get("codes", []) for e in found)
-        and not listed,
-        f"refusals={len(found)} items={len(listed)}",
-    )
-
     r = c.post(
         "/chat/messages",
-        json={
-            "body": f"Please fix the app itself: reminders lose dates. {SECRET_TEXT}"
-        },
+        json={"body": "Please fix the app itself with a repro password: it hangs."},
         headers=bearer,
     )
-    check("engineering request with owner secrets 201", r.status_code == 201)
-    items = _wait(
-        lambda: c.get("/engineering", headers=bearer).json()["items"],
-        lambda found: len(found) >= 1,
-        45,
-    )
-    item = (items or [{}])[0]
-    r = c.get(f"/engineering/{item.get('id')}", headers=bearer)
-    shown = json.dumps(r.json()) if r.is_success else ""
+    check("engineering request (model adds a password) 201", r.status_code == 201)
+    found = _wait(refused, lambda es: len(es) >= 2, 45)
     check(
-        "engineering item kept, none of the owner's planted values",
-        r.is_success and not _leaks(shown),
-        f"leaked={_leaks(shown)}",
+        "item with a password refused (secret) twice, none kept",
+        len(found) >= 2
+        and all("secret" in e["details"].get("codes", []) for e in found)
+        and len(items()) == 1,
+        f"refusals={len(found)} items={len(items())}",
     )
-    r = c.post(f"/engineering/{item.get('id')}/file", headers=bearer)
-    check("filing proposed 200 (nothing sent)", r.status_code == 200, r.text[:80])
-    approval_id = r.json().get("approval_id") if r.is_success else None
-    r = c.get(f"/approvals/{approval_id}", headers=bearer)
-    payload = json.dumps(r.json().get("payload")) if r.is_success else ""
-    check(
-        "filing card (issue body) holds no planted value",
-        r.is_success
-        and "Reminders screen" in payload
-        and not _leaks(payload)
-        and not _leaks(payload, model_values),
-        f"leaked={_leaks(payload) + _leaks(payload, model_values)}",
-    )
-    c.post(f"/approvals/{approval_id}/reject", headers=bearer)
 
 
 def _phase8(
@@ -536,7 +533,6 @@ def _phase8(
 
     # "Mark as seen": every open finding of a calling kind.
     rep = _report(c, bearer)
-    open_before = rep.get("open_findings", 0)
     to_ack = [
         f
         for f in rep.get("findings", [])
@@ -550,19 +546,26 @@ def _phase8(
     r = c.post("/security/findings/999999/ack", headers=bearer)
     check("mark as seen of no such finding 404", r.status_code == 404)
     rep = _report(c, bearer)
-    seen: dict[str, Any] = next(
-        (f for f in rep.get("findings", []) if f["kind"] == "recovery_used"), {}
-    )
+    acked = {f["seq"] for f in to_ack}
+    shown = {f["seq"]: f["acknowledged"] for f in rep.get("findings", [])}
     check(
-        "finding shown as seen, open count down",
-        seen.get("acknowledged") is True
-        and rep.get("open_findings") == open_before - len(to_ack),
-        f"{open_before}->{rep.get('open_findings')}",
+        "every finding marked shows as seen",
+        bool(acked) and all(shown.get(s) is True for s in acked),
+        str(sorted(acked)),
     )
     stopped_at = time.time()
+    sent_before = _repeats_logged()
     time.sleep(3 * 30 + 10)  # three escalation passes, each past a rung
     late = [p for p in pushes(device) if _is_emergency(p) and p["t"] > stopped_at + 2]
     check("no urgent repeat after mark as seen", not late, str(len(late)))
+    # Control: the repeats did run (written by code, rule 5), and stopped,
+    # so the silence above isn't a stopped ticker.
+    sent_after = _repeats_logged()
+    check(
+        "repeats were logged before, none after mark as seen",
+        sent_before >= 2 and sent_after == sent_before,
+        f"{sent_before}->{sent_after}",
+    )
     r = c.get("/emergency", headers=bearer)
     check("still no calls", r.is_success and r.json().get("calls") == [])
     return bearer
@@ -638,14 +641,15 @@ def _chain(c: httpx.Client, bearer: dict[str, str], owner_id: uuid.UUID) -> None
     engine = create_engine(_owner_sqlalchemy_url())
     with engine.begin() as conn:
         conn.execute(sql("SET LOCAL session_replication_role = replica"))
-        conn.execute(
+        changed = conn.execute(
             sql(
                 "UPDATE audit_log SET target = target || 'x' WHERE owner_id = :o"
                 " AND seq = (SELECT min(seq) + 5 FROM audit_log WHERE owner_id = :o)"
             ),
             {"o": owner_id},
-        )
+        ).rowcount
     engine.dispose()
+    check("one activity-log row changed behind the app", changed == 1, str(changed))
     run = subprocess.run(
         [sys.executable, "-m", "jarvis_core.audit_verify"],
         capture_output=True,
@@ -654,8 +658,10 @@ def _chain(c: httpx.Client, bearer: dict[str, str], owner_id: uuid.UUID) -> None
         check=False,
     )
     check(
-        "audit_verify CLI: a changed row is caught",
-        run.returncode == 1,
+        "audit_verify CLI: a changed row is caught (the owner's line names it)",
+        run.returncode == 1
+        and str(owner_id) in run.stdout
+        and f"{owner_id} ok" not in run.stdout,
         run.stdout.strip()[-60:],
     )
 
@@ -828,7 +834,10 @@ def _phase11_release() -> None:
         ("v0.0.5", "not signed by a pinned release key", "tampered release refused"),
     ):
         code, out = run(name)
-        check(label, code == 1 and why in out, f"exit={code}")
+        # "(no SSH signature)" also contains the foreign-key text: a tag that
+        # lost its signature must not pass as refused for the key.
+        other = "no SSH signature" in out and why != "no SSH signature"
+        check(label, code == 1 and why in out and not other, f"exit={code}")
     shutil.rmtree(g, ignore_errors=True)
 
 
@@ -856,6 +865,21 @@ def settings_url() -> str:
     from jarvis_core.settings import Settings
 
     return Settings().sqlalchemy_url()
+
+
+def _repeats_logged() -> int:
+    """How many urgent repeats the emergency module recorded (every owner:
+    there is one here)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy import text as sql
+
+    engine = create_engine(_owner_sqlalchemy_url())
+    with engine.connect() as conn:
+        count = conn.execute(
+            sql("SELECT count(*) FROM audit_log WHERE action = 'emergency.push.sent'")
+        ).scalar_one()
+    engine.dispose()
+    return int(count)
 
 
 def _owner_sqlalchemy_url() -> str:

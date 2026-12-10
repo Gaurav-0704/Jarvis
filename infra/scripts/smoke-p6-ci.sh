@@ -80,16 +80,24 @@ rc=0
 SMOKE_PORT="$PORT" SMOKE_WORKDIR="$WORK" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
   SMOKE_DATABASE_URL="$OWNER_URL" python infra/scripts/smoke_p6_p8_p11.py || rc=$?
 
-[ -z "${SMOKE_LOG_DIR:-}" ] || cp "$WORK/core.log" "$SMOKE_LOG_DIR/smoke_p6_core_$RUN.log"
-if [ "$rc" -ne 0 ]; then
-  echo "--- last lines of the core log (no tokens are logged) ---"
-  tail -n 40 "$WORK/core.log" || true
-fi
+# The core log is checked for this run's secrets before any of it is shown
+# or kept (the planted card, code and password are checked by the script).
+APP_PASSWORD=${APP_URL#*jarvis_app:}
+APP_PASSWORD=${APP_PASSWORD%%@*}
+clean=1
 for secret in "$JARVIS_ENCRYPTION_KEYS" "$JARVIS_NAME_HASH_KEYS" "$JARVIS_AUDIT_KEYS" \
-  "$JARVIS_VAPID_PRIVATE_KEY" "$JARVIS_BOOTSTRAP_TOKEN"; do
+  "$JARVIS_VAPID_PRIVATE_KEY" "$JARVIS_BOOTSTRAP_TOKEN" "$APP_PASSWORD"; do
   if grep -qF "${secret#*:}" "$WORK/core.log"; then
     echo "FAIL  core log contains a generated secret"
+    clean=0
     rc=1
   fi
 done
+if [ "$clean" = 1 ]; then
+  [ -z "${SMOKE_LOG_DIR:-}" ] || cp "$WORK/core.log" "$SMOKE_LOG_DIR/smoke_p6_core_$RUN.log"
+  if [ "$rc" -ne 0 ]; then
+    echo "--- last lines of the core log (no tokens are logged) ---"
+    tail -n 40 "$WORK/core.log" || true
+  fi
+fi
 exit "$rc"
