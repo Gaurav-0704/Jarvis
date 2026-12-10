@@ -541,6 +541,63 @@ def propose_event(
     return ProposalOut(approval_id=proposal.id)
 
 
+# --- the owner closes an email item (#160) -----------------------------------------
+
+_ITEM_MOVES: dict[str, str] = {"done": "done", "dismiss": "dismissed"}
+
+
+def _close_item(
+    action: Literal["done", "dismiss"],
+    item_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+) -> EmailItemOut:
+    """Move an open email item to done or dismissed and record it, by code
+    (rule 5). Only open items move; another owner's id is a 404 (rule 10).
+    The checklist, brief and nudges read only open items, so it drops out
+    of the next one; a checklist already built reads the live status."""
+    item = db.get(EmailItem, item_id, with_for_update=True)
+    if item is None or item.owner_id != principal.user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    if item.status != "open":
+        raise HTTPException(status.HTTP_409_CONFLICT, f"not_allowed_when_{item.status}")
+    item.status = _ITEM_MOVES[action]
+    db.flush()
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action=f"email_item.{action}",
+        target=Ref.of("email_item", item.id),
+        details={"from": "open", "to": item.status, "kind": item.kind},
+    )
+    return EmailItemOut(
+        id=item.id,
+        kind=item.kind,
+        on_date=item.on_date.isoformat() if item.on_date else None,
+        at_time=item.at_time,
+        amount=item.amount,
+        currency=item.currency,
+        status=item.status,
+    )
+
+
+@email_router.post("/items/{item_id}/done")
+def mark_item_done(
+    item_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> EmailItemOut:
+    """The owner handled this item (paid the bill, met the deadline)."""
+    return _close_item("done", item_id, principal, db)
+
+
+@email_router.post("/items/{item_id}/dismiss")
+def dismiss_item(
+    item_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession
+) -> EmailItemOut:
+    """The owner doesn't want this item on the checklist."""
+    return _close_item("dismiss", item_id, principal, db)
+
+
 class EmailCheckOut(BaseModel):
     """What an email check on app open did (#349)."""
 

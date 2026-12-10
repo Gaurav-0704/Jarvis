@@ -388,6 +388,41 @@ describe('email view', () => {
     );
   });
 
+  it.each([
+    ['Mark done', 'done', 'done', 'Done. Off your checklist.'],
+    ['Dismiss', 'dismiss', 'dismissed', 'Dismissed. Off your checklist.'],
+  ])('"%s" closes an open item and hides its actions (#160)', async (label, how, status, meta) => {
+    const closeEmailItem = jest.fn(async () => ({ ...EMAIL.items[0]!, status }));
+    await mount(<EmailScreen />, { email: jest.fn(async () => EMAIL), closeEmailItem });
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: label }));
+    });
+    expect(closeEmailItem).toHaveBeenCalledWith('i1', how);
+    expect(screen.getByText(meta)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+  });
+
+  it('a closed item shows its status and no actions (#160)', async () => {
+    const done = { ...EMAIL, items: [{ ...EMAIL.items[0]!, status: 'done' }] };
+    await mount(<EmailScreen />, { email: jest.fn(async () => done) });
+    expect(await screen.findByText('Done. Off your checklist.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark done' })).toBeNull();
+  });
+
+  it('keeps the item open when the close fails (#160)', async () => {
+    const closeEmailItem = jest.fn(async () => {
+      throw new ApiError(409, 'not_allowed_when_done');
+    });
+    await mount(<EmailScreen />, { email: jest.fn(async () => EMAIL), closeEmailItem });
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: 'Mark done' }));
+    });
+    expect(screen.getByText(/Couldn't update/)).toBeTruthy();
+    expect(screen.getByText('Found by the inbox reader')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mark done' })).toBeTruthy();
+  });
+
   it('routes email sources to the email screen', () => {
     expect(routeFor('/email/e1')).toEqual({ pathname: '/email/[id]', params: { id: 'e1' } });
     expect(sourceLabel('email_item')).toBe('Email');

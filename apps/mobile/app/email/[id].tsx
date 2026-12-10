@@ -29,6 +29,12 @@ const FLAG_TEXT: Record<string, string> = {
   suspicious_links: 'Some links look deceptive. Links are never opened from here.',
 };
 
+/** What a closed item says instead of "Found by the inbox reader" (#160). */
+const ITEM_STATUS: Record<string, string> = {
+  done: 'Done. Off your checklist.',
+  dismissed: 'Dismissed. Off your checklist.',
+};
+
 export { itemLine };
 
 export default function EmailScreen() {
@@ -68,6 +74,20 @@ export default function EmailScreen() {
       off();
     };
   }, [call, id]);
+
+  /** Mark an item done or dismiss it (#160); it leaves the checklist and nudges. */
+  async function close(itemId: string, how: 'done' | 'dismiss') {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const updated = await call((api) => api.closeEmailItem(itemId, how));
+      setEmail((e) => e && { ...e, items: e.items.map((i) => (i.id === updated.id ? updated : i)) });
+    } catch (err) {
+      setNotice(errorText(err).replace("Couldn't load", "Couldn't update"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function propose(run: () => Promise<unknown>) {
     setBusy(true);
@@ -117,8 +137,14 @@ export default function EmailScreen() {
             {email.items.map((i) => (
               <Card key={i.id}>
                 <CardTitle>{itemLine(i)}</CardTitle>
-                <CardMeta>Found by the inbox reader</CardMeta>
-                {features.calendar && i.kind === 'meeting' && i.at_time && (
+                <CardMeta>{ITEM_STATUS[i.status] ?? 'Found by the inbox reader'}</CardMeta>
+                {i.status === 'open' && (
+                  <View style={styles.row}>
+                    <Button label="Mark done" disabled={busy} onPress={() => void close(i.id, 'done')} />
+                    <Button label="Dismiss" disabled={busy} onPress={() => void close(i.id, 'dismiss')} />
+                  </View>
+                )}
+                {i.status === 'open' && features.calendar && i.kind === 'meeting' && i.at_time && (
                   <Button
                     label="Add to my assistant's calendar"
                     disabled={busy}
@@ -166,5 +192,6 @@ export default function EmailScreen() {
 
 const styles = StyleSheet.create({
   content: { padding: 16, gap: 12 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   input: { borderWidth: 1, borderRadius: 10, padding: 10, minHeight: 100, textAlignVertical: 'top' },
 });
