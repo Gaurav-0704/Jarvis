@@ -45,6 +45,22 @@ export JARVIS_AUDIT_CHECKPOINT_PATH="$CHECKPOINT_DIR/checkpoints.jsonl"
 JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
 export JARVIS_BOOTSTRAP_TOKEN
 export JARVIS_RUN_JOBS=true
+# SMOKE_SCRIPT=p5_p7 runs smoke_p5_p7.py (Phase 5 and 7, approvals) instead of
+# smoke.py: the core gets in-memory fakes for page fetches and GitHub (no
+# network), the fake telephony provider, and a throwaway GitHub token made
+# here (never printed). The default run is unchanged.
+SCRIPT=${SMOKE_SCRIPT:-smoke}
+[[ "$SCRIPT" =~ ^(smoke|p5_p7)$ ]] || { echo "SMOKE_SCRIPT: smoke or p5_p7"; exit 2; }
+if [ "$SCRIPT" = p5_p7 ]; then
+  export SMOKE_FAKES=1
+  export SMOKE_FAKE_LOG="$CHECKPOINT_DIR/fakes.jsonl"
+  export SMOKE_OPERATOR_FILE="$CHECKPOINT_DIR/operator"
+  export JARVIS_ENGINEERING_REPO=smoke-owner/smoke-repo
+  JARVIS_GITHUB_TOKEN="smoke-$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+  export JARVIS_GITHUB_TOKEN
+  export JARVIS_TELEPHONY_PROVIDER=fake
+  export JARVIS_EMERGENCY_CALLS_ENABLED=true
+fi
 
 python -m jarvis_core.migrate >"$LOGS/smoke_migrate_$RUN.log" 2>&1
 
@@ -85,7 +101,7 @@ rc=0
 SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
   SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
   SMOKE_EXPECT_KEYED_AUDIT=1 SMOKE_APP_ROLE=1 \
-  python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+  python "infra/scripts/$( [ "$SCRIPT" = p5_p7 ] && echo smoke_p5_p7 || echo smoke ).py" | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
 
 # The security self-audit (#140) against the same core, as the app's role.
 # Its output must hold no failure and none of this run's secrets.
@@ -114,13 +130,19 @@ if [ "$rc" -ne 0 ]; then
   echo "--- last lines of the core log (no tokens are logged) ---"
   tail -n 40 "$LOGS/smoke_core_$RUN.log" || true
 fi
+# The throwaway GitHub token (p5_p7) appears in no output or log.
+if [ -n "${JARVIS_GITHUB_TOKEN:-}" ] && grep -qF "$JARVIS_GITHUB_TOKEN" \
+  "$AUDIT_OUT" "$LOGS/smoke_core_$RUN.log" "$LOGS/smoke_out_$RUN.log" "$SMOKE_FAKE_LOG" 2>/dev/null; then
+  echo "FAIL  the GitHub token appears in an output or log"
+  rc=1
+fi
 # The core log must hold no session tokens.
 if grep -q "jvs_" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains a session token"
   rc=1
 fi
 # Nor any owner or result text from the Phase 5 business turn.
-if grep -q -e "Quokka" -e "Margins are thin" -e "Talk to us" "$LOGS/smoke_core_$RUN.log"; then
+if grep -q -e "Quokka" -e "Wombat" -e "Margins are thin" -e "Talk to us" "$LOGS/smoke_core_$RUN.log"; then
   echo "FAIL  core log contains business message text"
   rc=1
 fi
