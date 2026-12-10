@@ -591,6 +591,10 @@ def _close_item(
         item.status = target
         db.flush()
         item_ref = Ref.of("email_item", item.id)
+        # Lock order (#588): the waiting Approval rows first, then the
+        # owner's audit lock, as approve and reject do. Superseding takes the
+        # rows before any audit entry here; the other order can deadlock.
+        _supersede_waiting(db, principal, f"email_item:{item.id}", item_ref)
         audit.append(
             db,
             owner_id=principal.user_id,
@@ -599,7 +603,6 @@ def _close_item(
             target=item_ref,
             details={"from": "open", "to": item.status, "kind": item.kind},
         )
-        _supersede_waiting(db, principal, f"email_item:{item.id}", item_ref)
     return EmailItemOut(
         id=item.id,
         kind=item.kind,
