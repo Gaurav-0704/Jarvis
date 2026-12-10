@@ -32,7 +32,7 @@ const ERRORS: Record<string, string> = {
   unknown_item: 'That line is no longer on the list.',
   not_open: 'This change can no longer be applied.',
   apply_pending: 'Applying it is already waiting for your approval in Approvals.',
-  already_again: 'Sending it again is already waiting for your approval in Approvals.',
+  already_again: 'It was already sent again.',
   not_failed: 'This change was not refused or lost.',
   no_list: 'That list is gone.',
   bad_name: "That name can't be used (one line).",
@@ -70,6 +70,13 @@ export function opText(op: ListOp): string {
   else if (typeof op.line === 'string') which = `"${op.line}"`;
   if (op.op === 'done') return `${op.done ? 'Tick' : 'Untick'} ${which}`;
   return `Remove ${which}`;
+}
+
+/** What happened to a change you signed that didn't arrive. */
+export function unsentStatus(u: UnsentListChange): string {
+  return u.refused
+    ? "Refused by their assistant: it doesn't have this change."
+    : `Not delivered (${u.error ?? 'error'}). Their assistant may have it already; sending it again adds no line twice.`;
 }
 
 export function changeStatus(c: ListChange): string {
@@ -285,13 +292,14 @@ export function ListsSection({
       )}
       {unsent.length > 0 && (
         <>
-          <Text style={[styles.heading, { color: t.text }]}>Not delivered</Text>
+          <Text style={[styles.heading, { color: t.text }]}>{"Changes that didn't arrive"}</Text>
           {unsent.map((u) => (
-            <View key={u.approval_id} accessibilityLabel={`Not delivered: "${u.name}"`}>
+            <View
+              key={u.approval_id}
+              accessibilityLabel={`${u.refused ? 'Refused' : 'Not delivered'}: "${u.name}"`}
+            >
               <Text style={{ color: t.text }}>{`To "${u.name}": ${u.ops.map(opText).join('; ')}`}</Text>
-              <Text style={{ color: t.muted }}>
-                {`Failed (${u.error ?? 'error'}). Their assistant may have it already; sending it again adds no line twice.`}
-              </Text>
+              <Text style={{ color: t.muted }}>{unsentStatus(u)}</Text>
               {partner && (
                 <Button
                   label="Send again"

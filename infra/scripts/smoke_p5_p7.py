@@ -30,10 +30,8 @@ Covered:
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
-import socket
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -47,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import smoke
 from smoke import _summary, _wait, check
+from smoke_local import local_database_url
 from softauthn import DPoPAuth, SoftAuthenticator
 
 BASE = smoke.BASE
@@ -163,31 +162,10 @@ class Owner:
         return found
 
 
-def _local_host(host: str) -> bool:
-    """Whether ``host`` is this machine or a private-network container (the
-    CI service or a dev container). A hosted database never qualifies."""
-    if host.endswith((".railway.internal", ".rlwy.net", ".railway.app")):
-        return False
-    if host in ("localhost", ""):
-        return True
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        return False
-    addresses = {ipaddress.ip_address(str(i[4][0]).split("%")[0]) for i in infos}
-    return bool(addresses) and all(a.is_loopback or a.is_private for a in addresses)
-
-
 def _database_url() -> str:
     """``SMOKE_DATABASE_URL``, refused unless it is a local database (the
     smoke writes rows and moves expiry times)."""
-    from sqlalchemy.engine import make_url
-
-    url = os.environ["SMOKE_DATABASE_URL"]
-    if not _local_host(make_url(url).host or ""):
-        msg = "smoke_p5_p7 refuses a non-local SMOKE_DATABASE_URL"
-        raise SystemExit(msg)
-    return url
+    return local_database_url(os.environ["SMOKE_DATABASE_URL"], "SMOKE_DATABASE_URL")
 
 
 def _engine() -> Any:

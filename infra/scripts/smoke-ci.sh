@@ -8,12 +8,27 @@
 #
 # Needs a Postgres with pgvector the URL's user can create databases on.
 # Generates throwaway keys and a bootstrap token per run; prints none of them.
-# Exit code: smoke.py's (0 only when every check passed).
+# SMOKE_SCRIPT picks the suite (default smoke):
+#   smoke     smoke_core.py, then smoke.py (phases 0-2, business)
+#   p3_p4_p9  smoke_core_extra.py (fake Google, no real network), then
+#             smoke_p3_p4_p9.py; SMOKE_WEB_DIR (an Expo web export) adds
+#             the web checks
+#   p5_p7     smoke_core.py with in-memory fakes for page fetches and GitHub
+#             below the real egress gate, then smoke_p5_p7.py (Phase 5,
+#             Phase 7 Engineering, approvals)
+# The admin URL must be on localhost or a Docker service name.
+# Exit code: the smoke script's (0 only when every check passed).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 RUN=${1:-ci}
 PORT=${2:-8765}
 ADMIN=${SMOKE_ADMIN_DATABASE_URL:?set SMOKE_ADMIN_DATABASE_URL}
+python infra/scripts/smoke_local.py "$ADMIN" || { echo "SMOKE_ADMIN_DATABASE_URL: not a local database"; exit 2; }
+SUITE=${SMOKE_SCRIPT:-smoke}
+case "$SUITE" in
+  smoke | p3_p4_p9 | p5_p7) ;;
+  *) echo "SMOKE_SCRIPT: smoke, p3_p4_p9 or p5_p7"; exit 2 ;;
+esac
 [[ "$RUN" =~ ^[a-z0-9_]{1,32}$ ]] || { echo "run name: lowercase letters, digits, _"; exit 2; }
 DB="smoke_${RUN}"
 LOGS=${SMOKE_LOG_DIR:-/tmp}
@@ -45,13 +60,9 @@ export JARVIS_AUDIT_CHECKPOINT_PATH="$CHECKPOINT_DIR/checkpoints.jsonl"
 JARVIS_BOOTSTRAP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
 export JARVIS_BOOTSTRAP_TOKEN
 export JARVIS_RUN_JOBS=true
-# SMOKE_SCRIPT=p5_p7 runs smoke_p5_p7.py (Phase 5 and 7, approvals) instead of
-# smoke.py: the core gets in-memory fakes for page fetches and GitHub (no
-# network), the fake telephony provider, and a throwaway GitHub token made
-# here (never printed). The default run is unchanged.
-SCRIPT=${SMOKE_SCRIPT:-smoke}
-[[ "$SCRIPT" =~ ^(smoke|p5_p7)$ ]] || { echo "SMOKE_SCRIPT: smoke or p5_p7"; exit 2; }
-if [ "$SCRIPT" = p5_p7 ]; then
+# p5_p7: in-memory fakes for page fetches and GitHub (no network), the fake
+# telephony provider, and a throwaway GitHub token made here (never printed).
+if [ "$SUITE" = p5_p7 ]; then
   export SMOKE_FAKES=1
   export SMOKE_FAKE_LOG="$CHECKPOINT_DIR/fakes.jsonl"
   export SMOKE_OPERATOR_FILE="$CHECKPOINT_DIR/operator"
@@ -88,7 +99,15 @@ PY
 )
 export JARVIS_MIGRATION_DATABASE_URL="$OWNER_URL"
 export JARVIS_DATABASE_URL="$APP_URL"
-python infra/scripts/smoke_core.py "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
+case "$SUITE" in
+  p3_p4_p9)
+    export SMOKE_FAKE_STATE="$CHECKPOINT_DIR/fake.json"
+    CORE_SCRIPT=infra/scripts/smoke_core_extra.py
+    if [ -n "${SMOKE_WEB_DIR:-}" ]; then export JARVIS_WEB_DIR="$SMOKE_WEB_DIR"; fi
+    ;;
+  *) CORE_SCRIPT=infra/scripts/smoke_core.py ;;
+esac
+python "$CORE_SCRIPT" "$PORT" >"$LOGS/smoke_core_$RUN.log" 2>&1 &
 CORE=$!
 trap 'kill $CORE 2>/dev/null || true; wait $CORE 2>/dev/null || true; rm -rf "$CHECKPOINT_DIR"' EXIT
 for _ in $(seq 1 60); do
@@ -98,10 +117,24 @@ for _ in $(seq 1 60); do
 done
 
 rc=0
-SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
-  SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
-  SMOKE_EXPECT_KEYED_AUDIT=1 SMOKE_APP_ROLE=1 \
-  python "infra/scripts/$( [ "$SCRIPT" = p5_p7 ] && echo smoke_p5_p7 || echo smoke ).py" | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+case "$SUITE" in
+  p3_p4_p9)
+    SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+      SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=$([ -n "${SMOKE_WEB_DIR:-}" ] && echo 1 || echo 0) \
+      python infra/scripts/smoke_p3_p4_p9.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+    ;;
+  p5_p7)
+    SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+      SMOKE_DATABASE_URL="$OWNER_URL" \
+      python infra/scripts/smoke_p5_p7.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+    ;;
+  *)
+    SMOKE_BASE_URL="http://127.0.0.1:$PORT" SMOKE_BOOTSTRAP_TOKEN="$JARVIS_BOOTSTRAP_TOKEN" \
+      SMOKE_PHASE2=1 SMOKE_DATABASE_URL="$OWNER_URL" SMOKE_EXPECT_WEB=0 \
+      SMOKE_EXPECT_KEYED_AUDIT=1 SMOKE_APP_ROLE=1 \
+      python infra/scripts/smoke.py | tee "$LOGS/smoke_out_$RUN.log" || rc=$?
+    ;;
+esac
 
 # The security self-audit (#140) against the same core, as the app's role.
 # Its output must hold no failure and none of this run's secrets.
@@ -131,7 +164,7 @@ if [ "$rc" -ne 0 ]; then
   tail -n 40 "$LOGS/smoke_core_$RUN.log" || true
 fi
 # The throwaway GitHub token (p5_p7) appears in no output or log.
-if [ "$SCRIPT" = p5_p7 ] && grep -qF "$JARVIS_GITHUB_TOKEN" \
+if [ "$SUITE" = p5_p7 ] && grep -qF "$JARVIS_GITHUB_TOKEN" \
   "$AUDIT_OUT" "$LOGS/smoke_core_$RUN.log" "$LOGS/smoke_out_$RUN.log" "$SMOKE_FAKE_LOG" 2>/dev/null; then
   echo "FAIL  the GitHub token appears in an output or log"
   rc=1

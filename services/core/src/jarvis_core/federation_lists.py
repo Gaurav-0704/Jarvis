@@ -26,8 +26,8 @@ Routes (session required):
   it with its first change).
 * ``POST /federation/lists/{id}/changes``: propose a change.
 * ``POST /federation/list-changes/{id}/apply`` and ``.../decline``.
-* ``POST /federation/list-retries/{approval id}``: send a failed change
-  again (same line ids).
+* ``POST /federation/list-retries/{approval id}/again``: send a failed or
+  refused change again (same line ids).
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -303,12 +303,15 @@ class UnsentOut(BaseModel):
     name: str
     ops: list[OpOut]
     error: str | None
+    # The peer answered and refused it (it does not have it), rather than
+    # "not delivered" (it may have it).
+    refused: bool
 
 
 class ListsOut(BaseModel):
     lists: list[ListOut]
     changes: list[ChangeOut]
-    # This owner's signed changes that failed (the peer may have them).
+    # This owner's signed changes that failed or that the peer refused.
     unsent: list[UnsentOut]
 
 
@@ -446,6 +449,7 @@ def lists_route(
                 name=change.name,
                 ops=[OpOut(**op.model_dump()) for op in change.ops],
                 error=row.exec_error,
+                refused=row.exec_error == PEER_REFUSED,
             )
             for row, change in _unsent(
                 db, principal.user_id, peer_id, datetime.now(UTC)
@@ -656,22 +660,50 @@ def decline_route(
 
 # --- a change that wasn't recorded --------------------------------------------------
 # A signed change can fail after the peer has it (the record step crashed,
-# or the run was swept). The owner may send it again: the same payload, the
-# same line ids, so the peer's apply adds nothing twice (review of #548).
+# or the run was swept), or be refused by the peer. The owner may send it
+# again: the same payload, the same line ids, so the peer's apply adds
+# nothing twice (review of #548). It follows "Propose again"
+# (:func:`approvals.propose_again`): the new proposal names its parent in
+# ``proposed_from``, and only a ``once`` approval is sent again.
 UNSENT_WITHIN = timedelta(days=7)
+# The peer answered and didn't take it (every inbox refusal is a 4xx).
+PEER_REFUSED = "peer_refused"
 
 
-def _children(db: Session, approval_id: uuid.UUID) -> bool:
-    """Whether this change was already sent again (pending or approved)."""
-    return bool(
-        db.scalar(
-            select(func.count())
-            .select_from(Approval)
-            .where(
-                Approval.source_ref == f"approval:{approval_id}",
-                Approval.status.in_(("pending", "approved")),
-            )
+def _again_of(db: Session, row: Approval, at: datetime) -> tuple[Approval | None, bool]:
+    """``(pending, taken)``: the proposal made from ``row`` still waiting,
+    and whether one was approved already (then it was sent again). A
+    rejected or expired one doesn't count. A send-again made before
+    ``proposed_from`` was used here names its parent in ``source_ref``."""
+    for child in db.scalars(
+        select(Approval)
+        .where(
+            or_(
+                Approval.proposed_from == row.id,
+                Approval.source_ref == f"approval:{row.id}",
+            ),
+            Approval.owner_id == row.owner_id,
         )
+        .order_by(Approval.created_at.desc())
+    ):
+        if (
+            child.status == "pending"
+            and child.exec_status == "none"
+            and (child.expires_at is None or child.expires_at > at)
+        ):
+            return child, False
+        if child.status == "approved":
+            return None, True
+    return None, False
+
+
+def _failed(row: Approval) -> bool:
+    return (
+        row.action == CHANGE
+        and row.status == "approved"
+        and row.exec_status == "failed"
+        and row.mode == "once"
+        and row.payload is not None
     )
 
 
@@ -685,6 +717,7 @@ def _unsent(
             Approval.action == CHANGE,
             Approval.status == "approved",
             Approval.exec_status == "failed",
+            Approval.mode == "once",
             Approval.created_at > now - UNSENT_WITHIN,
         )
         .order_by(Approval.created_at.desc())
@@ -692,7 +725,10 @@ def _unsent(
     ).all()
     out: list[tuple[Approval, ListChange]] = []
     for row in rows:
-        if not approvals.names_peer(row, peer_id) or _children(db, row.id):
+        if not approvals.names_peer(row, peer_id):
+            continue
+        pending, taken = _again_of(db, row, now)
+        if pending is not None or taken:
             continue
         try:
             out.append((row, ListChange.model_validate_json(row.payload or "")))
@@ -709,18 +745,23 @@ def send_again_route(
     settings: SettingsDep,
 ) -> ApprovalOut:
     """Propose sending a failed change again, unchanged (same line ids).
-    It needs a new passkey approval."""
+    It needs a new passkey approval. Asking twice returns the proposal
+    still waiting; once that one is approved, asking again is refused."""
     _federation_on(settings)
+    at = datetime.now(UTC)
     row = db.scalar(
         select(Approval).where(Approval.id == approval_id).with_for_update()
     )
     if row is None or row.owner_id != principal.user_id or row.action != CHANGE:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
-    if row.status != "approved" or row.exec_status != "failed" or row.payload is None:
+    if not _failed(row):
         raise HTTPException(status.HTTP_409_CONFLICT, "not_failed")
-    if _children(db, row.id):
+    pending, taken = _again_of(db, row, at)
+    if pending is not None:
+        return ApprovalOut(approval_id=pending.id)
+    if taken:
         raise HTTPException(status.HTTP_409_CONFLICT, "already_again")
-    change = ListChange.model_validate_json(row.payload)
+    change = ListChange.model_validate_json(row.payload or "")
     peer = _partner(db, principal.user_id, change.peer_id)
     if find_list(db, principal.user_id, peer.id, change.list_id) is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no_list")
@@ -730,12 +771,25 @@ def send_again_route(
             owner_id=principal.user_id,
             actor=principal.actor,
             action=CHANGE,
-            payload=json.loads(row.payload),
-            summary="Send a change to a shared list again",
-            target=f"federation_peer:{peer.id}",
-            source_ref=f"approval:{row.id}",
+            payload=json.loads(row.payload or ""),
+            summary=row.summary,
+            target=row.target,
+            source_ref=row.source_ref,
+            task_id=row.task_id,
+            now=at,
             recheck=True,  # the stored payload is already redacted
         )
     except approvals.ApprovalError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    again.proposed_from = row.id
+    db.flush()
+    audit.append(
+        db,
+        owner_id=principal.user_id,
+        actor=principal.actor,
+        action="approval.proposed_again",
+        target=f"approval:{again.id}",
+        details={"from": audit.ref(f"approval:{row.id}"), "refusal": row.exec_error},
+        now=at,
+    )
     return ApprovalOut(approval_id=again.id)
