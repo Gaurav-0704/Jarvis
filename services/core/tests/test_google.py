@@ -28,7 +28,7 @@ from jarvis_agents import inbox_reader
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_core import daily, sources
+from jarvis_core import daily, jobs, sources
 from jarvis_core.app import create_app
 from jarvis_core.db.models import (
     AuditLogEntry,
@@ -40,6 +40,7 @@ from jarvis_core.db.models import (
     EmailMessage,
     GoogleConnection,
     Job,
+    Message,
     OAuthState,
     User,
     UserSettings,
@@ -2269,3 +2270,43 @@ def test_a_checklist_build_racing_a_disconnect_leaves_no_email_rows(
             is None
         )
     assert receipts[0].counts["checklist_items"] == 1
+
+
+def test_a_brief_posted_after_a_racing_disconnect_has_no_email_lines(
+    factory: sessionmaker[Session],
+    g_settings: Settings,
+    fake: FakeGoogle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#509: the brief reads its lines, calls the model with no transaction
+    open, then posts. A disconnect in between deletes the email items and
+    redacts posted briefs; the brief posted after it must not carry the
+    deleted email's line."""
+    owner = _synced(factory, g_settings, fake, gmail_message("a4", html=BILL_HTML))
+    gateway, _ = _gateway(
+        _items({"date": "2025-12-15", "amount": "84.20", "currency": "USD"})
+    )
+    assert _in_thread(lambda: reader.run(factory, gateway, g_settings, owner)) == (
+        "read:1"
+    )
+    seen: list[tuple[str, str]] = []
+
+    def disconnect_during_the_model_call(*args: Any) -> None:
+        seen.extend(args[-1])  # the lines read in the first transaction
+        disconnect(factory, g_settings, fake.client(), owner_id=owner, actor="user:t")
+        return None  # no model answer: the code-rendered brief of those lines
+
+    monkeypatch.setattr(daily, "_model_brief", disconnect_during_the_model_call)
+    with factory() as db, db.begin():
+        jobs.enqueue(db, owner_id=owner, kind="morning_brief", key="2025-12-14")
+    _in_thread(lambda: jobs.run_due(factory, daily.handlers(None, g_settings)))
+    # The race happened: the brief had read the email's line before the
+    # disconnect deleted it.
+    assert any(ref.startswith("email_item:") for ref, _ in seen)
+    with factory() as db:
+        job = db.scalars(select(Job).where(Job.kind == "morning_brief")).one()
+        posted = db.scalars(select(Message).where(Message.owner_id == owner)).all()
+        bodies = [m.body for m in posted]  # decrypted on load
+    assert job.status == "done"
+    assert bodies  # something was posted
+    assert not any("power.example" in b or "84.20" in b for b in bodies)

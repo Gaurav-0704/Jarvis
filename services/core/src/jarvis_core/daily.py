@@ -187,6 +187,17 @@ def daily_task(db: Session, owner_id: uuid.UUID) -> Task:
     return task
 
 
+def hold_google(db: Session, owner_id: uuid.UUID) -> None:
+    """Share-lock the owner's Google connection row until the transaction
+    ends. A disconnect locks it to delete, so it waits for whatever holds
+    this and then deletes or redacts what was written (#180, #509)."""
+    db.execute(
+        select(GoogleConnection.id)
+        .where(GoogleConnection.owner_id == owner_id)
+        .with_for_update(read=True)
+    )
+
+
 def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
     """The day's checklist, in code from accepted records. Rebuilt in
     place, so a retried job gives the same result. Returns its length.
@@ -195,11 +206,7 @@ def build_checklist(db: Session, owner_id: uuid.UUID, day: date) -> int:
     commits: a disconnect locks it to delete, so it waits for this build and
     then deletes the email rows the build added, instead of leaving them
     pointing at deleted email (#180)."""
-    db.execute(
-        select(GoogleConnection.id)
-        .where(GoogleConnection.owner_id == owner_id)
-        .with_for_update(read=True)
-    )
+    hold_google(db, owner_id)
     db.execute(
         delete(ChecklistItem).where(
             ChecklistItem.owner_id == owner_id, ChecklistItem.day == day
@@ -612,6 +619,16 @@ def _verify_brief(
 CODE_ONLY = report(Stakes.LOW, Check(Level.L0, passed=True))
 
 
+def _email_lines_gone(
+    lines: Sequence[tuple[str, str]], live: Sequence[tuple[str, str]]
+) -> bool:
+    """Whether a line from an email item is no longer on the live list."""
+    now_there = {ref for ref, _ in live}
+    return any(
+        ref.startswith("email_item:") and ref not in now_there for ref, _ in lines
+    )
+
+
 def handlers(
     gateway: Gateway[Any] | None,
     settings: Settings | None,
@@ -645,6 +662,25 @@ def handlers(
                 line_claims(lines),
             )
             with factory() as db, db.begin():
+                # The model ran with no transaction open, so a disconnect may
+                # have deleted email items since the lines were read. Hold
+                # the connection as the build does, and if an email line is
+                # gone, post the code-rendered brief from the live lines
+                # instead (#509).
+                hold_google(db, job.owner_id)
+                live = checklist_lines(db, job.owner_id, day)
+                if _email_lines_gone(lines, live):
+                    if not live:
+                        _post_and_finish(
+                            db, settings, job, NOTHING_TODAY, "empty", None, now()
+                        )
+                        return None
+                    body, outcome, desk, claims = (
+                        _code_brief(moment, live),
+                        "code",
+                        CODE_ONLY,
+                        line_claims(live),
+                    )
                 _post_and_finish(
                     db, settings, job, body, outcome, kind, now(), desk, claims
                 )
