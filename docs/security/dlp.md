@@ -198,6 +198,7 @@ Each view character keeps the span of the original characters it came from. A ro
 - **Cost:** text with no password costs the same as on `main`. Text with a password runs the rounds twice; the cost stays linear.
   - 100 KB of "pin 4111 - ..." takes 1.2 s (0.45 s on `main`).
   - 100 KB of "pin" followed by dashed groups takes 0.37 s (0.18 s on `main`).
+  - **#569:** the second run is skipped when the text has no decimal digit. It only lets the card retry read through password spans, and a card needs digits. Without a digit, the second run finds exactly what the first did. Text of passwords and no digits ("PIN " × 40,000) is back to its old cost: 0.66 s, down from 1.6 s. 200,000 fuzz inputs compared with `main` gave identical output. The speed test now checks how the cost grows, not a time in seconds: four times the text must cost under 8× (linear text costs about 4×, quadratic about 16×), measured in the same run, so a slow CI runner can't fail it. A fixed 3-second bound had failed once at 3.1 s with nothing quadratic.
 
 ### A card one group per line with a dash at each break (#527)
 - **What leaked:** a card written one group per line with a dash at the end or start of each line ("4111-" then "1111-" on the next line, and so on), whole, with or without a word before it. The CARD rule and the card retry's chains read a dash or a line break between groups, but not both together.

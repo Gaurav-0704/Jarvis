@@ -7,6 +7,8 @@ standard documentation example. None are real accounts.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import quote
 
 import pytest
@@ -607,36 +609,62 @@ def test_redacting_again_keeps_the_first_kind() -> None:
     assert redact("I'll pass x[REDACTED:CARD] on").findings == ()
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "PIN " * 40000,  # thousands of findings on one line
-        "code " * 40000,  # a code word over and over, no newline
-        "password" + " number is was to" * 3000 + " x",
-        "bank " + "1-" * 20000,
-        # Second review: a keyword then a long run of spaces and no value
-        # (quadratic backtracking before the possessive quantifiers).
-        "door code" + " " * 40000 + "x",
-        "gate code" + " " * 40000,
-        "passport" + " " * 40000,
-        "ssn" + " " * 40000,
-        "DL" + " " * 40000,
-        "EIN" + " " * 40000,
-        "password" + " " * 40000,
-        "key" + " " * 40000,
-        "alarm" + "　" * 40000,
-    ],
-)
-def test_long_adversarial_text_stays_fast(text: str) -> None:
-    """#155: the filter sees every email. These took seconds (quadratic)
-    before the overlap check and the code-on-its-line rule were bounded; the
-    limit is generous so CI noise can't fail it, but a quadratic return
-    would."""
-    import time
+# #155: the filter sees every email. These took seconds (quadratic) before
+# the overlap check and the code-on-its-line rule were bounded. #569: the
+# guarantee is that the cost stays linear, so it is checked as a ratio, not
+# in seconds: a fixed bound failed on a slow CI runner (3.1 s against 3.0)
+# with nothing quadratic, after #522's stage doubled the constant.
+_ADVERSARIAL: list[tuple[str, Callable[[int], str], int]] = [
+    ("PIN", lambda n: "PIN " * n, 40000),  # thousands of findings on one line
+    # The same with a digit: #522's password stage runs (#569 skips it
+    # without one), so its cost is covered too.
+    ("PIN digit", lambda n: "PIN " * n + "1", 40000),
+    ("code", lambda n: "code " * n, 40000),  # a code word over and over
+    ("password words", lambda n: "password" + " number is was to" * n + " x", 6000),
+    ("bank dashes", lambda n: "bank " + "1-" * n, 40000),
+    # Second review: a keyword then a long run of spaces and no value
+    # (quadratic backtracking before the possessive quantifiers).
+    ("door code", lambda n: "door code" + " " * n + "x", 200000),
+    ("gate code", lambda n: "gate code" + " " * n, 200000),
+    ("passport", lambda n: "passport" + " " * n, 200000),
+    ("ssn", lambda n: "ssn" + " " * n, 200000),
+    ("DL", lambda n: "DL" + " " * n, 200000),
+    ("EIN", lambda n: "EIN" + " " * n, 200000),
+    ("password", lambda n: "password" + " " * n, 200000),
+    ("key", lambda n: "key" + " " * n, 200000),
+    ("alarm", lambda n: "alarm" + "\u3000" * n, 80000),
+]
 
-    start = time.perf_counter()
-    redact(text)
-    assert time.perf_counter() - start < 3.0
+
+def _seconds(text: str, tries: int) -> float:
+    """The fastest of ``tries`` runs: noise only ever adds time."""
+    best = float("inf")
+    for _ in range(tries):
+        start = time.perf_counter()
+        redact(text)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+@pytest.mark.parametrize(
+    ("make", "size"),
+    [pytest.param(make, size, id=name) for name, make, size in _ADVERSARIAL],
+)
+def test_long_adversarial_text_stays_linear(
+    make: Callable[[int], str], size: int
+) -> None:
+    """Four times the text costs about four times as much (linear), never
+    about sixteen (quadratic): the ratio is measured in the same run, so a
+    slow machine slows both sides. A ratio over 8 is measured once more
+    before it fails. The absolute ceiling only catches a hang."""
+    small, full = make(size // 4), make(size)
+    quarter = _seconds(small, 3)
+    whole = _seconds(full, 1)
+    assert whole < 30.0
+    if whole >= 8 * quarter:
+        quarter = min(quarter, _seconds(small, 3))
+        whole = min(whole, _seconds(full, 2))
+    assert whole < 8 * quarter, f"{whole:.3f}s for 4x the text of {quarter:.3f}s"
 
 
 # --- ported from Presidio (#451) and URL tokens (#178) ------------------------------
@@ -2182,3 +2210,31 @@ def test_the_long_vowel_mark_next_to_a_space_or_any_break(sep: str) -> None:
     beside it, and its halfwidth form, still leaked."""
     out = _stable("card " + sep.join(["4111", "1111", "1111", "1111"]) + " ok")
     assert "1111" not in out, out
+
+
+@pytest.mark.parametrize(
+    ("text", "runs"),
+    [
+        ("PIN abc and password: Xy-z", False),  # passwords, no digit
+        ("PIN ٤١١١ - 11 - 111111 - 1111", True),  # Arabic-Indic
+        ("pin 4111 - 11 - 111111 - 1111", True),  # #522's own case
+    ],
+)
+def test_the_password_stage_runs_only_with_a_digit(
+    text: str, runs: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#569: #522's password stage only lets the card retry read through
+    password spans, so without a decimal digit it can't change anything and
+    is skipped; any decimal digit (what a view reads as one) runs it."""
+    import jarvis_guardian.dlp as dlp
+
+    seen: list[bool] = []
+    real = dlp._rounds
+
+    def rounds(text: str, spans: Any, *, passwords: bool, dashes: int) -> Any:
+        seen.append(passwords)
+        return real(text, spans, passwords=passwords, dashes=dashes)
+
+    monkeypatch.setattr(dlp, "_rounds", rounds)
+    redact(text)
+    assert any(seen) is runs

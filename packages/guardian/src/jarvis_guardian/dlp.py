@@ -607,6 +607,9 @@ _CHAIN_GAP_DASHED_ALL = re.compile(
     r"|[ \t]*-[ \t]+-[ \t]*"
 )
 _DASH_SPACE_DASH = re.compile(r"-[ \t]+-")
+# A Unicode decimal digit (category Nd, what ``\d`` matches in a str
+# pattern): the only characters the rules or a view read as a digit (#569).
+_ANY_DIGIT = re.compile(r"\d")
 # How far the dashed readings go: none (as before #527), a dash next to a
 # line break (#527), and also the #536 gaps (see :func:`_fixed_point`).
 _DASHES_NONE, _DASHES_LINE, _DASHES_ALL = 0, 1, 2
@@ -1794,7 +1797,11 @@ def _fixed_point(text: str, *, recheck: bool) -> list[tuple[int, int, str]]:
         passwords=False,
         dashes=_DASHES_NONE,
     )
-    if any(k == "PASSWORD" for _, _, k in spans):
+    # #569: the stage only lets the card retry read through password spans,
+    # and a card needs digits; with no decimal digit in the text (nor so in
+    # any view, which makes digits only from them) it finds what the rounds
+    # above found, at twice their cost ("PIN " * 40000).
+    if any(k == "PASSWORD" for _, _, k in spans) and _ANY_DIGIT.search(text):
         more = _rounds(
             text,
             _one_pass(text, recheck=False, dashes=_DASHES_NONE),
