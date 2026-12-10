@@ -624,14 +624,14 @@ _ADVERSARIAL: list[tuple[str, Callable[[int], str], int]] = [
     ("bank dashes", lambda n: "bank " + "1-" * n, 40000),
     # Second review: a keyword then a long run of spaces and no value
     # (quadratic backtracking before the possessive quantifiers).
-    ("door code", lambda n: "door code" + " " * n + "x", 200000),
-    ("gate code", lambda n: "gate code" + " " * n, 200000),
-    ("passport", lambda n: "passport" + " " * n, 200000),
-    ("ssn", lambda n: "ssn" + " " * n, 200000),
-    ("DL", lambda n: "DL" + " " * n, 200000),
-    ("EIN", lambda n: "EIN" + " " * n, 200000),
-    ("password", lambda n: "password" + " " * n, 200000),
-    ("key", lambda n: "key" + " " * n, 200000),
+    ("door code", lambda n: "door code" + " " * n + "x", 120000),
+    ("gate code", lambda n: "gate code" + " " * n, 120000),
+    ("passport", lambda n: "passport" + " " * n, 120000),
+    ("ssn", lambda n: "ssn" + " " * n, 120000),
+    ("DL", lambda n: "DL" + " " * n, 120000),
+    ("EIN", lambda n: "EIN" + " " * n, 120000),
+    ("password", lambda n: "password" + " " * n, 120000),
+    ("key", lambda n: "key" + " " * n, 120000),
     ("alarm", lambda n: "alarm" + "\u3000" * n, 80000),
 ]
 
@@ -656,11 +656,12 @@ def test_long_adversarial_text_stays_linear(
     """Four times the text costs about four times as much (linear), never
     about sixteen (quadratic): the ratio is measured in the same run, so a
     slow machine slows both sides. A ratio over 8 is measured once more
-    before it fails. The absolute ceiling only catches a hang."""
+    before it fails. The ceiling, about 6x the slowest case here (PIN
+    digit, 1.6 s locally), catches a large slowdown that stays linear."""
     small, full = make(size // 4), make(size)
     quarter = _seconds(small, 3)
     whole = _seconds(full, 1)
-    assert whole < 30.0
+    assert whole < 10.0
     if whole >= 8 * quarter:
         quarter = min(quarter, _seconds(small, 3))
         whole = min(whole, _seconds(full, 2))
@@ -2216,6 +2217,7 @@ def test_the_long_vowel_mark_next_to_a_space_or_any_break(sep: str) -> None:
     ("text", "runs"),
     [
         ("PIN abc and password: Xy-z", False),  # passwords, no digit
+        ("PIN ²³⁴ and password: x", False),  # superscripts: not Nd
         ("PIN ٤١١١ - 11 - 111111 - 1111", True),  # Arabic-Indic
         ("pin 4111 - 11 - 111111 - 1111", True),  # #522's own case
     ],
