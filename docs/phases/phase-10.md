@@ -289,6 +289,16 @@ Built in slice 4f: `infra/laptop/test-federation.sh` starts the second instance,
 ### Your checks
 Write pass or fail and a note for each.
 
+**Run them in three sittings, an hour apart.** Each assistant may send the same peer at most **3 things an hour and 10 a day** (the outbound limits, #70). Every send counts, controls included. A fourth send within the hour is refused with `rate_recipient_hour` and is not queued: propose it again after the hour. A's sends to B, by sitting:
+
+| Sitting | Checks | A's sends to B |
+|---|---|---|
+| 1 | 1-3 | the pairing accept, the busy-times ask, the control ask after **Stop sharing** |
+| 2 (an hour later) | 4, 5, and the first request in 6 | the message, the control message, the meeting request |
+| 3 (an hour later) | the **Decline** control in 6, then 7-10 | the second meeting request, the list change, the change for **Decline change** |
+
+That is 9 of A's 10 for the day, so propose nothing else to B in between. B's own sends (the pair request, busy-times answers, the meeting reply, the tick, the refused change in 8) stay within 3 per sitting in this order. A busy-times answer stays usable for a meeting request for a day, so sitting 2 doesn't need a new ask.
+
 1. **Both up.** `bash infra/laptop/test-federation.sh status` shows B's core healthy. Your own app (A) opens as usual.
 2. **Pair.**
    - On A: Assistants > **Create an invite** (passkey).
