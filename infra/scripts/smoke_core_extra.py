@@ -43,6 +43,7 @@ import httpx2  # noqa: E402
 import uvicorn  # noqa: E402
 from fake_google import FakeGoogle, gmail_message  # noqa: E402
 from smoke_core import answer as base_answer  # noqa: E402
+from smoke_local import local_database_url  # noqa: E402
 
 from jarvis_agents import inbox_reader  # noqa: E402
 from jarvis_agents.fake import FakeProvider  # noqa: E402
@@ -222,6 +223,9 @@ def main(argv: list[str]) -> None:
     from jarvis_core.llm.spend import make_spend_guard
     from jarvis_core.settings import Environment, Settings
 
+    for name in ("JARVIS_DATABASE_URL", "JARVIS_MIGRATION_DATABASE_URL"):
+        if name in os.environ:
+            local_database_url(os.environ[name], name)
     _defaults()
     settings = Settings()
     if settings.environment is not Environment.LOCAL:

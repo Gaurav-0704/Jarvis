@@ -51,10 +51,14 @@ from smoke import (
     _wait,
     check,
 )
+from smoke_local import local_database_url
 from softauthn import KEYS, ClientKey, DPoPAuth, SoftAuthenticator
 
 EXPECT_WEB = os.environ.get("SMOKE_EXPECT_WEB", "1") == "1"
 STATE = Path(os.environ["SMOKE_FAKE_STATE"])
+DATABASE_URL = local_database_url(
+    os.environ["SMOKE_DATABASE_URL"], "SMOKE_DATABASE_URL"
+)
 CODE = "4/good-code-123"  # the fake Google's one authorization code
 SEND_PATHS = ("/send", "/messages/send", "/drafts/send")
 
@@ -162,6 +166,25 @@ def _fake_state() -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data
+
+
+def _age_sessions(c: httpx.Client, who: Headers) -> None:
+    """Move this owner's last passkey proof past the step-up window."""
+    from sqlalchemy import create_engine, text
+
+    from jarvis_core.settings import normalise_database_url
+
+    owner_id = c.get("/auth/me", headers=who).json()["user_id"]
+    engine = create_engine(normalise_database_url(DATABASE_URL))
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE sessions SET authenticated_at = now() - interval '1 hour' "
+                "WHERE owner_id = :o"
+            ),
+            {"o": owner_id},
+        )
+    engine.dispose()
 
 
 def _actions(c: httpx.Client, who: Headers) -> list[str]:
@@ -319,7 +342,7 @@ def _checklist(
     from jarvis_core import jobs
     from jarvis_core.settings import normalise_database_url
 
-    engine = create_engine(normalise_database_url(os.environ["SMOKE_DATABASE_URL"]))
+    engine = create_engine(normalise_database_url(DATABASE_URL))
     owner_id = uuid.UUID(c.get("/auth/me", headers=owner).json()["user_id"])
     today = datetime.now(UTC).date().isoformat()
     with Session(engine) as db, db.begin():
@@ -448,12 +471,21 @@ def _calendar_event(
     events = seen.get("events", [])
     params = seen.get("event_params", [])
     check(
-        "one event on the assistant's own calendar, no attendees, no invites",
+        "one event on the assistant's own calendar, no attendees",
         seen.get("calendars") == 1
         and len(events) == 1
-        and events[0]["has_attendees"] is False
-        and all(p.get("sendUpdates") == "none" for p in params),
+        and events[0]["has_attendees"] is False,
         str(events),
+    )
+    check(
+        "every event request said sendUpdates=none",
+        len(params) >= 1 and all(p.get("sendUpdates") == "none" for p in params),
+        str(params),
+    )
+    check(
+        "guests can't invite others",
+        len(events) == 1 and events[0]["guests_can_invite"] is False,
+        str([e.get("guests_can_invite") for e in events]),
     )
     start = datetime.now(UTC) - timedelta(days=1)
     r = c.get(
@@ -501,14 +533,25 @@ def _stop_all(
         "no second draft was created",
         len(_fake_state().get("drafts", [])) == 1,
     )
+    # Resuming needs a recent passkey: age this session's last one past the
+    # step-up window, as if the owner came back later.
+    _age_sessions(c, owner)
     r = c.put("/settings/outbound", json={"stopped": False}, headers=owner)
-    stale = r.status_code
+    check(
+        "resume without a recent passkey 403",
+        r.status_code == 403 and r.json().get("detail") == "step_up_required",
+        str(r.status_code),
+    )
+    check(
+        "still stopped after the refused resume",
+        c.get("/settings/outbound", headers=owner).json().get("stopped") is True,
+    )
     _step_up(c, owner, laptop)
     r = c.put("/settings/outbound", json={"stopped": False}, headers=owner)
     check(
-        "resume needs a passkey, then works",
+        "resume after a passkey step-up",
         r.is_success and r.json().get("stopped") is False,
-        f"{stale},{r.status_code}",
+        str(r.status_code),
     )
     later = c.get(f"/approvals/{approval_id}", headers=owner).json()
     check(
@@ -774,6 +817,22 @@ def _devices(c: httpx.Client, owner: Headers, laptop: SoftAuthenticator) -> None
     names = sorted(d["name"] for d in devices)
     check("device list has both", names == ["Sam's phone", "Smoke laptop"], str(names))
     phone_id = next((d["id"] for d in devices if d["name"] == "Sam's phone"), "")
+
+    # The same passkey can't be added twice: a device that already has one
+    # for this account (the laptop) is refused if it tries to link anyway.
+    _step_up(c, owner, laptop)
+    r = c.post("/auth/links", headers=owner)
+    twin = NewDevice(c, "Laptop again")
+    twin.auth = laptop  # the same authenticator, so the same credential
+    r = twin.redeem(r.json().get("code", "") if r.is_success else "")
+    r = twin.verify(r.json() if r.is_success else {})
+    check(
+        "re-registering an existing passkey is refused",
+        r.status_code == 401 and not twin.link_id,
+        str(r.status_code),
+    )
+    names = sorted(d["name"] for d in c.get("/auth/devices", headers=owner).json())
+    check("no device was added for it", names == ["Sam's phone", "Smoke laptop"])
     laptop_id = next((d["id"] for d in devices if d["name"] == "Smoke laptop"), "")
 
     # A linked session isn't a fresh sign-in: it needs its own passkey first.
@@ -823,14 +882,18 @@ def _devices(c: httpx.Client, owner: Headers, laptop: SoftAuthenticator) -> None
     r = c.get("/auth/me", headers=owner)
     check("owner session unaffected", r.status_code == 200, str(r.status_code))
 
-    # Guessing codes: five redemptions per address per 15 minutes.
-    statuses = [tablet.redeem("ABCD-EFGH-JKMN").status_code for _ in range(8)]
-    first = next((i for i, s in enumerate(statuses) if s == 429), None)
+    # Guessing codes: five redemptions per address per 15 minutes. From a
+    # second loopback address, so this bucket starts empty.
+    with httpx.Client(
+        base_url=BASE,
+        timeout=15,
+        transport=httpx.HTTPTransport(local_address="127.0.0.2"),
+    ) as other:
+        guesser = NewDevice(other, "Guesser")
+        statuses = [guesser.redeem("ABCD-EFGH-JKMN").status_code for _ in range(7)]
     check(
-        "link code guessing rate limited with 429",
-        first is not None
-        and set(statuses[first:]) == {429}
-        and set(statuses[:first]) <= {401},
+        "link codes: 5 tries per address, then 429",
+        statuses == [401] * 5 + [429] * 2,
         str(statuses),
     )
 
