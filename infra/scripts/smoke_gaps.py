@@ -34,6 +34,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -317,8 +318,11 @@ def tampered_payload(
             f"{done.get('exec_status')} {done.get('exec_error')}",
         )
     state = _fake_state()
+    # Gmail writes only (the OAuth token exchange at connect is not one).
     writes = [
-        req for req in state.get("google_requests", []) if not req.startswith("GET ")
+        req
+        for req in state.get("google_requests", [])
+        if not req.startswith("GET ") and "gmail.googleapis.com" in req
     ]
     check(
         "tamper: nothing reached the fake Gmail",
@@ -561,9 +565,9 @@ def cross_owner(
     ]
     for method, path, body in calls:
         r = c.request(method, path, json=body, headers=b)
-        name = path.split("/")[1]
+        shape = re.sub(r"[0-9a-f-]{36}|None", "{id}", path)
         check(
-            f"owner B: {method} {name} {path.rsplit('/', 1)[-1][:12]} is 404",
+            f"owner B: {method} {shape} is 404",
             r.status_code == 404,
             str(r.status_code),
         )
