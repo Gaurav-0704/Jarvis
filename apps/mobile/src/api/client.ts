@@ -1042,6 +1042,14 @@ export class ApiClient {
     );
   }
 
+  /** Propose sending a failed change again, unchanged (same lines). */
+  sendListAgain(approvalId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/list-retries/${encodeURIComponent(approvalId)}/again`,
+    );
+  }
+
   /** Decline a change the peer sent. No passkey; the peer isn't told. */
   declineListChange(changeId: string) {
     return this.request<void>(
@@ -1353,15 +1361,27 @@ export interface ListChange {
   ops: ListOp[];
   status: 'open' | 'applying' | 'applied' | 'declined' | 'failed';
   reason: string | null;
+  /** Once applied: lines that didn't match your copy (the copies may differ). */
+  skipped: number | null;
   created_at: string;
   ref: string;
   approval_status: string | null;
   can_apply: boolean;
 }
 
+/** A change you signed that failed: their assistant may have it already. */
+export interface UnsentListChange {
+  approval_id: string;
+  list_id: string;
+  name: string;
+  ops: ListOp[];
+  error: string | null;
+}
+
 export interface SharedLists {
   lists: SharedList[];
   changes: ListChange[];
+  unsent: UnsentListChange[];
 }
 
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,

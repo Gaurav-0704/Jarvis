@@ -7,6 +7,7 @@ import {
   type ListOp,
   type ListOpIn,
   type SharedList,
+  type UnsentListChange,
 } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
@@ -31,6 +32,9 @@ const ERRORS: Record<string, string> = {
   unknown_item: 'That line is no longer on the list.',
   not_open: 'This change can no longer be applied.',
   apply_pending: 'Applying it is already waiting for your approval in Approvals.',
+  already_again: 'Sending it again is already waiting for your approval in Approvals.',
+  not_failed: 'This change was not refused or lost.',
+  no_list: 'That list is gone.',
   bad_name: "That name can't be used (one line).",
   bad_op: "That line can't be used (one line, up to 200 characters).",
 };
@@ -70,9 +74,10 @@ export function opText(op: ListOp): string {
 
 export function changeStatus(c: ListChange): string {
   if (c.status === 'applied') {
-    return c.reason === 'nothing_matched'
-      ? 'Applied: nothing matched your list.'
-      : 'Applied to your list.';
+    if (c.reason === 'nothing_matched') return 'Applied: nothing matched your list. Your copies may differ.';
+    if (c.reason === 'partly_applied')
+      return `Applied, except ${c.skipped ?? 0} that didn't match your list. Your copies may differ.`;
+    return 'Applied to your list.';
   }
   if (c.status === 'declined') return 'Declined.';
   if (c.status === 'applying') return 'Applying.';
@@ -189,6 +194,7 @@ export function ListsSection({
   const { call } = useAuth();
   const [lists, setLists] = useState<SharedList[]>([]);
   const [changes, setChanges] = useState<ListChange[]>([]);
+  const [unsent, setUnsent] = useState<UnsentListChange[]>([]);
   const [name, setName] = useState('');
   const [note, setNote] = useState<string | null>(null);
 
@@ -199,6 +205,7 @@ export function ListsSection({
         .then((got) => {
           setLists(got.lists);
           setChanges(got.changes);
+          setUnsent(got.unsent);
         })
         .catch((err: unknown) => setNote(failed(err, "Couldn't load lists"))),
     [fetchAll],
@@ -211,6 +218,7 @@ export function ListsSection({
         if (!live) return;
         setLists(got.lists);
         setChanges(got.changes);
+        setUnsent(got.unsent);
       })
       .catch((err: unknown) => {
         if (live) setNote(failed(err, "Couldn't load lists"));
@@ -270,6 +278,31 @@ export function ListsSection({
                     }
                   />
                 </View>
+              )}
+            </View>
+          ))}
+        </>
+      )}
+      {unsent.length > 0 && (
+        <>
+          <Text style={[styles.heading, { color: t.text }]}>Not delivered</Text>
+          {unsent.map((u) => (
+            <View key={u.approval_id} accessibilityLabel={`Not delivered: "${u.name}"`}>
+              <Text style={{ color: t.text }}>{`To "${u.name}": ${u.ops.map(opText).join('; ')}`}</Text>
+              <Text style={{ color: t.muted }}>
+                {`Failed (${u.error ?? 'error'}). Their assistant may have it already; sending it again adds no line twice.`}
+              </Text>
+              {partner && (
+                <Button
+                  label="Send again"
+                  onPress={() =>
+                    void act(
+                      () => call((api) => api.sendListAgain(u.approval_id)),
+                      PROPOSED_NOTE,
+                      "Couldn't send it again",
+                    )
+                  }
+                />
               )}
             </View>
           ))}

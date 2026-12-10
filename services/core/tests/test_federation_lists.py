@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx2
 import pytest
 from federation_pair import Pair, approve, open_pair, to_alice
 from sqlalchemy import delete, select, update
@@ -702,3 +703,156 @@ def test_a_level_lowered_after_step_one_stops_the_send(pair: Pair) -> None:
 
 def test_ids_named_by_an_answer_or_apply_are_never_redacted() -> None:
     assert {"meeting_id", "change_id"} <= DLP_EXEMPT_KEYS
+
+
+# --- coordinator review of #548 ------------------------------------------------------
+
+
+def _applied(p: Pair, *ops: dict[str, Any]) -> SharedListChange:
+    """Bob sends a change and Alice applies it; the change as recorded."""
+    assert _from_bob(p, *ops) == 200
+    change = next(c for c in _changes(p, p.alice_id) if c.status == "open")
+    approval_id = _apply(p, change.id).json()["approval_id"]
+    approve(p, approval_id)
+    assert _run(p, approval_id) == "executed"
+    with p.factory() as db:
+        row = db.get(SharedListChange, change.id)
+        assert row is not None
+        return row
+
+
+def test_a_late_apply_never_overrides_a_decline(pair: Pair) -> None:
+    assert _from_bob(pair, _add(EGGS, "Eggs")) == 200
+    change = _received(pair)
+    approval_id = _apply(pair, change.id).json()["approval_id"]
+    approve(pair, approval_id)
+    with pair.factory() as db, db.begin():  # step 1, then the run stalls
+        plan = prepare(db, pair.settings, uuid.UUID(approval_id), datetime.now(UTC))
+    assert not isinstance(plan, str)
+    with pair.factory() as db, db.begin():
+        row = db.get(SharedListChange, change.id)
+        assert row is not None
+        row.decided_at = datetime.now(UTC) - timedelta(hours=2)
+    later = datetime.now(UTC)
+    assert sweep_applies(pair.factory, older_than=timedelta(hours=1), now=later) == 1
+    r = pair.alice.post(
+        f"/federation/list-changes/{change.id}/decline", headers=pair.auth
+    )
+    assert r.status_code == 204
+    with pair.factory() as db, db.begin():  # the stalled run records late
+        executor_lists.record(
+            db, plan.action, plan.payload, pair.alice_id, uuid.UUID(approval_id)
+        )
+    assert _received(pair).status == "declined"
+    assert _items(pair, pair.alice_id) == []
+
+
+def test_a_late_apply_after_another_apply_writes_nothing_twice(pair: Pair) -> None:
+    assert _from_bob(pair, _add(EGGS, "Eggs")) == 200
+    change = _received(pair)
+    first = _apply(pair, change.id).json()["approval_id"]
+    approve(pair, first)
+    with pair.factory() as db, db.begin():
+        stalled = prepare(db, pair.settings, uuid.UUID(first), datetime.now(UTC))
+    assert not isinstance(stalled, str)
+    with pair.factory() as db, db.begin():
+        row = db.get(SharedListChange, change.id)
+        assert row is not None
+        row.decided_at = datetime.now(UTC) - timedelta(hours=2)
+    sweep_applies(pair.factory, older_than=timedelta(hours=1), now=datetime.now(UTC))
+    second = _apply(pair, change.id).json()["approval_id"]
+    approve(pair, second)
+    assert _run(pair, second) == "executed"  # control: the new claim applies
+    with pair.factory() as db, db.begin():
+        executor_lists.record(
+            db, stalled.action, stalled.payload, pair.alice_id, uuid.UUID(first)
+        )
+    assert len(_items(pair, pair.alice_id)) == 1
+
+
+def test_cross_ticks_are_shown_not_silently_dropped(pair: Pair) -> None:
+    _applied(pair, _add(EGGS, "Eggs"))
+    # Alice ticks Eggs herself; Bob ticked it too, at the same time.
+    [theirs] = _lists(pair)["lists"]
+    signed = _signed_change(
+        pair, theirs["id"], {"op": "done", "item": EGGS, "done": True}
+    )
+    assert _run(pair, signed) == "executed"
+    crossed = _applied(
+        pair, {"op": "done", "item": EGGS, "done": True}, _add(BREAD, "Bread")
+    )
+    assert (crossed.reason, crossed.skipped) == ("partly_applied", 1)
+    shown = next(c for c in _lists(pair)["changes"] if c["id"] == str(crossed.id))
+    assert (shown["reason"], shown["skipped"]) == ("partly_applied", 1)
+    clean = _applied(pair, {"op": "done", "item": BREAD, "done": True})  # control
+    assert (clean.reason, clean.skipped) == (None, 0)
+
+
+def test_a_tick_before_its_add_is_shown_and_the_add_still_applies(pair: Pair) -> None:
+    early = _applied(pair, {"op": "done", "item": EGGS, "done": True})
+    assert (early.reason, early.skipped) == ("nothing_matched", 1)
+    late = _applied(pair, _add(EGGS, "Eggs"))
+    assert late.reason is None
+    assert [(i.text, i.done) for i in _items(pair, pair.alice_id)] == [("Eggs", False)]
+
+
+def test_an_add_reusing_a_line_id_adds_nothing_twice(pair: Pair) -> None:
+    _applied(pair, _add(EGGS, "Eggs"))
+    again = _applied(pair, _add(EGGS, "Something else"))
+    assert (again.reason, again.skipped) == ("nothing_matched", 1)
+    assert [i.text for i in _items(pair, pair.alice_id)] == ["Eggs"]
+
+
+def test_a_replayed_change_is_refused(pair: Pair) -> None:
+    msg_id = uuid.uuid4().hex
+    assert to_alice(pair, "list_change", _change(_add(EGGS, "Eggs")), msg_id) == 200
+    assert to_alice(pair, "list_change", _change(_add(EGGS, "Eggs")), msg_id) == 400
+    assert len(_changes(pair, pair.alice_id)) == 1
+
+
+def test_tabs_in_a_line_become_spaces(pair: Pair) -> None:
+    change, _ = parse_change(_change(_add(EGGS, "Eggs\tand milk")))
+    op = change.ops[0]
+    assert isinstance(op, ListAdd) and op.text == "Eggs and milk"
+    mine = _new_list(pair, "Gro\tceries")
+    assert mine["name"] == "Gro ceries"
+
+
+def test_a_failed_change_can_be_sent_again_with_the_same_lines(pair: Pair) -> None:
+    mine = _new_list(pair)
+    signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
+    handle = pair.bridge.handle
+    pair.bridge.handle = lambda request: httpx2.Response(503)  # type: ignore[method-assign]
+    assert _run(pair, signed).startswith("failed:")
+    pair.bridge.handle = handle  # type: ignore[method-assign]
+    [unsent] = _lists(pair)["unsent"]
+    assert unsent["approval_id"] == signed
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert r.status_code == 200, r.text
+    again = r.json()["approval_id"]
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "already_again")
+    assert _lists(pair)["unsent"] == []
+    with pair.factory() as db:
+        first, second = (db.get(Approval, uuid.UUID(a)) for a in (signed, again))
+        assert first is not None and second is not None
+        assert json.loads(first.payload or "") == json.loads(second.payload or "")
+    approve(pair, again)
+    assert _run(pair, again) == "executed"
+    assert [i.text for i in _items(pair, pair.alice_id)] == ["Eggs"]
+    [bobs] = _changes(pair, pair.bob_id)
+    assert bobs.status == "open"
+
+
+def test_only_a_failed_change_of_alices_can_be_sent_again(pair: Pair) -> None:
+    mine = _new_list(pair)
+    signed = _signed_change(pair, mine["id"], {"op": "add", "text": "Eggs"})
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "not_failed")
+    assert _run(pair, signed) == "executed"
+    r = pair.alice.post(f"/federation/list-retries/{signed}/again", headers=pair.auth)
+    assert (r.status_code, r.json()["detail"]) == (409, "not_failed")
+    r = pair.alice.post(
+        f"/federation/list-retries/{uuid.uuid4()}/again", headers=pair.auth
+    )
+    assert r.status_code == 404

@@ -2123,6 +2123,7 @@ class SharedList(Base):
     __table_args__ = (
         CheckConstraint(_in("origin", SHARED_LIST_ORIGINS), name="origin_valid"),
         UniqueConstraint("owner_id", "peer_id", "list_id", name="uq_shared_list"),
+        Index("ix_shared_lists_peer_id", "peer_id"),  # the unpair cascade
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -2183,6 +2184,8 @@ class SharedListChange(Base):
             "peer_id",
             "created_at",
         ),
+        Index("ix_shared_list_changes_peer_id", "peer_id"),
+        Index("ix_shared_list_changes_apply_approval_id", "apply_approval_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -2209,6 +2212,8 @@ class SharedListChange(Base):
     )
     created_at: Mapped[datetime] = _created_at()
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Once applied: how many of its lines didn't match this owner's copy.
+    skipped: Mapped[int | None] = mapped_column(Integer)
 
 
 sealed.register(Task, "title", "scope", "scope_people")

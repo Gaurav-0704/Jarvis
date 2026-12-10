@@ -98,12 +98,14 @@ def check(db: Session, typed: BaseModel, owner_id: uuid.UUID) -> str | None:
     return None
 
 
-def claim(db: Session, typed: BaseModel, at: datetime) -> None:
-    """An apply cleared to run takes the change (``applying``)."""
+def claim(db: Session, typed: BaseModel, approval_id: uuid.UUID, at: datetime) -> None:
+    """An apply cleared to run takes the change (``applying``), for this
+    approval: only it may then write the change (review of #548)."""
     if isinstance(typed, ListApply):
         change = _change(db, typed.change_id)
         if change is not None:
             change.status = "applying"
+            change.apply_approval_id = approval_id
             change.decided_at = at
 
 
@@ -155,6 +157,18 @@ def record(
         change = _change(db, typed.change_id)
         if change is None or change.owner_id != owner_id:
             return
+        if change.status != "applying" or change.apply_approval_id != approval_id:
+            # A late run (swept, then declined or applied by another
+            # approval meanwhile): it writes nothing (review of #548).
+            audit.append(
+                db,
+                owner_id=owner_id,
+                actor=ACTOR,
+                action="federation.list_apply_skipped",
+                target=Ref.of("shared_list_change", change.id),
+                details={"status": change.status},
+            )
+            return
         base = ListChange(**typed.model_dump(exclude={"change_id"}))
         counts = apply_ops(
             db,
@@ -165,7 +179,15 @@ def record(
         )
         change.status = "applied"
         moved = counts["added"] + counts["ticked"] + counts["removed"]
-        change.reason = None if moved else "nothing_matched"
+        change.skipped = counts["skipped"]
+        # Shown on the change (review of #548): lines that didn't match this
+        # owner's copy were not applied, so the two copies may differ.
+        if not moved:
+            change.reason = "nothing_matched"
+        elif counts["skipped"]:
+            change.reason = "partly_applied"
+        else:
+            change.reason = None
         target = Ref.of("shared_list_change", change.id)
     else:
         counts = apply_ops(

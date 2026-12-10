@@ -519,7 +519,9 @@ ListId = Annotated[str, AfterValidator(_list_id)]
 
 def list_text(value: str, field: str) -> str:
     """A list name or line: one line, not blank (slice 4e). Unicode line
-    and paragraph separators count as a second line."""
+    and paragraph separators count as a second line; tabs become spaces
+    (review of #548)."""
+    value = value.replace("\t", " ")
     _one_line(value, field)
     if _LINE_BREAKS.search(value):
         msg = f"{field} must be one line"

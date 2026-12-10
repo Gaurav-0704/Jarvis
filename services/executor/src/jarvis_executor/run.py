@@ -326,7 +326,7 @@ def prepare(
     if code is not None:
         return _refuse(db, row, code, at)
     meetings.claim(db, typed, at)  # slice 4d: an answer takes the request
-    lists.claim(db, typed, at)  # slice 4e: an apply takes the change
+    lists.claim(db, typed, row.id, at)  # slice 4e: an apply takes the change
     row.exec_status = "executing"
     row.exec_started_at = at
     audit.append(

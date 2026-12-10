@@ -26,6 +26,8 @@ Routes (session required):
   it with its first change).
 * ``POST /federation/lists/{id}/changes``: propose a change.
 * ``POST /federation/list-changes/{id}/apply`` and ``.../decline``.
+* ``POST /federation/list-retries/{approval id}``: send a failed change
+  again (same line ids).
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from __future__ import annotations
 import contextlib
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -227,6 +229,11 @@ def apply_ops(
         elif item is None:
             counts["skipped"] += 1
         elif isinstance(op, ListDone):
+            if item.done == op.done:
+                # Ticked (or unticked) here already: the copies were not as
+                # the sender saw them. Counted, so it shows (review of #548).
+                counts["skipped"] += 1
+                continue
             item.done = op.done
             counts["ticked"] += 1
         else:
@@ -282,15 +289,27 @@ class ChangeOut(BaseModel):
     ops: list[OpOut]
     status: str
     reason: str | None
+    # Applied: lines that did not match this owner copy (copies may differ).
+    skipped: int | None
     created_at: datetime
     ref: str
     approval_status: str | None
     can_apply: bool
 
 
+class UnsentOut(BaseModel):
+    approval_id: uuid.UUID
+    list_id: str
+    name: str
+    ops: list[OpOut]
+    error: str | None
+
+
 class ListsOut(BaseModel):
     lists: list[ListOut]
     changes: list[ChangeOut]
+    # This owner's signed changes that failed (the peer may have them).
+    unsent: list[UnsentOut]
 
 
 class NewList(BaseModel):
@@ -377,6 +396,7 @@ def _change_out(db: Session, change: SharedListChange) -> ChangeOut | None:
         ],
         status=change.status,
         reason=change.reason,
+        skipped=change.skipped,
         created_at=change.created_at,
         ref=f"peer_message:{change.message_id}",
         approval_status=approval.status if approval is not None else None,
@@ -419,6 +439,18 @@ def lists_route(
     return ListsOut(
         lists=[_list_out(db, r) for r in rows],
         changes=[c for c in shown if c is not None],
+        unsent=[
+            UnsentOut(
+                approval_id=row.id,
+                list_id=change.list_id,
+                name=change.name,
+                ops=[OpOut(**op.model_dump()) for op in change.ops],
+                error=row.exec_error,
+            )
+            for row, change in _unsent(
+                db, principal.user_id, peer_id, datetime.now(UTC)
+            )
+        ],
     )
 
 
@@ -439,7 +471,7 @@ def new_list_route(
     _federation_on(settings)
     peer = _partner(db, principal.user_id, peer_id)
     try:
-        list_text(body.name, "name")
+        name = list_text(body.name, "name")
     except ValueError:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "bad_name") from None
     if list_count(db, principal.user_id, peer.id) >= MAX_LISTS:
@@ -448,7 +480,7 @@ def new_list_route(
         owner_id=principal.user_id,
         peer_id=peer.id,
         list_id=new_list_id(),
-        name=body.name,
+        name=name,
         origin="mine",
     )
     db.add(row)
@@ -620,3 +652,90 @@ def decline_route(
         details={},
         now=now,
     )
+
+
+# --- a change that wasn't recorded --------------------------------------------------
+# A signed change can fail after the peer has it (the record step crashed,
+# or the run was swept). The owner may send it again: the same payload, the
+# same line ids, so the peer's apply adds nothing twice (review of #548).
+UNSENT_WITHIN = timedelta(days=7)
+
+
+def _children(db: Session, approval_id: uuid.UUID) -> bool:
+    """Whether this change was already sent again (pending or approved)."""
+    return bool(
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .where(
+                Approval.source_ref == f"approval:{approval_id}",
+                Approval.status.in_(("pending", "approved")),
+            )
+        )
+    )
+
+
+def _unsent(
+    db: Session, owner_id: uuid.UUID, peer_id: uuid.UUID, now: datetime
+) -> list[tuple[Approval, ListChange]]:
+    rows = db.scalars(
+        select(Approval)
+        .where(
+            Approval.owner_id == owner_id,
+            Approval.action == CHANGE,
+            Approval.status == "approved",
+            Approval.exec_status == "failed",
+            Approval.created_at > now - UNSENT_WITHIN,
+        )
+        .order_by(Approval.created_at.desc())
+        .limit(SHOWN)
+    ).all()
+    out: list[tuple[Approval, ListChange]] = []
+    for row in rows:
+        if not approvals.names_peer(row, peer_id) or _children(db, row.id):
+            continue
+        try:
+            out.append((row, ListChange.model_validate_json(row.payload or "")))
+        except ValidationError:
+            continue
+    return out
+
+
+@router.post("/federation/list-retries/{approval_id}/again", response_model=ApprovalOut)
+def send_again_route(
+    approval_id: uuid.UUID,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: SettingsDep,
+) -> ApprovalOut:
+    """Propose sending a failed change again, unchanged (same line ids).
+    It needs a new passkey approval."""
+    _federation_on(settings)
+    row = db.scalar(
+        select(Approval).where(Approval.id == approval_id).with_for_update()
+    )
+    if row is None or row.owner_id != principal.user_id or row.action != CHANGE:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    if row.status != "approved" or row.exec_status != "failed" or row.payload is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "not_failed")
+    if _children(db, row.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "already_again")
+    change = ListChange.model_validate_json(row.payload)
+    peer = _partner(db, principal.user_id, change.peer_id)
+    if find_list(db, principal.user_id, peer.id, change.list_id) is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "no_list")
+    try:
+        again = approvals.propose(
+            db,
+            owner_id=principal.user_id,
+            actor=principal.actor,
+            action=CHANGE,
+            payload=json.loads(row.payload),
+            summary="Send a change to a shared list again",
+            target=f"federation_peer:{peer.id}",
+            source_ref=f"approval:{row.id}",
+            recheck=True,  # the stored payload is already redacted
+        )
+    except approvals.ApprovalError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    return ApprovalOut(approval_id=again.id)

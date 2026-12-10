@@ -78,6 +78,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("owner_id", "peer_id", "list_id", name="uq_shared_list"),
     )
     op.create_index("ix_shared_lists_owner_id", "shared_lists", ["owner_id"])
+    op.create_index("ix_shared_lists_peer_id", "shared_lists", ["peer_id"])
     op.create_table(
         "shared_list_items",
         _id(),
@@ -115,6 +116,7 @@ def upgrade() -> None:
         sa.Column("apply_approval_id", postgresql.UUID(as_uuid=True), nullable=True),
         _created(),
         sa.Column("decided_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("skipped", sa.Integer(), nullable=True),
         sa.CheckConstraint(
             "status IN ('open', 'applying', 'applied', 'declined', 'failed')",
             name=op.f("ck_shared_list_changes_status_valid"),
@@ -143,6 +145,14 @@ def upgrade() -> None:
         "ix_shared_list_changes_owner_peer_created",
         "shared_list_changes",
         ["owner_id", "peer_id", "created_at"],
+    )
+    op.create_index(
+        "ix_shared_list_changes_peer_id", "shared_list_changes", ["peer_id"]
+    )
+    op.create_index(
+        "ix_shared_list_changes_apply_approval_id",
+        "shared_list_changes",
+        ["apply_approval_id"],
     )
 
 
