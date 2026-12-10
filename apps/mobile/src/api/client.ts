@@ -1012,6 +1012,44 @@ export class ApiClient {
     );
   }
 
+  // Shared lists with a Partner peer (Phase 10 slice 4e). A change is sent
+  // and applied only once signed; a peer's change only by your signed apply.
+  peerLists(id: string) {
+    return this.request<SharedLists>('GET', `/federation/peers/${encodeURIComponent(id)}/lists`);
+  }
+
+  /** Start a list to share with this Partner peer. Nothing is sent yet. */
+  newList(id: string, name: string) {
+    return this.request<SharedList>('POST', `/federation/peers/${encodeURIComponent(id)}/lists`, {
+      name,
+    });
+  }
+
+  /** Propose a change to a shared list (signed in Approvals). */
+  changeList(listId: string, ops: ListOpIn[]) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/lists/${encodeURIComponent(listId)}/changes`,
+      { ops },
+    );
+  }
+
+  /** Propose applying a change the peer sent (signed in Approvals). */
+  applyListChange(changeId: string) {
+    return this.request<{ approval_id: string }>(
+      'POST',
+      `/federation/list-changes/${encodeURIComponent(changeId)}/apply`,
+    );
+  }
+
+  /** Decline a change the peer sent. No passkey; the peer isn't told. */
+  declineListChange(changeId: string) {
+    return this.request<void>(
+      'POST',
+      `/federation/list-changes/${encodeURIComponent(changeId)}/decline`,
+    );
+  }
+
   // Engineering items (Phase 7, #212, #214): read, discard, and propose
   // filing (an approval card; the executor files only after a passkey).
   engineeringItems(cursor?: string | null, status: 'draft' | 'filed' = 'draft') {
@@ -1274,6 +1312,56 @@ export interface Meeting {
 
 export interface Meetings {
   meetings: Meeting[];
+}
+
+/** A line of a shared list (Phase 10 slice 4e). `ref` is the approval that
+ * added it, or the peer's change it came in (`peer_message:`, their text). */
+export interface SharedListItem {
+  item_id: string;
+  text: string;
+  done: boolean;
+  ref: string;
+}
+
+export interface SharedList {
+  id: string;
+  list_id: string;
+  name: string;
+  origin: 'mine' | 'theirs';
+  items: SharedListItem[];
+}
+
+export interface ListOp {
+  op: 'add' | 'done' | 'remove';
+  item: string;
+  text?: string | null;
+  done?: boolean | null;
+  /** For a tick or removal: the line on your copy it affects (null: not there). */
+  line?: string | null;
+}
+
+export type ListOpIn =
+  | { op: 'add'; text: string }
+  | { op: 'done'; item: string; done: boolean }
+  | { op: 'remove'; item: string };
+
+/** A change the peer sent: shown as data, applied only by your signed apply. */
+export interface ListChange {
+  id: string;
+  list_id: string;
+  name: string;
+  ops: ListOp[];
+  status: 'open' | 'applying' | 'applied' | 'declined' | 'failed';
+  reason: string | null;
+  created_at: string;
+  ref: string;
+  approval_status: string | null;
+  can_apply: boolean;
+}
+
+export interface SharedLists {
+  lists: SharedList[];
+  changes: ListChange[];
 }
 
 /** An Engineering department item (Phase 7, #212): a GitHub issue draft and,

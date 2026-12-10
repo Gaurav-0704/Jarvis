@@ -49,6 +49,7 @@ from jarvis_core import (
     approvals,
     audit,
     federation_freebusy,
+    federation_lists,
     federation_meetings,
     jobs,
 )
@@ -62,6 +63,7 @@ from jarvis_core.db.models import (
     FederationSeenMessage,
     FreeBusyAnswer,
     PeerMessage,
+    SharedListChange,
 )
 from jarvis_core.federation import identity_for, on_federation_host
 from jarvis_core.federation_pairing import PEER_ACTIONS
@@ -98,6 +100,7 @@ IMPLEMENTED_KINDS: frozenset[str] = frozenset(
         "freebusy_answer",
         "meeting_request",
         "meeting_reply",
+        "list_change",
     }
 )
 # All a pending pairing (redeemer side) accepts: the inviter's acceptance.
@@ -228,6 +231,8 @@ def receive(factory: sessionmaker[Session], wire: bytes, now: datetime) -> uuid.
             done = _meeting_request(db, row, opened, now)
         elif kind == "meeting_reply":
             done = _meeting_reply(db, row, opened, now)
+        elif kind == "list_change":
+            done = _list_change(db, row, opened, now)
         elif kind == "pair_accept":
             done = _accept(db, row, opened.payload)
         elif kind == "unpaired":
@@ -488,6 +493,59 @@ def _meeting_reply(
         message,
         accepted=accepted,
         meeting=audit.ref(f"federation_meeting:{meeting.id}"),
+    )
+    return message.id
+
+
+def _list_change(
+    db: Session, row: FederationPeer, opened: Opened, now: datetime
+) -> uuid.UUID:
+    """A Partner peer's change to a shared list (slice 4e). Stored sealed
+    and shown; it changes nothing by itself: only the owner's signed apply
+    writes it to the owner's copy."""
+    try:
+        change, hidden = federation_lists.parse_change(opened.payload)
+    except ValueError:
+        raise Refused("bad_payload") from None
+    pending = db.scalar(
+        select(func.count())
+        .select_from(SharedListChange)
+        .where(
+            SharedListChange.owner_id == row.owner_id,
+            SharedListChange.peer_id == row.id,
+            SharedListChange.status == "open",
+        )
+    )
+    if (pending or 0) >= federation_lists.MAX_OPEN:
+        raise Refused("too_many_open")
+    _peer_rate(db, row, now)
+    message = PeerMessage(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        msg_id=opened.header.msg_id,
+        kind="list_change",
+        sent_at=datetime.fromtimestamp(opened.header.sent_at, UTC),
+        body=json.dumps(change.wire(), ensure_ascii=False),
+        word_count=0,
+        read_status="skipped",
+    )
+    db.add(message)
+    db.flush()
+    stored = SharedListChange(
+        owner_id=row.owner_id,
+        peer_id=row.id,
+        message_id=message.id,
+        list_id=change.list_id,
+    )
+    db.add(stored)
+    db.flush()
+    _received(
+        db,
+        row,
+        message,
+        change=audit.ref(f"shared_list_change:{stored.id}"),
+        ops=len(change.ops),
+        hidden_removed=hidden,
     )
     return message.id
 

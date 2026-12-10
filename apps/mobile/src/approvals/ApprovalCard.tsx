@@ -8,9 +8,10 @@
  */
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { Approval } from '@/api/client';
+import type { Approval, ListOp } from '@/api/client';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { formatDateTime, formatRangeIn } from '@/format';
+import { opText } from '@/federation/Lists';
 import { useTheme } from '@/theme';
 
 const RISK_TONE = { low: 'ok', medium: 'warn', high: 'danger' } as const;
@@ -141,6 +142,22 @@ export function payloadLines(a: Approval): string[] {
   }
   if (a.action === 'federation.meeting_decline') {
     return ["Tells one paired assistant no to its owner's meeting request. Nothing else is sent."];
+  }
+  if (a.action === 'federation.list_change' || a.action === 'federation.list_apply') {
+    const ops = Array.isArray(p.ops) ? (p.ops as ListOp[]) : [];
+    const lines = ops.map((op) => `- ${opText(op)}`);
+    if (a.action === 'federation.list_change') {
+      return [
+        `Changes the list "${String(p.name ?? '')}" you share with one paired assistant:`,
+        ...lines,
+        'Sent to their assistant, then made on your copy. Their owner decides whether to apply it.',
+      ];
+    }
+    return [
+      `Applies a paired assistant's change to your list "${String(p.name ?? '')}":`,
+      ...lines,
+      'Only your copy changes. Nothing is sent.',
+    ];
   }
   if (a.action === 'call.owner_verify') {
     return ['One phone call to your emergency number. It speaks a six-digit code; nothing else.'];

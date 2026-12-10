@@ -116,6 +116,10 @@ DLP_EXEMPT_KEYS: frozenset[str] = frozenset(
         # or a code to the filter and be silently redacted.
         "peer_id",
         "invite",
+        # Phase 10 slice 4d/4e: the row ids a meeting answer or a list
+        # apply names (review of 4e): a UUID can hold a digit run.
+        "meeting_id",
+        "change_id",
     }
 )
 

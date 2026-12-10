@@ -101,7 +101,10 @@ PEER_ACTIONS = (
     "federation.meeting_request",
     "federation.meeting_accept",
     "federation.meeting_decline",
+    "federation.list_change",
+    "federation.list_apply",
 )
+LIST_ACTIONS = ("federation.list_change", "federation.list_apply")
 
 public_router = APIRouter()
 router = APIRouter(dependencies=[Depends(require_principal)])
@@ -644,6 +647,14 @@ def level_route(
         raise HTTPException(status.HTTP_409_CONFLICT, "not_active")
     if body.level == "partner" and peer.level != "partner":
         require_recent_auth(settings, principal)
+    if body.level != "partner" and peer.level == "partner":
+        # Slice 4e: open list proposals end with the level (the executor
+        # also refuses them for a peer that isn't Partner).
+        now = datetime.now(UTC)
+        for action in LIST_ACTIONS:
+            approvals.withdraw_open(
+                db, principal.user_id, principal.actor, action, now, peer_id=peer.id
+            )
     peer.level = body.level
     audit.append(
         db,

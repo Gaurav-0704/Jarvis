@@ -2105,6 +2105,112 @@ class FederationMeeting(Base):
     event_ref: Mapped[str | None] = mapped_column(String(128))
 
 
+# Shared lists with a Partner peer (Phase 10 slice 4e, D5).
+SHARED_LIST_ORIGINS = ("mine", "theirs")
+LIST_CHANGE_STATUSES = ("open", "applying", "applied", "declined", "failed")
+
+
+class SharedList(Base):
+    """A list this owner shares with a Partner peer (Phase 10 slice 4e, D5).
+
+    Each side keeps its own copy under the same ``list_id`` (24 letters,
+    made by the side that created it: ``mine`` or ``theirs``). This owner's
+    copy changes only by a signed approval: this owner's own change (sent to
+    the peer, then applied here) or this owner's signed apply of a change the
+    peer sent. The name is sealed; when ``theirs``, it is the peer's text."""
+
+    __tablename__ = "shared_lists"
+    __table_args__ = (
+        CheckConstraint(_in("origin", SHARED_LIST_ORIGINS), name="origin_valid"),
+        UniqueConstraint("owner_id", "peer_id", "list_id", name="uq_shared_list"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    # Unpairing deletes the peer's lists with it (D10).
+    peer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("federation_peers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    list_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    origin: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class SharedListItem(Base):
+    """One line of a shared list. ``source_ref`` says which signed approval
+    added it (``approval:<id>``) and, for a peer's line, the change it came
+    in (``peer_message:<id>``, untrusted). The text is sealed."""
+
+    __tablename__ = "shared_list_items"
+    __table_args__ = (
+        UniqueConstraint("list_row_id", "item_id", name="uq_shared_list_item"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    list_row_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("shared_lists.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    item_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Where the line sits: lines keep the order they were added in.
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    done: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    source_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class SharedListChange(Base):
+    """A change to a shared list that the peer sent (Phase 10 slice 4e). It
+    changes nothing by itself: the owner applies it with a signed approval
+    (``open`` -> ``applying`` -> ``applied``) or declines it (``declined``).
+    The change itself is the sealed ``peer_messages`` row it came in."""
+
+    __tablename__ = "shared_list_changes"
+    __table_args__ = (
+        CheckConstraint(_in("status", LIST_CHANGE_STATUSES), name="status_valid"),
+        Index(
+            "ix_shared_list_changes_owner_peer_created",
+            "owner_id",
+            "peer_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    peer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("federation_peers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("peer_messages.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    list_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    reason: Mapped[str | None] = mapped_column(String(64))
+    # The owner's signed apply, once proposed.
+    apply_approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = _created_at()
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(
     FederationIdentity,
@@ -2115,6 +2221,8 @@ sealed.register(
 )
 sealed.register(FederationPeer, "origin", "display_name")
 sealed.register(PeerMessage, "body", "reading")
+sealed.register(SharedList, "name")
+sealed.register(SharedListItem, "text")
 sealed.register(FederationInvite, "key")
 sealed.register(EmergencyNumber, "number")
 sealed.register(Approval, "target", "summary", "payload")
