@@ -311,8 +311,7 @@ probe_core() { "${COMPOSE[@]}" run --rm -T --no-deps core python -c "$@" 2>/dev/
 probe_fail_closed='
 import asyncio, sys, uuid
 from pydantic import SecretStr
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_agents.gateway import Message, ModelRequest, ProviderError, RedactionUnavailableError
 from jarvis_agents.roles import Role
 from jarvis_core.llm.spend import build_gateway
@@ -320,7 +319,7 @@ from jarvis_core.settings import Settings
 s = Settings()
 assert s.require_redactor and s.redactor_url is not None, "the laptop requires the redactor"
 s = s.model_copy(update={"anthropic_api_key": SecretStr("stack-test-not-a-key")})
-gw = build_gateway(s, sessionmaker(create_engine(s.sqlalchemy_url())))
+gw = build_gateway(s, make_session_factory(make_engine(s.sqlalchemy_url())))
 sent = []
 class Recorder:
     async def complete(self, call):
@@ -339,8 +338,8 @@ def call():
         return "answered"
     except RedactionUnavailableError:
         return "refused"
-    except Exception:
-        return "provider-error"
+    except Exception as exc:
+        return "error:" + type(exc).__name__
 down = call()
 leaked = sum(text in m.content for c in sent for m in c.messages)
 reached_down = len(sent)
@@ -350,7 +349,7 @@ leaked += sum(text in m.content for c in sent for m in c.messages)
 print("RESULT", down, reached_down, up, len(sent), leaked)
 '
 fout=$(probe_core "$probe_fail_closed" "$owner")
-[ "$fout" = "refused 0 provider-error 1 0" ] || fail "redactor down: expected a refusal before the provider, got: $fout"
+[ "$fout" = "refused 0 error:ProviderError 1 0" ] || fail "redactor down: expected a refusal before the provider, got: $fout"
 ok "redaction model stopped: model calls fail closed, nothing reaches the provider (control: a working layer reaches it, redacted)"
 
 # 8b. the laptop slept through the 07:30 morning brief and woke at 09:40:
@@ -361,8 +360,8 @@ probe_brief='
 import threading, uuid
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
-from sqlalchemy import create_engine, func, or_, select, update
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select, update
+from jarvis_core.db.engine import make_engine, make_session_factory
 from jarvis_core import audit, daily
 from jarvis_core.db import sealed
 from jarvis_core.db.models import Job, Message, User, UserSettings
@@ -370,7 +369,7 @@ from jarvis_core.settings import Settings
 s = Settings()
 audit.configure(s.audit_keyring())
 sealed.configure(s.keyring(), s.name_hash_keyring())
-f = sessionmaker(create_engine(s.sqlalchemy_url()))
+f = make_session_factory(make_engine(s.sqlalchemy_url()))
 zone = "America/New_York"
 uid = uuid.uuid4()
 with f() as db, db.begin():
@@ -385,7 +384,8 @@ def jobs(d):
         return db.execute(select(Job.status).where(Job.owner_id == uid, Job.kind == "morning_brief", Job.key == d.isoformat())).scalars().all()
 def posted():
     with f() as db:
-        return db.scalar(select(func.count()).select_from(Message).where(Message.owner_id == uid, or_(Message.body == daily.NOTHING_TODAY, Message.body.like("Morning brief%"))))
+        bodies = [m.body for m in db.scalars(select(Message).where(Message.owner_id == uid))]  # sealed: opened on load
+        return sum(b == daily.NOTHING_TODAY or b.startswith("Morning brief") for b in bodies)
 daily.tick(f, None, s, at(day, 6, 50))  # the last pass before the lid closed
 before = len(jobs(day))
 daily.tick(f, None, s, at(day, 9, 40))  # wake: the clock jumped
