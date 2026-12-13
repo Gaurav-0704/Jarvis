@@ -19,7 +19,7 @@ RUN npx --no-install expo export --platform web --output-dir /web/dist \
 # Base image pinned by tag + digest. The tag keeps Dependabot on 3.13-slim
 # (a bare digest let it propose Python 3.15, PR #21); the digest keeps builds
 # reproducible.
-FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS base
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
