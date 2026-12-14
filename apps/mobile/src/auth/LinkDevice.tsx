@@ -61,30 +61,48 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState('');
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  // The latest callbacks, read by the poll without restarting it. A parent
+  // that passes a new inline onLinked on every render (Settings does) must
+  // not restart the poll: that restart polled at once, a finished link
+  // called onLinked again, the parent reloaded and re-rendered, and the
+  // loop sent dozens of requests a second (#606).
+  const onLinkedRef = useRef(onLinked);
+  const callRef = useRef(call);
+  useEffect(() => {
+    onLinkedRef.current = onLinked;
+    callRef.current = call;
+  }, [onLinked, call]);
 
+  // One poll every POLL_MS for this link, never overlapping, stopped for
+  // good once the link ends (onLinked fires once) or the screen leaves it.
   useEffect(() => {
     if (!link) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = async () => {
+      let s: LinkStatus | null = null;
       try {
-        const s = await call((api) => api.linkStatus(link.link_id));
-        setStatus(s);
-        if (ENDED.has(s.status) && timer.current) {
-          clearInterval(timer.current);
-          timer.current = null;
-          if (s.status === 'confirmed' || s.status === 'claimed') onLinked?.();
-        }
+        s = await callRef.current((api) => api.linkStatus(link.link_id));
       } catch {
         // A missed poll is retried on the next tick.
       }
+      if (stopped) return;
+      if (s) {
+        setStatus(s);
+        if (ENDED.has(s.status)) {
+          stopped = true;
+          if (s.status === 'confirmed' || s.status === 'claimed') onLinkedRef.current?.();
+          return;
+        }
+      }
+      timer = setTimeout(() => void poll(), POLL_MS);
     };
     void poll();
-    timer.current = setInterval(() => void poll(), POLL_MS);
     return () => {
-      if (timer.current) clearInterval(timer.current);
-      timer.current = null;
+      stopped = true;
+      if (timer) clearTimeout(timer);
     };
-  }, [link, call, onLinked]);
+  }, [link]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);

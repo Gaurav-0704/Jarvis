@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 
 import { ApiClient, ApiError } from '@/api/client';
 import type { LinkStatus, Me } from '@/api/client';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import type { AuthContextValue } from '@/auth/AuthContext';
-import { LinkDevice, linkMessage, linkUrl, wrongNumberMessage } from '@/auth/LinkDevice';
+import { LinkDevice, POLL_MS, linkMessage, linkUrl, wrongNumberMessage } from '@/auth/LinkDevice';
+import { Button } from '@/components/Button';
 import { linkCodeFromHash, linkErrorMessage } from '@/auth/LinkThisDevice';
 import { qrMatrix } from '@/auth/QrCode';
 import { SignInScreen } from '@/auth/SignInScreen';
@@ -359,5 +360,92 @@ describe('the signed-in device confirms with the typed number (#233 re-review)',
       fireEvent.press(screen.getByRole('button', { name: 'Confirm new device' }));
     });
     expect(screen.getByText(wrongNumberMessage)).toBeTruthy();
+  });
+});
+
+describe('the link page polls on an interval, not in a render loop (#606)', () => {
+  const START = { link_id: 'l1', code: 'ABCD-EFGH-JKMN', expires_at: 'x' };
+  const status = (s: LinkStatus['status']): LinkStatus => ({
+    link_id: 'l1',
+    status: s,
+    device_name: 'Phone',
+    match: null,
+    expires_at: 'x',
+  });
+
+  /** Like Settings: a new inline onLinked on every render, and onLinked
+   * makes the parent render again. */
+  function Parent({ onLinked }: { onLinked: () => void }) {
+    const [, setN] = useState(0);
+    return (
+      <>
+        <Button label="rerender" onPress={() => setN((n) => n + 1)} />
+        <LinkDevice
+          onLinked={() => {
+            onLinked();
+            setN((n) => n + 1);
+          }}
+        />
+      </>
+    );
+  }
+
+  async function start(linkStatus: jest.Mock, onLinked = jest.fn()) {
+    const api = fakeApi({ linkStart: jest.fn(async () => START), linkStatus });
+    await mount(memoryStore(), api, <Parent onLinked={onLinked} />);
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Link a new device' }));
+    });
+    return onLinked;
+  }
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('asks once and calls onLinked once when the link has ended', async () => {
+    const linkStatus = jest.fn(async () => status('claimed'));
+    const onLinked = await start(linkStatus);
+    await waitFor(() => expect(onLinked).toHaveBeenCalled());
+    // Give a loop every chance to run.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    expect(linkStatus).toHaveBeenCalledTimes(1);
+    expect(onLinked).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls an open link once per POLL_MS however often the parent re-renders', async () => {
+    jest.useFakeTimers();
+    const linkStatus = jest.fn(async () => status('open'));
+    await start(linkStatus);
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    expect(linkStatus).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'rerender' }));
+      });
+    }
+    expect(linkStatus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(POLL_MS * 3);
+    });
+    expect(linkStatus).toHaveBeenCalledTimes(4);
+  });
+
+  it('stops polling when the link ends', async () => {
+    jest.useFakeTimers();
+    const linkStatus = jest
+      .fn()
+      .mockResolvedValueOnce(status('open'))
+      .mockResolvedValue(status('expired'));
+    await start(linkStatus);
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(POLL_MS * 5);
+    });
+    expect(linkStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('The code expired. Start a new link.')).toBeTruthy();
   });
 });
