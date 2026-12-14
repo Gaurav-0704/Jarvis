@@ -435,7 +435,7 @@ describe('the link page polls on an interval, not in a render loop (#606)', () =
     expect(linkStatus).toHaveBeenCalledTimes(4);
   });
 
-  it('stops polling when the link ends', async () => {
+  it('stops polling when the link ends, even when the parent re-renders', async () => {
     jest.useFakeTimers();
     const linkStatus = jest
       .fn()
@@ -447,5 +447,15 @@ describe('the link page polls on an interval, not in a render loop (#606)', () =
     });
     expect(linkStatus).toHaveBeenCalledTimes(2);
     expect(screen.getByText('The code expired. Start a new link.')).toBeTruthy();
+    // The old poll restarted on every new onLinked and asked again at once.
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'rerender' }));
+      });
+    }
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(POLL_MS * 3);
+    });
+    expect(linkStatus).toHaveBeenCalledTimes(2);
   });
 });
