@@ -419,7 +419,11 @@ def test_every_route_needs_a_session(client: TestClient) -> None:
 
 def test_there_is_no_export_route(client: TestClient, route_paths: Any) -> None:
     paths = route_paths(client.app)
-    assert not [p for p in paths if "export" in p or "download" in p]
+    # The owner's own memories (Phase 13, ADR 0046) are the one export: it
+    # holds memory text and link ids, never people cards or their facts.
+    allowed = {"/memory/export"}
+    exports = {p for p in paths if "export" in p or "download" in p}
+    assert exports == allowed
     people_paths = {p for p in paths if p.startswith(("/people", "/facts"))}
     assert people_paths == {
         "/people",
