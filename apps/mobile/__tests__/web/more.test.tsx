@@ -26,7 +26,8 @@ import ApprovalsScreen from '../../app/(tabs)/approvals';
 import CalendarScreen from '../../app/(tabs)/calendar';
 import CommitmentsScreen from '../../app/(tabs)/commitments';
 import DecisionsScreen from '../../app/(tabs)/decisions';
-import ChatScreen from '../../app/(tabs)/index';
+import ChatScreen from '../../app/(tabs)/chat';
+import TodayScreen from '../../app/(tabs)/index';
 import TabsLayout from '../../app/(tabs)/_layout';
 import MoreScreen from '../../app/(tabs)/more';
 import PeopleScreen from '../../app/(tabs)/people';
@@ -58,6 +59,8 @@ function Wrapper({ children }: { children: React.ReactNode }) {
     peers: async () => [],
     peerMessages: async () => [],
     calendarEvents: async () => [],
+    securityReport: async () => Promise.reject(new Error('not in this test')),
+    dailyTask: async () => null,
     settings: async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' }),
     devices: async () => [],
     pushConfig: async () => ({ public_key: null, subscribed: false }),
@@ -109,7 +112,8 @@ afterEach(async () => {
 
 const ROUTES = {
   '(tabs)/_layout': TabsLayout,
-  '(tabs)/index': ChatScreen,
+  '(tabs)/index': TodayScreen,
+  '(tabs)/chat': ChatScreen,
   '(tabs)/tasks': TasksScreen,
   '(tabs)/commitments': CommitmentsScreen,
   '(tabs)/people': PeopleScreen,
@@ -141,8 +145,7 @@ async function renderApp(initialUrl: string) {
 
 const text = () => document.body.textContent ?? '';
 const pathname = () => getRouteInfoFromState(navigationRef.getRootState() as never).pathname;
-const byLabel = (label: string) =>
-  document.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`);
+const byLabel = (label: string) => document.querySelectorAll<HTMLElement>(`[aria-label="${label}"]`);
 
 async function click(label: string) {
   const [el] = Array.from(byLabel(label));
@@ -169,12 +172,31 @@ describe('web build, phone width', () => {
     expect(Object.keys(SHOWN).sort()).toEqual(MORE_TABS.map((t) => t.name).sort());
   });
 
-  it('shows four tabs plus More in the bar', async () => {
+  it('opens on Today, with four tabs plus More in the bar', async () => {
     await renderApp(`${BASE}/`);
+    expect(text()).toContain('Nothing needs you right now');
     for (const tab of TABS) {
-      expect([tab.title, byLabel(tab.title).length > 0]).toEqual([tab.title, tab.phone]);
+      expect([tab.title, byLabel(tab.title).length > 0]).toEqual([tab.title, tab.group === 'bar']);
     }
     expect(byLabel('More').length).toBeGreaterThan(0);
+  });
+
+  it('the browser\u2019s back from a More screen returns to More (#623)', async () => {
+    await renderApp(`${BASE}/tasks`);
+    await click('More');
+    await click('Open People');
+    expect(pathname()).toBe('/people');
+    await act(async () => window.history.back());
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    expect(pathname()).toBe('/more');
+  });
+
+  it('a More screen\u2019s Back returns to More (#623)', async () => {
+    await renderApp(`${BASE}/tasks`);
+    await click('More');
+    await click('Open Drafts');
+    await click('Back');
+    expect(pathname()).toBe('/more');
   });
 
   it.each(MORE_TABS.map((t) => [t.title, t.name]))('opens %s from More', async (title, name) => {
@@ -206,7 +228,13 @@ describe('browser tab title (#382)', () => {
 
   it('Chat is the assistant itself', async () => {
     document.title = 'Assistant';
-    await renderApp(`${BASE}/`);
+    await renderApp(`${BASE}/chat`);
     expect(document.title).toBe('Friday');
+  });
+
+  it('Today says so', async () => {
+    document.title = 'Assistant';
+    await renderApp(`${BASE}/`);
+    expect(document.title).toBe('Today · Friday');
   });
 });

@@ -28,6 +28,7 @@ const ICON_NAMES = [
   'calendar-outline',
   'settings-outline',
   'ellipsis-horizontal-circle-outline',
+  'sunny-outline', // Today, Phase 12 slice 2
 ];
 
 const u16 = (o) => font.readUInt16BE(o);

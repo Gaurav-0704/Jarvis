@@ -16,7 +16,7 @@ import CalendarScreen, { emptyBody } from '../app/(tabs)/calendar';
 import DecisionsScreen from '../app/(tabs)/decisions';
 import TasksScreen from '../app/(tabs)/tasks';
 
-jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }), useLocalSearchParams: () => ({}) }));
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 

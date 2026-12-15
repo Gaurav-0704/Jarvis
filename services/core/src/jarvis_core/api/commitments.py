@@ -150,16 +150,20 @@ def list_commitments(
     db: DbSession,
     status_filter: Annotated[Status | None, Query(alias="status")] = None,
     direction: Direction | None = None,
+    due_by: date | None = None,
     cursor: Cursor = None,
     limit: Limit = 50,
 ) -> Page[CommitmentOut]:
     """The caller's commitments, newest first, optionally by status and
-    direction."""
+    direction. ``due_by``: only those with a due date on or before it (the
+    app's Today screen asks for what is due today or overdue)."""
     stmt = select(Commitment).where(Commitment.owner_id == principal.user_id)
     if status_filter:
         stmt = stmt.where(Commitment.status == status_filter)
     if direction:
         stmt = stmt.where(Commitment.direction == direction)
+    if due_by is not None:
+        stmt = stmt.where(Commitment.due.is_not(None), Commitment.due <= due_by)
     rows = list(
         db.scalars(
             keyset_desc(stmt, Commitment.created_at, Commitment.id, cursor, limit)

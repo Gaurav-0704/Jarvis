@@ -1,8 +1,8 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import type { Task, TaskStatus } from '@/api/client';
+import type { CommitmentStatus, Task, TaskStatus } from '@/api/client';
 import { CaptureBox } from '@/capture/CaptureBox';
 import { TodayRow } from '@/chat/TodayRow';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
@@ -19,6 +19,13 @@ export { CAPTURE_HELP, PLAIN_TASK_HELP } from '@/capture/CaptureBox';
 
 type Show = TaskStatus | 'all' | 'commitments';
 
+/** The Commitments filter a link asks for (`?status=open`), if a known one. */
+function commitmentFilter(status: string | undefined): CommitmentStatus | undefined {
+  return status === 'suggested' || status === 'open' || status === 'done' || status === 'dismissed'
+    ? status
+    : undefined;
+}
+
 const FILTERS: { label: string; value: Show }[] = [
   { label: 'Open', value: 'open' },
   { label: 'Done', value: 'done' },
@@ -30,11 +37,24 @@ const FILTERS: { label: string; value: Show }[] = [
  * Tasks tab: one thread per task (#30). Phase 12 slice 4:
  * - one capture field (D12): filed by default, "Just a task" for a plain title;
  * - the daily checklist and briefs pinned at the top;
- * - Commitments as a segment here (the phone bar changes in slice 2).
+ * - Commitments as a segment here (no longer in the phone bar, slice 2);
+ *   `?show=commitments` opens it (links, Today).
  */
 export default function TasksScreen() {
   const router = useRouter();
-  const [filter, setFilter] = useState<Show>('open');
+  const {
+    show,
+    status: linkStatus,
+    at,
+  } = useLocalSearchParams<{ show?: string; status?: string; at?: string }>();
+  const [filter, setFilter] = useState<Show>(show === 'commitments' ? 'commitments' : 'open');
+  // Every link is a new navigation (`at` changes, #633 review): follow it
+  // each time, even when the owner switched segments since the last one.
+  const [linked, setLinked] = useState(at);
+  if (at !== linked) {
+    setLinked(at);
+    if (show === 'commitments') setFilter('commitments');
+  }
   const status = filter === 'commitments' ? 'open' : filter;
   const list = usePaged<Task, string>(status, async (api, cursor) => {
     const page = await api.tasks({ status: status === 'all' ? undefined : status, cursor });
@@ -47,7 +67,8 @@ export default function TasksScreen() {
     return (
       <Screen>
         <View style={styles.top}>{tabs}</View>
-        <CommitmentsScreen />
+        {/* A new link remounts it on the filter the link asks for. */}
+        <CommitmentsScreen key={linked ?? 'tab'} initialFilter={commitmentFilter(linkStatus)} />
       </Screen>
     );
   }

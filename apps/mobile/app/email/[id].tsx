@@ -41,7 +41,7 @@ export { itemLine };
 export default function EmailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
-  const back = useBackFallback('/'); // after a reload, Back opens the thread (#380)
+  const back = useBackFallback('/inbox'); // with no history, Back opens the Inbox (#380)
   usePageTitle('Email'); // generic: no personal data in the browser tab (#382)
   const { call } = useAuth();
   const router = useRouter();

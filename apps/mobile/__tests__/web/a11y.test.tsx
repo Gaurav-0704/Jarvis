@@ -17,7 +17,7 @@ import type { TokenStore } from '@/auth/tokenStore';
 import CommitmentsScreen from '../../app/(tabs)/commitments';
 import TasksScreen from '../../app/(tabs)/tasks';
 
-jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }), useLocalSearchParams: () => ({}) }));
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 const EMPTY = { items: [], next_cursor: null };
