@@ -334,9 +334,12 @@ def test_bad_research_leaves_the_business_note(
     def foreign(call: ProviderCall) -> str:
         return research(call, sources=[f"message:{uuid.uuid4()}"])
 
-    script = StepScript(router=[handoff()], business_plan=[plan()], research=[foreign])
+    script = StepScript(
+        router=[handoff()], business_plan=[plan()], research=[foreign, foreign]
+    )
     _, _, _, task = _start(client, migrated_engine, app_settings, script)
-    assert script.seen == ["router", "business_plan", "research"]  # no verifier
+    # Asked once more with the reason (#614); refused again; no verifier.
+    assert script.seen == ["router", "business_plan", "research", "research"]
     last = _thread(migrated_engine, task)[-1]
     assert (last.role, last.body) == ("system", business.BUSINESS_NO_USABLE_RESULT)
 

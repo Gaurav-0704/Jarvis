@@ -2,19 +2,96 @@
 
 Model output is untrusted data. Each agent asks for JSON with a strict
 schema, and the answer is parsed and checked again here: exact field set,
-types, lengths and no control characters. Anything off is refused whole,
-never half-used.
+types and no control characters. A malformed answer (wrong fields or
+types, control characters, an unknown enum, a source the agent wasn't
+shown) is refused whole, never half-used.
+
+Size is different (#614). The API's structured outputs can't enforce a
+``maxItems`` or ``maxLength`` (the SDK only moves them into the field's
+description), so a good answer from the real model can run past a cap.
+For those *soft* limits the schema states the cap in its description
+(:func:`text_field`, :func:`list_field`) and code keeps the first entries
+(:func:`take`) or cuts long text at a word (:func:`clip`), and logs that
+it did, instead of throwing the whole answer away. Hard caps
+(:func:`clean_list`, :func:`clean_text`) stay for what must never be cut:
+ids, dates, enums.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable
 from typing import Any
+
+log = logging.getLogger("jarvis.agents.output")
+
+ELLIPSIS = "…"
 
 
 class AgentOutputError(ValueError):
     """A model's answer isn't valid for the agent that asked for it."""
+
+
+class SuspectOutputError(AgentOutputError):
+    """An answer the API's structured output can't produce on its own: not
+    JSON, fields outside the schema, control characters. Only tampered or
+    smuggled output looks like this, so it is refused at once and never
+    asked for again (:mod:`jarvis_agents.checked`)."""
+
+
+def text_field(limit: int, note: str = "") -> dict[str, Any]:
+    """A string schema that states its cap to the model (plus ``note``)."""
+    return {
+        "type": "string",
+        "description": f"At most {limit} characters. {note}".strip(),
+    }
+
+
+def list_field(items: dict[str, Any], max_items: int) -> dict[str, Any]:
+    """An array schema that states its soft cap to the model."""
+    return {
+        "type": "array",
+        "items": items,
+        "description": f"At most {max_items} entries; put the most important first.",
+    }
+
+
+def take(value: object, field: str, max_items: int) -> list[Any]:
+    """A list, keeping the first ``max_items`` entries (a soft cap, #614).
+
+    The prompt asks for the most important entries first, so the first
+    ones are kept. A trim is logged (field and counts only, never content).
+    """
+    if not isinstance(value, list):
+        msg = f"{field} must be a list"
+        raise AgentOutputError(msg)
+    if len(value) > max_items:
+        log.info(
+            "agent output trimmed",
+            extra={"field": field, "kept": max_items, "given": len(value)},
+        )
+        return value[:max_items]
+    return value
+
+
+def clip(value: object, field: str, limit: int) -> str:
+    """Like :func:`clean_text`, but text past ``limit`` is cut at a word
+    and ends with an ellipsis instead of refusing the answer (#614).
+    Control characters are still refused."""
+    # Type and control-character checks as usual; length is handled here.
+    text = clean_text(value, field, len(value) if isinstance(value, str) else 0)
+    if len(text) <= limit:
+        return text
+    log.info(
+        "agent output trimmed",
+        extra={"field": field, "kept": limit, "given": len(text)},
+    )
+    cut = text[: limit - len(ELLIPSIS)]
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:-") + ELLIPSIS
 
 
 def load_object(text: str, fields: Iterable[str], who: str) -> dict[str, Any]:
@@ -23,10 +100,10 @@ def load_object(text: str, fields: Iterable[str], who: str) -> dict[str, Any]:
         data = json.loads(text)
     except json.JSONDecodeError:
         msg = f"{who} answer is not JSON"
-        raise AgentOutputError(msg) from None
+        raise SuspectOutputError(msg) from None
     if not isinstance(data, dict) or set(data) != set(fields):
         msg = f"{who} answer has the wrong fields"
-        raise AgentOutputError(msg)
+        raise SuspectOutputError(msg)
     return data
 
 
@@ -41,7 +118,7 @@ def clean_text(value: object, field: str, limit: int) -> str:
         raise AgentOutputError(msg)
     if any(ord(c) < 32 and c not in "\n\t" for c in value):
         msg = f"{field} has control characters"
-        raise AgentOutputError(msg)
+        raise SuspectOutputError(msg)
     return value
 
 

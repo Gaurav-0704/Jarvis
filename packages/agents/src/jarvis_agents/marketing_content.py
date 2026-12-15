@@ -34,18 +34,25 @@ from typing import Any
 
 from jarvis_agents import prompts
 from jarvis_agents import thread as threads
+from jarvis_agents.checked import complete_checked
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
-    clean_list,
     clean_name,
     clean_text,
+    clip,
+    list_field,
     load_object,
     quote,
+    take,
+    text_field,
 )
 from jarvis_agents.roles import Role
 from jarvis_agents.strategy_research import (
     COST_SCHEMA,
+    MAX_QUESTION_CHARS,
+    MAX_QUESTIONS,
+    MAX_SOURCES,
     MAX_TEXT_CHARS,
     Cost,
     cited_sources,
@@ -75,43 +82,46 @@ class DraftKind(StrEnum):
     OUTLINE = "outline"
 
 
-_STRINGS = {"type": "array", "items": {"type": "string"}}
 _FACT_FIELDS = ("text", "sources")
 _DRAFT_FIELDS = ("kind", "title", "audience", "channel", "cost", "body", "facts")
 
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "summary": {"type": "string"},
-        "drafts": {
-            "type": "array",
-            "items": {
+        "summary": text_field(MAX_SUMMARY_CHARS),
+        "drafts": list_field(
+            {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": [k.value for k in DraftKind]},
-                    "title": {"type": "string"},
-                    "audience": {"type": "string"},
-                    "channel": {"type": "string"},
+                    "title": text_field(MAX_TITLE_CHARS),
+                    "audience": text_field(MAX_LABEL_CHARS),
+                    "channel": text_field(MAX_LABEL_CHARS),
                     "cost": COST_SCHEMA,
-                    "body": {"type": "string"},
-                    "facts": {
-                        "type": "array",
-                        "items": {
+                    # A body is never cut (a cut draft isn't usable, and its
+                    # facts must be in it): its cap is stated and checked.
+                    "body": text_field(MAX_BODY_CHARS),
+                    "facts": list_field(
+                        {
                             "type": "object",
                             "properties": {
-                                "text": {"type": "string"},
-                                "sources": _STRINGS,
+                                "text": text_field(
+                                    MAX_TEXT_CHARS, "Copied exactly from the body."
+                                ),
+                                "sources": list_field({"type": "string"}, MAX_SOURCES),
                             },
                             "required": list(_FACT_FIELDS),
                             "additionalProperties": False,
                         },
-                    },
+                        MAX_FACTS,
+                    ),
                 },
                 "required": list(_DRAFT_FIELDS),
                 "additionalProperties": False,
             },
-        },
-        "questions": _STRINGS,
+            MAX_DRAFTS,
+        ),
+        "questions": list_field(text_field(MAX_QUESTION_CHARS), MAX_QUESTIONS),
     },
     "required": ["summary", "drafts", "questions"],
     "additionalProperties": False,
@@ -200,7 +210,11 @@ def _cost_data(d: Draft, refs: Mapping[str, str]) -> dict[str, Any]:
 
 def _fact(raw: object, known: Mapping[str, str], body: str) -> Fact:
     data = exact_fields(raw, _FACT_FIELDS, "fact")
-    text = nonempty_text(data["text"], "fact text", MAX_TEXT_CHARS)
+    # Never cut: a fact must be found word for word in the body.
+    text = clean_text(data["text"], "fact text", MAX_TEXT_CHARS)
+    if not text:
+        msg = "fact text is empty"
+        raise AgentOutputError(msg)
     # Word and number boundaries: "Churn was 4" isn't in "Churn was 40%".
     if not re.search(rf"(?<![\w.,]){re.escape(text)}(?![\w%])", body):
         msg = "a fact isn't in its draft's body"
@@ -216,20 +230,19 @@ def _draft(raw: object, known: Mapping[str, str]) -> tuple[Draft, bool]:
     except ValueError:
         msg = "unknown draft kind"
         raise AgentOutputError(msg) from None
-    body = nonempty_text(data["body"], "body", MAX_BODY_CHARS)
+    body = clean_text(data["body"], "body", MAX_BODY_CHARS)
+    if not body:
+        msg = "body is empty"
+        raise AgentOutputError(msg)
     facts = tuple(
-        _fact(f, known, body) for f in clean_list(data["facts"], "facts", MAX_FACTS)
+        _fact(f, known, body) for f in take(data["facts"], "facts", MAX_FACTS)
     )
     cost, held = parse_cost(data["cost"], known)
     draft = Draft(
         kind=kind,
         title=" ".join(nonempty_text(data["title"], "title", MAX_TITLE_CHARS).split()),
-        audience=" ".join(
-            clean_text(data["audience"], "audience", MAX_LABEL_CHARS).split()
-        ),
-        channel=" ".join(
-            clean_text(data["channel"], "channel", MAX_LABEL_CHARS).split()
-        ),
+        audience=" ".join(clip(data["audience"], "audience", MAX_LABEL_CHARS).split()),
+        channel=" ".join(clip(data["channel"], "channel", MAX_LABEL_CHARS).split()),
         body=body,
         facts=facts,
         cost=cost,
@@ -240,10 +253,9 @@ def _draft(raw: object, known: Mapping[str, str]) -> tuple[Draft, bool]:
 def parse_result(text: str, known_sources: Mapping[str, str]) -> ContentResult:
     """Check the department's JSON answer (see the module docstring)."""
     data = load_object(text, RESULT_SCHEMA["required"], "marketing content")
-    summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
+    summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     parsed = [
-        _draft(d, known_sources)
-        for d in clean_list(data["drafts"], "drafts", MAX_DRAFTS)
+        _draft(d, known_sources) for d in take(data["drafts"], "drafts", MAX_DRAFTS)
     ]
     drafts = tuple(d for d, _ in parsed)
     questions = clean_questions(data["questions"])
@@ -284,7 +296,9 @@ async def run[R: Reservation](
     if notes:
         parts.append(quote("revision_notes", notes))
     parts.append(threads.render(thread))
-    response = await gateway.complete(
+    known = threads.owner_refs(thread)
+    result, response = await complete_checked(
+        gateway,
         ModelRequest(
             owner_id=owner_id,
             role=Role.DEPARTMENT,
@@ -292,12 +306,10 @@ async def run[R: Reservation](
             messages=[Message(role="user", content="\n\n".join(parts))],
             effort=Effort.MEDIUM,
             response_schema=RESULT_SCHEMA,
-        )
+        ),
+        lambda text: parse_result(text, known),
+        "marketing content",
     )
-    if response.stop_reason != "end_turn":
-        msg = f"marketing content stopped early ({response.stop_reason})"
-        raise AgentOutputError(msg)
-    result = parse_result(response.text, threads.owner_refs(thread))
     owner_text = " ".join(m.text for m in thread if m.role == "user")
     questions = sourced_questions(result.questions, owner_text)
     return ContentResult(

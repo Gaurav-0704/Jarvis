@@ -182,10 +182,10 @@ def test_citing_the_message_instead_of_the_capture_is_refused(
             holder["message"] = str(cap.message_id)
         return real_plan
 
-    script = StepScript(plan=[plan_and_peek], work=[wrong])
+    script = StepScript(plan=[plan_and_peek], work=[wrong, wrong])
     _install(client, script)
     cap = _capture(client, h)
-    assert script.seen == ["plan", "work"]
+    assert script.seen == ["plan", "work", "work"]  # asked once more (#614)
     last = _thread(migrated_engine, cap["task_id"])[-1]
     assert (last.role, last.body) == ("system", personal.NO_USABLE_RESULT)
 
@@ -319,7 +319,7 @@ def test_a_refused_turn_says_why(
     def cite_nothing(call: ProviderCall) -> str:
         return _work(call, cite="S99")
 
-    _install(client, StepScript(plan=[PLAN], work=[cite_nothing]))
+    _install(client, StepScript(plan=[PLAN], work=[cite_nothing] * 2))
     _, h = _owner(migrated_engine, app_settings)
     cap = _capture(client, h)
     assert _turn(client, h, cap["task_id"]) == {

@@ -19,14 +19,19 @@ from typing import Any
 
 from jarvis_agents import prompts
 from jarvis_agents import thread as threads
+from jarvis_agents.checked import complete_checked
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
-    clean_list,
+    SuspectOutputError,
     clean_name,
     clean_text,
+    clip,
+    list_field,
     load_object,
     quote,
+    take,
+    text_field,
 )
 from jarvis_agents.roles import Role
 
@@ -67,32 +72,34 @@ class Direction(StrEnum):
 
 NO_DIRECTION = "none"
 _ITEM_FIELDS = ("kind", "text", "due", "who", "direction", "sources")
-_STRINGS = {"type": "array", "items": {"type": "string"}}
+_SOURCES = list_field({"type": "string"}, MAX_SOURCES)
 
+# Sizes are stated in each field's description (the API can't enforce
+# them); code keeps the first entries and cuts long text (#614).
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "summary": {"type": "string"},
-        "items": {
-            "type": "array",
-            "items": {
+        "summary": text_field(MAX_SUMMARY_CHARS),
+        "items": list_field(
+            {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": [k.value for k in ItemKind]},
-                    "text": {"type": "string"},
+                    "text": text_field(MAX_ITEM_CHARS),
                     "due": {"type": "string"},
-                    "who": {"type": "string"},
+                    "who": text_field(MAX_WHO_CHARS),
                     "direction": {
                         "type": "string",
                         "enum": [*(d.value for d in Direction), NO_DIRECTION],
                     },
-                    "sources": _STRINGS,
+                    "sources": _SOURCES,
                 },
                 "required": list(_ITEM_FIELDS),
                 "additionalProperties": False,
             },
-        },
-        "questions": _STRINGS,
+            MAX_ITEMS,
+        ),
+        "questions": list_field(text_field(MAX_ITEM_CHARS), MAX_QUESTIONS),
     },
     "required": ["summary", "items", "questions"],
     "additionalProperties": False,
@@ -160,20 +167,20 @@ class DepartmentResult:
 def _item(raw: object, known: Mapping[str, str]) -> Item:
     if not isinstance(raw, dict) or set(raw) != set(_ITEM_FIELDS):
         msg = "item has the wrong fields"
-        raise AgentOutputError(msg)
+        raise SuspectOutputError(msg)
     try:
         kind = ItemKind(raw["kind"])
     except ValueError:
         msg = "unknown item kind"
         raise AgentOutputError(msg) from None
-    text = clean_text(raw["text"], "item text", MAX_ITEM_CHARS)
+    text = clip(raw["text"], "item text", MAX_ITEM_CHARS)
     if not text:
         msg = "item text is empty"
         raise AgentOutputError(msg)
     due, month_day = _due(clean_text(raw["due"], "due", 10), kind)
     sources = tuple(
         clean_text(s, "source", 80)
-        for s in clean_list(raw["sources"], "sources", MAX_SOURCES)
+        for s in take(raw["sources"], "sources", MAX_SOURCES)
     )
     if not sources:
         msg = "item cites no source"
@@ -182,7 +189,7 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
         msg = "item cites a message that isn't the owner's in this thread"
         raise AgentOutputError(msg)
     sources = tuple(dict.fromkeys(known[s] for s in sources))
-    who = " ".join(clean_text(raw["who"], "who", MAX_WHO_CHARS).split())
+    who = " ".join(clip(raw["who"], "who", MAX_WHO_CHARS).split())
     if raw["direction"] == NO_DIRECTION:
         direction = None
     else:
@@ -250,15 +257,15 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> DepartmentResul
     an item citing anything else is refused (rule 6).
     """
     data = load_object(text, RESULT_SCHEMA["required"], "life admin")
-    summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
+    summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     items = tuple(
-        _item(i, known_sources) for i in clean_list(data["items"], "items", MAX_ITEMS)
+        _item(i, known_sources) for i in take(data["items"], "items", MAX_ITEMS)
     )
     questions = tuple(
         q
         for q in (
-            clean_text(x, "question", MAX_ITEM_CHARS)
-            for x in clean_list(data["questions"], "questions", MAX_QUESTIONS)
+            clip(x, "question", MAX_ITEM_CHARS)
+            for x in take(data["questions"], "questions", MAX_QUESTIONS)
         )
         if q
     )
@@ -310,7 +317,23 @@ async def run[R: Reservation](
     if shown:
         lines = [f"[F{i + 1}] {line}" for i, (_, line) in enumerate(shown)]
         parts.append(quote("facts", "\n".join(lines)))
-    response = await gateway.complete(
+    known = {**threads.owner_refs(thread), **fact_refs}
+
+    def check(text: str) -> DepartmentResult:
+        result = parse_result(text, known)
+        if allowed_kinds is not None and any(
+            i.kind not in allowed_kinds for i in result.items
+        ):
+            msg = "an item kind this department may not suggest"
+            raise AgentOutputError(msg)
+        if not who_allowed and any(i.who for i in result.items):
+            # No person cards from inbox data (slice 5 review, S5-4).
+            msg = "this department may not name a person"
+            raise AgentOutputError(msg)
+        return result
+
+    result, response = await complete_checked(
+        gateway,
         ModelRequest(
             owner_id=owner_id,
             role=Role.DEPARTMENT,
@@ -318,21 +341,10 @@ async def run[R: Reservation](
             messages=[Message(role="user", content="\n\n".join(parts))],
             effort=Effort.MEDIUM,
             response_schema=RESULT_SCHEMA,
-        )
+        ),
+        check,
+        "life admin",
     )
-    if response.stop_reason != "end_turn":
-        msg = f"life admin stopped early ({response.stop_reason})"
-        raise AgentOutputError(msg)
-    result = parse_result(response.text, {**threads.owner_refs(thread), **fact_refs})
-    if allowed_kinds is not None and any(
-        i.kind not in allowed_kinds for i in result.items
-    ):
-        msg = "an item kind this department may not suggest"
-        raise AgentOutputError(msg)
-    if not who_allowed and any(i.who for i in result.items):
-        # No person cards from inbox data (slice 5 review, S5-4).
-        msg = "this department may not name a person"
-        raise AgentOutputError(msg)
     return DepartmentResult(
         summary=result.summary,
         items=result.items,

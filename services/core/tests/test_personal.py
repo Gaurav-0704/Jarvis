@@ -322,9 +322,10 @@ def test_uncited_or_foreign_sources_are_refused(
     def foreign(call: ProviderCall) -> str:
         return work(call, sources=[f"message:{uuid.uuid4()}"])
 
-    script = StepScript(router=[handoff()], plan=[plan()], work=[foreign])
+    script = StepScript(router=[handoff()], plan=[plan()], work=[foreign, foreign])
     _, _, _, task = _start(client, migrated_engine, app_settings, script)
-    assert script.seen == ["router", "plan", "work"]  # no review of a bad result
+    # Asked once more with the reason (#614); no review of a bad result.
+    assert script.seen == ["router", "plan", "work", "work"]
     last = _thread(migrated_engine, task)[-1]
     assert (last.role, last.body) == ("system", personal.NO_USABLE_RESULT)
 

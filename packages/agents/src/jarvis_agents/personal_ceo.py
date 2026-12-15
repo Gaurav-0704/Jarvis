@@ -28,9 +28,10 @@ from jarvis_agents.life_admin import MAX_FACTS, DepartmentResult
 from jarvis_agents.output import (
     AgentOutputError,
     clean_name,
-    clean_text,
+    clip,
     load_object,
     quote,
+    text_field,
 )
 from jarvis_agents.roles import Role
 
@@ -67,8 +68,8 @@ PLAN_SCHEMA: dict[str, Any] = {
             "type": "string",
             "enum": [*(d.value for d in of(Ceo.PERSONAL)), NO_DEPARTMENT],
         },
-        "brief": {"type": "string"},
-        "reply": {"type": "string"},
+        "brief": text_field(MAX_BRIEF_CHARS),
+        "reply": text_field(MAX_REPLY_CHARS),
         "cost": {"type": "string", "enum": [c.value for c in PlanCost]},
     },
     "required": ["department", "brief", "reply", "cost"],
@@ -88,8 +89,8 @@ REVIEW_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "verdict": {"type": "string", "enum": [v.value for v in Verdict]},
-        "notes": {"type": "string"},
-        "reply": {"type": "string"},
+        "notes": text_field(MAX_NOTES_CHARS),
+        "reply": text_field(MAX_REPLY_CHARS),
     },
     "required": ["verdict", "notes", "reply"],
     "additionalProperties": False,
@@ -136,8 +137,8 @@ def parse_plan(text: str, ceo: Ceo = Ceo.PERSONAL) -> CeoPlan:
         if department not in of(ceo):
             msg = "a department of another CEO"
             raise AgentOutputError(msg)
-    brief = clean_text(data["brief"], "brief", MAX_BRIEF_CHARS)
-    reply = clean_text(data["reply"], "reply", MAX_REPLY_CHARS)
+    brief = clip(data["brief"], "brief", MAX_BRIEF_CHARS)
+    reply = clip(data["reply"], "reply", MAX_REPLY_CHARS)
     if not reply:
         msg = "plan reply is empty"
         raise AgentOutputError(msg)
@@ -164,8 +165,8 @@ def parse_review(text: str) -> CeoReview:
     except ValueError:
         msg = "unknown verdict"
         raise AgentOutputError(msg) from None
-    notes = clean_text(data["notes"], "notes", MAX_NOTES_CHARS)
-    reply = clean_text(data["reply"], "reply", MAX_REPLY_CHARS)
+    notes = clip(data["notes"], "notes", MAX_NOTES_CHARS)
+    reply = clip(data["reply"], "reply", MAX_REPLY_CHARS)
     if verdict is Verdict.ACCEPT and not reply:
         msg = "an accepted review needs a reply"
         raise AgentOutputError(msg)

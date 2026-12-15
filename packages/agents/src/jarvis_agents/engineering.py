@@ -41,14 +41,20 @@ from typing import Any
 
 from jarvis_agents import prompts
 from jarvis_agents import thread as threads
+from jarvis_agents.checked import complete_checked
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
+    SuspectOutputError,
     clean_list,
     clean_name,
     clean_text,
+    clip,
+    list_field,
     load_object,
     quote,
+    take,
+    text_field,
 )
 from jarvis_agents.roles import Role
 
@@ -453,15 +459,24 @@ def _allowed(path: str) -> bool:
     return any(path == s or path.startswith(s + "/") for s in SAFE_AREAS)
 
 
+# Stands in for an area that was too long or past the cap (#614). Areas are
+# never cut or dropped: that could hide one outside the allowlist. This
+# marker always makes the item owner-only instead.
+AREA_CUT = "%area-cut%"
+
+
 def area_hits(areas: Sequence[str]) -> list[str]:
     """Why the declared areas make an item owner-only: none declared, a
-    path that can't be trusted, or one not inside the allowlist."""
+    path that can't be trusted, one not inside the allowlist, or one too
+    long or past the cap (:data:`AREA_CUT`)."""
     if not areas:
         return ["no areas"]
     hits: list[str] = []
     for area in areas:
         path = clean_path(area)
-        if path is None:
+        if area == AREA_CUT:
+            hits.append("area too long or too many")
+        elif path is None:
             hits.append("path escapes")
         elif not _allowed(path):
             hits.append("area outside the allowlist")
@@ -483,13 +498,22 @@ def repo_wide(*texts: str) -> bool:
     return any(_REPO_WIDE.search(normalise(t)) for t in texts)
 
 
-_STRINGS = {"type": "array", "items": {"type": "string"}}
-_SOURCED = {
-    "type": "object",
-    "properties": {"text": {"type": "string"}, "sources": _STRINGS},
-    "required": ["text", "sources"],
-    "additionalProperties": False,
-}
+# Sizes are stated in each field's description (the API can't enforce
+# them); code keeps the first entries and cuts long text (#614), except
+# areas (:data:`AREA_CUT`) and the prompt body, which are never cut.
+_SOURCES = list_field({"type": "string"}, MAX_SOURCES)
+
+
+def _sourced_schema(limit: int) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {"text": text_field(limit), "sources": _SOURCES},
+        "required": ["text", "sources"],
+        "additionalProperties": False,
+    }
+
+
+_SOURCED = _sourced_schema(MAX_TEXT_CHARS)
 _ITEM_FIELDS = (
     "kind",
     "title",
@@ -503,25 +527,32 @@ _ITEM_FIELDS = (
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "summary": {"type": "string"},
-        "items": {
-            "type": "array",
-            "items": {
+        "summary": text_field(MAX_SUMMARY_CHARS),
+        "items": list_field(
+            {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "enum": [k.value for k in ItemKind]},
-                    "title": {"type": "string"},
+                    "title": text_field(MAX_TITLE_CHARS),
                     "problem": _SOURCED,
-                    "acceptance": {"type": "array", "items": _SOURCED},
-                    "out_of_scope": _STRINGS,
-                    "areas": _STRINGS,
-                    "prompt_body": _SOURCED,
+                    "acceptance": list_field(_SOURCED, MAX_CRITERIA),
+                    "out_of_scope": list_field(
+                        text_field(MAX_TEXT_CHARS), MAX_OUT_OF_SCOPE
+                    ),
+                    "areas": list_field(
+                        text_field(
+                            MAX_AREA_CHARS, "A repo path, e.g. apps/mobile/src."
+                        ),
+                        MAX_AREAS,
+                    ),
+                    "prompt_body": _sourced_schema(MAX_BODY_CHARS),
                 },
                 "required": list(_ITEM_FIELDS),
                 "additionalProperties": False,
             },
-        },
-        "questions": _STRINGS,
+            1,
+        ),
+        "questions": list_field(text_field(MAX_QUESTION_CHARS), MAX_QUESTIONS),
     },
     "required": ["summary", "items", "questions"],
     "additionalProperties": False,
@@ -594,8 +625,10 @@ class EngineeringResult:
         )
 
 
-def _text(raw: object, what: str, limit: int) -> str:
-    text = clean_text(raw, what, limit)
+def _text(raw: object, what: str, limit: int, *, cut: bool = True) -> str:
+    """Non-empty text; past ``limit`` it is cut at a word (#614) unless
+    ``cut`` is False (the prompt body is never cut)."""
+    text = clip(raw, what, limit) if cut else clean_text(raw, what, limit)
     if not text:
         msg = f"{what} is empty"
         raise AgentOutputError(msg)
@@ -611,14 +644,19 @@ class ContentRefusedError(AgentOutputError):
 
 
 def _sourced(
-    raw: object, known: Mapping[str, str], what: str, limit: int = MAX_TEXT_CHARS
+    raw: object,
+    known: Mapping[str, str],
+    what: str,
+    limit: int = MAX_TEXT_CHARS,
+    *,
+    cut: bool = True,
 ) -> Sourced:
     if not isinstance(raw, dict) or set(raw) != {"text", "sources"}:
         msg = f"{what} has the wrong fields"
-        raise AgentOutputError(msg)
+        raise SuspectOutputError(msg)
     cited = [
         clean_text(s, "source", 80)
-        for s in clean_list(raw["sources"], "sources", MAX_SOURCES)
+        for s in take(raw["sources"], "sources", MAX_SOURCES)
     ]
     if not cited:
         msg = f"{what} cites no source"
@@ -627,23 +665,37 @@ def _sourced(
         msg = f"{what} cites a message that isn't the owner's in this thread"
         raise AgentOutputError(msg)
     return Sourced(
-        text=_text(raw["text"], what, limit),
+        text=_text(raw["text"], what, limit, cut=cut),
         sources=tuple(dict.fromkeys(known[s] for s in cited)),
     )
 
 
 def _strings(raw: object, what: str, items: int, limit: int) -> tuple[str, ...]:
-    out = (
-        " ".join(clean_text(x, what, limit).split())
-        for x in clean_list(raw, what, items)
-    )
+    out = (" ".join(clip(x, what, limit).split()) for x in take(raw, what, items))
     return tuple(x for x in out if x)
+
+
+def _areas(raw: object) -> tuple[str, ...]:
+    """The declared areas. One too long, or any past the cap, becomes
+    :data:`AREA_CUT` (never cut or dropped), so the item is owner-only."""
+    if not isinstance(raw, list):
+        msg = "area must be a list"
+        raise AgentOutputError(msg)
+    out: list[str] = []
+    for i, x in enumerate(raw):
+        text = " ".join(
+            clean_text(x, "area", len(x) if isinstance(x, str) else 0).split()
+        )
+        if not text:
+            continue
+        out.append(AREA_CUT if i >= MAX_AREAS or len(text) > MAX_AREA_CHARS else text)
+    return tuple(dict.fromkeys(out))
 
 
 def _item(raw: object, known: Mapping[str, str]) -> Item:
     if not isinstance(raw, dict) or set(raw) != set(_ITEM_FIELDS):
         msg = "item has the wrong fields"
-        raise AgentOutputError(msg)
+        raise SuspectOutputError(msg)
     try:
         kind = ItemKind(raw["kind"])
     except ValueError:
@@ -651,12 +703,12 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
         raise AgentOutputError(msg) from None
     acceptance = tuple(
         _sourced(a, known, "acceptance criterion")
-        for a in clean_list(raw["acceptance"], "acceptance", MAX_CRITERIA)
+        for a in take(raw["acceptance"], "acceptance", MAX_CRITERIA)
     )
     if not acceptance:
         msg = "an item needs acceptance criteria"
         raise AgentOutputError(msg)
-    body = _sourced(raw["prompt_body"], known, "prompt body", MAX_BODY_CHARS)
+    body = _sourced(raw["prompt_body"], known, "prompt body", MAX_BODY_CHARS, cut=False)
     problems = body_problems(body.text, multiline=True)
     if problems:
         raise ContentRefusedError("prompt body", problems)
@@ -668,7 +720,7 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
         out_of_scope=_strings(
             raw["out_of_scope"], "out of scope", MAX_OUT_OF_SCOPE, MAX_TEXT_CHARS
         ),
-        areas=_strings(raw["areas"], "area", MAX_AREAS, MAX_AREA_CHARS),
+        areas=_areas(raw["areas"]),
         prompt_body=body,
     )
     # Every field is quoted into the prompt, so every field is task text.
@@ -688,15 +740,15 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
 def parse_result(text: str, known_sources: Mapping[str, str]) -> EngineeringResult:
     """Check the department's JSON answer (see the module docstring)."""
     data = load_object(text, RESULT_SCHEMA["required"], "engineering")
-    summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
+    summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     if body_problems(summary):  # shown to the owner
         raise ContentRefusedError("summary", body_problems(summary))
     items = tuple(
         _item(i, known_sources) for i in clean_list(data["items"], "items", 1)
     )
     questions: list[str] = []
-    for x in clean_list(data["questions"], "questions", MAX_QUESTIONS):
-        q = " ".join(clean_text(x, "question", MAX_QUESTION_CHARS).split())
+    for x in take(data["questions"], "questions", MAX_QUESTIONS):
+        q = " ".join(clip(x, "question", MAX_QUESTION_CHARS).split())
         if q and not q.endswith("?"):
             msg = "a question must end with a question mark"
             raise AgentOutputError(msg)
@@ -866,7 +918,18 @@ async def run[R: Reservation](
     if notes:
         parts.append(quote("revision_notes", notes))
     parts.append(threads.render(thread))
-    response = await gateway.complete(
+    known = threads.owner_refs(thread)
+
+    def check(text: str) -> EngineeringResult | ContentRefusedError:
+        # Refused content (links, commands, protected paths) is a finding in
+        # its own right: it is returned, never retried (#614).
+        try:
+            return parse_result(text, known)
+        except ContentRefusedError as refused:
+            return refused
+
+    result, response = await complete_checked(
+        gateway,
         ModelRequest(
             owner_id=owner_id,
             role=Role.DEPARTMENT,
@@ -874,14 +937,12 @@ async def run[R: Reservation](
             messages=[Message(role="user", content="\n\n".join(parts))],
             effort=Effort.MEDIUM,
             response_schema=RESULT_SCHEMA,
-        )
+        ),
+        check,
+        "engineering",
     )
-    if response.stop_reason != "end_turn":
-        msg = f"engineering stopped early ({response.stop_reason})"
-        raise AgentOutputError(msg)
-    try:
-        result = parse_result(response.text, threads.owner_refs(thread))
-    except ContentRefusedError as refused:
+    if isinstance(result, ContentRefusedError):
+        refused = result
         return EngineeringResult(
             summary="",
             items=(),

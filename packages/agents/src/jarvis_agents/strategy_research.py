@@ -39,14 +39,19 @@ from typing import Any
 
 from jarvis_agents import prompts
 from jarvis_agents import thread as threads
+from jarvis_agents.checked import complete_checked
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
-    clean_list,
+    SuspectOutputError,
     clean_name,
     clean_text,
+    clip,
+    list_field,
     load_object,
     quote,
+    take,
+    text_field,
 )
 from jarvis_agents.personal_ceo import PlanCost
 from jarvis_agents.roles import Role
@@ -92,7 +97,10 @@ class Stance(StrEnum):
     CON = "con"
 
 
-_STRINGS = {"type": "array", "items": {"type": "string"}}
+# Sizes are stated in each field's description (the API can't enforce
+# them); code keeps the first entries and cuts long text (#614).
+_SOURCES = list_field({"type": "string"}, MAX_SOURCES)
+_TEXT = text_field(MAX_TEXT_CHARS)
 _FINDING_FIELDS = ("text", "sources")
 _POINT_FIELDS = ("stance", "text", "sources")
 _OPTION_FIELDS = ("name", "points", "cost", "free_alternative")
@@ -103,8 +111,8 @@ COST_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "level": {"type": "string", "enum": [c.value for c in CostLevel]},
-        "text": {"type": "string"},
-        "sources": _STRINGS,
+        "text": text_field(MAX_COST_CHARS),
+        "sources": _SOURCES,
     },
     "required": list(_COST_FIELDS),
     "additionalProperties": False,
@@ -113,47 +121,46 @@ COST_SCHEMA: dict[str, Any] = {
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "summary": {"type": "string"},
-        "findings": {
-            "type": "array",
-            "items": {
+        "summary": text_field(MAX_SUMMARY_CHARS),
+        "findings": list_field(
+            {
                 "type": "object",
-                "properties": {"text": {"type": "string"}, "sources": _STRINGS},
+                "properties": {"text": _TEXT, "sources": _SOURCES},
                 "required": list(_FINDING_FIELDS),
                 "additionalProperties": False,
             },
-        },
-        "options": {
-            "type": "array",
-            "items": {
+            MAX_FINDINGS,
+        ),
+        "options": list_field(
+            {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string"},
+                    "name": text_field(MAX_OPTION_NAME_CHARS),
                     "points": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "stance": {
-                                    "type": "string",
-                                    "enum": [s.value for s in Stance],
+                        **list_field(
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "stance": {
+                                        "type": "string",
+                                        "enum": [s.value for s in Stance],
+                                    },
+                                    "text": _TEXT,
+                                    "sources": _SOURCES,
                                 },
-                                "text": {"type": "string"},
-                                "sources": _STRINGS,
+                                "required": list(_POINT_FIELDS),
+                                "additionalProperties": False,
                             },
-                            "required": list(_POINT_FIELDS),
-                            "additionalProperties": False,
-                        },
+                            MAX_POINTS,
+                        ),
+                        "minItems": 1,
                     },
                     "cost": COST_SCHEMA,
                     "free_alternative": {
                         "anyOf": [
                             {
                                 "type": "object",
-                                "properties": {
-                                    "text": {"type": "string"},
-                                    "sources": _STRINGS,
-                                },
+                                "properties": {"text": _TEXT, "sources": _SOURCES},
                                 "required": list(_FREE_FIELDS),
                                 "additionalProperties": False,
                             },
@@ -164,10 +171,11 @@ RESULT_SCHEMA: dict[str, Any] = {
                 "required": list(_OPTION_FIELDS),
                 "additionalProperties": False,
             },
-        },
-        "questions": _STRINGS,
+            MAX_OPTIONS,
+        ),
+        "questions": list_field(text_field(MAX_QUESTION_CHARS), MAX_QUESTIONS),
         # Optional (slice 3b): pages to ask the owner to approve reading.
-        "pages": _STRINGS,
+        "pages": list_field({"type": "string"}, MAX_PAGES),
     },
     "required": ["summary", "findings", "options", "questions"],
     "additionalProperties": False,
@@ -298,8 +306,8 @@ def clean_questions(raw: object) -> tuple[str, ...]:
     short and ending in "?". They are shown unverified, so their shape is
     kept tight: a statement posing as a question is dropped (#174, #194)."""
     out: list[str] = []
-    for x in clean_list(raw, "questions", MAX_QUESTIONS):
-        q = " ".join(clean_text(x, "question", MAX_QUESTION_CHARS).split())
+    for x in take(raw, "questions", MAX_QUESTIONS):
+        q = " ".join(clip(x, "question", MAX_QUESTION_CHARS).split())
         if not q:
             continue
         if not q.endswith("?"):
@@ -395,13 +403,13 @@ def exact_fields(raw: object, names: Sequence[str], what: str) -> dict[str, Any]
     """``raw`` as a dict with exactly ``names``, or refuse."""
     if not isinstance(raw, dict) or set(raw) != set(names):
         msg = f"{what} has the wrong fields"
-        raise AgentOutputError(msg)
+        raise SuspectOutputError(msg)
     return raw
 
 
 def nonempty_text(raw: object, what: str, limit: int) -> str:
-    """A clean, non-empty string of at most ``limit`` chars."""
-    text = clean_text(raw, what, limit)
+    """A clean, non-empty string, cut at a word past ``limit`` chars (#614)."""
+    text = clip(raw, what, limit)
     if not text:
         msg = f"{what} is empty"
         raise AgentOutputError(msg)
@@ -412,7 +420,7 @@ def cited_sources(raw: object, known: Mapping[str, str]) -> tuple[str, ...]:
     """1-5 cited refs, each an owner message the agent was shown, mapped to
     source ids (rule 6)."""
     cited = tuple(
-        clean_text(s, "source", 80) for s in clean_list(raw, "sources", MAX_SOURCES)
+        clean_text(s, "source", 80) for s in take(raw, "sources", MAX_SOURCES)
     )
     if not cited:
         msg = "a finding or point cites no source"
@@ -459,10 +467,10 @@ def parse_cost(raw: object, known: Mapping[str, str]) -> tuple[Cost, bool]:
     except (ValueError, TypeError):
         msg = "unknown cost level"
         raise AgentOutputError(msg) from None
-    text = " ".join(clean_text(data["text"], "cost text", MAX_COST_CHARS).split())
+    text = " ".join(clip(data["text"], "cost text", MAX_COST_CHARS).split())
     cited = tuple(
         clean_text(s, "source", 80)
-        for s in clean_list(data["sources"], "sources", MAX_SOURCES)
+        for s in take(data["sources"], "sources", MAX_SOURCES)
     )
     if not set(cited) <= set(known):
         msg = "cites a message that isn't the owner's in this thread"
@@ -503,9 +511,7 @@ def _option_and_held(raw: object, known: Mapping[str, str]) -> tuple[Option, boo
     name = " ".join(
         nonempty_text(data["name"], "option name", MAX_OPTION_NAME_CHARS).split()
     )
-    points = tuple(
-        _point(p, known) for p in clean_list(data["points"], "points", MAX_POINTS)
-    )
+    points = tuple(_point(p, known) for p in take(data["points"], "points", MAX_POINTS))
     if not points:
         msg = "an option has no points"
         raise AgentOutputError(msg)
@@ -560,8 +566,7 @@ def render_web(web: Sequence[WebSource]) -> str:
 def _pages(raw: object) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(
-            clean_text(p, "page", MAX_PAGE_CHARS)
-            for p in clean_list(raw, "pages", MAX_PAGES)
+            clean_text(p, "page", MAX_PAGE_CHARS) for p in take(raw, "pages", MAX_PAGES)
         )
     )
 
@@ -585,14 +590,17 @@ def parse_result(
         data = load_object(text, RESULT_SCHEMA["required"], "strategy research")
         data["pages"] = []
     pages = _pages(data["pages"])
-    summary = clean_text(data["summary"], "summary", MAX_SUMMARY_CHARS)
+    summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     findings = tuple(
         _finding(f, known_sources)
-        for f in clean_list(data["findings"], "findings", MAX_FINDINGS)
+        for f in take(data["findings"], "findings", MAX_FINDINGS)
     )
     parsed = [
         _option_and_held(o, known_sources)
-        for o in clean_list(data["options"], "options", MAX_OPTIONS)
+        for o in take(data["options"], "options", MAX_OPTIONS)
+        # An option with no points has nothing to weigh: it is dropped,
+        # and the rest of the result stands (#614; it used to refuse all).
+        if not (isinstance(o, dict) and o.get("points") == [])
     ]
     options = free_first([o for o, _ in parsed])
     costs_held = sum(held for _, held in parsed)
@@ -671,7 +679,17 @@ async def run[R: Reservation](
         if pages_allowed
         else "Pages: leave pages empty."
     )
-    response = await gateway.complete(
+    known = {**threads.owner_refs(thread), **{w.label: w.source_id for w in web}}
+    owner_text = " ".join(m.text for m in thread if m.role == "user")
+
+    def check(text: str) -> tuple[ResearchResult, tuple[str, ...]]:
+        result = parse_result(text, known, pages_allowed=pages_allowed)
+        questions = sourced_questions(result.questions, owner_text)
+        check_free_first(result.options, questions)
+        return result, questions
+
+    (result, questions), response = await complete_checked(
+        gateway,
         ModelRequest(
             owner_id=owner_id,
             role=Role.DEPARTMENT,
@@ -679,16 +697,10 @@ async def run[R: Reservation](
             messages=[Message(role="user", content="\n\n".join(parts))],
             effort=Effort.MEDIUM,
             response_schema=RESULT_SCHEMA,
-        )
+        ),
+        check,
+        "strategy research",
     )
-    if response.stop_reason != "end_turn":
-        msg = f"strategy research stopped early ({response.stop_reason})"
-        raise AgentOutputError(msg)
-    known = {**threads.owner_refs(thread), **{w.label: w.source_id for w in web}}
-    result = parse_result(response.text, known, pages_allowed=pages_allowed)
-    owner_text = " ".join(m.text for m in thread if m.role == "user")
-    questions = sourced_questions(result.questions, owner_text)
-    check_free_first(result.options, questions)
     return ResearchResult(
         summary=result.summary,
         findings=result.findings,

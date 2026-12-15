@@ -1,0 +1,28 @@
+{
+  "set": "output_limits",
+  "version": 1,
+  "note": "#614 quality set, fake provider, zero cost. Each case is a staging E2E prompt (#612) whose real-model answer was thrown away whole because one list or text ran past a cap the schema never stated. The department's answer is rebuilt in the shape the real model gave (real-shaped, oversize) and the case pins that a usable result now reaches the owner, trimmed to the stated cap. 'overflow' names the field that ran past its cap and 'given' how many entries or characters the answer had.",
+  "cases": [
+    {"id": "flight", "prompt": "When is my Orlando flight, and what is the booking reference?",
+     "department": "personal_finance", "overflow": "sources", "given": 9,
+     "staging_refusal": "sources has too many entries"},
+    {"id": "bills", "prompt": "Which bills or payments are due this week, going by my email?",
+     "department": "personal_finance", "overflow": "sources", "given": 7,
+     "staging_refusal": "sources has too many entries"},
+    {"id": "course-pricing", "prompt": "I want to sell an online course on personal finance for college students. What are my pricing options?",
+     "department": "strategy_research", "overflow": "options", "given": 8,
+     "staging_refusal": "options has too many entries"},
+    {"id": "newsletter-youtube", "prompt": "For my course business, should I start with a newsletter or a YouTube channel? Pick one.",
+     "department": "strategy_research", "overflow": "questions", "given": 7,
+     "staging_refusal": "questions has too many entries"},
+    {"id": "page-followup", "prompt": "Based on the page you read, would penetration pricing work for my course?",
+     "department": "strategy_research", "overflow": "empty_option", "given": 1,
+     "staging_refusal": "an option has no points"},
+    {"id": "long-move", "prompt": "A long, detailed move-planning request (see chat.spec.js 'long-move').",
+     "department": "life_admin", "overflow": "item_text", "given": 900,
+     "staging_refusal": "item text is too long"},
+    {"id": "eng-fix", "prompt": "Engineering fix request: the Decision Log screen shows raw task ids instead of the task titles. Please fix it so it shows the titles.",
+     "department": "engineering", "overflow": "area", "given": 140,
+     "staging_refusal": "area is too long"}
+  ]
+}

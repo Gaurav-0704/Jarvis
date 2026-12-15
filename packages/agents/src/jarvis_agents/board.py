@@ -37,11 +37,11 @@ from jarvis_agents import thread as threads
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
-    clean_list,
     clean_name,
     clean_text,
     load_object,
     quote,
+    take,
 )
 from jarvis_agents.roles import Role
 from jarvis_agents.strategy_research import (
@@ -231,7 +231,7 @@ def parse_view(text: str, member: Member, round_no: int, board: BoardInput) -> V
     )
     known = board.refs()
     points: list[BoardPoint] = []
-    for raw in clean_list(data["points"], "points", MAX_POINTS):
+    for raw in take(data["points"], "points", MAX_POINTS):
         p = exact_fields(raw, _POINT_FIELDS, "board point")
         try:
             stance = Stance(p["stance"])
@@ -240,7 +240,7 @@ def parse_view(text: str, member: Member, round_no: int, board: BoardInput) -> V
             raise AgentOutputError(msg) from None
         cited = [
             clean_text(s, "source", 80)
-            for s in clean_list(p["sources"], "sources", MAX_SOURCES)
+            for s in take(p["sources"], "sources", MAX_SOURCES)
         ]
         if not cited:
             msg = "a board point cites no source"
