@@ -85,6 +85,7 @@ Scope: open-source memory systems, research papers, benchmarks, commercial assis
 
 ## 3. Detailed notes: open-source systems
 ### 3.1 Mem0
+- **Version names:** the PyPI package is 2.x; Mem0's docs call the 2026 algorithm "v3" (hence the `oss-v2-to-v3` migration page). Both refer to the same release line, starting with 2.0.0.
 - **Repo:** `mem0ai/mem0`, Apache-2.0, ~70.5k stars. Python 2.2.1 (2026-09-25).
   - 2.0.0 (2026-04-16) was a redesign: "Single-pass ADD-only extraction. One LLM call per `add()`. No separate UPDATE/DELETE pass" ([v2.0.0 release](https://github.com/mem0ai/mem0/releases/tag/v2.0.0)) [V].
   - Graph memory was removed from the open-source SDK, and the Neo4j, Memgraph, Kuzu, AGE and Neptune drivers went with it ([migration](https://docs.mem0.ai/migration/oss-v2-to-v3.md)) [V].
