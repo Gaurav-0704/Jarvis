@@ -5,6 +5,7 @@
 // key) is saved to .state/credential.json, git-ignored and mode 0600, so every
 // later run signs in with the same passkey and can do step-ups on its own.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,7 +143,14 @@ export async function offscreenControls(page) {
  * a page link, a draft's text, a passkey's name), and they act only on
  * items that carry it: never on the owner's own items.
  */
-export const RUN = process.env.E2E_RUN ?? `e2e-${Date.now().toString(36)}`;
+export const RUN = process.env.E2E_RUN ?? `e2e-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+// A short or common marker could match the owner's own items.
+if (!/^e2e-[a-z0-9]{6,}(-[a-z0-9]{4,})?$/.test(RUN)) {
+  throw new Error('E2E_RUN must look like e2e-<at least 6 letters or digits>[-<suffix>], as a run generates it');
+}
+
+/** Text as a literal inside a RegExp. */
+export const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Thrown by a check that has nothing of its own to act on: recorded as skipped, not passed. */
 export class Skip extends Error {}
@@ -252,28 +260,40 @@ export async function snapshotSettings(page) {
  */
 export async function restoreSettings(page, snap) {
   const fixed = [];
-  await open(page, '/settings');
+  const errors = [];
+  // Every setting gets its try, even when an earlier one fails.
+  const attempt = async (what, step) => {
+    try {
+      await open(page, '/settings');
+      if (await step()) fixed.push(what);
+    } catch (e) {
+      errors.push(`${what}: ${String(e.message ?? e).split('\n')[0]}`);
+    }
+  };
   for (const name of SWITCHES) {
-    const sw = page.getByRole('switch', { name });
-    if ((await sw.isChecked()) !== snap.switches[name]) {
+    await attempt(name, async () => {
+      const sw = page.getByRole('switch', { name });
+      if ((await sw.isChecked()) === snap.switches[name]) return false;
       await sw.scrollIntoViewIfNeeded();
       await sw.click();
       await expect(sw).toBeChecked({ checked: snap.switches[name], timeout: 30_000 });
-      fixed.push(name);
-    }
+      return true;
+    });
   }
   for (const [field, button] of FIELDS) {
-    const input = page.getByLabel(field, { exact: true });
-    if ((await input.inputValue()) !== snap.fields[field]) {
+    await attempt(field, async () => {
+      const input = page.getByLabel(field, { exact: true });
+      if ((await input.inputValue()) === snap.fields[field]) return false;
       await input.scrollIntoViewIfNeeded();
       await input.fill(snap.fields[field]);
       await page.getByRole('button', { name: button }).click();
       await expect(page.getByRole('button', { name: button })).toBeDisabled({ timeout: 30_000 });
-      fixed.push(field);
-    }
+      return true;
+    });
   }
   const now = await snapshotSettings(page);
-  expect(now, 'settings after restore').toEqual(snap);
+  expect(now, `settings after restore${errors.length ? ` (errors: ${errors.join('; ')})` : ''}`).toEqual(snap);
+  if (errors.length) throw new Error(`settings match the snapshot, but restore steps failed: ${errors.join('; ')}`);
   return fixed;
 }
 

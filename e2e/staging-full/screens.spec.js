@@ -424,6 +424,16 @@ async function walk(view, rec) {
     await expect(page.getByRole('alert').first()).toBeVisible({ timeout: 15_000 });
     const why = await page.getByRole('alert').first().innerText();
     await input.fill(original);
+    // If the server ever took the bad value, put the original back and fail.
+    await page.reload();
+    await settle(page);
+    const saved = await page.getByLabel('Time zone', { exact: true }).inputValue();
+    if (saved !== original) {
+      await page.getByLabel('Time zone', { exact: true }).fill(original);
+      await page.getByRole('button', { name: 'Save time zone' }).click();
+      await expect(page.getByRole('button', { name: 'Save time zone' })).toBeDisabled({ timeout: 30_000 });
+      throw new Error(`the server saved the invalid time zone "${saved}"; restored "${original}"`);
+    }
     return why;
   }, { allow: [/4\d\d (PUT|PATCH|POST) \/settings/] });
 

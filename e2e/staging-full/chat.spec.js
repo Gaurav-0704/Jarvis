@@ -23,7 +23,7 @@ import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
 
-import { PHONE, RUN, STATE, approvalCard, closeView, guardSpend, open, recorder, settle, signedIn, skip } from './lib.js';
+import { PHONE, RUN, STATE, approvalCard, closeView, escapeRe, guardSpend, open, recorder, settle, signedIn, skip } from './lib.js';
 
 /** Someone in the owner's People, for the memory prompts (E2E_PERSON). */
 const PERSON = process.env.E2E_PERSON ?? 'Sam';
@@ -205,10 +205,15 @@ test('chat: real prompts on staging', async ({ browser }) => {
  */
 async function cleanup(page, taskIds) {
   const done = { held: 0, tasks: 0, commitments: 0, people: 0 };
+  const MAX = 25; // per loop: more means the page isn't changing
+  const bounded = (what, n) => {
+    if (n >= MAX) throw new Error(`cleanup: still finding ${what} after ${MAX} tries; stopped (${JSON.stringify(done)})`);
+  };
   for (const id of new Set(taskIds)) {
     await open(page, `/task/${id}`);
     const dismiss = page.getByRole('button', { name: /^Dismiss: / });
-    while (await dismiss.count()) {
+    for (let n = 0; await dismiss.count(); n += 1) {
+      bounded(`held items in task ${id}`, n);
       await dismiss.first().click();
       await settle(page);
       done.held += 1;
@@ -224,7 +229,8 @@ async function cleanup(page, taskIds) {
     ['Suggested', 'Dismiss'],
     ['Open', 'Complete'],
   ]) {
-    for (;;) {
+    for (let n = 0; ; n += 1) {
+      bounded(`${tab} commitments`, n);
       await open(page, '/commitments');
       await page.getByRole('tab', { name: tab, exact: true }).click();
       await settle(page);
@@ -235,9 +241,10 @@ async function cleanup(page, taskIds) {
       done.commitments += 1;
     }
   }
-  for (;;) {
+  for (let n = 0; ; n += 1) {
+    bounded('test contacts', n);
     await open(page, '/people');
-    const person = page.getByRole('button', { name: new RegExp(`^Person: .*${RUN}`) }).first();
+    const person = page.getByRole('button', { name: new RegExp(`^Person: .*${escapeRe(RUN)}`) }).first();
     if (!(await person.count())) break;
     await person.click();
     await settle(page);

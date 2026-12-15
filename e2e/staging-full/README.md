@@ -74,7 +74,7 @@ npx playwright test flows.spec.js
 - `STAGING_URL` points at another deployment.
 - `PROMPTS=bills,flight` runs only those prompts, plus the prompts they follow up on.
 - `E2E_PERSON` names someone in your People for the read-only "who is" prompt (default `Sam`).
-- `E2E_RUN` sets the run marker, for example to clean up after an interrupted run.
+- `E2E_RUN` sets the run marker (`e2e-` and at least 6 letters or digits, as a run prints it), for example to clean up after an interrupted run.
 - `CHAT_SUITE=chat-rerun` writes a partial rerun to its own result files.
 - `FLOW_DRAFT=0` skips the Gmail draft in a rerun of the flows suite.
 

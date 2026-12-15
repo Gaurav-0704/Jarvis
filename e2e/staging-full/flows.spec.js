@@ -32,6 +32,7 @@ import {
   STATE,
   approvalCard,
   closeView,
+  escapeRe,
   open,
   pendingApprovals,
   recorder,
@@ -76,7 +77,7 @@ test('flows: approvals, switches and settings on staging', async ({ browser }) =
     await check('email-reply-draft', async () => {
       if (process.env.FLOW_DRAFT === '0') skip('FLOW_DRAFT=0');
       await open(page, '/inbox');
-      await page.getByRole('button', { name: new RegExp(`^Email from .*: ${EMAIL_SUBJECT}`) }).first().click();
+      await page.getByRole('button', { name: new RegExp(`^Email from .*: ${escapeRe(EMAIL_SUBJECT)}`) }).first().click();
       await settle(page);
       await page.getByLabel('Reply text').fill(DRAFT_TEXT);
       await page.getByRole('button', { name: 'Propose draft' }).click();
@@ -146,6 +147,7 @@ test('flows: approvals, switches and settings on staging', async ({ browser }) =
       await open(page, '/approvals');
       const approves = page.getByRole('button', { name: /^Approve: / });
       expect(await approves.count(), 'exactly the one new approval').toBe(1);
+      expect(await approves.first().getAttribute('aria-label'), 'the new approval files a GitHub issue').toMatch(/GitHub|issue/i);
       await approves.first().click();
       await expect(page.getByText(DONE).first()).toBeVisible({ timeout: 120_000 });
       return (await page.getByText(DONE).first().innerText()).slice(0, 300);
@@ -297,26 +299,41 @@ test('flows: approvals, switches and settings on staging', async ({ browser }) =
       return `phone calls off; "Turn on emergency calls" ${turnOn ? 'offered (not pressed)' : 'not offered'}`;
     });
   } finally {
-    await closeView(view);
+    await closeView(view).catch(() => undefined);
     // ---------- Settings back to the snapshot, from a fresh sign-in ----------
     // A fresh context starts its passkey count from the clock, so its
     // step-ups (kill switch or outbound off) work whatever happened above.
-    if (snap) {
-      const fixer = { ...(await signedIn(browser, PHONE)), size: 'phone' };
-      try {
-        await rec.check(fixer, 'final-state-restored', async () => {
-          const fixed = await restoreSettings(fixer.page, snap);
-          await expect(fixer.page.getByText(/Phone calls: off/)).toBeVisible();
-          return fixed.length ? `restored: ${fixed.join(', ')}` : 'nothing to restore';
-        });
-      } finally {
-        await closeView(fixer);
-      }
+    // Whatever fails here, the report is still written.
+    try {
+      if (snap) await finalRestore(browser, rec, snap);
+      await notifications(rec);
+    } finally {
+      rec.save();
     }
-    await notifications(rec);
-    rec.save();
   }
 });
+
+/** Restore the settings from a fresh sign-in; a failed sign-in is recorded, not thrown. */
+async function finalRestore(browser, rec, snap) {
+  let fixer;
+  try {
+    fixer = { ...(await signedIn(browser, PHONE)), size: 'phone' };
+  } catch (e) {
+    const error = `couldn't sign in to restore the settings: ${String(e.message ?? e).split('\n')[0]}`;
+    rec.results.push({ suite: 'flows', size: 'phone', check: 'final-state-restored', status: 'fail', pass: false, error, bad: [], note: JSON.stringify(snap) });
+    console.log(`FAIL phone final-state-restored :: ${error}`);
+    return;
+  }
+  try {
+    await rec.check(fixer, 'final-state-restored', async () => {
+      const fixed = await restoreSettings(fixer.page, snap);
+      await expect(fixer.page.getByText(/Phone calls: off/)).toBeVisible();
+      return fixed.length ? `restored: ${fixed.join(', ')}` : 'nothing to restore';
+    });
+  } finally {
+    await closeView(fixer).catch(() => undefined);
+  }
+}
 
 /**
  * Notifications on, a test, then off. Web push doesn't work in an incognito
