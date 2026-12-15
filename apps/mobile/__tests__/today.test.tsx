@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ApiClient, CalendarEvent, Commitment, Me } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { guardianState, loadToday, localDay, needsYou } from '@/today/today';
+import { countText, guardianState, loadToday, localDay, needsYou } from '@/today/today';
 import { TodayScreen } from '@/today/TodayScreen';
 
 const mockPush = jest.fn();
@@ -63,6 +63,7 @@ function api(over: Partial<Record<keyof ApiClient, jest.Mock>> = {}) {
       event('x', new Date(2026, 11, 15, 11).toISOString(), { status: 'cancelled' }),
     ]),
     securityReport: jest.fn(async () => ({ open_findings: 0, kill_switch: false, audit_log_ok: true })),
+    outbound: jest.fn(async () => ({ stopped: false })),
     ...over,
   } as unknown as ApiClient;
 }
@@ -77,10 +78,23 @@ describe('loadToday', () => {
 
   it('keeps promises due today or earlier, soonest first; events today, not cancelled, by start', async () => {
     const d = await loadToday(api(), NOW);
-    expect(d.due!.map((c) => c.id)).toEqual(['late', 'today']);
+    expect(d.due!.items.map((c) => c.id)).toEqual(['late', 'today']);
     expect(d.events!.map((e) => e.id)).toEqual(['a', 'b']);
-    expect(d.suggested).toEqual({ count: 2, tasks: ['t1'] });
-    expect(needsYou(d)).toBe(2 + 2 + 2);
+    expect(d.suggested).toEqual({ count: 2, more: false, tasks: ['t1'] });
+    expect(needsYou(d)).toEqual({ count: 2 + 2 + 2, more: false });
+  });
+
+  it('asks the server for what is due by today, and says "50+" past a page', async () => {
+    const full = Array.from({ length: 50 }, (_, i) => commitment(`c${i}`, { due: '2026-12-01' }));
+    const a = api({ commitments: jest.fn(async () => ({ items: full, next_cursor: 'n' })) });
+    const d = await loadToday(a, NOW);
+    expect((a.commitments as unknown as jest.Mock).mock.calls[0][0]).toEqual({
+      status: 'open',
+      due_by: '2026-12-15',
+    });
+    expect(countText(d.due!)).toBe('50+');
+    expect(countText(d.suggested!)).toBe('50+');
+    expect(countText(needsYou(d))).toBe('102+');
   });
 
   it('asks the calendar for the local day', async () => {
@@ -104,20 +118,22 @@ describe('loadToday', () => {
     );
     expect(d.approvals).toBeNull();
     expect(d.guardian).toBeNull();
-    expect(d.due).toHaveLength(2);
+    expect(d.due!.count).toBe(2);
   });
 
   it('says the Guardian\u2019s state in words', () => {
-    expect(guardianState({ open_findings: 0, kill_switch: false, audit_log_ok: true })).toEqual({
-      level: 'calm',
-      text: 'All clear',
+    const calm = { open_findings: 0, kill_switch: false, audit_log_ok: true, outbound_stopped: false };
+    expect(guardianState(calm)).toEqual({ level: 'calm', text: 'All clear' });
+    expect(guardianState({ ...calm, open_findings: 3 }).text).toBe('3 findings to review');
+    expect(guardianState({ ...calm, kill_switch: true }).level).toBe('alert');
+    expect(guardianState({ ...calm, audit_log_ok: false }).text).toMatch(/activity log/);
+    // Stop outbound is never "All clear" (#633 review), and every condition is said.
+    expect(guardianState({ ...calm, outbound_stopped: true })).toEqual({
+      level: 'notice',
+      text: 'Outbound is stopped: nothing is sent',
     });
-    expect(guardianState({ open_findings: 3, kill_switch: false, audit_log_ok: true }).text).toBe(
-      '3 findings to review',
-    );
-    expect(guardianState({ open_findings: 0, kill_switch: true, audit_log_ok: true }).level).toBe('alert');
-    expect(guardianState({ open_findings: 0, kill_switch: false, audit_log_ok: false }).text).toMatch(
-      /activity log/,
+    expect(guardianState({ ...calm, outbound_stopped: true, open_findings: 1 }).text).toBe(
+      'Outbound is stopped: nothing is sent. 1 finding to review',
     );
   });
 });
@@ -153,6 +169,9 @@ describe('Today screen', () => {
       expect(screen.getByText('Event a')).toBeTruthy();
       expect(screen.queryByText('Event x')).toBeNull();
       expect(screen.getByText('All clear')).toBeTruthy();
+      // Counts are spoken (#633 review).
+      expect(screen.getByRole('button', { name: 'Approvals waiting, 2' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Suggestions to review, 2' })).toBeTruthy();
       await act(async () => {
         fireEvent.press(screen.getByRole('button', { name: /^Approvals waiting/ }));
       });
@@ -163,6 +182,14 @@ describe('Today screen', () => {
       expect(mockPush).toHaveBeenLastCalledWith({
         pathname: '/task/[id]',
         params: { id: 't1', focus: 'suggestions' },
+      });
+      // A promise due opens Commitments on Open, where it is (#633 review).
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: /^Sam promised you/ }));
+      });
+      expect(mockPush).toHaveBeenLastCalledWith({
+        pathname: '/tasks',
+        params: expect.objectContaining({ show: 'commitments', status: 'open' }),
       });
       await act(async () => {
         fireEvent.press(screen.getByRole('button', { name: /^All clear/ }));
@@ -185,4 +212,16 @@ describe('Today screen', () => {
     expect(screen.getByText('No promises due today')).toBeTruthy();
     expect(screen.getByText('Couldn\u2019t load the calendar')).toBeTruthy();
   });
+});
+
+it('says no task count when the suggestions came from no task', async () => {
+  await mount(
+    api({
+      commitments: jest.fn(async ({ status }: { status: string }) =>
+        status === 'open' ? page([]) : page([commitment('s1', { status: 'suggested' })]),
+      ),
+    }),
+  );
+  expect(screen.getByRole('button', { name: 'Suggestions to review, 1' })).toBeTruthy();
+  expect(screen.queryByText(/From \d+ task/)).toBeNull();
 });

@@ -10,13 +10,13 @@ import { Group } from '@/components/Group';
 import { ListRow } from '@/components/ListRow';
 import { Screen } from '@/components/Screen';
 import { formatTime } from '@/format';
-import { tabHref } from '@/navigation';
+import { commitmentsLink, tabHref } from '@/navigation';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import { space, tabularNumbers, type } from '@/themeTokens';
 
 import { promiseLine } from '../../app/(tabs)/commitments';
-import { guardianState, loadToday, localDay, needsYou } from './today';
+import { countText, guardianState, loadToday, localDay, needsYou } from './today';
 import type { TodayData } from './today';
 
 /** At most this many commitments and events on Today; the rest are a tap away. */
@@ -70,9 +70,11 @@ export function TodayScreen() {
               ? failed
                 ? 'Couldn\u2019t load today'
                 : 'Checking what needs you\u2026'
-              : count === 0
+              : count.count === 0
                 ? 'Nothing needs you right now'
-                : `${count} thing${count === 1 ? '' : 's'} need${count === 1 ? 's' : ''} you`}
+                : count.count === 1 && !count.more
+                  ? '1 thing needs you'
+                  : `${countText(count)} things need you`}
           </Text>
           <Text style={[type.callout, { color: t.muted }]}>
             {failed && !data
@@ -85,6 +87,11 @@ export function TodayScreen() {
           <ListRow
             title="Approvals waiting"
             subtitle={data?.approvals === null ? 'Couldn\u2019t load' : undefined}
+            // The count is in the label too: VoiceOver reads it (#633 review).
+            accessibilityLabel={labelled(
+              'Approvals waiting',
+              data?.approvals === null ? null : data?.approvals,
+            )}
             trailing={<Count n={data?.approvals ?? null} />}
             onPress={() => go('approvals')}
           />
@@ -93,28 +100,40 @@ export function TodayScreen() {
             subtitle={
               data?.suggested === null
                 ? 'Couldn\u2019t load'
-                : data?.suggested && data.suggested.count > 0
-                  ? `From ${data.suggested.tasks.length || 1} task${data.suggested.tasks.length === 1 ? '' : 's'}`
+                : data?.suggested && data.suggested.tasks.length > 0
+                  ? `From ${data.suggested.tasks.length} task${data.suggested.tasks.length === 1 ? '' : 's'}`
                   : undefined
             }
-            trailing={<Count n={data?.suggested?.count ?? null} />}
+            accessibilityLabel={labelled(
+              'Suggestions to review',
+              data?.suggested ? countText(data.suggested) : data?.suggested === null ? null : undefined,
+            )}
+            trailing={<Count n={data?.suggested ? countText(data.suggested) : null} />}
             onPress={() => {
               const only = data?.suggested?.tasks.length === 1 ? data.suggested.tasks[0] : undefined;
               if (only) router.push({ pathname: '/task/[id]', params: { id: only, focus: 'suggestions' } });
-              else router.push({ pathname: '/tasks', params: { show: 'commitments' } });
+              else router.push(commitmentsLink('suggested'));
             }}
           />
-          {(data?.due ?? []).slice(0, TODAY_ROWS).map((c, i, all) => (
+          {(data?.due?.items ?? []).slice(0, TODAY_ROWS).map((c, i, all) => (
             <ListRow
               key={c.id}
               title={`${promiseLine(c)}: ${c.what}`}
               subtitle={c.due! < today ? `Overdue since ${c.due}` : 'Due today'}
               trailing={c.due! < today ? <Badge label="Overdue" tone="warn" /> : undefined}
-              onPress={() => router.push({ pathname: '/tasks', params: { show: 'commitments' } })}
-              last={i === all.length - 1}
+              // Open promises, where this one is (#633 review: not Suggested).
+              onPress={() => router.push(commitmentsLink('open'))}
+              last={i === all.length - 1 && data!.due!.count <= TODAY_ROWS}
             />
           ))}
-          {data?.due && data.due.length === 0 ? <ListRow title="No promises due today" last /> : null}
+          {data?.due && data.due.count > TODAY_ROWS ? (
+            <ListRow
+              title={`All ${countText(data.due)} promises due`}
+              onPress={() => router.push(commitmentsLink('open'))}
+              last
+            />
+          ) : null}
+          {data?.due && data.due.count === 0 ? <ListRow title="No promises due today" last /> : null}
           {data && data.due === null ? <ListRow title={'Couldn\u2019t load promises due'} last /> : null}
         </Group>
 
@@ -179,11 +198,18 @@ export function TodayScreen() {
   );
 }
 
+/** A row's spoken label with its count: "Approvals waiting, 2". */
+function labelled(title: string, n: number | string | null | undefined): string {
+  if (n === null) return `${title}, couldn\u2019t load`;
+  return n === undefined ? title : `${title}, ${n}`;
+}
+
 /** A count for a row: a number, or nothing while it loads or can't. */
-function Count({ n }: { n: number | null }) {
+function Count({ n }: { n: number | string | null }) {
   const t = useTheme();
   if (n === null) return null;
-  return <Text style={[type.headline, tabularNumbers, { color: n > 0 ? t.text : t.muted }]}>{n}</Text>;
+  const zero = n === 0 || n === '0';
+  return <Text style={[type.headline, tabularNumbers, { color: zero ? t.muted : t.text }]}>{n}</Text>;
 }
 
 const styles = StyleSheet.create({

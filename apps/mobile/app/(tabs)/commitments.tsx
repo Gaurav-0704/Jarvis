@@ -48,10 +48,10 @@ export function dueValue(text: string): string | null | undefined {
  * promises and reminders (#74) to complete, and done ones to reopen (#366).
  * Nothing counts until you accept it.
  */
-export default function CommitmentsScreen() {
+export default function CommitmentsScreen({ initialFilter = 'suggested' }: { initialFilter?: CommitmentStatus } = {}) {
   const t = useTheme();
   const { call } = useAuth();
-  const [filter, setFilter] = useState<CommitmentStatus>('suggested');
+  const [filter, setFilter] = useState<CommitmentStatus>(initialFilter);
   const [error, setError] = useState<string | null>(null);
   const list = usePaged<Commitment, string>(filter, async (api, cursor) => {
     const page = await api.commitments({ status: filter, cursor });

@@ -95,6 +95,18 @@ export function inBar(tab: Tab, wide: boolean): boolean {
   return wide ? tab !== MORE : tab.group === 'bar';
 }
 
+/**
+ * A link to the Commitments segment of Tasks, on a filter. `at` makes each
+ * link a new navigation, so following it again (after switching segments)
+ * still opens it (#633 review).
+ */
+export function commitmentsLink(status: 'suggested' | 'open'): {
+  pathname: '/tasks';
+  params: { show: 'commitments'; status: string; at: string };
+} {
+  return { pathname: '/tasks', params: { show: 'commitments', status, at: String(Date.now()) } };
+}
+
 /** Where a screen's Back goes on phones when it has no history: a More
  * screen returns to More (#623), a hidden one to Tasks, a bar tab nowhere. */
 export function backTo(name: string): string | null {

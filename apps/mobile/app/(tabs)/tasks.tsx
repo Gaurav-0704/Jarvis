@@ -2,7 +2,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import type { Task, TaskStatus } from '@/api/client';
+import type { CommitmentStatus, Task, TaskStatus } from '@/api/client';
 import { CaptureBox } from '@/capture/CaptureBox';
 import { TodayRow } from '@/chat/TodayRow';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
@@ -18,6 +18,13 @@ import CommitmentsScreen from './commitments';
 export { CAPTURE_HELP, PLAIN_TASK_HELP } from '@/capture/CaptureBox';
 
 type Show = TaskStatus | 'all' | 'commitments';
+
+/** The Commitments filter a link asks for (`?status=open`), if a known one. */
+function commitmentFilter(status: string | undefined): CommitmentStatus | undefined {
+  return status === 'suggested' || status === 'open' || status === 'done' || status === 'dismissed'
+    ? status
+    : undefined;
+}
 
 const FILTERS: { label: string; value: Show }[] = [
   { label: 'Open', value: 'open' },
@@ -35,12 +42,17 @@ const FILTERS: { label: string; value: Show }[] = [
  */
 export default function TasksScreen() {
   const router = useRouter();
-  const { show } = useLocalSearchParams<{ show?: string }>();
+  const {
+    show,
+    status: linkStatus,
+    at,
+  } = useLocalSearchParams<{ show?: string; status?: string; at?: string }>();
   const [filter, setFilter] = useState<Show>(show === 'commitments' ? 'commitments' : 'open');
-  // Opened again with ?show=commitments while it was open: follow the link.
-  const [linked, setLinked] = useState(show);
-  if (show !== linked) {
-    setLinked(show);
+  // Every link is a new navigation (`at` changes, #633 review): follow it
+  // each time, even when the owner switched segments since the last one.
+  const [linked, setLinked] = useState(at);
+  if (at !== linked) {
+    setLinked(at);
     if (show === 'commitments') setFilter('commitments');
   }
   const status = filter === 'commitments' ? 'open' : filter;
@@ -55,7 +67,8 @@ export default function TasksScreen() {
     return (
       <Screen>
         <View style={styles.top}>{tabs}</View>
-        <CommitmentsScreen />
+        {/* A new link remounts it on the filter the link asks for. */}
+        <CommitmentsScreen key={linked ?? 'tab'} initialFilter={commitmentFilter(linkStatus)} />
       </Screen>
     );
   }

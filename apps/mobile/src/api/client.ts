@@ -861,7 +861,8 @@ export class ApiClient {
   }
 
   // Commitments (#52)
-  commitments(opts: { status?: CommitmentStatus; cursor?: string | null } = {}) {
+  /** ``due_by``: YYYY-MM-DD; only those due on or before it (Today). */
+  commitments(opts: { status?: CommitmentStatus; due_by?: string; cursor?: string | null } = {}) {
     return this.request<Page<Commitment>>('GET', `/commitments${qs(opts)}`);
   }
 

@@ -1,4 +1,5 @@
 import { act, fireEvent, screen } from '@testing-library/react-native';
+import { router } from 'expo-router';
 import { renderRouter } from 'expo-router/testing-library';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -219,6 +220,25 @@ describe('tab shell', () => {
   it('a link to Commitments opens the Tasks segment', async () => {
     await renderShell('/tasks?show=commitments');
     expect(screen.getByRole('tab', { name: 'Commitments' })).toBeSelected();
+  });
+
+  it('follows every Commitments link, on the filter it asks for (#633 review)', async () => {
+    await renderShell('/tasks?show=commitments&status=open&at=1');
+    const openSelected = () =>
+      screen.getAllByRole('tab', { name: 'Open' }).some((tab) => tab.props.accessibilityState?.selected);
+    expect(screen.getByRole('tab', { name: 'Commitments' })).toBeSelected();
+    expect(openSelected()).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Suggested' })).not.toBeSelected();
+    // The owner moves on, then follows the same kind of link again.
+    await act(async () => {
+      fireEvent.press(screen.getByRole('tab', { name: 'All' }));
+    });
+    expect(screen.queryByRole('tab', { name: 'Suggested' })).toBeNull();
+    await act(async () =>
+      router.push({ pathname: '/tasks', params: { show: 'commitments', status: 'open', at: '2' } }),
+    );
+    expect(screen.getByRole('tab', { name: 'Commitments' })).toBeSelected();
+    expect(openSelected()).toBe(true);
   });
 });
 
