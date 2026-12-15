@@ -4,8 +4,11 @@
 #
 #   powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-autostart.ps1
 #
+# If your stack runs in another WSL distro than "Ubuntu" (see `wsl -l -v`),
+# add -Distro <name>.
+#
 # What it creates: one task, "Jarvis start", for the current user only. When
-# you sign in, it runs `wsl.exe --exec bash <repo>/infra/laptop/autostart.sh`:
+# you sign in, it runs `wsl.exe -d <distro> --exec bash <repo>/infra/laptop/autostart.sh`:
 # no shell in between, and no login profile is loaded. autostart.sh waits for
 # Docker Desktop, then starts only the Jarvis containers Docker failed to
 # restart (it never recreates or reconfigures one). It runs only while you are
@@ -19,7 +22,9 @@
 # wait two or three minutes, then in WSL `docker ps` lists the jarvis-laptop
 # containers as Up, and ~/.jarvis/autostart.log says what was started.
 param(
-  [string]$Distro = "",
+  # The WSL distro that runs the stack (`wsl -l -v`): the start must come
+  # from the distro that owns the bind mounts, not whichever is the default.
+  [string]$Distro = "Ubuntu",
   [string]$TaskName = "Jarvis start"
 )
 $ErrorActionPreference = "Stop"
@@ -40,7 +45,7 @@ foreach ($bad in @("'", '"', '`', '$', '%')) {
     throw "The repo path must not contain the character $bad : $repo"
   }
 }
-if ($Distro -and $Distro -notmatch '^[A-Za-z0-9._-]+$') {
+if ($Distro -notmatch '^[A-Za-z0-9._-]+$') {
   throw "Unexpected WSL distribution name: $Distro"
 }
 
@@ -49,8 +54,7 @@ $drive = $repo.Substring(0, 1).ToLower()
 $wslRepo = "/mnt/$drive" + ($repo.Substring(2) -replace '\\', '/')
 $script = "$wslRepo/infra/laptop/autostart.sh"
 
-$wslArgs = @()
-if ($Distro) { $wslArgs += @("-d", $Distro) }
+$wslArgs = @("-d", $Distro)
 # --exec: bash runs directly with the script path as its only argument
 # (quoted, for a path with spaces); bash isn't a login shell.
 $wslArgs += @("--exec", "bash", ('"' + $script + '"'))
@@ -65,6 +69,6 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
   -Settings $settings -Principal $principal -Force | Out-Null
-Write-Output "Registered '$TaskName': at your sign-in, runs $script in WSL."
+Write-Output "Registered '$TaskName': at your sign-in, runs $script in WSL ($Distro)."
 Write-Output "Check it after your next restart: in WSL, docker ps and ~/.jarvis/autostart.log."
-Write-Output "To check now without starting anything: wsl.exe --exec bash `"$script`" --dry-run"
+Write-Output "To check now without starting anything: wsl.exe -d $Distro --exec bash `"$script`" --dry-run"

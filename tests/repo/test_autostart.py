@@ -38,7 +38,9 @@ case "$1" in
     [ "$4" = "label=com.docker.compose.project=jarvis-laptop" ] || exit 0
     grep -v '^$' "$state" | cut -d'|' -f1 ;;
   inspect)
-    if [ "$3" = '{{if .State.Health}}{{.State.Health.Status}}{{end}}' ]; then
+    if [[ "$3" == *working_dir* ]]; then
+      echo /home/owner/jarvis-host/infra/laptop
+    elif [ "$3" = '{{if .State.Health}}{{.State.Health.Status}}{{end}}' ]; then
       grep "^$4|" "$state" | cut -d'|' -f6
     else
       shift 3
@@ -62,6 +64,7 @@ esac
 """
 
 AFTER_REBOOT = [
+    "jarvis-laptop-tailscale-fed-1|tailscale-fed|false|unless-stopped|failed|",
     "jarvis-laptop-core-1|core|false|unless-stopped|failed|",
     "jarvis-laptop-redactor-1|redactor|false|unless-stopped|failed|healthy",
     "jarvis-laptop-tailscale-1|tailscale|false|unless-stopped|failed|",
@@ -101,16 +104,19 @@ def _run(
     return result, calls
 
 
-def test_after_a_reboot_it_starts_what_docker_could_not_db_first_core_last(
+def test_after_a_reboot_it_starts_what_docker_could_not_in_dependency_order(
     tmp_path: Path,
 ) -> None:
     result, calls = _run(tmp_path, AFTER_REBOOT)
     assert result.returncode == 0, result.stdout + result.stderr
+    # compose.yaml: migrate needs db, core needs migrate (and the redactor at
+    # run time), both tailnet sidecars need core.
     assert calls == [
         "jarvis-laptop-db-1",
         "jarvis-laptop-redactor-1",
-        "jarvis-laptop-tailscale-1",
         "jarvis-laptop-core-1",
+        "jarvis-laptop-tailscale-1",
+        "jarvis-laptop-tailscale-fed-1",
     ]
     assert "the laptop stack is back" in result.stdout
     log = (tmp_path / ".jarvis" / "autostart.log").read_text("utf-8")
@@ -153,6 +159,9 @@ def test_a_start_that_keeps_failing_exits_1_and_says_how_to_fix_it(
     result, calls = _run(tmp_path, state, JARVIS_AUTOSTART_TRIES="3")
     assert result.returncode == 1
     assert len(calls) == 3
+    # The fix by hand runs from the folder the stack was started from, never
+    # this checkout (its compose.yaml may be newer).
+    assert "cd /home/owner/jarvis-host/infra/laptop && docker compose" in result.stdout
     assert "up -d" in result.stdout
 
 
@@ -168,7 +177,37 @@ def test_dry_run_only_says_what_it_would_start(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, AFTER_REBOOT, args=("--dry-run",))
     assert result.returncode == 0
     assert calls == []
-    assert "would start jarvis-laptop-db-1" in result.stdout
+    would = [
+        line.split("would start ")[1]
+        for line in result.stdout.splitlines()
+        if "would start " in line
+    ]
+    assert would == [
+        "jarvis-laptop-db-1",
+        "jarvis-laptop-redactor-1",
+        "jarvis-laptop-core-1",
+        "jarvis-laptop-tailscale-1",
+        "jarvis-laptop-tailscale-fed-1",
+    ]
+
+
+def test_it_warns_when_run_in_a_distro_without_the_stacks_folder(
+    tmp_path: Path,
+) -> None:
+    # The fake labels say /home/owner/jarvis-host/infra/laptop, not here.
+    result, _ = _run(tmp_path, AFTER_REBOOT, WSL_DISTRO_NAME="jarvis-ci")
+    assert "(jarvis-ci) doesn't have" in result.stdout
+    assert "-Distro" in result.stdout
+
+
+def test_the_sidecars_wait_for_the_core_even_without_db(tmp_path: Path) -> None:
+    state = [
+        "jarvis-laptop-tailscale-1|tailscale|false|unless-stopped|failed|",
+        "jarvis-laptop-core-1|core|false|unless-stopped|failed|",
+        "jarvis-laptop-db-1|db|true|unless-stopped||healthy",
+    ]
+    _, calls = _run(tmp_path, state)
+    assert calls == ["jarvis-laptop-core-1", "jarvis-laptop-tailscale-1"]
 
 
 def test_another_project_is_never_touched(tmp_path: Path) -> None:

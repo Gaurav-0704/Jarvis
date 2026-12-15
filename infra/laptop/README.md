@@ -191,8 +191,11 @@ no phone access.
 Schedule the fix once, from your **main checkout**, in your own PowerShell
 (no admin; one task for your user):
 ```powershell
-powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-autostart.ps1
+powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-autostart.ps1 -Distro Ubuntu
 ```
+`-Distro` is the WSL distro your stack runs in (`wsl -l -v`; "Ubuntu" is the
+default). The start has to come from that distro, which owns the mounts, not
+from whichever distro is the default. If it runs elsewhere, the log warns.
 At every sign-in, the "Jarvis start" task runs `infra/laptop/autostart.sh` in
 WSL. The script waits for Docker Desktop, then starts only the Jarvis
 containers Docker meant to restart but couldn't, the database first. A start
@@ -206,8 +209,12 @@ After your next restart, sign in, wait two or three minutes, and check that
 `docker ps` lists the `jarvis-laptop` containers as Up. Remove the task with
 `Unregister-ScheduledTask -TaskName "Jarvis start" -Confirm:$false`.
 
-By hand, the same fix is:
-`docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d`.
+By hand, the same fix is, in WSL, from the folder your stack runs from (not
+the main checkout, whose `compose.yaml` may be newer):
+```bash
+cd ~/jarvis-host
+docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d
+```
 
 ## Test
 

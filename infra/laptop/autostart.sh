@@ -18,8 +18,10 @@
 #    restart but couldn't: restart policy unless-stopped or always, not
 #    running, and a start error recorded. A container you stopped yourself
 #    has no start error and is left alone.
-# 3. Starts them with `docker start`, the database first (and waits until it
-#    is healthy), the core last. A start is retried a few times, since the
+# 3. Starts them with `docker start` in the order compose.yaml needs: the
+#    database, the redactor (the core's model calls need it), the core, then
+#    the rest (the tailnet sidecars depend on the core). It waits for each one
+#    with a health check to be healthy. A start is retried a few times, since the
 #    mounts can take a moment. Nothing is recreated, rebuilt or reconfigured,
 #    so it doesn't matter which checkout this runs from.
 #
@@ -85,18 +87,29 @@ while IFS='|' read -r name service running policy failed; do
   [ "$failed" = failed ] || continue
   todo[$service]=$name
 done < <(docker inspect -f "$FORMAT" "${ids[@]}")
+# The folder the stack was started from (e.g. ~/jarvis-host/infra/laptop).
+# Not here means this is another WSL distro than the one that owns the
+# mounts, and a start from it can't share them again.
+wd=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "${ids[0]}" 2>/dev/null)
+if [ -n "$wd" ] && [ ! -d "$wd" ]; then
+  say "warning: the stack was started from $wd, which this WSL distro (${WSL_DISTRO_NAME:-unknown}) doesn't have; register the task with -Distro set to the distro that runs the stack"
+fi
 if [ "${#todo[@]}" -eq 0 ]; then
   say "every $PROJECT container Docker should run is running (or was stopped by you); nothing to do"
   exit 0
 fi
 
-# 3. Start them: the database first, the core last.
+# 3. Start them in the order compose.yaml needs (Compose's depends_on labels
+# can't be used: a `--no-deps` recreate leaves them empty): db, redactor,
+# core, then the rest, which depend on the core (tailscale, tailscale-fed).
+FIRST=(db redactor core)
 order=()
-[ -n "${todo[db]:-}" ] && order+=(db)
-for s in $(printf '%s\n' "${!todo[@]}" | sort); do
-  case "$s" in db | core) ;; *) order+=("$s") ;; esac
+for s in "${FIRST[@]}"; do
+  [ -n "${todo[$s]:-}" ] && order+=("$s")
 done
-[ -n "${todo[core]:-}" ] && order+=(core)
+for s in $(printf '%s\n' "${!todo[@]}" | sort); do
+  case " ${FIRST[*]} " in *" $s "*) ;; *) order+=("$s") ;; esac
+done
 
 start() {  # start one container, retrying while the mounts come back
   local name=$1 try out
@@ -127,13 +140,15 @@ fi
 failed=0
 for s in "${order[@]}"; do
   if start "${todo[$s]}"; then
-    [ "$s" = db ] && healthy "${todo[$s]}"
+    healthy "${todo[$s]}"
   else
     failed=1
   fi
 done
 if [ "$failed" = 1 ]; then
-  say "some containers did not start; run: docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d"
+  # From the stack's own folder, never this checkout (its compose.yaml may
+  # be newer).
+  say "some containers did not start; in WSL run: cd ${wd:-~/jarvis-host/infra/laptop} && docker compose -f compose.yaml --env-file ~/.jarvis/laptop.env up -d"
   exit 1
 fi
 say "the laptop stack is back"
