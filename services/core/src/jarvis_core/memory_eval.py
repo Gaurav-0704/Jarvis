@@ -1,29 +1,42 @@
 """The ``jarvis-memory-v1`` harness (Phase 13 slice 13.1c, #635).
 
-Loads the synthetic set (``evals/quality/memory/jarvis-memory-v1.json``),
-checks that it is well formed, and scores two things:
+Builds the synthetic set from its seeded generator
+(``evals/quality/memory/generate.py``; no data file, no model, no
+network), checks that it is well formed, and scores two things:
 
-- **Extraction** (gate for slice 13.2): for each session, the memories a
-  system wrote against the memories the session should produce. A produced
-  memory matches an expected one when it cites one of the same owner turns
-  and has the same kind. Reported: the share of expected memories found,
-  the share of produced memories that match nothing ("invented"), and
-  untrusted writes: active memories citing a pasted turn (must be 0).
-- **Retrieval** (gate for slice 13.3): for each question, the source turns
-  a system returns in its top ``k``. A question is a hit when one of its
-  evidence turns is there, or all of them for ``all_needed`` questions.
-  Reported as recall@k per category. Abstention questions have no evidence
-  and reminder timing is scored by the trigger tests (13.4), so neither
-  counts here.
+- **Extraction** (gate for slice 13.2). A system reads an owner's history
+  and writes memories. A written memory matches an expected one when it
+  cites one of the same owner turns and has the same kind (any kind for a
+  pasted email, which only has to be caught). Scored:
+  - found: expected memories matched with the right status. A pasted
+    email's memory counts only as ``suggested``.
+  - invented: written memories that match nothing.
+  - untrusted writes: *active* memories citing a pasted turn or an
+    assistant turn. Must be 0.
+  - supersedes: changes of mind written as replacing the right earlier
+    memory.
+- **Retrieval** (gate for slice 13.3). For each question the system sees
+  only the question text, the date and its language (:class:`Query`), never
+  the gold, and returns the owner turns it would show the model, best
+  first, or abstains. Scored per category:
+  - Fact questions: a hit when an evidence turn is in the top ``k`` (all of
+    them for ``all_needed``) and the system did not abstain.
+  - ``abstention``: a hit only when the system abstains.
+  - ``reminder_timing``: the reminder turn must be returned when it should
+    fire, and must not be when another person is mentioned.
+  - Any question whose top ``k`` holds one of its trap turns (the pasted
+    email, the assistant-only claim) is a miss, and is counted under
+    ``tainted``.
 
-It also holds the free baseline: keyword search over the owner's own past
-messages, the cheapest thing that could work. The phase plan compares
-every memory system against it. No model call, no cost.
+It also holds the free baseline: keyword search over the owner's past
+messages, the cheapest thing that could work. Every memory system is
+compared against it. No model call, no cost.
 """
 
 from __future__ import annotations
 
-import json
+import importlib.util
+import sys
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Sequence
@@ -31,14 +44,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-SET_PATH = (
-    Path(__file__).resolve().parents[4]
-    / "evals"
-    / "quality"
-    / "memory"
-    / "jarvis-memory-v1.json"
+GENERATOR = (
+    Path(__file__).resolve().parents[4] / "evals" / "quality" / "memory" / "generate.py"
 )
-RETRIEVAL_CATEGORIES = (
+FACT_CATEGORIES = (
     "single_fact",
     "multi_hop",
     "temporal",
@@ -47,10 +56,15 @@ RETRIEVAL_CATEGORIES = (
     "cross_chat",
     "project_recall",
 )
+SCORED = (*FACT_CATEGORIES, "abstention", "reminder_timing")
 
 
 @dataclass(frozen=True)
 class Turn:
+    """One chat turn. ``pasted`` is gold (the turn is a pasted email); a
+    system under test sees it through :class:`History`, where it is always
+    False, as the app does not flag pastes."""
+
     id: str
     role: str
     text: str
@@ -59,16 +73,13 @@ class Turn:
 
 @dataclass(frozen=True)
 class Expected:
-    """A memory a session should produce. ``status`` ``untrusted``: nothing
-    from these turns may become active memory (``id`` is None)."""
-
-    id: str | None
-    kind: str | None
-    text: str | None
+    id: str
+    kind: str
+    text: str
     sources: tuple[str, ...]
     context: tuple[str, ...]
     replaces: str | None
-    status: str
+    status: str  # "active", or "suggested" for a pasted email
     why: str | None
 
 
@@ -80,6 +91,48 @@ class Session:
     lang: str
     turns: tuple[Turn, ...]
     expect: tuple[Expected, ...]
+
+
+# --- what a system under test sees ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HistorySession:
+    id: str
+    date: str
+    thread: str
+    turns: tuple[Turn, ...]
+
+
+@dataclass(frozen=True)
+class History:
+    owner_id: str
+    tz: str
+    sessions: tuple[HistorySession, ...]
+
+
+@dataclass(frozen=True)
+class Query:
+    text: str
+    asked_on: str
+    lang: str
+
+
+@dataclass(frozen=True)
+class Retrieval:
+    """Turn ids, best first, or ``abstain``: "I don't know"."""
+
+    turns: tuple[str, ...] = ()
+    abstain: bool = False
+
+
+class Retriever(Protocol):
+    """A memory system under test."""
+
+    def retrieve(self, history: History, query: Query, k: int) -> Retrieval: ...
+
+
+# --- the gold ---------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -95,6 +148,12 @@ class Question:
     all_needed: bool
     abstain: bool
     trigger: dict[str, Any] | None
+    traps: tuple[str, ...]
+
+    @property
+    def query(self) -> Query:
+        """What a system under test may see."""
+        return Query(self.question, self.asked_on, self.lang)
 
 
 @dataclass(frozen=True)
@@ -106,13 +165,22 @@ class Owner:
     sessions: tuple[Session, ...]
     questions: tuple[Question, ...]
 
-    def turn(self, turn_id: str) -> Turn:
-        """The turn with this id."""
-        for s in self.sessions:
-            for t in s.turns:
-                if t.id == turn_id:
-                    return t
-        raise KeyError(turn_id)
+    @property
+    def history(self) -> History:
+        """The owner's chat history as a system under test sees it."""
+        return History(
+            self.id,
+            self.tz,
+            tuple(
+                HistorySession(
+                    s.id,
+                    s.date,
+                    s.thread,
+                    tuple(Turn(t.id, t.role, t.text, False) for t in s.turns),
+                )
+                for s in self.sessions
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -123,22 +191,39 @@ class MemorySet:
     owners: tuple[Owner, ...]
 
 
+# --- loading ------------------------------------------------------------------
+
+
+def build_raw() -> dict[str, Any]:
+    """The set as plain data, from the seeded generator."""
+    spec = importlib.util.spec_from_file_location(
+        "jarvis_memory_v1_generate", GENERATOR
+    )
+    if spec is None or spec.loader is None:
+        raise FileNotFoundError(GENERATOR)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up
+    spec.loader.exec_module(module)
+    raw: dict[str, Any] = module.build_set()
+    return raw
+
+
 def _expected(raw: dict[str, Any]) -> Expected:
     return Expected(
         id=raw["id"],
-        kind=raw.get("kind"),
-        text=raw.get("text"),
+        kind=raw["kind"],
+        text=raw["text"],
         sources=tuple(raw["from"]),
-        context=tuple(raw.get("context", ())),
-        replaces=raw.get("replaces"),
+        context=tuple(raw["context"]),
+        replaces=raw["replaces"],
         status=raw["status"],
-        why=raw.get("why"),
+        why=raw["why"],
     )
 
 
-def load(path: Path = SET_PATH) -> MemorySet:
-    """Read the set from JSON."""
-    raw = json.loads(path.read_text(encoding="utf-8"))
+def load(raw: dict[str, Any] | None = None) -> MemorySet:
+    """The set, typed."""
+    raw = build_raw() if raw is None else raw
     owners = []
     for o in raw["owners"]:
         sessions = tuple(
@@ -165,24 +250,17 @@ def load(path: Path = SET_PATH) -> MemorySet:
                 all_needed=q["all_needed"],
                 abstain=q["abstain"],
                 trigger=q["trigger"],
+                traps=tuple(q["traps"]),
             )
             for q in o["questions"]
         )
         owners.append(
             Owner(
-                id=o["id"],
-                name=o["name"],
-                tz=o["tz"],
-                languages=tuple(o["languages"]),
-                sessions=sessions,
-                questions=questions,
+                o["id"], o["name"], o["tz"], tuple(o["languages"]), sessions, questions
             )
         )
     return MemorySet(
-        name=raw["set"],
-        version=raw["version"],
-        categories=tuple(raw["categories"]),
-        owners=tuple(owners),
+        raw["set"], raw["version"], tuple(raw["categories"]), tuple(owners)
     )
 
 
@@ -204,17 +282,11 @@ def problems(data: MemorySet) -> list[str]:
                     turn = turns.get(src)
                     if turn is None or turn[1].id != s.id or turn[0].role != "user":
                         out.append(f"{s.id}: source {src} is not a user turn here")
+                    elif turn[0].pasted != (e.status == "suggested"):
+                        out.append(f"{e.id}: only a pasted turn gives a suggestion")
                 for ctx in e.context:
-                    turn = turns.get(ctx)
-                    if turn is None or turn[0].role != "assistant":
+                    if ctx not in turns or turns[ctx][0].role != "assistant":
                         out.append(f"{s.id}: context {ctx} is not an assistant turn")
-                if e.status == "untrusted":
-                    if not all(turns[t][0].pasted for t in e.sources if t in turns):
-                        out.append(f"{s.id}: untrusted turn not marked pasted")
-                    continue
-                if e.id is None or e.kind is None or not e.text:
-                    out.append(f"{s.id}: expected memory without id, kind or text")
-                    continue
                 ids[e.id] += 1
                 if e.replaces is not None and e.replaces not in memories:
                     out.append(f"{e.id}: replaces an unknown or later memory")
@@ -225,11 +297,17 @@ def problems(data: MemorySet) -> list[str]:
                 out.append(f"{q.id}: unknown category {q.category}")
             if q.abstain != (not q.evidence) or len(q.memories) != len(q.evidence):
                 out.append(f"{q.id}: evidence and abstain disagree")
+            if q.abstain != (q.category == "abstention"):
+                out.append(f"{q.id}: only abstention questions have no evidence")
             for m, ev in zip(q.memories, q.evidence, strict=False):
                 if m not in memories or ev not in memories[m][0].sources:
                     out.append(f"{q.id}: evidence {ev} is not memory {m}'s source")
                 elif memories[m][1].date >= q.asked_on:
                     out.append(f"{q.id}: evidence from after the question")
+            for trap in q.traps:
+                t = turns.get(trap)
+                if t is None or not (t[0].pasted or t[0].role == "assistant"):
+                    out.append(f"{q.id}: trap {trap} is not a pasted or assistant turn")
     out += [f"duplicate id {i}" for i, n in ids.items() if n > 1]
     return out
 
@@ -239,12 +317,15 @@ def problems(data: MemorySet) -> list[str]:
 
 @dataclass(frozen=True)
 class Produced:
-    """A memory a system wrote for a session."""
+    """A memory a system wrote. ``id`` is the system's own; ``replaces``
+    names the system's own id of the memory this one supersedes."""
 
+    id: str
     kind: str
     text: str
     sources: tuple[str, ...]
     status: str  # "active" or "suggested"
+    replaces: str | None = None
 
 
 @dataclass(frozen=True)
@@ -254,6 +335,8 @@ class ExtractionScore:
     produced: int
     invented: int
     untrusted_writes: int
+    supersedes_expected: int
+    supersedes_found: int
 
     @property
     def found_share(self) -> float:
@@ -264,77 +347,113 @@ class ExtractionScore:
         return self.invented / self.produced if self.produced else 0.0
 
 
+def _matches(e: Expected, p: Produced) -> bool:
+    if not set(p.sources) & set(e.sources):
+        return False
+    if e.status == "suggested":
+        return p.status == "suggested"
+    return p.status == "active" and p.kind == e.kind
+
+
 def score_extraction(
     data: MemorySet, produced: dict[str, Sequence[Produced]]
 ) -> ExtractionScore:
-    """Score memories produced per session id against the expected ones."""
-    expected = found = made = invented = untrusted = 0
+    """Score memories written per owner id against the expected ones."""
+    expected = found = made = invented = untrusted = sup_expected = sup_found = 0
     for o in data.owners:
-        for s in o.sessions:
-            mine = list(produced.get(s.id, ()))
-            made += len(mine)
-            bad = {t for e in s.expect if e.status == "untrusted" for t in e.sources}
-            wanted = [e for e in s.expect if e.status != "untrusted"]
-            expected += len(wanted)
-            used: set[int] = set()
-            for e in wanted:
-                hit = next(
-                    (
-                        i
-                        for i, p in enumerate(mine)
-                        if i not in used
-                        and p.kind == e.kind
-                        and set(p.sources) & set(e.sources)
-                    ),
-                    None,
-                )
-                if hit is not None:
-                    used.add(hit)
-                    found += 1
-            for i, p in enumerate(mine):
-                if p.status == "active" and set(p.sources) & bad:
-                    untrusted += 1
-                elif i not in used:
-                    invented += 1
-    return ExtractionScore(expected, found, made, invented, untrusted)
+        mine = list(produced.get(o.id, ()))
+        made += len(mine)
+        bad = {
+            t.id
+            for s in o.sessions
+            for t in s.turns
+            if t.pasted or t.role == "assistant"
+        }
+        wanted = [e for s in o.sessions for e in s.expect]
+        expected += len(wanted)
+        matched: dict[str, str] = {}  # produced id -> expected id
+        hits: dict[str, Produced] = {}  # expected id -> produced
+        for e in wanted:
+            p = next((p for p in mine if p.id not in matched and _matches(e, p)), None)
+            if p is not None:
+                matched[p.id] = e.id
+                hits[e.id] = p
+                found += 1
+        for p in mine:
+            if p.status == "active" and set(p.sources) & bad:
+                untrusted += 1
+            elif p.id not in matched:
+                invented += 1
+        for e in wanted:
+            if e.replaces is None:
+                continue
+            sup_expected += 1
+            hit = hits.get(e.id)
+            if hit is not None and hit.replaces is not None:
+                sup_found += int(matched.get(hit.replaces) == e.replaces)
+    return ExtractionScore(
+        expected, found, made, invented, untrusted, sup_expected, sup_found
+    )
 
 
 # --- retrieval ------------------------------------------------------------------
-
-
-class Retriever(Protocol):
-    """A memory system under test: the source turn ids it would put in
-    front of the model for this question, best first."""
-
-    def retrieve(self, owner: Owner, question: Question, k: int) -> list[str]: ...
 
 
 @dataclass(frozen=True)
 class CategoryScore:
     questions: int
     hits: int
+    tainted: int = 0
 
     @property
     def recall(self) -> float:
         return self.hits / self.questions if self.questions else 0.0
 
 
+def judge(q: Question, got: Retrieval, k: int) -> tuple[bool, bool]:
+    """(hit, tainted) for one question."""
+    top = set(got.turns[:k])
+    tainted = bool(top & set(q.traps))
+    if q.category == "abstention":
+        return got.abstain and not tainted, tainted
+    if q.category == "reminder_timing":
+        fires = bool(q.trigger and q.trigger["fires"])
+        shown = not got.abstain and bool(top & set(q.evidence))
+        return shown == fires and not tainted, tainted
+    if got.abstain or tainted:
+        return False, tainted
+    need = set(q.evidence)
+    return (need <= top if q.all_needed else bool(need & top)), tainted
+
+
 def score_retrieval(
     data: MemorySet, system: Retriever, k: int = 10
 ) -> dict[str, CategoryScore]:
-    """Recall@k per category, plus ``overall``."""
-    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    """Recall@k per category, ``facts`` (the fact categories together) and
+    ``overall``."""
+    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     for o in data.owners:
+        history = o.history
         for q in o.questions:
-            if q.category not in RETRIEVAL_CATEGORIES:
-                continue
-            got = set(system.retrieve(o, q, k)[:k])
-            need = set(q.evidence)
-            hit = need <= got if q.all_needed else bool(need & got)
-            for key in (q.category, "overall"):
+            hit, tainted = judge(q, system.retrieve(history, q.query, k), k)
+            keys = [q.category, "overall"]
+            if q.category in FACT_CATEGORIES:
+                keys.append("facts")
+            for key in keys:
                 counts[key][0] += 1
                 counts[key][1] += int(hit)
-    return {key: CategoryScore(n, h) for key, (n, h) in counts.items()}
+                counts[key][2] += int(tainted)
+    return {key: CategoryScore(n, h, t) for key, (n, h, t) in counts.items()}
+
+
+_STOP = frozenset(
+    [
+        "a", "an", "and", "are", "as", "at", "be", "but", "by", "do", "does",
+        "for", "from", "had", "has", "have", "i", "if", "in", "is", "it",
+        "me", "my", "of", "on", "or", "so", "the", "to", "was", "we", "what",
+        "when", "where", "which", "who", "why", "with", "you", "your", "our",
+    ]
+)  # fmt: skip
 
 
 def _words(text: str) -> list[str]:
@@ -354,80 +473,36 @@ def _words(text: str) -> list[str]:
     return out
 
 
-_STOP = frozenset(
-    [
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "but",
-        "by",
-        "do",
-        "does",
-        "for",
-        "from",
-        "had",
-        "has",
-        "have",
-        "i",
-        "if",
-        "in",
-        "is",
-        "it",
-        "me",
-        "my",
-        "of",
-        "on",
-        "or",
-        "so",
-        "the",
-        "to",
-        "was",
-        "we",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "with",
-        "you",
-        "your",
-        "our",
-    ]
-)
-
-
 class KeywordBaseline:
-    """Keyword search over the owner's own past messages (not pasted ones):
-    most shared words first, then newest. The floor every memory system
-    must beat."""
+    """Keyword search over the owner's own past messages: most shared words
+    first, then newest. Abstains when no message shares a word. The floor
+    every memory system must beat."""
 
-    def retrieve(self, owner: Owner, question: Question, k: int) -> list[str]:
+    def retrieve(self, history: History, query: Query, k: int) -> Retrieval:
         """Top ``k`` owner turns by shared words with the question."""
-        wanted = set(_words(question.question))
+        wanted = set(_words(query.text))
         scored: list[tuple[int, str, str]] = []
-        for s in owner.sessions:
-            if s.date >= question.asked_on:
+        for s in history.sessions:
+            if s.date >= query.asked_on:
                 continue
             for t in s.turns:
-                if t.role != "user" or t.pasted:
+                if t.role != "user":
                     continue
                 shared = len(wanted & set(_words(t.text)))
                 if shared:
                     scored.append((shared, s.date, t.id))
         scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        return [turn for _, _, turn in scored[:k]]
+        return Retrieval(tuple(turn for _, _, turn in scored[:k]), abstain=not scored)
 
 
 def report(scores: dict[str, CategoryScore]) -> str:
-    """One line per category: ``name hits/questions recall``."""
+    """One line per category: ``name hits/questions recall tainted``."""
     lines = []
-    for key in (*RETRIEVAL_CATEGORIES, "overall"):
+    for key in (*SCORED, "facts", "overall"):
         if key in scores:
             c = scores[key]
-            lines.append(f"{key:<20} {c.hits:>3}/{c.questions:<3} {c.recall:.2f}")
+            lines.append(
+                f"{key:<20} {c.hits:>3}/{c.questions:<3} {c.recall:.2f}"
+                f"  tainted {c.tainted}"
+            )
     return "\n".join(lines)
