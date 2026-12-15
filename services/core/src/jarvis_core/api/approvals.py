@@ -21,13 +21,15 @@ from sqlalchemy import select
 
 from jarvis_core import approvals
 from jarvis_core.api.common import Cursor, Limit, Page, keyset_desc, not_found, page_of
+from jarvis_core.api.sources import links
+from jarvis_core.api.tasks import VerificationOut, verification_out
 from jarvis_core.auth.deps import (
     CurrentPrincipal,
     DbSession,
     SettingsDep,
     require_principal,
 )
-from jarvis_core.db.models import Approval
+from jarvis_core.db.models import Approval, Verification
 
 router = APIRouter(
     prefix="/approvals", tags=["approvals"], dependencies=[Depends(require_principal)]
@@ -82,6 +84,10 @@ class ApprovalOut(BaseModel):
     created_at: datetime
     expires_at: datetime | None
     decided_at: datetime | None
+    # The verifier result for the proposal that made this approval (Phase 12
+    # D4), read-only; null when it wasn't verified. Shown on the card, never
+    # part of what the passkey signs.
+    verification: VerificationOut | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -116,7 +122,8 @@ def list_approvals(
         if row.status == "pending" and row.seen_at is None:
             row.seen_at = now
     db.flush()
-    return Page[ApprovalOut].model_validate(page_of(rows, limit, ApprovalOut))
+    page = Page[ApprovalOut].model_validate(page_of(rows, limit, ApprovalOut))
+    return _with_verifications(db, principal.user_id, shown, page)
 
 
 @router.get("/{approval_id}")
@@ -135,7 +142,42 @@ def get_approval(
     if row.seen_at is None:
         row.seen_at = datetime.now(UTC)
         db.flush()
-    return ApprovalOut.model_validate(row)
+    return _one(db, principal.user_id, row)
+
+
+def _with_verifications(
+    db: DbSession, owner_id: uuid.UUID, rows: list[Approval], page: Page[ApprovalOut]
+) -> Page[ApprovalOut]:
+    """Fill in each approval's verification (Phase 12 D4): one query, and
+    only the caller's own verifications (the key is the same owner's too)."""
+    wanted = {r.id: r.verification_id for r in rows if r.verification_id is not None}
+    if not wanted:
+        return page
+    found = {
+        v.id: v
+        for v in db.scalars(
+            select(Verification).where(
+                Verification.owner_id == owner_id,
+                Verification.id.in_(set(wanted.values())),
+            )
+        )
+    }
+    cited = links(
+        db,
+        owner_id,
+        (s for v in found.values() for c in v.claims for s in c["sources"]),
+    )
+    for item in page.items:
+        vid = wanted.get(item.id)
+        v = found.get(vid) if vid is not None else None
+        if v is not None:
+            item.verification = verification_out(v, cited)
+    return page
+
+
+def _one(db: DbSession, owner_id: uuid.UUID, row: Approval) -> ApprovalOut:
+    page = Page[ApprovalOut](items=[ApprovalOut.model_validate(row)], next_cursor=None)
+    return _with_verifications(db, owner_id, [row], page).items[0]
 
 
 def _fail(exc: approvals.ApprovalError) -> HTTPException:
@@ -203,7 +245,7 @@ def approve_verify(
         # second try with it), the failed-assertion audit entry, an expiry.
         db.commit()
         raise _fail(exc) from None
-    return ApprovalOut.model_validate(row)
+    return _one(db, principal.user_id, row)
 
 
 @router.post("/{approval_id}/reject")
@@ -216,7 +258,7 @@ def reject_approval(
     except approvals.ApprovalError as exc:
         db.commit()  # an expiry found here is kept
         raise _fail(exc) from None
-    return ApprovalOut.model_validate(row)
+    return _one(db, principal.user_id, row)
 
 
 @router.post("/{approval_id}/propose-again")
@@ -230,4 +272,4 @@ def propose_again(
         row = approvals.propose_again(db, principal, approval_id)
     except approvals.ApprovalError as exc:
         raise _fail(exc) from None
-    return ApprovalOut.model_validate(row)
+    return _one(db, principal.user_id, row)

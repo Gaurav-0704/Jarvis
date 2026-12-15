@@ -78,7 +78,10 @@ async function screen(view, name, body) {
       await body();
       await settle(page);
     } catch (e) {
-      error = String(e.message ?? e).split('\n')[0].slice(0, 300);
+      // The first line, and which locator failed (Playwright puts it below).
+      const lines = String(e.message ?? e).split('\n');
+      const where = lines.find((l) => /Locator:/.test(l)) ?? '';
+      error = `${lines[0]} ${where.trim()}`.slice(0, 300);
     }
     await page.screenshot({ path: shot, fullPage: false }).catch(() => undefined);
     const seen = watcher.take();
@@ -257,19 +260,50 @@ async function run(browser) {
   });
 
   await screen(phone, 'approvals', async () => {
+    // Summaries only (Phase 12 D10): no Approve or Reject in the list.
     await open(p, '/approvals');
-    await expect(p.getByRole('button', { name: /^Approve: / })).toHaveCount(2, { timeout: 15_000 });
+    await expect(p.getByRole('button', { name: /^Open approval: / })).toHaveCount(2, { timeout: 15_000 });
+    await expect(p.getByRole('button', { name: /^Approve: / })).toHaveCount(0);
+    await expect(p.getByRole('button', { name: /^Reject: / })).toHaveCount(0);
+  });
+
+  await screen(phone, 'approval-card', async () => {
+    await p.getByRole('button', { name: /^Open approval: / }).first().click();
+    await expect(p).toHaveURL(/\/app\/approval\/[0-9a-f-]+$/);
+    // Above the buttons: risk in words, the verifier result, the labelled
+    // diff, what will not happen, expiry; Details under the diff.
+    // The list stays mounted behind the card: look inside the card only.
+    const card = p.getByTestId('approval-scroll');
+    await expect(card.getByText(/^(Low|Medium|High) risk$/)).toBeVisible();
+    await expect(card.getByText('Not verified')).toBeVisible();
+    await expect(card.getByTestId('approval-diff')).toBeVisible();
+    await expect(card.getByText(/^\+ https:\/\/example\./)).toBeVisible();
+    await expect(card.getByText(/Nothing is sent to these pages/)).toBeVisible();
+    await expect(card.getByText(/^Expires /)).toBeVisible();
+    await expect(card.getByText('Action: web.fetch')).toBeVisible();
+    const approve = p.getByRole('button', { name: /^Approve: / });
+    const diff = await p.getByTestId('approval-diff').boundingBox();
+    const button = await approve.boundingBox();
+    if (!diff || !button || button.y < diff.y) throw new Error('Approve is not after the diff');
+    // Enabled once the whole card has been on screen.
+    await p.getByTestId('approval-scroll').evaluate((e) => e.scrollTo(0, e.scrollHeight));
+    await expect(approve).toBeEnabled();
   });
 
   await screen(phone, 'approval-approve', async () => {
-    await p.getByRole('button', { name: /^Approve: / }).first().click();
+    await p.getByRole('button', { name: /^Approve: / }).click();
     // Passkey over the payload, then the executor runs it (done, failed or refused).
     await expect(p.getByText(/Running now|Done\.|didn't go through|Not run:/).first()).toBeVisible({ timeout: 60_000 });
   });
 
   await screen(phone, 'approval-reject', async () => {
-    await p.getByRole('button', { name: /^Reject: / }).first().click();
+    await open(p, '/approvals');
+    const waiting = p.getByRole('button', { name: /waiting for you\.$/ });
+    await expect(waiting).toHaveCount(1, { timeout: 15_000 });
+    await waiting.click();
+    await p.getByRole('button', { name: /^Reject: / }).click();
     await expect(p.getByRole('button', { name: /^Reject: / })).toHaveCount(0, { timeout: 15_000 });
+    await expect(p.getByText('rejected', { exact: true })).toBeVisible();
   });
 
   await screen(phone, 'more', async () => {
@@ -403,7 +437,15 @@ async function run(browser) {
 
   await screen(desk, 'approvals', async () => {
     await open(d, '/approvals');
-    await expect(d.getByText(/Read 1 web page for research/).first()).toBeVisible();
+    await expect(d.getByRole('button', { name: /^Open approval: / }).first()).toBeVisible();
+    await expect(d.getByRole('button', { name: /^Approve: / })).toHaveCount(0);
+  });
+
+  await screen(desk, 'approval-card', async () => {
+    await d.getByRole('button', { name: /^Open approval: / }).first().click();
+    const card = d.getByTestId('approval-scroll');
+    await expect(card.getByTestId('approval-diff')).toBeVisible();
+    await expect(card.getByRole('heading', { name: /^Read 1 web page for research$/ })).toBeVisible();
   });
 
   await screen(desk, 'side-rail-selected', async () => {

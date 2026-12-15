@@ -1,24 +1,46 @@
 /**
- * One approval (#30; signed approvals from Phase 3 slice 4, ADR 0022).
+ * One approval, the full card (#30; signed approvals from Phase 3 slice 4,
+ * ADR 0022; Phase 12 slice 3, "Approval card rules").
  *
- * Shows exactly what would be created (the payload the owner signs), the
- * risk, and what the executor did afterwards. Approve asks for a passkey
- * over that exact content; Reject needs nothing more. Approvals made before
- * signed approvals existed are records only: their buttons stay disabled.
+ * Above the buttons, without expanding anything: the risk in words, the
+ * verifier result (D4) with its sources one tap away, the diff (every field
+ * the executor will send, labelled), what will not happen, and when it
+ * expires. The action id and target sit in a Details row under the diff.
+ *
+ * Approve asks for a passkey over that exact payload (unchanged). It is
+ * enabled only once the whole card has been on screen, and at high risk
+ * only after "I've read what will be sent" is ticked (D5). Reject is one
+ * step and sends nothing. Approvals made before signed approvals existed are
+ * records only: their buttons stay disabled. The redesign changes how an
+ * approval looks, never what it authorises or how it is signed.
  */
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Approval, ListOp } from '@/api/client';
-import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { diffFields, expiryText, riskText, verifierText, verifierTone, wontHappen } from '@/approvals/diff';
+import { VerificationSources } from '@/chat/VerificationBadge';
+import { Button } from '@/components/Button';
+import { Badge } from '@/components/Card';
 import { formatDateTime, formatRangeIn } from '@/format';
 import { opText } from '@/federation/Lists';
 import { useTheme } from '@/theme';
+import { MIN_TARGET, radius, space, type } from '@/themeTokens';
 
-const RISK_TONE = { low: 'ok', medium: 'warn', high: 'danger' } as const;
+export const RISK_TONE = { low: 'ok', medium: 'warn', high: 'danger' } as const;
+
+/** The high-risk confirm (D5): Approve stays disabled until it is ticked. */
+export const CONFIRM_TEXT = "I've read what will be sent";
+
+/** Why Approve is still disabled before the whole card was on screen. */
+export const SEE_ALL = 'Scroll to the end of what will be sent first.';
+
+/** How close to the end counts as "seen" (rounding on some screens). */
+const END_SLACK = 8;
 
 /** Why the buttons are disabled on a record-only approval. */
-export const NOT_YET =
-  "This request was recorded before signed approvals existed, so it can't run.";
+export const NOT_YET = "This request was recorded before signed approvals existed, so it can't run.";
 
 const EXEC_TEXT: Record<string, string> = {
   executing: 'Running now…',
@@ -114,7 +136,7 @@ export function payloadLines(a: Approval): string[] {
   }
   if (a.action === 'federation.key_rotation') {
     return [
-      "New keys for your assistant. Every paired assistant gets a hand-over signed with the old key; nothing else is sent.",
+      'New keys for your assistant. Every paired assistant gets a hand-over signed with the old key; nothing else is sent.',
     ];
   }
   if (a.action === 'federation.freebusy_query') {
@@ -193,79 +215,219 @@ export function ApprovalCard({
   const pending = a.status === 'pending';
   const live = Boolean(a.executable && onApprove && onReject);
   const exec = a.exec_status ?? 'none';
+  const high = a.risk === 'high';
+  // The whole card has been on screen once (Approve comes after the diff).
+  const [seen, setSeen] = useState(false);
+  const [view, setView] = useState({ height: 0, content: 0 });
+  const [confirmed, setConfirmed] = useState(false);
+  if (!seen && view.height > 0 && view.content > 0 && view.content <= view.height + END_SLACK) {
+    setSeen(true); // it all fits: nothing to scroll
+  }
+
+  function onLayout(e: LayoutChangeEvent) {
+    const height = e.nativeEvent.layout.height;
+    setView((v) => ({ ...v, height }));
+  }
+  function onScroll(e: NativeSyntheticEvent<NativeScrollEvent>) {
+    const { contentOffset, layoutMeasurement, contentSize } = e.nativeEvent;
+    if (contentOffset.y + layoutMeasurement.height >= contentSize.height - END_SLACK) setSeen(true);
+  }
+
+  const canApprove = live && !busy && seen && (!high || confirmed);
+  const approveHint = !live
+    ? NOT_YET
+    : !seen
+      ? SEE_ALL
+      : high && !confirmed
+        ? `Tick "${CONFIRM_TEXT}" first.`
+        : 'Asks for your passkey';
+  const fields = diffFields(a);
+
   return (
-    <Card accessibilityLabel={`Approval: ${a.summary}`}>
-      <View style={styles.row}>
-        <Badge label={`${a.risk} risk`} tone={RISK_TONE[a.risk]} />
-        <Badge label={a.status} />
-      </View>
-      <CardTitle>{a.summary}</CardTitle>
-      <CardMeta>Action: {a.action}</CardMeta>
-      <CardMeta>Target: {a.target}</CardMeta>
-      {payloadLines(a).map((line, i) => (
-        <Text key={i} selectable style={{ color: t.text }}>
-          {line}
+    <View style={styles.sheet} accessibilityLabel={`Approval: ${a.summary}`}>
+      <ScrollView
+        testID="approval-scroll"
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        onLayout={onLayout}
+        onContentSizeChange={(_w, content) => setView((v) => ({ ...v, content }))}
+        onScroll={onScroll}
+        scrollEventThrottle={100}
+      >
+        <View style={styles.row}>
+          <Badge label={riskText(a.risk)} tone={RISK_TONE[a.risk]} />
+          {!pending && <Badge label={a.status} />}
+        </View>
+        <Text style={[type.title, { color: t.text }]} accessibilityRole="header">
+          {a.summary}
         </Text>
-      ))}
-      <CardMeta>
-        Requested {formatDateTime(a.created_at)}
-        {a.expires_at ? ` · expires ${formatDateTime(a.expires_at)}` : ''}
-      </CardMeta>
-      {exec === 'refused' ? (
-        <>
-          <Text accessibilityRole="alert" style={{ color: t.danger }}>
-            {refusedText(a.exec_error)}
+
+        <View style={styles.row}>
+          <Badge label={verifierText(a.verification)} tone={verifierTone(a.verification)} />
+          {a.verification && <VerificationSources verification={a.verification} />}
+        </View>
+
+        {payloadLines(a).map((line, i) => (
+          <Text key={i} selectable style={[type.callout, { color: t.text }]}>
+            {line}
           </Text>
-          {onProposeAgain && a.exec_error && REPROPOSABLE.has(a.exec_error) && (
-            <View style={styles.row}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Propose again"
+        ))}
+
+        <View
+          style={[styles.diff, { backgroundColor: t.code }]}
+          accessibilityLabel="What will be sent"
+          testID="approval-diff"
+        >
+          {fields.map((f) => (
+            <View key={f.label} style={styles.field}>
+              <Text style={[type.micro, styles.mono, { color: t.codeText }]}>{f.label}</Text>
+              {f.lines.map((line, i) => (
+                <Text
+                  key={i}
+                  selectable
+                  style={[type.caption, styles.mono, { color: t.codeAdd }]}
+                  accessibilityLabel={`Added: ${line}`}
+                >
+                  {`+ ${line}`}
+                </Text>
+              ))}
+            </View>
+          ))}
+          {fields.length === 0 && (
+            <Text style={[type.caption, styles.mono, { color: t.codeText }]}>(nothing)</Text>
+          )}
+        </View>
+
+        <Text style={[type.callout, { color: t.text, fontWeight: '600' }]}>{wontHappen(a)}</Text>
+        <Text style={[type.caption, { color: t.muted }]}>
+          {expiryText(a)} · requested {formatDateTime(a.created_at)}
+        </Text>
+
+        <View style={[styles.details, { borderColor: t.border }]} testID="approval-details">
+          <Text style={[type.micro, { color: t.muted }]}>Details</Text>
+          <Text selectable style={[type.caption, { color: t.muted }]}>
+            Action: {a.action}
+          </Text>
+          <Text selectable style={[type.caption, { color: t.muted }]}>
+            Target: {a.target}
+          </Text>
+        </View>
+
+        {exec === 'refused' ? (
+          <>
+            <Text accessibilityRole="alert" style={{ color: t.danger }}>
+              {refusedText(a.exec_error)}
+            </Text>
+            {onProposeAgain && a.exec_error && REPROPOSABLE.has(a.exec_error) && (
+              <Button
+                label="Propose again"
+                tone="secondary"
                 accessibilityHint="Makes a new request that needs your passkey again"
                 disabled={busy}
                 onPress={onProposeAgain}
-                style={[styles.button, { borderColor: t.border }, busy && styles.off]}
-              >
-                <Text style={{ color: t.text }}>Propose again</Text>
-              </Pressable>
-            </View>
-          )}
-        </>
-      ) : exec !== 'none' ? (
-        <Text style={{ color: exec === 'failed' ? t.danger : t.muted }}>{EXEC_TEXT[exec]}</Text>
-      ) : null}
+              />
+            )}
+          </>
+        ) : exec !== 'none' ? (
+          <Text style={{ color: exec === 'failed' ? t.danger : t.muted }}>{EXEC_TEXT[exec]}</Text>
+        ) : null}
+      </ScrollView>
+
       {pending && (
-        <>
-          <View style={styles.row}>
+        <View style={[styles.footer, { borderColor: t.border, backgroundColor: t.surface }]}>
+          {high && live && (
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: confirmed }}
+              aria-checked={confirmed}
+              accessibilityLabel={CONFIRM_TEXT}
+              onPress={() => setConfirmed((c) => !c)}
+              style={styles.confirm}
+            >
+              <View
+                style={[
+                  styles.box,
+                  { borderColor: t.controlBorder },
+                  confirmed && { backgroundColor: t.primary, borderColor: t.primary },
+                ]}
+              >
+                {confirmed && <Text style={{ color: t.onPrimary, fontWeight: '700' }}>{'\u2713'}</Text>}
+              </View>
+              <Text style={[type.callout, { color: t.text }]}>{CONFIRM_TEXT}</Text>
+            </Pressable>
+          )}
+          <View style={styles.buttons}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Approve: ${a.summary}`}
-              accessibilityHint={live ? 'Asks for your passkey' : NOT_YET}
-              disabled={!live || busy}
+              accessibilityHint={approveHint}
+              accessibilityState={canApprove ? undefined : { disabled: true }}
+              disabled={!canApprove}
               onPress={onApprove}
-              style={[styles.button, { borderColor: t.border }, (!live || busy) && styles.off]}
+              style={[styles.approve, { backgroundColor: t.primary }, !canApprove && styles.off]}
             >
-              <Text style={{ color: live ? t.text : t.muted }}>Approve</Text>
+              <Text style={[type.label, { color: t.onPrimary }]}>Approve with passkey</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Reject: ${a.summary}`}
+              accessibilityHint="Sends nothing"
+              accessibilityState={!live || busy ? { disabled: true } : undefined}
               disabled={!live || busy}
               onPress={onReject}
-              style={[styles.button, { borderColor: t.border }, (!live || busy) && styles.off]}
+              style={[
+                styles.reject,
+                { borderColor: t.controlBorder, backgroundColor: t.surface },
+                (!live || busy) && styles.off,
+              ]}
             >
-              <Text style={{ color: live ? t.text : t.muted }}>Reject</Text>
+              <Text style={[type.label, { color: t.text }]}>Reject</Text>
             </Pressable>
           </View>
-          {!live && <Text style={{ color: t.muted, fontSize: 12 }}>{NOT_YET}</Text>}
-        </>
+          {!live && <Text style={[type.caption, { color: t.muted }]}>{NOT_YET}</Text>}
+          {live && !seen && <Text style={[type.caption, { color: t.muted }]}>{SEE_ALL}</Text>}
+        </View>
       )}
-    </Card>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  button: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
-  off: { opacity: 0.6 },
+  sheet: { flex: 1, minHeight: 0 },
+  scroll: { flex: 1 },
+  content: { padding: space.lg, gap: space.sm },
+  row: { flexDirection: 'row', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' },
+  diff: { borderRadius: radius.sm, padding: space.md, gap: space.sm },
+  field: { gap: space.xxs },
+  mono: { fontFamily: 'monospace' },
+  details: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: space.sm, gap: space.xxs },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, padding: space.lg, gap: space.sm },
+  confirm: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: MIN_TARGET },
+  box: {
+    width: 24,
+    height: 24,
+    borderWidth: 2,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  buttons: { flexDirection: 'row', gap: space.sm, flexWrap: 'wrap' },
+  approve: {
+    flexGrow: 1,
+    minHeight: 52,
+    borderRadius: radius.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.gutter,
+  },
+  reject: {
+    minHeight: 52,
+    minWidth: MIN_TARGET,
+    borderWidth: 1,
+    borderRadius: radius.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space.gutter,
+  },
+  off: { opacity: 0.5 },
 });

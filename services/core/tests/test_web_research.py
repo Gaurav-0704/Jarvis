@@ -33,6 +33,7 @@ from jarvis_core.db.models import (
     Task,
     User,
     UserSettings,
+    Verification,
     WebPage,
 )
 from jarvis_core.jobs import Claimed
@@ -244,6 +245,15 @@ def test_the_department_names_pages_and_one_card_is_made(
     card = _card(migrated_engine, owner)
     assert card.status == "pending" and card.task_id == task.id
     assert json.loads(card.payload or "")["urls"] == ["https://vendor.example/pricing"]
+    # Phase 12 D4: the card names the desk run of the result that named the
+    # pages, so the owner sees that it was verified.
+    with Session(migrated_engine) as db:
+        (run,) = db.scalars(
+            select(Verification).where(
+                Verification.owner_id == owner, Verification.task_id == task.id
+            )
+        ).all()
+    assert card.verification_id == run.id and run.passed
     with Session(migrated_engine) as db:
         proposed = db.scalars(
             select(AuditLogEntry).where(
