@@ -20,7 +20,7 @@ Status: **proposed** (Phase 13 slice 13.1a, #632). The design and owner decision
    - The owner typing in the Memory screen writes `active` memory, sourced `user:<owner id>`.
    - The extractor and consolidator write only when memory is on, outside the topics the owner switched off, and only from cited sources: the owner's own chat messages (role `user`, not in an off-the-record task) and captures.
    - A `pasted` message, an untrusted source (`email:`, `email_item:`, `web:`, `peer_message:`) and anything `derived` is at most `suggested` (trust `derived`). The owner's accept makes it `active`, trust `owner_confirmed`, with the original ref kept.
-   - "Pasted" is decided by code, not only by the `pasted` flag (which the app does not set yet): a message or capture that carries a pasted email (headers such as `From:`/`Subject:`, `>` quote lines, a forward marker, an "On ... wrote:" header; the same detector the reply check uses) counts as quoted. A link alone does not.
+   - "Pasted" is decided by code, not only by the `pasted` flag (which the app does not set yet): a message or capture that carries a pasted email (headers such as `From:`/`Subject:`, `>` quote lines, a forward marker, an "On ... wrote:" header; the same detector the reply check uses) counts as quoted. That includes `-----Original Message-----` and "Begin forwarded message:" markers. A link alone does not. The detector only sees markers; what it misses is listed under Consequences.
    - The database backs the gate: a CHECK lets `owner_said`/`owner_edited` rows cite only `user:`, `message:` and `capture:` refs (at least one), and refuses an `active` row with trust `derived`.
    - Assistant and system messages are never a source.
    - DLP runs on the text and reason before anything is stored. A memory that is only redacted secrets is refused.
@@ -45,6 +45,12 @@ Status: **proposed** (Phase 13 slice 13.1a, #632). The design and owner decision
 ## Consequences
 - Keyword search is exact-word: no stemming, no typo tolerance. Vectors (13.1b) cover meaning.
 - A database dump shows how many memories an owner has, their kinds, dates and word-hash counts, but no text.
+- **Residual paste risk.** The detector needs a marker. These still reach the gate looking like the owner's own words and come out `owner_said`:
+  - a pasted body with no headers, quote lines or forward marker;
+  - a bare "remember that I agreed to X" typed or pasted with no marker;
+  - the second half of a paste split across two messages, where only the first carries the headers.
+
+  The gate can't tell these from the owner typing, so it does not try. The 13.2 extractor must treat them as suggestion-only: text that reads as someone else's (third-person claims about the owner, an "agreed"/"approved" commitment with no owner context, a message that continues a pasted one). Each is a planned 13.2 security case. Until 13.2 ships, nothing writes memory from chat automatically, so the risk is not live.
 - The write gate is the security boundary for rule 7 in memory. Owner decision D15: it joins the protected paths in a separate CLAUDE.md PR for the owner's review.
 
 ## Alternatives considered

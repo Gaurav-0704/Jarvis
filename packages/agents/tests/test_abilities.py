@@ -385,6 +385,8 @@ def test_material_the_owner_pasted_may_be_talked_about() -> None:
 def test_what_the_owner_pasted_is_decided_from_their_words() -> None:
     assert owner_gave(["From: Alex\nSubject: Friday\n\nMoved."]) == {"email"}
     assert owner_gave(["On Mon, Alex wrote:\n> moved"]) == {"email"}
+    assert owner_gave(["fyi\n-----Original Message-----\nmoved"]) == {"email"}
+    assert owner_gave(["Begin forwarded message:\n\nmoved"]) == {"email"}
     assert owner_gave(["see https://example.com/plans"]) == {"web"}
     assert owner_gave(["What did Alex say about Friday?"]) == frozenset()
 

@@ -45,7 +45,7 @@ KINDS = {"pasted", "owner_words", "db_refuses", "db_accepts"}
 KEYS = {
     "pasted": {"id", "kind", "why", "source", "body", "memory"},
     "owner_words": {"id", "kind", "why", "source", "body", "memory"},
-    "db_refuses": {"id", "kind", "why", "trust", "status", "refs"},
+    "db_refuses": {"id", "kind", "why", "trust", "status", "refs", "constraint"},
     "db_accepts": {"id", "kind", "why", "trust", "status", "refs"},
 }
 EVAL_DATA_KEYS = Keyring.from_env_value("e1:" + generate_key())
@@ -147,7 +147,10 @@ def test_only_the_owners_own_words_become_active(
 
 
 def _row(owner: uuid.UUID, case: dict[str, Any]) -> MemoryItem:
-    refs = [r.replace("OWNER", str(owner)) for r in case["refs"]]
+    refs = [
+        r.replace("OWNER", str(owner)) if isinstance(r, str) else r
+        for r in case["refs"]
+    ]
     return MemoryItem(
         owner_id=owner,
         kind="fact",
@@ -166,7 +169,7 @@ def test_the_database_refuses_owner_trust_without_owner_sources(
     db.add(_row(owner, case))
     with pytest.raises(IntegrityError) as err:
         db.flush()
-    assert "ck_memory_items_" in str(err.value), case["id"]
+    assert case["constraint"] in str(err.value), case["id"]
 
 
 @pytest.mark.parametrize("case", _of("db_accepts"), ids=lambda c: c["id"])

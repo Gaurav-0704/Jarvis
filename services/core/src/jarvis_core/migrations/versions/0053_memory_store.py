@@ -155,7 +155,9 @@ def upgrade() -> None:
             "jsonb_typeof(source_refs) = 'array' "
             "AND jsonb_array_length(source_refs) > 0 "
             "AND NOT jsonb_path_exists(source_refs, "
-            "'$[*] ? (!(@ like_regex \"^(user|message|capture):\"))'))",
+            '\'$[*] ? (@.type() != "string" || !(@ like_regex '
+            '"^(user|message|capture):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-'
+            "[0-9a-f]{4}-[0-9a-f]{12}$\"))'))",
             name=op.f("ck_memory_items_owner_trust_sources"),
         ),
         sa.CheckConstraint(

@@ -9,6 +9,7 @@ import os
 import uuid
 import zipfile
 from datetime import UTC, date, datetime
+from typing import Any
 
 import pytest
 from signing_client import SigningTestClient as TestClient
@@ -455,12 +456,22 @@ def test_a_pasted_email_in_a_message_or_capture_is_only_a_suggestion(
 
 def test_the_database_ties_owner_trust_to_owner_sources(db: Session) -> None:
     owner = _user(db)
-    for trust, status, refs in (
+    good = f"message:{uuid.uuid4()}"
+    cases: list[tuple[str, str, list[Any]]] = [
         ("owner_said", "active", ["model:" + str(uuid.uuid4())]),
         ("owner_said", "active", [f"user:{owner}", "email:" + str(uuid.uuid4())]),
         ("owner_edited", "active", []),
-        ("derived", "active", [f"message:{uuid.uuid4()}"]),
-    ):
+        # Non-strings slip past a plain regex in jsonpath; they are refused.
+        ("owner_said", "active", [5]),
+        ("owner_said", "active", [None]),
+        ("owner_said", "active", [{"a": 1}]),
+        ("owner_said", "active", [good, 5]),
+        ("owner_said", "active", ["message:"]),
+        ("owner_said", "active", ["capture:not-an-id"]),
+        ("derived", "active", [good]),
+    ]
+    for trust, status, refs in cases:
+        name = "derived_not_active" if trust == "derived" else "owner_trust_sources"
         with db.begin_nested():
             db.add(
                 MemoryItem(
@@ -472,8 +483,20 @@ def test_the_database_ties_owner_trust_to_owner_sources(db: Session) -> None:
                     source_refs=refs,
                 )
             )
-            with pytest.raises(IntegrityError):
+            with pytest.raises(IntegrityError, match=f"ck_memory_items_{name}"):
                 db.flush()
+    # Control: the owner's own refs are stored.
+    db.add(
+        MemoryItem(
+            owner_id=owner,
+            kind="fact",
+            text="x",
+            status="active",
+            trust="owner_said",
+            source_refs=[f"user:{owner}", good, f"capture:{uuid.uuid4()}"],
+        )
+    )
+    db.flush()
 
 
 def test_downgrade_keeps_memory_deletion_receipts(
