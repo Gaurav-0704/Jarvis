@@ -178,6 +178,37 @@ check of every owner's audit chain against the restored checkpoint file
 - Avoid it: Windows Settings > System > Power > "When plugged in, put my
   device to sleep after: Never".
 
+## After a reboot (#608)
+
+Docker Desktop restarts the containers itself, but on WSL2 it often does so
+before WSL has shared the bind mounts (secrets, config) again. Each start
+then fails: `docker ps -a` shows `Exited (127)`, and `docker inspect` shows
+`failed to fulfil mount request: ... docker-desktop-bind-mounts/...: no such
+file or directory`. Docker doesn't retry a start that failed, so
+`restart: unless-stopped` can't help, and the host stays down: no backup,
+no phone access.
+
+Schedule the fix once, from your **main checkout**, in your own PowerShell
+(no admin; one task for your user):
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\laptop\schedule-autostart.ps1
+```
+At every sign-in, the "Jarvis start" task runs `infra/laptop/autostart.sh` in
+WSL. The script waits for Docker Desktop, then starts only the Jarvis
+containers Docker meant to restart but couldn't, the database first. A start
+from inside WSL shares the mounts again. It never recreates or reconfigures
+a container, and a container you stopped yourself stays stopped. What it did
+is in `~/.jarvis/autostart.log`. Check it without starting anything:
+```bash
+bash infra/laptop/autostart.sh --dry-run
+```
+After your next restart, sign in, wait two or three minutes, and check that
+`docker ps` lists the `jarvis-laptop` containers as Up. Remove the task with
+`Unregister-ScheduledTask -TaskName "Jarvis start" -Confirm:$false`.
+
+By hand, the same fix is:
+`docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d`.
+
 ## Test
 
 `bash infra/laptop/test-laptop-stack.sh` runs the whole cycle with throwaway
