@@ -6,6 +6,7 @@ import json
 import os
 import re
 import uuid
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -432,6 +433,28 @@ def test_list_filters(
     assert [c["status"] for c in opened] == ["open"]
     assert client.get("/commitments?direction=to_me", headers=h).json()["items"] == []
     assert client.get("/commitments?status=bogus", headers=h).status_code == 422
+
+
+def test_list_due_by_keeps_what_is_due_on_or_before_the_day(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Today asks for open commitments due today or earlier (Phase 12)."""
+    owner, h = _owner(migrated_engine, app_settings)
+    dues: dict[str, date | None] = {"late": date(2026, 12, 10), "undated": None}
+    dues |= {"today": date(2026, 12, 15), "later": date(2026, 12, 20)}
+    for what, due in dues.items():
+        cid = _seed(migrated_engine, owner, "open")
+        with Session(migrated_engine) as db, db.begin():
+            row = db.get(Commitment, cid)
+            assert row is not None
+            row.what, row.due = what, due
+    url = "/commitments?status=open&due_by=2026-12-15"
+    got = client.get(url, headers=h).json()["items"]
+    assert sorted(c["what"] for c in got) == ["late", "today"]
+    _, h2 = _owner(migrated_engine, app_settings)
+    assert client.get(url, headers=h2).json()["items"] == []
+    bad = client.get("/commitments?due_by=soon", headers=h)
+    assert bad.status_code == 422
 
 
 # --- isolation and auth -------------------------------------------------------------
