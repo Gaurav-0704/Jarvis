@@ -812,6 +812,12 @@ def _work(
         )
         return
     new_turn(run)
+    # The task's read pages, by label and site only (#620): the plan knows
+    # they are there. Their words go to Strategy & Research, not the CEO.
+    pages = [
+        (w.label, w.host)
+        for w in web_research.web_sources(run.db, run.owner_id, task.id)
+    ]
     plan = run.call(
         BUSINESS_CEO_ACTOR,
         partial(
@@ -821,6 +827,7 @@ def _work(
             assistant_name=name,
             scope=scope,
             thread=thread,
+            pages=pages,
         ),
     )
     # The plan's reply is the CEO's own text, unchecked: marked as such.

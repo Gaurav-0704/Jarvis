@@ -340,7 +340,7 @@ async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
         gateway, owner_id=OWNER, assistant_name="Friday", scope="s", thread=thread
     )
     assert plan.department is Department.STRATEGY_RESEARCH
-    assert plan.prompt_ref == "business_ceo_plan@3"
+    assert plan.prompt_ref == "business_ceo_plan@4"
     result = parse_result(
         json.dumps(research()), {"S1": "message:a", "S2": "message:a"}
     )
@@ -358,6 +358,29 @@ async def test_business_ceo_plans_and_reviews_with_its_own_prompts() -> None:
     assert {c.model for c in provider.calls} == {DEFAULT_MODELS[Role.CEO]}
     assert "Friday" in provider.calls[0].system
     assert "Jarvis" not in provider.calls[0].system
+    assert "<read_pages>" not in provider.calls[0].messages[0].content
+
+
+@pytest.mark.anyio
+async def test_the_plan_is_told_the_tasks_read_pages() -> None:
+    """#620: "none is in this task yet" while a page had been read."""
+    script = StepScript(business_plan=[_plan("strategy_research")])
+    provider = FakeProvider(responder=script)
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    thread = [ThreadMessage("message:a", "user", "Would penetration pricing work?")]
+    await business_ceo.plan_task(
+        gateway,
+        owner_id=OWNER,
+        assistant_name="Friday",
+        scope="s",
+        thread=thread,
+        pages=[("W1", "vendor.example"), ("W2", "blog.example")],
+    )
+    content = provider.calls[0].messages[0].content
+    assert "<read_pages>" in content
+    assert "[W1] vendor.example, read in this task" in content
+    assert "[W2] blog.example, read in this task" in content
+    assert "Never say no page is in the task" in provider.calls[0].system
 
 
 def test_business_prompts_are_pinned_and_forbid_outbound() -> None:

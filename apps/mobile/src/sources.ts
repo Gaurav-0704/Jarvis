@@ -1,8 +1,8 @@
 /**
  * Source links (#57) to app routes. The server returns app paths such as
  * `/chat#message-<id>`, `/task/<id>#message-<id>`, `/commitments/<id>` and
- * `/people/<id>#fact-<id>`, `/email/<id>` and `/task/<id>#web-<id>` (a web
- * page the owner approved); this maps them onto the
+ * `/people/<id>#fact-<id>`, `/email/<id>`, `/task/<id>#web-<id>` (a web
+ * page the owner approved) and `/calendar#event-<id>`; this maps them onto the
  * screens that exist.
  */
 import { appHref } from '@/navigation';
@@ -28,6 +28,8 @@ export function routeFor(link: string | null, web?: boolean): Route | null {
       return parts[1] ? { pathname: '/email/[id]', params: { id: parts[1] } } : null;
     case 'approvals':
       return { pathname: appHref('/approvals', web) };
+    case 'calendar':
+      return { pathname: appHref('/calendar', web) };
     default:
       return null;
   }
@@ -43,7 +45,12 @@ export function sourceLabel(kind: string | null): string {
     case 'commitment':
       return 'Commitment';
     case 'fact':
+    case 'person':
       return 'Person card';
+    case 'task':
+      return 'Task';
+    case 'event':
+      return "Assistant's calendar";
     case 'email':
     case 'email_item':
       return 'Email';

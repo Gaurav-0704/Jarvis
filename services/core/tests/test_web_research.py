@@ -334,6 +334,14 @@ def test_fetched_pages_are_read_and_the_research_cites_them(
         ).scalar_one()
         assert QUOTE not in raw  # sealed at rest
 
+    # #620: the second plan is told the task has a read page (label and site
+    # only, never its words); the first, before any page, isn't.
+    plans = [c for c in provider.calls if StepScript.step_of(c) == "business_plan"]
+    assert "<read_pages>" not in plans[0].messages[0].content
+    told = plans[-1].messages[0].content
+    assert "[W1] vendor.example, read in this task" in told
+    assert QUOTE not in told and "Basic costs" not in told
+
     # The research ran again with the page as W1, citing web:<page id>.
     works = [c for c in provider.calls if StepScript.step_of(c) == "research"]
     second = works[-1].messages[0].content

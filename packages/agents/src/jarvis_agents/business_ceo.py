@@ -79,16 +79,18 @@ async def plan_task[R: Reservation](
     assistant_name: str,
     scope: str,
     thread: Sequence[threads.ThreadMessage],
+    pages: Sequence[tuple[str, str]] = (),
 ) -> CeoPlan:
-    """Decide whether a department is needed, and brief it."""
+    """Decide whether a department is needed, and brief it. ``pages`` are
+    the task's read pages as (label, site), written by code (#620): the
+    plan can then send Strategy & Research to them."""
     prompt = prompts.load(PLAN_PROMPT)
+    parts = [quote("scope", scope), threads.render(thread)]
+    if pages:
+        lines = [f"[{label}] {site}, read in this task" for label, site in pages]
+        parts.append(quote("read_pages", "\n".join(lines)))
     text, request_id = await ask_ceo(
-        gateway,
-        owner_id,
-        prompt,
-        assistant_name,
-        [quote("scope", scope), threads.render(thread)],
-        PLAN_SCHEMA,
+        gateway, owner_id, prompt, assistant_name, parts, PLAN_SCHEMA
     )
     plan = parse_plan(text, Ceo.BUSINESS)
     return CeoPlan(

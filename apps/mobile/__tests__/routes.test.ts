@@ -64,6 +64,7 @@ describe('every screen is reachable under the base path', () => {
   it('tab links and source links use the base path', () => {
     expect(landsOn(tabHref('approvals', true))).toBe('approvals/');
     expect(landsOn(routeFor('/approvals', true)!.pathname)).toBe('approvals/');
+    expect(landsOn(routeFor('/calendar#event-1', true)!.pathname)).toBe('calendar/');
   });
 });
 

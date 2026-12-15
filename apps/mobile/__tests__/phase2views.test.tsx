@@ -107,6 +107,12 @@ describe('sources and verification', () => {
     expect(routeFor('/task/t1#web-w1')).toEqual({ pathname: '/task/[id]', params: { id: 't1' } });
     expect(routeFor('/approvals#web-w1')).toEqual({ pathname: '/approvals' });
     expect(sourceLabel('web')).toBe("Web page (the site's words)");
+    // The owner's own records as sources (#619, #618).
+    expect(routeFor('/people/p1')).toEqual({ pathname: '/person/[id]', params: { id: 'p1' } });
+    expect(routeFor('/calendar#event-e1')).toEqual({ pathname: '/calendar' });
+    expect(sourceLabel('person')).toBe('Person card');
+    expect(sourceLabel('task')).toBe('Task');
+    expect(sourceLabel('event')).toBe("Assistant's calendar");
   });
 
   it('labels a result by its levels and confidence', () => {

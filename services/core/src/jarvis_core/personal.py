@@ -64,6 +64,7 @@ from jarvis_core import (
     commitments,
     finance,
     gate,
+    owner_data,
     people,
     plan_cost,
     scope_guard,
@@ -505,7 +506,10 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             thread=thread,
             rounds=MAX_REVISIONS + 1,
             extra="".join(
-                f"{i} {t}" for i, t in _facts_for(run, plan.department, today)
+                f"{i} {t}"
+                for i, t in _facts_for(
+                    run, plan.department, today, time_zone, scope, thread
+                ).lines
             ),
         )
     )
@@ -529,13 +533,51 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     _rounds(run, plan, today, time_zone, name, scope, fence, thread, given)
 
 
-def _facts_for(run: _Run, department: Department, today: date) -> list[tuple[str, str]]:
+def _facts_for(
+    run: _Run,
+    department: Department,
+    today: date,
+    time_zone: str,
+    scope: str,
+    thread: Sequence[ThreadMessage],
+) -> owner_data.OwnerFacts:
     """Personal Finance sees code-rendered bill and order lines from the
-    inbox reader (never email text); Career and Life Admin see the thread
-    only (Phase 3 slice 5)."""
-    if department is not Department.PERSONAL_FINANCE:
-        return []
-    return finance.email_facts(run.db, run.owner_id, today)
+    inbox reader (never email text). Life Admin sees what the app already
+    holds about the people and plans asked about (#619, #618), written by
+    code from the owner's records. Career sees the thread only."""
+    if department is Department.PERSONAL_FINANCE:
+        lines = finance.email_facts(run.db, run.owner_id, today)
+        return owner_data.OwnerFacts(tuple(lines), from_email=bool(lines))
+    if department is Department.LIFE_ADMIN:
+        words = "\n".join([scope, *(m.text for m in thread if m.role == "user")])
+        return owner_data.owner_facts(
+            run.db,
+            run.owner_id,
+            today=today,
+            zone=_zone(time_zone),
+            words=words,
+            task_id=run.task_id,
+        )
+    return owner_data.OwnerFacts((), from_email=False)
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def answers_only_from_records(
+    result: DepartmentResult, records: Collection[str]
+) -> bool:
+    """Whether every note in ``result`` cites only the owner's records
+    (the facts block), never the thread. Such notes answer a question
+    about what the app holds (#619) and aren't saved."""
+    notes = [i for i in result.items if i.kind is ItemKind.NOTE]
+    return bool(notes) and all(
+        i.sources and set(i.sources) <= set(records) for i in notes
+    )
 
 
 def budget_line(run: _Run, estimate: Decimal | None) -> str:
@@ -667,9 +709,12 @@ def _rounds(
     if plan.department is None:
         return
     spec = departments.spec(plan.department)
-    facts = _facts_for(run, plan.department, today)
+    given_facts = _facts_for(run, plan.department, today, time_zone, scope, thread)
+    facts = list(given_facts.lines)
+    from_email = given_facts.from_email
+    records = {source for source, _ in facts}
     allowed = ALLOWED_KINDS.get(plan.department)
-    if facts:
+    if from_email:
         # A code-written marker: this task saw inbox-derived facts, so a
         # Google disconnect redacts it whole (replies, items, held items).
         run.record(spec.actor, FACTS_USED, {"facts": len(facts)})
@@ -708,8 +753,18 @@ def _rounds(
             },
         )
         # Scope guard (#58): items outside the task's scope are held back
-        # and audited before anything is verified, shown or stored.
-        kept, blocked = scope_guard.check_items(fence, result.items)
+        # and audited before anything is verified, shown or stored. Life
+        # Admin notes that cite only the owner's records answer the
+        # question (#619); they are never saved, so they pass as a note
+        # even when the router's kinds left notes out. A note from the
+        # thread (pasted text) is still held back, and so is every other
+        # kind and every other department's note.
+        round_fence = fence
+        if plan.department is Department.LIFE_ADMIN and answers_only_from_records(
+            result, records
+        ):
+            round_fence = replace(fence, kinds=fence.kinds | {ItemKind.NOTE.value})
+        kept, blocked = scope_guard.check_items(round_fence, result.items)
         held = len(blocked)
         if blocked:
             scope_guard.hold(
@@ -781,7 +836,7 @@ def _rounds(
             },
         )
         if review.verdict is Verdict.ACCEPT:
-            if facts:
+            if from_email:
                 result = inbox_first(result)
             # Commitment items become suggestions for the owner to accept
             # (#52); same transaction as the message that shows them.
@@ -811,14 +866,14 @@ def _rounds(
                 PERSONAL_CEO_ACTOR,
                 review.reply,
                 PERSONAL_CHECKED,
-                can=("email",) if facts else (),  # it was given email facts
+                can=("email",) if from_email else (),  # it was given email facts
                 given=given,
             )
             questions = run.checked_all(
                 spec.actor,
                 result.questions,
                 PERSONAL_CHECKED,
-                can=("email",) if facts else (),
+                can=("email",) if from_email else (),
                 given=given,
             )
             run.add("assistant", render_reply(reply, questions))
