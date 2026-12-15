@@ -128,11 +128,59 @@ def name_hashes(owner_id: uuid.UUID, name: str) -> list[str]:
     return [_hash_with(k, ring.keys[k], owner_id, name) for k in order]
 
 
+def primary_hash_key_id() -> str:
+    """The id of the name-hash key new name and term hashes use."""
+    return _names().primary
+
+
 def hash_key_id(value: str) -> str:
     """The key id inside a stored name hash."""
     prefix, kid, _ = value.split(":", 2)
     if prefix != HASH_PREFIX:
         msg = "not a name hash"
+        raise ValueError(msg)
+    return kid
+
+
+# --- term hashes (the memory keyword index, ADR 0046) --------------------------
+
+TERM_PREFIX = "t1"
+_TERM_KEY_DOMAIN = b"jarvis/term-key/v1"
+_TERM_DOMAIN = b"jarvis/term-hash/v1\x00"
+
+
+def _term_key(key: bytes) -> bytes:
+    """A key for word hashes, derived from a name-hash key. A different
+    domain, so a word hash never equals a name hash, and no new secret to
+    manage: rotating the name-hash key rotates these too."""
+    return hmac.new(key, _TERM_KEY_DOMAIN, hashlib.sha256).digest()
+
+
+def _term_with(kid: str, key: bytes, owner_id: uuid.UUID, term: str) -> str:
+    message = _TERM_DOMAIN + owner_id.bytes + b"\x00" + term.encode()
+    digest = hmac.new(_term_key(key), message, hashlib.sha256).hexdigest()
+    return f"{TERM_PREFIX}:{kid}:{digest}"
+
+
+def term_hash(owner_id: uuid.UUID, term: str) -> str:
+    """One already-normalised word's hash under the primary key."""
+    ring = _names()
+    return _term_with(ring.primary, ring.keys[ring.primary], owner_id, term)
+
+
+def term_hashes(owner_id: uuid.UUID, term: str) -> list[str]:
+    """The word's hash under every key, primary first (search during a
+    key rotation)."""
+    ring = _names()
+    order = [ring.primary, *sorted(k for k in ring.keys if k != ring.primary)]
+    return [_term_with(k, ring.keys[k], owner_id, term) for k in order]
+
+
+def term_key_id(value: str) -> str:
+    """The key id inside a stored term hash."""
+    prefix, kid, _ = value.split(":", 2)
+    if prefix != TERM_PREFIX:
+        msg = "not a term hash"
         raise ValueError(msg)
     return kid
 
@@ -296,6 +344,11 @@ def main(argv: list[str]) -> None:
         else:
             done, clashes = rehash_names(factory)
             print(f"rehashed {done} names, {clashes} conflicts")
+            # Memory keyword and entity hashes use the same keyring (ADR 0046).
+            from jarvis_core.memory import store
+
+            items, entities = store.rehash(factory)
+            print(f"reindexed {items} memories, rehashed {entities} memory entities")
     finally:
         engine.dispose()
 

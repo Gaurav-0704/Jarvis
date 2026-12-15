@@ -365,4 +365,6 @@ The owner's words, relayed by the coordinator: "yes accept, and i usually speak/
 - **D15, write gate.** The CLAUDE.md protected-path change goes in **its own PR for the owner's review**, opened when 13.1 lands the write gate.
 
 ## Results
-Not started.
+Slice 13.1 is split in three PRs: 13.1a (store, write gate, keyword index, Memory API), 13.1b (vectors, embedding sidecar, D2 benchmark), 13.1c (`jarvis-memory-v1` set and harness).
+
+- **13.1a** (#632, ADR 0046): migration 0053 with the six memory tables, `messages.pasted` and `tasks.off_the_record`; the write gate; the blind keyword index (any script); supersede with history; forget with receipt; Markdown export; Memory API with session, DPoP and step-up for forget and export. Memory stays off by default in code. Owner's account switched on in 13.2 (D14).

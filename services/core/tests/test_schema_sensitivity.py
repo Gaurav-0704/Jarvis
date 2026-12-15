@@ -184,6 +184,24 @@ NOT_SENSITIVE: dict[str, str] = {
     "oauth_states.scope": "the requested OAuth scope URLs",
     "deletion_receipts.audit_hash": "the chain hash of the audit entry that "
     "records the disconnect",
+    # Memory (Phase 13, ADR 0046): the text and names are sealed.
+    "memory_items.kind": CODE,
+    "memory_items.status": CODE,
+    "memory_items.trust": CODE,
+    "memory_items.sensitivity": CODE,
+    "memory_items.topic": CODE,
+    "memory_items.source_refs": "a list of refs (message:, capture:, user: "
+    "and the original email:/web: ref of an accepted suggestion, with ids)",
+    "memory_entities.kind": CODE,
+    "memory_entities.name_hash": "a keyed HMAC of owner id + name (ADR 0009)",
+    "memory_links.rel": CODE,
+    "memory_links.source_ref": REF,
+    "memory_terms.term_hash": "a keyed HMAC of owner id + one normalised word "
+    "(ADR 0046 blind index); without the key it reveals no word",
+    "memory_settings.topics_off": "a list of topic codes (checked by the API)",
+    "memory_settings.digest": CODE,
+    "memory_events.event": CODE,
+    "memory_events.actor": CODE,
 }
 
 
