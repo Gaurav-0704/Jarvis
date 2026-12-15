@@ -1,0 +1,212 @@
+// Shared helpers for the staging end-to-end test (README.md).
+//
+// The test browser is a linked device ("e2e-test") whose passkey lives in
+// Chrome's virtual WebAuthn authenticator. The credential (with its private
+// key) is saved to .state/credential.json, git-ignored and mode 0600, so every
+// later run signs in with the same passkey and can do step-ups on its own.
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { expect } from '@playwright/test';
+
+export const HERE = dirname(fileURLToPath(import.meta.url));
+export const STATE = join(HERE, '.state');
+export const CREDENTIAL = join(STATE, 'credential.json');
+export const BASE = process.env.STAGING_URL ?? 'https://faithful-truth-staging.up.railway.app';
+
+/** Add a virtual authenticator to the page; restore the saved passkey if there is one. */
+export async function virtualAuthenticator(context, page, { restore = true } = {}) {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  if (restore && existsSync(CREDENTIAL)) {
+    const credential = JSON.parse(readFileSync(CREDENTIAL, 'utf8'));
+    // The server refuses a sign count that doesn't go up. A run that crashed
+    // before saving leaves a stale count, so start from the clock (seconds;
+    // fits the 32-bit counter), which is always ahead of any earlier run.
+    credential.signCount = Math.max(credential.signCount ?? 0, Math.floor(Date.now() / 1000));
+    await cdp.send('WebAuthn.addCredential', { authenticatorId, credential });
+  }
+  return { cdp, authenticatorId };
+}
+
+/** Save the authenticator's credentials (the sign count moves on every use). */
+export async function saveCredential({ cdp, authenticatorId }) {
+  const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+  if (credentials.length === 0) return false;
+  mkdirSync(STATE, { recursive: true });
+  writeFileSync(CREDENTIAL, JSON.stringify(credentials[0]), { mode: 0o600 });
+  try {
+    chmodSync(CREDENTIAL, 0o600);
+  } catch {
+    // Windows: the file is in a git-ignored folder under the user's profile.
+  }
+  return true;
+}
+
+// ---------- Sign-in, watching and recording ----------
+
+export const PHONE = { width: 390, height: 844 };
+export const DESKTOP = { width: 1440, height: 900 };
+export const SHOTS = join(STATE, 'screenshots');
+
+/** A context at the given size with the saved passkey, signed in. */
+export async function signedIn(browser, size, { touch = false } = {}) {
+  const context = await browser.newContext({
+    viewport: size,
+    deviceScaleFactor: size.width < 700 ? 2 : 1,
+    hasTouch: touch,
+    isMobile: touch,
+    baseURL: BASE,
+  });
+  const page = await context.newPage();
+  const auth = await virtualAuthenticator(context, page);
+  const watcher = watch(page);
+  await page.goto('/app/');
+  await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await expect(page.getByLabel('Message', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await saveCredential(auth);
+  return { context, page, auth, watcher };
+}
+
+/** Collect what goes wrong in a page (console and page errors, failed requests, 4xx/5xx). */
+export function watch(page) {
+  const seen = { console: [], page: [], failed: [], status: [] };
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const text = m.text();
+    if (text.startsWith('Failed to load resource')) return; // the response listener has the URL
+    seen.console.push(text.slice(0, 300));
+  });
+  page.on('pageerror', (e) => seen.page.push(String(e.message).slice(0, 300)));
+  page.on('requestfailed', (r) => {
+    const why = r.failure()?.errorText ?? '';
+    if (why.includes('ERR_ABORTED')) return;
+    seen.failed.push(`${r.method()} ${new URL(r.url()).pathname} ${why}`);
+  });
+  page.on('response', (r) => {
+    if (r.status() < 400) return;
+    seen.status.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+  });
+  return {
+    take() {
+      const out = JSON.parse(JSON.stringify(seen));
+      for (const k of Object.keys(seen)) seen[k].length = 0;
+      return out;
+    },
+  };
+}
+
+export async function settle(page) {
+  await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
+  await expect(page.getByLabel('Loading', { exact: true })).toHaveCount(0, { timeout: 20_000 });
+}
+
+export async function open(page, path) {
+  await page.goto(`/app${path}`);
+  await settle(page);
+}
+
+/** Controls cut off at the right edge of the window. */
+export async function offscreenControls(page) {
+  return page
+    .evaluate(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('[role="button"],button,input,textarea,[role="switch"],a,[role="link"]')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0 || r.bottom < 0 || r.top > window.innerHeight) continue;
+        if (el.closest('[aria-hidden="true"]')) continue;
+        if (r.right > window.innerWidth + 1) {
+          const name = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || el.tagName;
+          out.push(`offscreen: "${name.trim().slice(0, 40)}" right ${Math.round(r.right)} > ${window.innerWidth}`);
+        }
+      }
+      return out;
+    })
+    .catch(() => []);
+}
+
+/**
+ * A recorder of checks: each `check` runs its body, then takes a screenshot
+ * and the page's errors, and records pass or fail. A failing check does not
+ * stop the run. `allow` lists 4xx/console patterns expected for this check.
+ */
+export function recorder(suite) {
+  const results = [];
+  let n = 0;
+  return {
+    results,
+    async check(view, name, body, { allow = [] } = {}) {
+      const { page, watcher, size } = view;
+      const shot = join(SHOTS, suite, size, `${String(++n).padStart(3, '0')}-${name.replace(/[^\w-]+/g, '_')}.png`);
+      mkdirSync(dirname(shot), { recursive: true });
+      let error = null;
+      let note = null;
+      const t0 = Date.now();
+      try {
+        note = (await body()) ?? null;
+        await settle(page);
+      } catch (e) {
+        error = String(e.message ?? e).split('\n')[0].slice(0, 400);
+      }
+      await page.screenshot({ path: shot }).catch(() => undefined);
+      const seen = watcher.take();
+      seen.offscreen = await offscreenControls(page);
+      const ok = (s) => !allow.some((a) => (a instanceof RegExp ? a.test(s) : s.includes(a)));
+      const bad = [
+        ...seen.page,
+        ...seen.console.filter(ok),
+        ...seen.failed.filter(ok),
+        ...seen.status.filter((s) => s.startsWith('5') || (s.startsWith('4') && ok(s) && !/\/auth\/me$/.test(s))),
+        ...seen.offscreen,
+      ];
+      const pass = !error && bad.length === 0;
+      results.push({ suite, size, check: name, pass, error, bad, note, ms: Date.now() - t0, ...seen, screenshot: shot });
+      console.log(`${pass ? 'PASS' : 'FAIL'} ${size} ${name}${error ? ` :: ${error}` : ''}${bad.length ? ` :: ${bad.join(' | ')}` : ''}`);
+      return pass;
+    },
+    save() {
+      mkdirSync(STATE, { recursive: true });
+      writeFileSync(join(STATE, `${suite}.json`), JSON.stringify(results, null, 2));
+      const passed = results.filter((r) => r.pass).length;
+      console.log(`\n${suite}: ${passed}/${results.length} checks passed. Report: e2e/staging-full/.state/${suite}.json`);
+    },
+  };
+}
+
+/** Today's staging model spend in USD (read-only, spend.sh), or null if it can't be read. */
+export function spendToday() {
+  if (process.env.SPEND_CHECK === '0') return null;
+  try {
+    const out = execFileSync('bash', [join(HERE, 'spend.sh')], { encoding: 'utf8', timeout: 120_000 });
+    const m = out.match(/spend_usd ([\d.]+)/);
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Stop the suite when the day's spend passes the limit (default $3). */
+export function guardSpend() {
+  const limit = Number(process.env.SPEND_LIMIT_USD ?? 3);
+  const usd = spendToday();
+  if (usd !== null && usd > limit) throw new Error(`staging model spend today $${usd.toFixed(2)} is over $${limit}; stopping`);
+  return usd;
+}
+
+/** Save the passkey (its sign count moved with every step-up), then close. */
+export async function closeView(view) {
+  await saveCredential(view.auth).catch(() => undefined);
+  await view.context.close();
+}
