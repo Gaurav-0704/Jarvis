@@ -21,12 +21,41 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable
 from typing import Any
 
 log = logging.getLogger("jarvis.agents.output")
 
 ELLIPSIS = "…"
+
+_NEWLINES = re.compile(r"\r\n?")
+
+
+def _bad_char(c: str) -> bool:
+    """A character no answer may carry: C0 controls other than newline and
+    tab, DEL and the C1 controls, and the bidi overrides and isolates that
+    can make text read differently from what it says."""
+    o = ord(c)
+    return (
+        (o < 32 and c not in "\n\t")
+        or 0x7F <= o <= 0x9F
+        or 0x202A <= o <= 0x202E
+        or 0x2066 <= o <= 0x2069
+    )
+
+
+def _normalised(value: Any) -> Any:
+    """``value`` with every ``\r\n`` and ``\r`` in its strings turned into
+    ``\n``. A model can echo Windows line ends from pasted email text; that
+    is not tampering, so it must not refuse a good answer (#614)."""
+    if isinstance(value, str):
+        return _NEWLINES.sub("\n", value)
+    if isinstance(value, list):
+        return [_normalised(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _normalised(v) for k, v in value.items()}
+    return value
 
 
 class AgentOutputError(ValueError):
@@ -148,7 +177,7 @@ def check_shape(value: object, schema: dict[str, Any], path: str = "answer") -> 
         if not isinstance(value, str):
             msg = f"{path} must be text"
             raise SuspectOutputError(msg)
-        if any(ord(c) < 32 and c not in "\n\t" for c in value):
+        if any(_bad_char(c) for c in _NEWLINES.sub("\n", value)):
             msg = f"{path} has control characters"
             raise SuspectOutputError(msg)
     elif kind == "null" and value is not None:
@@ -159,7 +188,7 @@ def check_shape(value: object, schema: dict[str, Any], path: str = "answer") -> 
 def load_object(text: str, fields: Iterable[str], who: str) -> dict[str, Any]:
     """Parse ``text`` as a JSON object with exactly ``fields``."""
     try:
-        data = json.loads(text)
+        data = _normalised(json.loads(text))
     except json.JSONDecodeError:
         msg = f"{who} answer is not JSON"
         raise SuspectOutputError(msg) from None
@@ -170,15 +199,16 @@ def load_object(text: str, fields: Iterable[str], who: str) -> dict[str, Any]:
 
 
 def clean_text(value: object, field: str, limit: int) -> str:
-    """A stripped string of at most ``limit`` chars with no control chars."""
+    """A stripped string of at most ``limit`` chars with no control chars
+    (``\r\n`` and ``\r`` become ``\n`` first)."""
     if not isinstance(value, str):
         msg = f"{field} must be a string"
         raise AgentOutputError(msg)
-    value = value.strip()
+    value = _NEWLINES.sub("\n", value).strip()
     if len(value) > limit:
         msg = f"{field} is too long"
         raise AgentOutputError(msg)
-    if any(ord(c) < 32 and c not in "\n\t" for c in value):
+    if any(_bad_char(c) for c in value):
         msg = f"{field} has control characters"
         raise SuspectOutputError(msg)
     return value

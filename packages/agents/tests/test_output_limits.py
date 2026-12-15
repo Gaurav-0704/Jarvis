@@ -471,3 +471,25 @@ async def test_an_answer_cut_off_at_max_tokens_is_not_asked_for_again() -> None:
     with pytest.raises(AgentOutputError, match="stopped early"):
         await complete_checked(_gateway(provider), _request(), _parse, "x")
     assert len(provider.calls) == 1
+
+
+def test_windows_line_ends_from_pasted_email_are_kept_as_newlines() -> None:
+    """A model echoing \\r\\n from a pasted email isn't tampering (#630
+    re-review): normalised to \\n, never refused."""
+    item = _item(text="Rent is due:\r\n- $1,200\rby Friday\tplease")
+    text = json.dumps({"summary": "Due\r\nsoon.", "items": [item], "questions": []})
+    result = life_admin.parse_result(text, KNOWN)
+    assert result.summary == "Due\nsoon."
+    assert result.items[0].text == "Rent is due:\n- $1,200\nby Friday\tplease"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["\x00", "\x07", "\x1b[31m", "\x7f", "\x85", "\x9b", "\u202e", "\u2066"],
+    ids=["nul", "bell", "escape", "del", "c1-nel", "c1-csi", "rlo", "lri"],
+)
+def test_other_controls_and_bidi_overrides_are_still_suspect(bad: str) -> None:
+    item = _item(text=f"Pay {bad}rent")
+    text = json.dumps({"summary": "s", "items": [item], "questions": []})
+    with pytest.raises(SuspectOutputError):
+        life_admin.parse_result(text, KNOWN)
