@@ -1,6 +1,7 @@
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '@/theme';
+import { MIN_TARGET, radius, space, type } from '@/themeTokens';
 
 /**
  * A row of filter tabs (Suggested / Open / Done …), announced as a named tab
@@ -37,9 +38,14 @@ export function SegmentTabs<T extends string>({
             aria-selected={selected}
             onPress={() => onChange(o.value)}
             {...spaceSelects(() => onChange(o.value))}
-            style={[styles.chip, { borderColor: selected ? t.primary : t.border }]}
+            style={[
+              styles.chip,
+              selected
+                ? { borderColor: t.primary, backgroundColor: t.primarySoft }
+                : { borderColor: t.controlBorder, backgroundColor: t.surface },
+            ]}
           >
-            <Text style={{ color: selected ? t.primary : t.muted }}>{o.label}</Text>
+            <Text style={[type.label, { color: selected ? t.primary : t.muted }]}>{o.label}</Text>
           </Pressable>
         );
       })}
@@ -63,6 +69,14 @@ function spaceSelects(select: () => void): object {
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 4 },
+  row: { flexDirection: 'row', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' },
+  chip: {
+    minHeight: MIN_TARGET,
+    minWidth: MIN_TARGET,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.lg,
+  },
 });

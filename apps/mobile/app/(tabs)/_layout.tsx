@@ -52,7 +52,7 @@ export default function TabsLayout() {
         tabBarLabelStyle: wide ? undefined : { fontSize: 10 },
         tabBarItemStyle: wide ? undefined : { paddingHorizontal: 0 },
         tabBarStyle: { backgroundColor: t.surface, borderColor: t.border },
-        headerStyle: { backgroundColor: t.surface },
+        headerStyle: { backgroundColor: t.surface, borderBottomColor: t.border },
         headerTintColor: t.text,
         sceneStyle: { backgroundColor: t.background },
       }}
