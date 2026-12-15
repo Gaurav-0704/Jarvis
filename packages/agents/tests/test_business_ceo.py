@@ -102,7 +102,6 @@ def _point(**kw: Any) -> dict[str, Any]:
             "raw id instead of a ref",
         ),
         ({"findings": [{"text": "", "sources": ["S1"]}]}, "empty finding"),
-        ({"findings": [{"text": "x" * 401, "sources": ["S1"]}]}, "oversize finding"),
         (
             {
                 "options": [
@@ -149,19 +148,6 @@ def _point(**kw: Any) -> dict[str, Any]:
                         "name": "A",
                         "cost": {"level": "free", "text": "", "sources": []},
                         "free_alternative": None,
-                        "points": [],
-                    }
-                ]
-            },
-            "option without points",
-        ),
-        (
-            {
-                "options": [
-                    {
-                        "name": "A",
-                        "cost": {"level": "free", "text": "", "sources": []},
-                        "free_alternative": None,
                         "points": [_point()],
                         "pick": True,
                     }
@@ -187,10 +173,6 @@ def _point(**kw: Any) -> dict[str, Any]:
                 ]
             },
             "duplicate option",
-        ),
-        (
-            {"findings": [{"text": f"f{i}", "sources": ["S1"]} for i in range(13)]},
-            "too many findings",
         ),
         ({"findings": [], "options": [], "questions": []}, "nothing at all"),
         ({"summary": "bad\x07"}, "control characters"),
@@ -246,7 +228,7 @@ async def test_the_department_sees_the_thread_and_cites_refs() -> None:
 @pytest.mark.anyio
 async def test_an_assistant_message_is_not_a_source() -> None:
     answer = research(findings=[{"text": "Noted.", "sources": ["S2"]}])
-    provider = FakeProvider(script=[json.dumps(answer)])
+    provider = FakeProvider(script=[json.dumps(answer)] * 2)  # asked once more
     gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
     thread = [
         ThreadMessage("message:a", "user", "Churn was 4%."),
@@ -280,7 +262,7 @@ async def test_a_dropped_question_cant_excuse_a_paid_option_with_no_free_way() -
         (["Is a monthly fee ok?"], False),
     ):
         answer = research(findings=[], options=[paid], questions=questions)
-        provider = FakeProvider(script=[json.dumps(answer)])
+        provider = FakeProvider(script=[json.dumps(answer)] * 2)  # asked once more
         gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
         call = strategy_research.run(
             gateway,

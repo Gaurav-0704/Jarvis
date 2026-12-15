@@ -45,7 +45,9 @@ def _answer(kind: str, sources: list[str]) -> str:
 
 
 def _run(answer: str, **kwargs: object) -> tuple[object, FakeProvider]:
-    provider = FakeProvider(script=[answer])
+    # A refused answer is asked for once more (#614): the same answer again
+    # is still refused.
+    provider = FakeProvider(script=[answer, answer])
     gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
     result = anyio.run(
         lambda: run(

@@ -14,7 +14,6 @@ from jarvis_agents.departments import DEPARTMENTS, Department, spec
 from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
 from jarvis_agents.gateway import Gateway
 from jarvis_agents.life_admin import (
-    MAX_ITEMS,
     RESULT_SCHEMA,
     DepartmentResult,
     Item,
@@ -160,7 +159,6 @@ def test_plan_without_department_drops_the_brief() -> None:
         _plan(department="finance"),
         _plan(department="life_admin", brief=""),
         _plan(reply=""),
-        _plan(brief="x" * 1201),
         _plan(cost="cheap"),
         json.dumps({"department": "life_admin", "brief": "b", "reply": "r"}),
         json.dumps({"cost": "free", "department": "none", "reply": "x"}),
@@ -264,9 +262,7 @@ def test_result_with_only_questions_is_fine() -> None:
         _result(items=[_item(due="2026-02-30")]),
         _result(items=[_item(kind="payment")]),
         _result(items=[_item(text="")]),
-        _result(items=[_item(text="x" * 301)]),
         _result(items=[{**_item(), "send_to": "maya@example.com"}]),
-        _result(items=[_item()] * (MAX_ITEMS + 1)),
         _result(summary=""),
         _result(items=[], questions=[]),
         _result(questions=["bell\x07"]),

@@ -287,7 +287,7 @@ def test_a_failed_call_records_its_reason_without_model_text() -> None:
     fid = fs.fixtures[0].id
     assert report["failed_calls"] == [fid] and not report["passed"]
     assert report["failure_reasons"] == {
-        fid: "AgentOutputError: verifier answer is not JSON"
+        fid: "SuspectOutputError: verifier answer is not JSON"
     }
     assert "SECRET" not in json.dumps(report)
 

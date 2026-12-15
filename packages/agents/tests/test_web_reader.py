@@ -157,7 +157,10 @@ def test_one_call_with_no_tools_and_a_checked_answer() -> None:
 def test_review_296_bare_domains_ips_and_hidden_characters_are_refused(
     text: str,
 ) -> None:
-    with pytest.raises(AgentOutputError, match=r"web address|hidden characters"):
+    # Bidi controls are refused earlier now, by the shared check (#630).
+    with pytest.raises(
+        AgentOutputError, match=r"web address|hidden characters|control characters"
+    ):
         parse_answer(_answer(GOOD, {**GOOD, "text": text}), PAGE)
     assert parse_answer(_answer(GOOD), PAGE)  # control
 

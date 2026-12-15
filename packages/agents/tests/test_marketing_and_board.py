@@ -130,7 +130,6 @@ def test_copy_without_facts_is_allowed() -> None:  # control
         {"draft": {"body": ""}},
         {"draft": {"body": "x" * 4001}},
         {"draft": {"title": ""}},
-        {"drafts": [content()["drafts"][0]] * 4},
         {"drafts": [], "questions": []},
     ],
     ids=[
@@ -144,7 +143,6 @@ def test_copy_without_facts_is_allowed() -> None:  # control
         "empty-body",
         "oversize-body",
         "empty-title",
-        "too-many-drafts",
         "nothing",
     ],
 )

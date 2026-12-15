@@ -25,8 +25,10 @@ from jarvis_agents import prompts
 from jarvis_agents import thread as threads
 from jarvis_agents.departments import Ceo, of
 from jarvis_agents.gateway import Gateway, Reservation
-from jarvis_agents.output import quote
+from jarvis_agents.output import quote, text_field
 from jarvis_agents.personal_ceo import (
+    MAX_BRIEF_CHARS,
+    MAX_REPLY_CHARS,
     NO_DEPARTMENT,
     REVIEW_SCHEMA,
     CeoPlan,
@@ -56,8 +58,8 @@ PLAN_SCHEMA: dict[str, Any] = {
             "type": "string",
             "enum": [*(d.value for d in of(Ceo.BUSINESS)), NO_DEPARTMENT],
         },
-        "brief": {"type": "string"},
-        "reply": {"type": "string"},
+        "brief": text_field(MAX_BRIEF_CHARS),
+        "reply": text_field(MAX_REPLY_CHARS),
         "cost": {"type": "string", "enum": [c.value for c in PlanCost]},
     },
     "required": ["department", "brief", "reply", "cost"],
