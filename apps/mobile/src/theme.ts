@@ -8,7 +8,7 @@
  * `ThemeProvider` (tests, the hand-off page) it follows the OS.
  */
 import * as SecureStore from 'expo-secure-store';
-import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Platform, useColorScheme } from 'react-native';
 
@@ -101,15 +101,19 @@ export function ThemeProvider({
 }) {
   // Web reads the saved choice before the first paint; no flash of the
   // other theme on load. Native reads it once SecureStore answers.
-  const [appearance, setState] = useState<Appearance>(() => peek(store) ?? 'system');
-  // A choice the owner makes before a slow read answers wins over it.
-  const chosen = useRef(false);
+  // `chosen`: the owner picked one here, so a slow saved read that answers
+  // later doesn't overwrite it.
+  const [state, setState] = useState<{ appearance: Appearance; chosen: boolean }>(() => ({
+    appearance: peek(store) ?? 'system',
+    chosen: false,
+  }));
+  const { appearance } = state;
   useEffect(() => {
     let live = true;
     void store
       .load()
       .then((v) => {
-        if (live && v && !chosen.current) setState(v);
+        if (live && v) setState((s) => (s.chosen ? s : { appearance: v, chosen: false }));
       })
       .catch(() => undefined);
     return () => {
@@ -118,8 +122,7 @@ export function ThemeProvider({
   }, [store]);
   const setAppearance = useCallback(
     (value: Appearance) => {
-      chosen.current = true;
-      setState(value);
+      setState({ appearance: value, chosen: true });
       void store.save(value).catch(() => undefined);
     },
     [store],
