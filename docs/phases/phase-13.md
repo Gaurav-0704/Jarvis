@@ -1,6 +1,6 @@
 # Phase 13: The brain (long-term memory and a money-focused Business CEO)
 
-Status (2026-12-15): **Step A: research and plan, for the owner's decisions.** Docs only, no app code. Nothing is built until the owner answers the decisions below and says to start.
+Status (2026-12-15): **Step A: research and plan, for the owner's decisions.** Docs only, no app code. Nothing is built until the owner answers the decisions below and says to start. Owner decisions recorded 2026-12-15 (see "Owner decisions (2026-12-15)").
 Milestone: `Phase 13 - Brain (Memory and Business CEO)` (#14). Step A issue: #613.
 Base: `main` at `51c3606`.
 Starts: after Phase 12 (UI redesign, Track E). The Memory and Projects screens use Phase 12's design system.
@@ -351,8 +351,18 @@ Prices: Opus 5.5 $4 / $20, Sonnet 5.5 $2 / $10, Haiku 5.5 $0.10 / $0.50 per mill
 - A venture task produces ranked, sourced, filtered options; choosing one creates a project with goals, budget lines, kill criteria and a weekly review.
 - No route, action kind or job that moves money exists (route-walk eval).
 
-## Owner decisions (date)
-None yet.
+## Owner decisions (2026-12-15)
+The owner's words, relayed by the coordinator: "yes accept, and i usually speak/ write in english only, but i know english, hindi, telugu languages, so better if jarvis knows all 3."
+
+- **D1-D15: all accepted as recommended**, except where clarified below.
+- **D4, languages.** English is the primary language, but memory supports **English, Hindi and Telugu**, including romanised Hindi (Hinglish) and Telugu written in Latin script.
+  - The embedding model is a multilingual one, chosen by eval in 13.1 (candidates such as `multilingual-e5-small`; English-only models are out).
+  - `jarvis-memory-v1` gains Hindi, Telugu, Hinglish and romanised-Telugu sessions and questions, including cross-language recall (said in Hindi, asked in English).
+  - The time-intent phrase list (recall step 2) covers all three languages in both scripts.
+  - Cost and RAM against the D2 benchmark limits: a 384-dim multilingual model keeps vectors at the same size (~75 MB per 50k per worker), so the 13.1 limits are unchanged. The sidecar's own model is larger (a ~250k-token vocabulary, roughly 0.5 GB of RAM instead of ~0.15 GB) and Telugu text splits into more tokens, so embedding is slower per message; both are laptop CPU and RAM, not money. A 768-dim multilingual model would double vector RAM (still inside the 200 MB limit) and is chosen only if the eval shows a clear gain. Model spend is unchanged.
+- **D14, memory on for the owner.** Memory is **on** for the owner's account from the start (he wants it to remember everything); 13.2 switches `memory_settings.enabled` on for the install owner's account. It stays off by default in code for every other user, who gets the one-tap card.
+- **D9, budget.** A temporary cap of **$40 a month and $5 a day**, set before 13.2 merges, held until four weeks after 13.3 merges, then set from the ledger.
+- **D15, write gate.** The CLAUDE.md protected-path change goes in **its own PR for the owner's review**, opened when 13.1 lands the write gate.
 
 ## Results
 Not started.
