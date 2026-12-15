@@ -91,6 +91,10 @@ describe('Tasks', () => {
     await waitFor(() => expect(screen.getByText('Buy gift')).toBeTruthy());
     expect(tasks).toHaveBeenCalledWith({ status: 'open', cursor: null });
 
+    // One field (Phase 12 D12): filing by default, "Just a task" for a plain title.
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Just a task'), 'valueChange', true);
+    });
     await act(async () => {
       fireEvent.changeText(screen.getByLabelText('New task'), ' Call the plumber ');
     });

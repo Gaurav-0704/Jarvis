@@ -1,0 +1,103 @@
+/**
+ * What a task started from chat has done so far, read from its own thread
+ * and its turn state (Phase 12 slice 4). The chat shows this under the
+ * owner's message, so the answer lands where the question was asked instead
+ * of only in the task's thread.
+ *
+ * Everything here is display: the words are the server's (code-written
+ * notes, the CEO's reply, the verified suggestions). Nothing is invented,
+ * and message text stays plain text (rule 7).
+ */
+import type { Message, TaskTurn, Verification } from '@/api/client';
+
+/** The task's first note, written by code when the router hands off. */
+const PLAN_PREFIX = 'Task started. Scope: ';
+/** Code's marker on the CEO's free-text reply (personal.REPLY_NOT_VERIFIED). */
+export const REPLY_NOT_VERIFIED = '(This reply isn’t verified. Only suggestions are.)';
+const REPLY_NOT_VERIFIED_ASCII = "(This reply isn't verified. Only suggestions are.)";
+const HELD_BACK = /(\d+) suggestions? outside what you asked for (?:was|were) held back/;
+
+export interface Answer {
+  id: string;
+  body: string;
+  /** The desk's check, when this message carries one (suggestions). */
+  verification: Verification | null;
+  /** Code marked this reply as not verified (the CEO's own words). */
+  unverified: boolean;
+}
+
+export interface TaskProgress {
+  /** The scope the router set: what the task will do. */
+  plan: string | null;
+  /** Code's progress notes for the latest turn, first line each ("Asking Life Admin."). */
+  steps: string[];
+  /** The replies of the latest turn, oldest first. */
+  answers: Answer[];
+  /** Suggestions the scope guard held back in the latest turn. */
+  heldBack: number;
+  state: TaskTurn['state'];
+  /** Why the turn stopped or failed, in code's words. */
+  note: string | null;
+}
+
+function stripUnverified(body: string): { body: string; unverified: boolean } {
+  for (const marker of [REPLY_NOT_VERIFIED, REPLY_NOT_VERIFIED_ASCII]) {
+    if (body.trimEnd().endsWith(marker)) {
+      return {
+        body: body.trimEnd().slice(0, -marker.length).trimEnd(),
+        unverified: true,
+      };
+    }
+  }
+  return { body, unverified: false };
+}
+
+/**
+ * Read a task thread (oldest first) and its turn. Only the latest turn
+ * counts: the messages after the owner's last message in the thread (a
+ * task started from chat has none at first, so all of them).
+ */
+export function readProgress(messages: readonly Message[], turn: TaskTurn): TaskProgress {
+  const first = messages.find((m) => m.role === 'system' && m.body.startsWith(PLAN_PREFIX));
+  const plan = first ? first.body.slice(PLAN_PREFIX.length).trim() || null : null;
+  let start = 0;
+  messages.forEach((m, i) => {
+    if (m.role === 'user') start = i + 1;
+  });
+  const latest = messages.slice(start);
+  const note = turn.state === 'stopped' || turn.state === 'failed' ? turn.note : null;
+  const steps: string[] = [];
+  const answers: Answer[] = [];
+  let heldBack = 0;
+  for (const m of latest) {
+    const held = m.body.match(HELD_BACK);
+    if (held) heldBack += Number(held[1]);
+    if (m.role === 'system') {
+      if (m === first || (note && m.body === note)) continue;
+      const line = m.body.split('\n')[0]!.trim();
+      if (line) steps.push(line);
+    } else if (m.role === 'assistant') {
+      const { body, unverified } = stripUnverified(m.body);
+      answers.push({
+        id: m.id,
+        body,
+        verification: m.verification ?? null,
+        unverified,
+      });
+    }
+  }
+  return { plan, steps, answers, heldBack, state: turn.state, note };
+}
+
+/** The next step to offer when a turn ended without a usable answer. */
+export function nextStep(p: TaskProgress): string | null {
+  if (p.state === 'working') return null;
+  if (p.heldBack > 0 && p.answers.every((a) => !a.body.trim() || HELD_BACK.test(a.body))) {
+    const s = p.heldBack === 1 ? '' : 's';
+    return `${p.heldBack} suggestion${s} went beyond what you asked, so ${p.heldBack === 1 ? 'it was' : 'they were'} held back. Review ${p.heldBack === 1 ? 'it' : 'them'} on the task, or ask again with the wider request.`;
+  }
+  if (p.state === 'failed') return p.note ?? 'This didn’t finish. Add detail or ask again.';
+  if (p.state === 'stopped') return p.note ?? 'This stopped before an answer. Add detail or ask again.';
+  if (p.answers.length === 0) return 'No answer came back. Add detail or ask again.';
+  return null;
+}

@@ -1,14 +1,24 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { ApiError } from '@/api/client';
-import type { ApiClient } from '@/api/client';
+import type { ApiClient, Task } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { Button } from '@/components/Button';
 import { useTheme } from '@/theme';
+import { MIN_TARGET, radius, space, type } from '@/themeTokens';
+import { errorText } from '@/usePaged';
 
 /** Same limit as the server's message body. */
 export const CAPTURE_MAX = 8000;
+// The click-through on staging (#74): a capture typed into a plain-task
+// field was saved as a task title and filed nothing. One field now (D12),
+// filing by default; the "Just a task" switch says what each mode does.
+export const CAPTURE_HELP =
+  'Write it the way you would say it. It’s filed for you: reminders, promises and dates come back as suggestions to accept.';
+export const PLAIN_TASK_HELP = 'Just a title for your task list. Nothing is read or filed.';
+export const TASK_TITLE_MAX = 200;
 export const CAPTURED = 'Filing… This takes a few seconds.';
 /** How often, and for how long, to check whether filing is done (#78). */
 export const FILING_POLL_MS = 3000;
@@ -63,7 +73,7 @@ export async function filingDone(
  * is saved as a commitment or fact until you accept it. After a capture the
  * box follows the filing and links to the task's Suggestions panel (#78).
  */
-export function CaptureBox() {
+export function CaptureBox({ onTask }: { onTask?: (task: Task) => void } = {}) {
   const t = useTheme();
   const router = useRouter();
   const { call } = useAuth();
@@ -71,7 +81,11 @@ export function CaptureBox() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filing, setFiling] = useState<Filing | null>(null);
+  /** "Just a task": a plain title, nothing read or filed (only where offered). */
+  const [plain, setPlain] = useState(false);
+  const [focused, setFocused] = useState(false);
   const clean = text.trim();
+  const tooLong = plain && clean.length > TASK_TITLE_MAX;
 
   const filingTask = filing?.state === 'filing' ? filing.task : null;
   useEffect(() => {
@@ -112,8 +126,21 @@ export function CaptureBox() {
   }, [call, filingTask]);
 
   async function submit() {
-    if (!clean || busy) return;
+    if (!clean || busy || tooLong) return;
     setBusy(true);
+    if (plain && onTask) {
+      try {
+        const task = await call((api) => api.createTask(clean));
+        setText('');
+        setError(null);
+        onTask(task);
+      } catch (err) {
+        setError(errorText(err).replace("Couldn't load", "Couldn't create the task"));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     try {
       const capture = await call((api) => api.capture(clean));
       setText('');
@@ -139,49 +166,66 @@ export function CaptureBox() {
   }
 
   const shown = filing ? filingText(filing) : null;
+  const open1 = focused || text.length > 0;
   return (
     <View style={styles.box}>
       <TextInput
-        accessibilityLabel="Quick capture"
-        placeholder="Jot something down to file"
+        accessibilityLabel={plain ? 'New task' : 'Quick capture'}
+        placeholder={plain ? 'Task title (not filed)' : 'Jot something down to file'}
         placeholderTextColor={t.muted}
         value={text}
-        multiline
-        maxLength={CAPTURE_MAX}
+        // One line until tapped, so the list stays above the fold (D12).
+        multiline={!plain}
+        maxLength={plain ? TASK_TITLE_MAX : CAPTURE_MAX}
         onChangeText={setText}
-        style={[styles.input, { color: t.text, borderColor: t.border }]}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onSubmitEditing={plain ? () => void submit() : undefined}
+        style={[
+          type.body,
+          styles.input,
+          { color: t.text, borderColor: t.controlBorder, backgroundColor: t.surface },
+          !plain && open1 && styles.open,
+        ]}
       />
+      <Text style={[type.caption, { color: t.muted }]}>{plain ? PLAIN_TASK_HELP : CAPTURE_HELP}</Text>
       <View style={styles.row}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Capture"
-          disabled={!clean || busy}
+        <Button
+          label={plain ? 'Add task' : 'Capture'}
+          disabled={!clean || busy || tooLong}
           onPress={() => void submit()}
-          style={[
-            styles.button,
-            { backgroundColor: t.primary },
-            (!clean || busy) && styles.disabled,
-          ]}
-        >
-          <Text style={{ color: t.onPrimary, fontWeight: '600' }}>Capture</Text>
-        </Pressable>
+        />
+        {onTask ? (
+          <View style={styles.switchRow}>
+            <Switch
+              accessibilityLabel="Just a task"
+              accessibilityHint="Saves a plain title. Nothing is read or filed."
+              value={plain}
+              onValueChange={(v) => {
+                setPlain(v);
+                setError(null);
+              }}
+              trackColor={{ true: t.primary, false: t.controlBorder }}
+            />
+            <Text style={[type.callout, { color: t.text }]}>Just a task</Text>
+          </View>
+        ) : null}
       </View>
       {filing && shown && (
         <View style={styles.row}>
-          <Text style={{ color: t.muted }}>{shown.text}</Text>
+          <Text style={[type.callout, { color: t.muted }]}>{shown.text}</Text>
           <Pressable
             accessibilityRole="link"
             accessibilityLabel={shown.link}
-            onPress={() =>
-              open(filing.task, filing.state === 'filed' && filing.waiting > 0)
-            }
+            onPress={() => open(filing.task, filing.state === 'filed' && filing.waiting > 0)}
+            style={styles.link}
           >
-            <Text style={{ color: t.primary, fontWeight: '600' }}>{shown.link}</Text>
+            <Text style={[type.label, { color: t.primary }]}>{shown.link}</Text>
           </Pressable>
         </View>
       )}
       {error && (
-        <Text accessibilityRole="alert" style={{ color: t.danger }}>
+        <Text accessibilityRole="alert" style={[type.callout, { color: t.danger }]}>
           {error}
         </Text>
       )}
@@ -190,16 +234,17 @@ export function CaptureBox() {
 }
 
 const styles = StyleSheet.create({
-  box: { gap: 8, marginBottom: 8 },
-  row: { flexDirection: 'row', gap: 12, alignItems: 'center', flexWrap: 'wrap' },
+  box: { gap: space.sm, marginBottom: space.sm },
+  row: { flexDirection: 'row', gap: space.md, alignItems: 'center', flexWrap: 'wrap' },
+  switchRow: { flexDirection: 'row', gap: space.sm, alignItems: 'center', minHeight: MIN_TARGET },
   input: {
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    minHeight: 64,
+    borderRadius: radius.control,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    minHeight: MIN_TARGET,
     textAlignVertical: 'top',
   },
-  button: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
-  disabled: { opacity: 0.5 },
+  open: { minHeight: 88 },
+  link: { minHeight: MIN_TARGET, justifyContent: 'center' },
 });

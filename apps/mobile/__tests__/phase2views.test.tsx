@@ -145,9 +145,13 @@ describe('sources and verification', () => {
     await waitFor(() => expect(screen.getByText('Here is your reminder.')).toBeTruthy());
     expect(screen.getByText('Verified (L0, L1, L2, L3), high confidence')).toBeTruthy();
     await press('Show sources (2)');
+    // The sources open in a sheet (Phase 12 slice 4).
+    expect(screen.getByText('Source unavailable')).toBeTruthy(); // not a link
+    expect(screen.queryByLabelText('Open source: Source unavailable')).toBeNull();
     await press('Open source: Your message');
     expect(mockPush).toHaveBeenCalledWith({ pathname: '/task/[id]', params: { id: 't1' } });
-    expect(screen.getByText('Source unavailable')).toBeTruthy(); // not a link
+    // Opening a source closes the sheet, so it doesn't cover the source.
+    expect(screen.queryByText('Source unavailable')).toBeNull();
     await press('Open the task this started');
     expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/task/[id]', params: { id: 't9' } });
   });
