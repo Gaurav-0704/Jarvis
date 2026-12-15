@@ -38,6 +38,8 @@ export interface TaskProgress {
   state: TaskTurn['state'];
   /** Why the turn stopped or failed, in code's words. */
   note: string | null;
+  /** What the owner last wrote in the task ("Add detail"), if anything. */
+  asked: string | null;
 }
 
 function stripUnverified(body: string): { body: string; unverified: boolean } {
@@ -65,7 +67,8 @@ export function readProgress(messages: readonly Message[], turn: TaskTurn): Task
     if (m.role === 'user') start = i + 1;
   });
   const latest = messages.slice(start);
-  const note = turn.state === 'stopped' || turn.state === 'failed' ? turn.note : null;
+  const asked = start > 0 ? messages[start - 1]!.body : null;
+  const { state, note } = latestState(latest, turn, start > 0);
   const steps: string[] = [];
   const answers: Answer[] = [];
   let heldBack = 0;
@@ -86,7 +89,29 @@ export function readProgress(messages: readonly Message[], turn: TaskTurn): Task
       });
     }
   }
-  return { plan, steps, answers, heldBack, state: turn.state, note };
+  return { plan, steps, answers, heldBack, state, note, asked };
+}
+
+/**
+ * The state of the latest turn. The server's turn is the latest run's
+ * outcome (#361), and a run is recorded before the post returns. But a
+ * message the router answers itself (a reply, a pause, a budget note)
+ * starts no run, so the turn then still describes the turn before it. A
+ * stop note that isn't in the latest turn is such an older outcome.
+ */
+function latestState(
+  latest: readonly Message[],
+  turn: TaskTurn,
+  ownerWrote: boolean,
+): { state: TaskTurn['state']; note: string | null } {
+  if (turn.state === 'working') return { state: 'working', note: null };
+  const ended = turn.state === 'stopped' || turn.state === 'failed';
+  const stale = ownerWrote && (ended ? !latest.some((m) => m.body === turn.note) : latest.length === 0);
+  if (!stale) return { state: turn.state, note: ended ? turn.note : null };
+  // Nothing answered the owner's newest message yet: its answer is coming.
+  if (latest.length === 0) return { state: 'working', note: null };
+  const last = latest[latest.length - 1]!;
+  return last.role === 'system' ? { state: 'stopped', note: last.body } : { state: 'done', note: null };
 }
 
 /** The next step to offer when a turn ended without a usable answer. */

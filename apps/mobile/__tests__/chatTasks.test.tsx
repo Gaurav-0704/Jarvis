@@ -67,7 +67,6 @@ const chat = (
     send={(a, b) => a.sendChat(b)}
     emptyTitle="Chat with Friday"
     followTasks
-    assistantName="Friday"
   />
 );
 
@@ -183,22 +182,25 @@ describe('a task started from chat', () => {
     const items = [
       msg('a0', 'assistant', 'Starting a task for the course price.'),
       msg('u1', 'user', 'How much is the course?', { started_task: 't2' }),
-    ].reverse();
-    const states: TaskTurn[] = [turn('stopped', note)];
-    const sendTaskMessage = jest.fn(async () => {
-      states.push(turn('working'));
+    ];
+    const thread: Message[] = [
+      msg('s1', 'system', 'Task started. Scope: The course price.'),
+      msg('n1', 'system', note),
+    ];
+    // The server's turn keeps describing the stopped run until a newer one
+    // shows up; the card must not stop at the old note.
+    let current: TaskTurn = turn('stopped', note);
+    const sendTaskMessage = jest.fn(async (_id: string, body: string) => {
+      thread.push(msg('u2', 'user', body, { task_id: 't2' }));
       return { messages: [] };
     });
     const sendChat = jest.fn();
     await mount(chat, {
-      chatMessages: jest.fn(async () => ({ items: items.reverse(), next_cursor: null })),
+      chatMessages: jest.fn(async () => ({ items, next_cursor: null })),
       sendChat,
       sendTaskMessage,
-      taskTurn: jest.fn(async () => states[states.length - 1]),
-      taskMessages: jest.fn(async () => ({
-        items: [msg('n1', 'system', note), msg('s1', 'system', 'Task started. Scope: The course price.')],
-        next_cursor: null,
-      })),
+      taskTurn: jest.fn(async () => current),
+      taskMessages: jest.fn(async () => ({ items: [...thread].reverse(), next_cursor: null })),
     });
     await waitFor(() => expect(screen.getByText(note)).toBeTruthy());
     expect(screen.getByText('Needs a next step')).toBeTruthy();
@@ -217,7 +219,59 @@ describe('a task started from chat', () => {
     expect(sendTaskMessage).toHaveBeenCalledWith('t2', 'The Coursera ML course, monthly plan');
     expect(sendChat).not.toHaveBeenCalled();
     expect(screen.queryByText(/Adding detail to this task/)).toBeNull();
+    // Still the old stopped turn on the server: the card follows the new one.
     await waitFor(() => expect(screen.getByText('Working on it')).toBeTruthy());
+    expect(screen.queryByText(note)).toBeNull();
+    expect(screen.getByText(/You added: The Coursera ML course, monthly plan/)).toBeTruthy();
+
+    thread.push(msg('a9', 'assistant', 'The monthly plan is 9.', { task_id: 't2' }));
+    current = turn('done');
+    await act(async () => jest.advanceTimersByTime(TASK_POLL_MS));
+    await waitFor(() => expect(screen.getByText('The monthly plan is 9.')).toBeTruthy());
+    expect(screen.getByText('Done')).toBeTruthy();
+  });
+
+  it('reads a router-only reply in the task as that turn, not the older stop', () => {
+    const note = 'Something went wrong while working on this task. Try posting again.';
+    const p = readProgress(
+      [
+        msg('n1', 'system', note),
+        msg('u2', 'user', 'thanks'),
+        msg('a3', 'assistant', 'You are welcome.'),
+      ],
+      turn('failed', note),
+    );
+    expect(p.state).toBe('done');
+    expect(p.note).toBeNull();
+    expect(nextStep(p)).toBeNull();
+    const paused = readProgress(
+      [msg('n1', 'system', note), msg('u2', 'user', 'again'), msg('n2', 'system', 'The assistant is paused.')],
+      turn('failed', note),
+    );
+    expect([paused.state, paused.note]).toEqual(['stopped', 'The assistant is paused.']);
+  });
+
+  it('says when it can\u2019t load a task, backs off, then stops and offers to check again', async () => {
+    const taskTurn = jest.fn(async () => Promise.reject(new Error('offline')));
+    await mount(chat, {
+      chatMessages: jest.fn(async () => ({
+        items: [msg('a0', 'assistant', 'Starting.'), msg('u1', 'user', 'Plan my week', { started_task: 't5' })],
+        next_cursor: null,
+      })),
+      taskTurn,
+      taskMessages: jest.fn(async () => ({ items: [], next_cursor: null })),
+    });
+    await waitFor(() => expect(screen.getByText('Couldn\u2019t check on this task')).toBeTruthy());
+    expect(screen.queryByText('Working on it')).toBeNull();
+    for (let i = 0; i < 6; i++) await act(async () => jest.advanceTimersByTime(30_000));
+    expect(taskTurn).toHaveBeenCalledTimes(5);
+    await act(async () => jest.advanceTimersByTime(120_000));
+    expect(taskTurn).toHaveBeenCalledTimes(5); // stopped
+    expect(screen.getByText(/Check again, or open the task/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Check again' }));
+    });
+    expect(taskTurn).toHaveBeenCalledTimes(6);
   });
 
   it('cancels adding detail, and keeps the text when the send fails', async () => {

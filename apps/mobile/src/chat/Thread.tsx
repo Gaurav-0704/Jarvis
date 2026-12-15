@@ -16,6 +16,7 @@ import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef, ReactNode } from 'react';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
@@ -36,6 +37,7 @@ import { TaskCard } from '@/chat/TaskCard';
 import { VerificationBadge } from '@/chat/VerificationBadge';
 import { EmptyState } from '@/components/EmptyState';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
+import { useAssistantName } from '@/useAssistantName';
 import { useTheme } from '@/theme';
 import { MIN_TARGET, radius, space, type } from '@/themeTokens';
 import { errorText, usePaged } from '@/usePaged';
@@ -63,8 +65,6 @@ export interface ThreadProps {
   followTasks?: boolean;
   /** Shown above the thread, always in view (the main chat's Today card). */
   header?: ReactNode;
-  /** Who answers, for "… is thinking" (the assistant's chosen name). */
-  assistantName?: string;
 }
 
 export function Thread({
@@ -77,10 +77,10 @@ export function Thread({
   quick = [],
   followTasks = false,
   header,
-  assistantName = 'Assistant',
 }: ThreadProps) {
   const t = useTheme();
   const { call } = useAuth();
+  const assistantName = useAssistantName();
   const list = usePaged<Message, string>(
     threadKey,
     async (api, cursor) => {
@@ -101,6 +101,16 @@ export function Thread({
   const listRef = useRef<FlatList<Message>>(null);
   const atBottom = useRef(true);
   const count = list.items.length;
+  // New replies are announced (rule: screen readers hear what arrives). Web
+  // reads the live region below; native announces it.
+  const newest = list.items[0];
+  const heard =
+    newest && newest.role !== 'user'
+      ? `${newest.role === 'system' ? 'Note' : assistantName}: ${newest.body}`
+      : '';
+  useEffect(() => {
+    if (heard && Platform.OS !== 'web') AccessibilityInfo.announceForAccessibility(heard);
+  }, [heard]);
   useEffect(() => {
     onCount?.(count);
   }, [count, onCount]);
@@ -182,13 +192,11 @@ export function Thread({
 
   const pending = sending ? (
     <View style={styles.pending} accessibilityLiveRegion="polite" aria-live="polite">
-      {!target && (
-        <View style={[styles.item, styles.mine]}>
-          <View style={[styles.bubble, { backgroundColor: t.primary }, styles.faded]}>
-            <Text style={[type.body, { color: t.onPrimary }]}>{sending}</Text>
-          </View>
+      <View style={[styles.item, styles.mine]}>
+        <View style={[styles.bubble, { backgroundColor: t.primary }, styles.faded]}>
+          <Text style={[type.body, { color: t.onPrimary }]}>{sending}</Text>
         </View>
-      )}
+      </View>
       <View style={styles.thinking}>
         <Orb working size={20} />
         <Text style={[type.callout, { color: t.muted }]}>{`${assistantName} is thinking…`}</Text>
@@ -199,6 +207,9 @@ export function Thread({
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {header}
+      <Text style={styles.hidden} accessibilityLiveRegion="polite" aria-live="polite">
+        {heard}
+      </Text>
       {list.loading ? (
         <ActivityIndicator style={styles.flex} accessibilityLabel="Loading messages" />
       ) : list.items.length === 0 && !list.error && !sending ? (
@@ -461,6 +472,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.lg,
   },
   disabled: { opacity: 0.5 },
+  // Read by screen readers only.
+  hidden: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 },
   error: { padding: space.sm, textAlign: 'center' },
   quick: {
     flexDirection: 'row',

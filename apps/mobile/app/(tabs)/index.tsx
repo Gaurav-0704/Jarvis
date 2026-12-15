@@ -19,7 +19,6 @@ export default function ChatScreen() {
         emptyTitle={`Chat with ${name}`}
         emptyBody="Ask a question, or give it a task: it shows the plan, works on it here, and brings back the result with its sources. Nothing leaves the system without your approval."
         followTasks
-        assistantName={name}
         header={<TodayRow />}
       />
     </Screen>
