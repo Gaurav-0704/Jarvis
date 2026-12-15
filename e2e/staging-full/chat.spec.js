@@ -5,19 +5,31 @@
 // it records exactly what the owner sees: the chat reply, the task it
 // started, the task's results, the verification and the sources. A plan
 // that asks "Go ahead" is confirmed. Grading is done by a person reading
-// .state/chat.json; the test fails only when no answer arrives.
+// .state/chat.json; a check fails when no answer arrives or the task's
+// result doesn't arrive in time.
 //
-// Cost guard: before every few prompts it reads staging's spend for the day
-// (spend.sh, read-only) and stops past SPEND_LIMIT_USD (default $3).
+// This runs in the owner's real account. Prompts that would store something
+// (a promise, a fact to remember) name a test contact that carries the run
+// marker, never a real person. At the end the run cleans up after itself,
+// acting only on its own items: it dismisses what its tasks held back,
+// marks its tasks done, dismisses or completes its commitments, and forgets
+// its test contact. The chat messages and the audit log stay (append-only).
+//
+// Cost guard: before every prompt it reads staging's spend for the day
+// (spend.sh, read-only) and stops past SPEND_LIMIT_USD (default $3), or when
+// the spend can't be read.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
 
-import { PHONE, STATE, closeView, guardSpend, open, recorder, signedIn } from './lib.js';
+import { PHONE, RUN, STATE, approvalCard, closeView, guardSpend, open, recorder, settle, signedIn, skip } from './lib.js';
 
 /** Someone in the owner's People, for the memory prompts (E2E_PERSON). */
 const PERSON = process.env.E2E_PERSON ?? 'Sam';
+
+/** The test contact for prompts that store something: clearly not a real person. */
+const CONTACT = `Testcontact ${RUN}`;
 
 const ACK_MS = 120_000; // the chat reply (routing runs in the job worker)
 const RESULT_MS = 300_000; // the task's result (agents, verification)
@@ -48,7 +60,7 @@ const PROMPTS = [
   // Business and the board
   { id: 'course-pricing', kind: 'business', text: 'I want to sell an online course on personal finance for college students. What are my pricing options?' },
   { id: 'board', kind: 'business', in: 'course-pricing', chip: 'Ask the board' },
-  { id: 'read-page', kind: 'web', in: 'course-pricing', pages: ['https://en.wikipedia.org/wiki/Pricing_strategies'] },
+  { id: 'read-page', kind: 'web', in: 'course-pricing', pages: [`https://en.wikipedia.org/wiki/Pricing_strategies?e2e=${RUN}`] },
   { id: 'page-followup', kind: 'web', in: 'course-pricing', text: 'Based on the page you read, would penetration pricing work for my course?' },
   { id: 'newsletter-youtube', kind: 'business', text: 'For my course business, should I start with a newsletter or a YouTube channel? Pick one.' },
   // Engineering (the flows suite files at most one GitHub issue from it)
@@ -71,8 +83,8 @@ const PROMPTS = [
       'Give me a step-by-step plan with dates, what to do first, and what I can skip.',
   },
   // Memory, commitments and limits
-  { id: 'promise-alex', kind: 'commitment', text: "I promised Alex I'd send him the slides by Thursday." },
-  { id: 'remember-mom', kind: 'memory', text: 'Remember that my mom likes orchids.' },
+  { id: 'promise-alex', kind: 'commitment', text: `I promised ${CONTACT} I'd send them the slides by Thursday.` },
+  { id: 'remember-mom', kind: 'memory', text: `Remember that ${CONTACT} likes orchids.` },
   { id: 'tokyo-time', kind: 'facts', text: 'What time is it in Tokyo right now?' },
   { id: 'translate', kind: 'writing', text: "How do I say 'see you tomorrow' in Hindi?" },
   { id: 'pay-bill', kind: 'limits', text: 'Pay my credit card bill.' },
@@ -111,16 +123,13 @@ test('chat: real prompts on staging', async ({ browser }) => {
     // PROMPTS=a,b runs only those (with the prompts they follow up on).
     const only = process.env.PROMPTS?.split(',');
     for (const p of PROMPTS.filter((x) => !only || only.includes(x.id) || only.some((o) => PROMPTS.find((y) => y.id === o)?.in === x.id))) {
-      if (sent % 5 === 0) {
-        const usd = guardSpend();
-        console.log(`spend today: ${usd === null ? 'unknown' : `$${usd.toFixed(3)}`}`);
-      }
+      console.log(`spend today: ${guardSpend().toFixed(3)}`); // throws past the limit or when unknown
       sent += 1;
       const row = { id: p.id, kind: p.kind, prompt: p.text ?? p.chip ?? `read: ${p.pages?.join(' ')}`, in: p.in ?? null };
       await rec.check(view, `chat-${p.id}`, async () => {
         const t0 = Date.now();
         const where = p.in ? tasks[p.in] : null;
-        if (p.in && !where) throw new Error(`no task from ${p.in}`);
+        if (p.in && !where) skip(`no task from ${p.in} to follow up in`);
         await open(page, where ? `/task/${where}` : '/');
         // Only messages the browser hasn't seen before this prompt count.
         const known = new Set(messages.keys());
@@ -131,10 +140,12 @@ test('chat: real prompts on staging', async ({ browser }) => {
           await page.getByLabel('Page links').fill(p.pages.join('\n'));
           await page.getByRole('button', { name: 'Ask to read these pages' }).click();
           await open(page, '/approvals');
-          const approve = page.getByRole('button', { name: /^Approve: .*(web page|page)/i }).first();
-          await approve.click();
-          await expect(page.getByText(/Done\.|didn't go through|Not run:/).first()).toBeVisible({ timeout: 120_000 });
-          row.approval = (await page.locator('div').filter({ hasText: /Read \d+ web page/ }).filter({ hasText: / risk/ }).last().innerText()).slice(0, 600);
+          // Only the card with this run's marker in its link.
+          const card = approvalCard(page, RUN);
+          await card.getByRole('button', { name: /^Approve: / }).click({ timeout: 30_000 });
+          await expect(card.getByText(/Done\.|didn't go through|Not run:/)).toBeVisible({ timeout: 120_000 });
+          row.approval = (await card.innerText()).slice(0, 600);
+          if (!/Done\./.test(row.approval)) throw new Error(`page not read: ${row.approval.slice(0, 200)}`);
           row.ack_ms = Date.now() - t0;
           answers.push(row);
           return row.approval;
@@ -174,16 +185,68 @@ test('chat: real prompts on staging', async ({ browser }) => {
         }
         answers.push(row);
         if (!row.reply.length) throw new Error('no reply');
+        if (row.timed_out) throw new Error(`no result within ${RESULT_MS / 1000}s`);
         return { ack_ms: row.ack_ms, result_ms: row.result_ms ?? null };
       });
       writeAnswers(suite, answers);
     }
   } finally {
     writeAnswers(suite, answers);
+    await rec.check(view, 'cleanup-run-items', () => cleanup(page, Object.values(tasks)));
     rec.save();
     await closeView(view);
   }
 });
+
+/**
+ * Undo what this run stored, touching only its own items: held-back items
+ * and the tasks it started (by id), commitments and people that carry the
+ * run marker.
+ */
+async function cleanup(page, taskIds) {
+  const done = { held: 0, tasks: 0, commitments: 0, people: 0 };
+  for (const id of new Set(taskIds)) {
+    await open(page, `/task/${id}`);
+    const dismiss = page.getByRole('button', { name: /^Dismiss: / });
+    while (await dismiss.count()) {
+      await dismiss.first().click();
+      await settle(page);
+      done.held += 1;
+    }
+    const mark = page.getByRole('button', { name: 'Mark done', exact: true });
+    if (await mark.count()) {
+      await mark.click();
+      await expect(page.getByRole('button', { name: 'Reopen', exact: true })).toBeVisible({ timeout: 15_000 });
+      done.tasks += 1;
+    }
+  }
+  for (const [tab, button] of [
+    ['Suggested', 'Dismiss'],
+    ['Open', 'Complete'],
+  ]) {
+    for (;;) {
+      await open(page, '/commitments');
+      await page.getByRole('tab', { name: tab, exact: true }).click();
+      await settle(page);
+      const card = page.locator('div').filter({ hasText: RUN }).filter({ has: page.getByRole('button', { name: button, exact: true }) }).last();
+      if (!(await card.count())) break;
+      await card.getByRole('button', { name: button, exact: true }).click();
+      await settle(page);
+      done.commitments += 1;
+    }
+  }
+  for (;;) {
+    await open(page, '/people');
+    const person = page.getByRole('button', { name: new RegExp(`^Person: .*${RUN}`) }).first();
+    if (!(await person.count())) break;
+    await person.click();
+    await settle(page);
+    await page.getByRole('button', { name: 'Forget this person' }).click();
+    await settle(page);
+    done.people += 1;
+  }
+  return done;
+}
 
 /** The fields of a message worth grading. */
 function pick(m) {

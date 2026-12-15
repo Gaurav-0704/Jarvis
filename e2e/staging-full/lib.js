@@ -138,6 +138,19 @@ export async function offscreenControls(page) {
 }
 
 /**
+ * This run's marker. Everything the suites create carries it (a task title,
+ * a page link, a draft's text, a passkey's name), and they act only on
+ * items that carry it: never on the owner's own items.
+ */
+export const RUN = process.env.E2E_RUN ?? `e2e-${Date.now().toString(36)}`;
+
+/** Thrown by a check that has nothing of its own to act on: recorded as skipped, not passed. */
+export class Skip extends Error {}
+export const skip = (why) => {
+  throw new Skip(why);
+};
+
+/**
  * A recorder of checks: each `check` runs its body, then takes a screenshot
  * and the page's errors, and records pass or fail. A failing check does not
  * stop the run. `allow` lists 4xx/console patterns expected for this check.
@@ -153,12 +166,16 @@ export function recorder(suite) {
       mkdirSync(dirname(shot), { recursive: true });
       let error = null;
       let note = null;
+      let skipped = false;
       const t0 = Date.now();
       try {
         note = (await body()) ?? null;
         await settle(page);
       } catch (e) {
-        error = String(e.message ?? e).split('\n')[0].slice(0, 400);
+        if (e instanceof Skip) {
+          skipped = true;
+          note = e.message;
+        } else error = String(e.message ?? e).split('\n')[0].slice(0, 400);
       }
       await page.screenshot({ path: shot }).catch(() => undefined);
       const seen = watcher.take();
@@ -171,23 +188,24 @@ export function recorder(suite) {
         ...seen.status.filter((s) => s.startsWith('5') || (s.startsWith('4') && ok(s) && !/\/auth\/me$/.test(s))),
         ...seen.offscreen,
       ];
-      const pass = !error && bad.length === 0;
-      results.push({ suite, size, check: name, pass, error, bad, note, ms: Date.now() - t0, ...seen, screenshot: shot });
-      console.log(`${pass ? 'PASS' : 'FAIL'} ${size} ${name}${error ? ` :: ${error}` : ''}${bad.length ? ` :: ${bad.join(' | ')}` : ''}`);
+      const pass = !skipped && !error && bad.length === 0;
+      const status = skipped && bad.length === 0 ? 'skip' : pass ? 'pass' : 'fail';
+      results.push({ suite, size, check: name, status, pass, error, bad, note, ms: Date.now() - t0, ...seen, screenshot: shot });
+      const why = status === 'skip' ? ` :: ${note}` : `${error ? ` :: ${error}` : ''}${bad.length ? ` :: ${bad.join(' | ')}` : ''}`;
+      console.log(`${status.toUpperCase()} ${size} ${name}${why}`);
       return pass;
     },
     save() {
       mkdirSync(STATE, { recursive: true });
       writeFileSync(join(STATE, `${suite}.json`), JSON.stringify(results, null, 2));
-      const passed = results.filter((r) => r.pass).length;
-      console.log(`\n${suite}: ${passed}/${results.length} checks passed. Report: e2e/staging-full/.state/${suite}.json`);
+      const count = (st) => results.filter((r) => r.status === st).length;
+      console.log(`\n${suite}: ${count('pass')} passed, ${count('fail')} failed, ${count('skip')} skipped. Report: e2e/staging-full/.state/${suite}.json`);
     },
   };
 }
 
 /** Today's staging model spend in USD (read-only, spend.sh), or null if it can't be read. */
 export function spendToday() {
-  if (process.env.SPEND_CHECK === '0') return null;
   try {
     const out = execFileSync('bash', [join(HERE, 'spend.sh')], { encoding: 'utf8', timeout: 120_000 });
     const m = out.match(/spend_usd ([\d.]+)/);
@@ -197,12 +215,78 @@ export function spendToday() {
   }
 }
 
-/** Stop the suite when the day's spend passes the limit (default $3). */
+/**
+ * Stop the suite when the day's spend passes the limit (default $3). Fails
+ * closed: when the spend can't be read, the suite stops too.
+ */
 export function guardSpend() {
   const limit = Number(process.env.SPEND_LIMIT_USD ?? 3);
   const usd = spendToday();
-  if (usd !== null && usd > limit) throw new Error(`staging model spend today $${usd.toFixed(2)} is over $${limit}; stopping`);
+  if (usd === null) throw new Error("can't read staging's model spend (spend.sh); stopping rather than spend blind");
+  if (usd > limit) throw new Error(`staging model spend today ${usd.toFixed(2)} is over ${limit}; stopping`);
   return usd;
+}
+
+// ---------- Settings: snapshot, restore ----------
+
+const FIELDS = [
+  ['Assistant name', 'Save name'],
+  ['Time zone', 'Save time zone'],
+  ['Ask me first above (US dollars)', 'Save amount'],
+  ['Emails Jarvis reads per day', 'Save limit'],
+];
+const SWITCHES = ['Kill switch', 'Stop all outbound'];
+
+/** The owner's settings as the Settings screen shows them. */
+export async function snapshotSettings(page) {
+  await open(page, '/settings');
+  const snap = { fields: {}, switches: {} };
+  for (const [field] of FIELDS) snap.fields[field] = await page.getByLabel(field, { exact: true }).inputValue();
+  for (const name of SWITCHES) snap.switches[name] = await page.getByRole('switch', { name }).isChecked();
+  return snap;
+}
+
+/**
+ * Put every setting back to the snapshot (step-ups run on the test passkey),
+ * then check it. Returns what had to be restored.
+ */
+export async function restoreSettings(page, snap) {
+  const fixed = [];
+  await open(page, '/settings');
+  for (const name of SWITCHES) {
+    const sw = page.getByRole('switch', { name });
+    if ((await sw.isChecked()) !== snap.switches[name]) {
+      await sw.scrollIntoViewIfNeeded();
+      await sw.click();
+      await expect(sw).toBeChecked({ checked: snap.switches[name], timeout: 30_000 });
+      fixed.push(name);
+    }
+  }
+  for (const [field, button] of FIELDS) {
+    const input = page.getByLabel(field, { exact: true });
+    if ((await input.inputValue()) !== snap.fields[field]) {
+      await input.scrollIntoViewIfNeeded();
+      await input.fill(snap.fields[field]);
+      await page.getByRole('button', { name: button }).click();
+      await expect(page.getByRole('button', { name: button })).toBeDisabled({ timeout: 30_000 });
+      fixed.push(field);
+    }
+  }
+  const now = await snapshotSettings(page);
+  expect(now, 'settings after restore').toEqual(snap);
+  return fixed;
+}
+
+// ---------- Approvals: only the run's own ----------
+
+/** An approval card (static cards carry no label): the innermost box with this text and a risk badge. */
+export const approvalCard = (page, text) =>
+  page.locator('div').filter({ hasText: text }).filter({ hasText: / risk/ }).last();
+
+/** How many approvals wait for a decision. */
+export async function pendingApprovals(page) {
+  await open(page, '/approvals');
+  return page.getByRole('button', { name: /^Approve: / }).count();
 }
 
 /** Save the passkey (its sign count moved with every step-up), then close. */

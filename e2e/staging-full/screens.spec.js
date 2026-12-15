@@ -7,7 +7,7 @@
 // listed in SKIPPED with the reason, not pressed.
 import { expect, test } from '@playwright/test';
 
-import { DESKTOP, PHONE, closeView, open, recorder, settle, signedIn, watch } from './lib.js';
+import { DESKTOP, PHONE, RUN, closeView, open, recorder, settle, signedIn, skip, watch } from './lib.js';
 
 /** Controls deliberately not pressed here, and why (the report lists them). */
 export const SKIPPED = {
@@ -230,10 +230,23 @@ async function walk(view, rec) {
     await open(page, '/tasks');
     const box = page.getByLabel('Quick capture');
     await expect(page.getByRole('button', { name: 'Capture' })).toBeDisabled();
-    await box.fill(`E2E test: buy printer paper (${size})`);
+    const token = `tape-${RUN}-${size}`;
+    await box.fill(`E2E test ${RUN}: buy one roll of ${token}`);
     await page.getByRole('button', { name: 'Capture' }).click();
     await expect(page.getByText(/Filed|filed|Started|Captured|saved/i).first()).toBeVisible({ timeout: 30_000 });
-    return (await page.locator('body').innerText()).match(/[^\n]*(Filed|filed|Captured|saved)[^\n]*/)?.[0] ?? null;
+    const said = (await page.locator('body').innerText()).match(/[^\n]*(Filed|filed|Captured|saved)[^\n]*/)?.[0] ?? null;
+    // Clean up: dismiss the suggestion it makes (only the one with this run's token).
+    const mine = page.locator('div').filter({ hasText: token }).filter({ has: page.getByRole('button', { name: 'Dismiss', exact: true }) }).last();
+    await expect(async () => {
+      await open(page, '/commitments');
+      await page.getByRole('tab', { name: 'Suggested', exact: true }).click();
+      await settle(page);
+      await expect(mine).toBeVisible({ timeout: 2000 });
+    }).toPass({ timeout: 120_000, intervals: [5000] });
+    await mine.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await settle(page);
+    await expect(page.getByText(token)).toHaveCount(0, { timeout: 15_000 });
+    return `${said}; its suggestion dismissed`;
   });
 
   await check('task-detail-deep-link-reload-back', async () => {
@@ -329,13 +342,13 @@ async function walk(view, rec) {
   await check('drafts-controls', async () => {
     await open(page, '/drafts');
     const card = page.getByLabel(/^Draft: /).first();
-    if (!(await card.count())) return 'no drafts';
-    await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    if (!(await card.count())) skip('no drafts');
+    // Never Discard: these are the owner's drafts. Edit is cancelled unsaved.
+    await card.getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByRole('button', { name: 'Cancel', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Copy', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Discard', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Keep it', exact: true }).first().click();
-    return 'edit/cancel, copy, discard/keep it';
+    await card.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect(card.getByRole('button', { name: 'Discard', exact: true })).toBeVisible();
+    return 'edit/cancel, copy; Discard present, not pressed';
   });
 
   await check('engineering-controls', async () => {
@@ -347,11 +360,12 @@ async function walk(view, rec) {
     else await page.getByRole('button', { name: /^Show / }).first().click();
     await settle(page);
     const item = page.getByLabel(/^Engineering item: /).first();
-    if (!(await item.count())) return 'no engineering items';
-    await page.getByRole('button', { name: 'Copy prompt' }).first().click();
-    await page.getByRole('button', { name: 'Discard', exact: true }).first().click();
-    await page.getByRole('button', { name: 'Keep it', exact: true }).first().click();
-    return 'filed toggle, copy prompt, discard/keep it';
+    if (!(await item.count())) skip('no engineering items');
+    // Never Discard: the items may be the owner's.
+    const copy = item.getByRole('button', { name: 'Copy prompt' });
+    if (await copy.count()) await copy.click();
+    await expect(item.getByRole('button', { name: 'Discard', exact: true })).toBeVisible();
+    return `filed toggle; copy prompt ${(await copy.count()) ? 'pressed' : 'not offered'}; Discard present, not pressed`;
   });
 
   await check('activity-entry-detail', async () => {
