@@ -46,10 +46,12 @@ from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reserv
 from jarvis_agents.output import (
     AgentOutputError,
     SuspectOutputError,
+    check_shape,
     clean_list,
     clean_name,
     clean_text,
     clip,
+    clip_question,
     list_field,
     load_object,
     quote,
@@ -463,6 +465,9 @@ def _allowed(path: str) -> bool:
 # never cut or dropped: that could hide one outside the allowlist. This
 # marker always makes the item owner-only instead.
 AREA_CUT = "%area-cut%"
+# The same for an out-of-scope entry: cutting or dropping one would widen
+# what the coding agent may touch, so it forces owner-only too.
+SCOPE_CUT = "%out-of-scope-cut%"
 
 
 def area_hits(areas: Sequence[str]) -> list[str]:
@@ -670,26 +675,29 @@ def _sourced(
     )
 
 
-def _strings(raw: object, what: str, items: int, limit: int) -> tuple[str, ...]:
-    out = (" ".join(clip(x, what, limit).split()) for x in take(raw, what, items))
-    return tuple(x for x in out if x)
-
-
-def _areas(raw: object) -> tuple[str, ...]:
-    """The declared areas. One too long, or any past the cap, becomes
-    :data:`AREA_CUT` (never cut or dropped), so the item is owner-only."""
+def _bounded(
+    raw: object, what: str, items: int, limit: int, marker: str
+) -> tuple[str, ...]:
+    """Entries that bound the coding agent (areas, out of scope). One too
+    long, or any past the cap, becomes ``marker``: never cut or dropped, and
+    the marker makes the item owner-only (:func:`owner_only`)."""
     if not isinstance(raw, list):
-        msg = "area must be a list"
+        msg = f"{what} must be a list"
         raise AgentOutputError(msg)
     out: list[str] = []
     for i, x in enumerate(raw):
         text = " ".join(
-            clean_text(x, "area", len(x) if isinstance(x, str) else 0).split()
+            clean_text(x, what, len(x) if isinstance(x, str) else 0).split()
         )
         if not text:
             continue
-        out.append(AREA_CUT if i >= MAX_AREAS or len(text) > MAX_AREA_CHARS else text)
+        out.append(marker if i >= items or len(text) > limit else text)
     return tuple(dict.fromkeys(out))
+
+
+def _areas(raw: object) -> tuple[str, ...]:
+    """The declared areas; see :func:`_bounded` and :data:`AREA_CUT`."""
+    return _bounded(raw, "area", MAX_AREAS, MAX_AREA_CHARS, AREA_CUT)
 
 
 def _item(raw: object, known: Mapping[str, str]) -> Item:
@@ -701,9 +709,11 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
     except ValueError:
         msg = "unknown item kind"
         raise AgentOutputError(msg) from None
+    # Acceptance criteria are never dropped or cut (the coding agent is held
+    # to them): too many or too long is a refusal, asked for once more.
     acceptance = tuple(
-        _sourced(a, known, "acceptance criterion")
-        for a in take(raw["acceptance"], "acceptance", MAX_CRITERIA)
+        _sourced(a, known, "acceptance criterion", cut=False)
+        for a in clean_list(raw["acceptance"], "acceptance", MAX_CRITERIA)
     )
     if not acceptance:
         msg = "an item needs acceptance criteria"
@@ -717,8 +727,12 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
         title=" ".join(_text(raw["title"], "title", MAX_TITLE_CHARS).split()),
         problem=_sourced(raw["problem"], known, "problem"),
         acceptance=acceptance,
-        out_of_scope=_strings(
-            raw["out_of_scope"], "out of scope", MAX_OUT_OF_SCOPE, MAX_TEXT_CHARS
+        out_of_scope=_bounded(
+            raw["out_of_scope"],
+            "out of scope",
+            MAX_OUT_OF_SCOPE,
+            MAX_TEXT_CHARS,
+            SCOPE_CUT,
         ),
         areas=_areas(raw["areas"]),
         prompt_body=body,
@@ -740,6 +754,7 @@ def _item(raw: object, known: Mapping[str, str]) -> Item:
 def parse_result(text: str, known_sources: Mapping[str, str]) -> EngineeringResult:
     """Check the department's JSON answer (see the module docstring)."""
     data = load_object(text, RESULT_SCHEMA["required"], "engineering")
+    check_shape(data, RESULT_SCHEMA)
     summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     if body_problems(summary):  # shown to the owner
         raise ContentRefusedError("summary", body_problems(summary))
@@ -748,7 +763,7 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> EngineeringResu
     )
     questions: list[str] = []
     for x in take(data["questions"], "questions", MAX_QUESTIONS):
-        q = " ".join(clip(x, "question", MAX_QUESTION_CHARS).split())
+        q = " ".join(clip_question(x, "question", MAX_QUESTION_CHARS).split())
         if q and not q.endswith("?"):
             msg = "a question must end with a question mark"
             raise AgentOutputError(msg)
@@ -894,6 +909,7 @@ def owner_only(item: Item, request_texts: Sequence[str]) -> list[str]:
         protected_hits(*texts, *item.areas)
         + area_hits(item.areas)
         + path_hits(*texts, *item.areas)
+        + (["out of scope too long or too many"] if SCOPE_CUT in texts else [])
     )
     return hits + (["repo-wide"] if repo_wide(*texts) else [])
 

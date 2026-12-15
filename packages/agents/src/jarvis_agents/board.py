@@ -37,6 +37,7 @@ from jarvis_agents import thread as threads
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
+    check_shape,
     clean_name,
     clean_text,
     load_object,
@@ -223,6 +224,7 @@ def parse_view(text: str, member: Member, round_no: int, board: BoardInput) -> V
     """Check a member's JSON answer against the options and the refs it was
     shown. Anything else refuses the whole view."""
     data = load_object(text, VIEW_SCHEMA["required"], "board view")
+    check_shape(data, VIEW_SCHEMA)
     raw_pick = data["pick"]
     pick = (
         None

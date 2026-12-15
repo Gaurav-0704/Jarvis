@@ -38,6 +38,8 @@ from jarvis_agents.checked import complete_checked
 from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reservation
 from jarvis_agents.output import (
     AgentOutputError,
+    check_shape,
+    clean_list,
     clean_name,
     clean_text,
     clip,
@@ -234,8 +236,11 @@ def _draft(raw: object, known: Mapping[str, str]) -> tuple[Draft, bool]:
     if not body:
         msg = "body is empty"
         raise AgentOutputError(msg)
+    # Facts are never dropped: a fact left out of the list would leave an
+    # unchecked statement in a publishable body (rule 6). Too many is a
+    # refusal, asked for once more (#614 review).
     facts = tuple(
-        _fact(f, known, body) for f in take(data["facts"], "facts", MAX_FACTS)
+        _fact(f, known, body) for f in clean_list(data["facts"], "facts", MAX_FACTS)
     )
     cost, held = parse_cost(data["cost"], known)
     draft = Draft(
@@ -253,6 +258,7 @@ def _draft(raw: object, known: Mapping[str, str]) -> tuple[Draft, bool]:
 def parse_result(text: str, known_sources: Mapping[str, str]) -> ContentResult:
     """Check the department's JSON answer (see the module docstring)."""
     data = load_object(text, RESULT_SCHEMA["required"], "marketing content")
+    check_shape(data, RESULT_SCHEMA)
     summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     parsed = [
         _draft(d, known_sources) for d in take(data["drafts"], "drafts", MAX_DRAFTS)

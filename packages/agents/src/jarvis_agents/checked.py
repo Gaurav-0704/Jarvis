@@ -4,7 +4,8 @@ A department's answer is parsed and checked by code. When the check
 refuses it, the agent is asked once more with the refusal reason, and the
 second answer is checked the same way. If it is refused too, the error
 stands. Output that only tampering or smuggling produces
-(:class:`~jarvis_agents.output.SuspectOutputError`) is never retried.
+(:class:`~jarvis_agents.output.SuspectOutputError`) and an answer that
+stopped early (it would stop early again) are never retried.
 
 The reason is always code-written text (a field name and what was wrong),
 never model output or owner data, so feeding it back can't carry
@@ -66,8 +67,9 @@ async def complete_checked[R: Reservation, T](
     request id). A second refusal is raised as is.
     """
     response = await gateway.complete(request)
+    # A cut-off answer (max_tokens) would be cut off again: no retry.
+    _stopped(response, who)
     try:
-        _stopped(response, who)
         return parse(response.text), response
     except SuspectOutputError:
         raise  # tampered or smuggled output: never asked for again

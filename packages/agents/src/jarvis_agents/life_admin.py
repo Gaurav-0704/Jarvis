@@ -24,6 +24,7 @@ from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reserv
 from jarvis_agents.output import (
     AgentOutputError,
     SuspectOutputError,
+    check_shape,
     clean_name,
     clean_text,
     clip,
@@ -257,6 +258,7 @@ def parse_result(text: str, known_sources: Mapping[str, str]) -> DepartmentResul
     an item citing anything else is refused (rule 6).
     """
     data = load_object(text, RESULT_SCHEMA["required"], "life admin")
+    check_shape(data, RESULT_SCHEMA)
     summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     items = tuple(
         _item(i, known_sources) for i in take(data["items"], "items", MAX_ITEMS)

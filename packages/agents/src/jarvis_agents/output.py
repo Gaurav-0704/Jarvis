@@ -94,6 +94,68 @@ def clip(value: object, field: str, limit: int) -> str:
     return cut.rstrip(" ,;:-") + ELLIPSIS
 
 
+def clip_question(value: object, field: str, limit: int) -> str:
+    """:func:`clip` for a question: a cut question still ends in "?"."""
+    text = clip(value, field, limit)
+    if (
+        text.endswith(ELLIPSIS)
+        and isinstance(value, str)
+        and value.rstrip().endswith("?")
+    ):
+        return clip(value, field, limit - 1) + "?"
+    return text
+
+
+def check_shape(value: object, schema: dict[str, Any], path: str = "answer") -> None:
+    """Check the whole answer against the structure its schema states: types,
+    no fields outside it, required fields present, no control characters.
+
+    The API's structured output guarantees this structure, so only tampered
+    or smuggled output breaks it: :class:`SuspectOutputError`, never retried.
+    It runs over every entry *before* any soft cap trims a list (#614), so
+    an entry past a cap can't hide a smuggled field. Sizes and enums are
+    left to each parser. Error text names schema fields only, never model
+    text.
+    """
+    if "anyOf" in schema:
+        for option in schema["anyOf"]:
+            try:
+                check_shape(value, option, path)
+            except SuspectOutputError:
+                continue
+            return
+        msg = f"{path} has the wrong type"
+        raise SuspectOutputError(msg)
+    kind = schema.get("type")
+    if kind == "object":
+        props = schema.get("properties", {})
+        if (
+            not isinstance(value, dict)
+            or not set(value) <= set(props)
+            or not set(schema.get("required", ())) <= set(value)
+        ):
+            msg = f"{path} has the wrong fields"
+            raise SuspectOutputError(msg)
+        for key, item in value.items():
+            check_shape(item, props[key], key)
+    elif kind == "array":
+        if not isinstance(value, list):
+            msg = f"{path} must be a list"
+            raise SuspectOutputError(msg)
+        for item in value:
+            check_shape(item, schema.get("items", {}), path)
+    elif kind == "string":
+        if not isinstance(value, str):
+            msg = f"{path} must be text"
+            raise SuspectOutputError(msg)
+        if any(ord(c) < 32 and c not in "\n\t" for c in value):
+            msg = f"{path} has control characters"
+            raise SuspectOutputError(msg)
+    elif kind == "null" and value is not None:
+        msg = f"{path} has the wrong type"
+        raise SuspectOutputError(msg)
+
+
 def load_object(text: str, fields: Iterable[str], who: str) -> dict[str, Any]:
     """Parse ``text`` as a JSON object with exactly ``fields``."""
     try:

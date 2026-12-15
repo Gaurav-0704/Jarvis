@@ -24,7 +24,9 @@ from jarvis_agents.output import (
     ELLIPSIS,
     AgentOutputError,
     SuspectOutputError,
+    check_shape,
     clip,
+    clip_question,
     take,
 )
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
@@ -331,4 +333,141 @@ async def test_suspect_output_is_never_asked_for_again(answer: str) -> None:
             thread=THREAD,
             today=date(2026, 12, 15),
         )
+    assert len(provider.calls) == 1
+
+
+# --- review of #630 -------------------------------------------------------------------
+
+
+def test_a_cut_question_still_ends_in_a_question_mark() -> None:
+    q = clip_question("Should the course be priced " + "very " * 60 + "high?", "q", 80)
+    assert len(q) <= 80 and q.endswith(ELLIPSIS + "?")
+    assert clip_question("Short?", "q", 80) == "Short?"
+
+
+def test_research_keeps_a_long_question() -> None:
+    long_q = "Which of these " + "options " * 40 + "fits your students?"
+    text = json.dumps(
+        {
+            "summary": "s",
+            "findings": [],
+            "options": [_option("Tier")],
+            "questions": [long_q],
+        }
+    )
+    (q,) = strategy_research.parse_result(text, KNOWN).questions
+    assert q.endswith("?") and len(q) <= strategy_research.MAX_QUESTION_CHARS
+
+
+def test_a_smuggled_field_past_the_cap_is_still_caught() -> None:
+    """The shape check runs over every entry before a list is trimmed."""
+    items = [_item(text=f"Item {i}") for i in range(life_admin.MAX_ITEMS + 3)]
+    items[-1]["send_to"] = "someone@example.com"
+    text = json.dumps({"summary": "s", "items": items, "questions": []})
+    with pytest.raises(SuspectOutputError):
+        life_admin.parse_result(text, KNOWN)
+    items[-1].pop("send_to")
+    items[-1]["text"] = "bell\x07"
+    with pytest.raises(SuspectOutputError):
+        life_admin.parse_result(
+            json.dumps({"summary": "s", "items": items, "questions": []}), KNOWN
+        )
+
+
+def test_check_shape_allows_optional_and_null_fields() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "a": {"type": "string"},
+            "b": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        },
+        "required": ["a"],
+    }
+    check_shape({"a": "x"}, schema)
+    check_shape({"a": "x", "b": None}, schema)
+    for bad in ({"a": 1}, {"b": "x"}, {"a": "x", "c": "y"}, {"a": "x", "b": 3}):
+        with pytest.raises(SuspectOutputError):
+            check_shape(bad, schema)
+
+
+def test_too_many_facts_is_refused_never_dropped() -> None:
+    """A fact left off the list would leave an unchecked statement in a
+    publishable body (rule 6): refused (and asked for once more), not
+    trimmed, and not suspect."""
+    body = " ".join(f"Fact {i} holds." for i in range(12))
+    draft = {
+        "kind": "post",
+        "title": "T",
+        "audience": "a",
+        "channel": "c",
+        "cost": {"level": "free", "text": "", "sources": []},
+        "body": body,
+        "facts": [{"text": f"Fact {i} holds.", "sources": ["S1"]} for i in range(12)],
+    }
+    text = json.dumps({"summary": "s", "drafts": [draft], "questions": []})
+    with pytest.raises(AgentOutputError, match="facts has too many") as info:
+        marketing_content.parse_result(text, KNOWN)
+    assert not isinstance(info.value, SuspectOutputError)
+
+
+def _eng(**item: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "kind": "fix",
+        "title": "Decision Log shows task titles",
+        "problem": {"text": "The log shows raw task ids.", "sources": ["S1"]},
+        "acceptance": [{"text": "Each row shows the title.", "sources": ["S1"]}],
+        "out_of_scope": [],
+        "areas": ["apps/mobile/src/components"],
+        "prompt_body": {"text": "Show the task title.", "sources": ["S1"]},
+    }
+    base.update(item)
+    return {"summary": "One fix.", "items": [base], "questions": []}
+
+
+@pytest.mark.parametrize(
+    "out_of_scope",
+    [
+        [f"Leave screen {i} alone." for i in range(engineering.MAX_OUT_OF_SCOPE + 1)],
+        ["Do not touch " + "the settings screen and " * 30 + "billing."],
+    ],
+    ids=["too-many", "too-long"],
+)
+def test_out_of_scope_past_its_cap_makes_the_item_owner_only(
+    out_of_scope: list[str],
+) -> None:
+    """Cutting or dropping an out-of-scope line would widen the coding
+    agent's scope: it becomes a marker that forces owner-only instead."""
+    (item,) = engineering.parse_result(
+        json.dumps(_eng(out_of_scope=out_of_scope)), KNOWN
+    ).items
+    assert engineering.SCOPE_CUT in item.out_of_scope
+    assert "out of scope too long or too many" in engineering.owner_only(item, [])
+    (fine,) = engineering.parse_result(json.dumps(_eng()), KNOWN).items
+    assert "out of scope too long or too many" not in engineering.owner_only(fine, [])
+
+
+@pytest.mark.parametrize(
+    "acceptance",
+    [
+        [{"text": f"Row {i} shows its title.", "sources": ["S1"]} for i in range(11)],
+        [{"text": "Each row " + "x" * 500, "sources": ["S1"]}],
+    ],
+    ids=["too-many", "too-long"],
+)
+def test_acceptance_is_never_dropped_or_cut(acceptance: list[dict[str, Any]]) -> None:
+    with pytest.raises(AgentOutputError) as info:
+        engineering.parse_result(json.dumps(_eng(acceptance=acceptance)), KNOWN)
+    assert not isinstance(info.value, SuspectOutputError)  # asked for once more
+
+
+@pytest.mark.anyio
+async def test_an_answer_cut_off_at_max_tokens_is_not_asked_for_again() -> None:
+    class Truncating(FakeProvider):
+        async def complete(self, call: Any) -> Any:
+            r = await super().complete(call)
+            return type(r)(r.text, r.usage, "max_tokens", r.provider_request_id)
+
+    provider = Truncating(script=["good", "good"])
+    with pytest.raises(AgentOutputError, match="stopped early"):
+        await complete_checked(_gateway(provider), _request(), _parse, "x")
     assert len(provider.calls) == 1

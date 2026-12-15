@@ -44,9 +44,11 @@ from jarvis_agents.gateway import Effort, Gateway, Message, ModelRequest, Reserv
 from jarvis_agents.output import (
     AgentOutputError,
     SuspectOutputError,
+    check_shape,
     clean_name,
     clean_text,
     clip,
+    clip_question,
     list_field,
     load_object,
     quote,
@@ -307,7 +309,7 @@ def clean_questions(raw: object) -> tuple[str, ...]:
     kept tight: a statement posing as a question is dropped (#174, #194)."""
     out: list[str] = []
     for x in take(raw, "questions", MAX_QUESTIONS):
-        q = " ".join(clip(x, "question", MAX_QUESTION_CHARS).split())
+        q = " ".join(clip_question(x, "question", MAX_QUESTION_CHARS).split())
         if not q:
             continue
         if not q.endswith("?"):
@@ -589,6 +591,7 @@ def parse_result(
     except AgentOutputError:
         data = load_object(text, RESULT_SCHEMA["required"], "strategy research")
         data["pages"] = []
+    check_shape(data, RESULT_SCHEMA)
     pages = _pages(data["pages"])
     summary = clip(data["summary"], "summary", MAX_SUMMARY_CHARS)
     findings = tuple(
