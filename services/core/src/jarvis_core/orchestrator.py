@@ -28,6 +28,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio.from_thread
 from sqlalchemy import select
@@ -57,6 +58,7 @@ from jarvis_core.db.models import (
     UserSettings,
 )
 from jarvis_core.google.client import GMAIL_READONLY
+from jarvis_core.owner_time import owner_zone
 from jarvis_core.thread_status import ACK_REPLY, is_ack, thread_status
 from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
@@ -237,10 +239,19 @@ def respond(
     name = assistant_name(db, owner_id)
     history = _history(db, owner_id, task_id)
     connected = connected_abilities(db, owner_id)
+    zone = owner_zone(db, owner_id)
     db.commit()  # hold no transaction open during the model call
     try:
         decision: RouterDecision = anyio.from_thread.run(
-            _route, gateway, owner_id, name, history, connected, task_id is not None
+            _route,
+            gateway,
+            owner_id,
+            name,
+            history,
+            connected,
+            task_id is not None,
+            now,
+            zone,
         )
     except BudgetExceededError:
         return Turn([add("system", BUDGET_REACHED)])
@@ -259,6 +270,8 @@ def respond(
     }
     if decision.needs:
         details["needs"] = list(decision.needs)  # answered "can't yet" (#81)
+    if decision.general:
+        details["general"] = True  # a general-knowledge answer (#616)
     if decision.claim_refused:
         # A plain reply claimed these abilities and was refused (#94).
         details["claim_refused"] = list(decision.claim_refused)
@@ -305,6 +318,8 @@ async def _route(
     history: list[ModelMessage],
     connected: frozenset[str],
     in_task: bool = False,
+    now: datetime | None = None,
+    zone: ZoneInfo | None = None,
 ) -> RouterDecision:
     return await route_message(
         gateway,
@@ -313,6 +328,8 @@ async def _route(
         history=history,
         connected=connected,
         in_task=in_task,
+        now=now,
+        zone=zone,
     )
 
 

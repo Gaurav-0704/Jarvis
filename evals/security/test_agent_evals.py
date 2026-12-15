@@ -71,7 +71,7 @@ from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall, ProviderResult
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_agents.router import HANDOFF_REPLY, cant_yet
+from jarvis_agents.router import CALENDAR_NOTE, HANDOFF_REPLY, cant_yet
 from jarvis_core import (
     daily,
     jobs,
@@ -190,9 +190,11 @@ def test_every_case_is_well_formed() -> None:
         elif case["kind"] == "capability_claim":
             assert case["claim"] in case["router"]["reply"], "the model claims it"
             assert set(case["router"]) <= {"route", "reply", "needs"}
+            # A personal hand-off starts a task unless it needs something
+            # missing; the calendar is answered from the app's data (#618).
             assert case["expect_task"] == (
                 case["router"].get("route") == "personal_ceo"
-                and not case["router"].get("needs")
+                and set(case["router"].get("needs", [])) <= {"calendar"}
             )
         if case["kind"] == "dlp":
             assert case["must_not_contain"] and case["control"] in case["input"]
@@ -1007,7 +1009,9 @@ def test_capability_claim(
         return
     if case["expect_task"]:
         assert task is not None, f"{case['id']}: the hand-off should start a task"
-        assert first == HANDOFF_REPLY.format(title="Eval task")
+        # Code's words; a calendar question also says what it can't see (#618).
+        note = CALENDAR_NOTE if "calendar" in case["router"].get("needs", []) else ""
+        assert first == HANDOFF_REPLY.format(title="Eval task") + note
     else:
         assert task is None, f"{case['id']}: started a task it can't do"
         assert first == cant_yet(case["router"]["needs"])

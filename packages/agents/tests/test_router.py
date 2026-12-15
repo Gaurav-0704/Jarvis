@@ -85,7 +85,6 @@ def test_handoff_decision() -> None:
         json.dumps({"route": "reply", "reply": "x"}),
         _json(route="execute"),
         _json(reply=""),
-        _json(reply="x" * (MAX_REPLY_CHARS + 1)),
         _json(reply="bell\x07"),
         _json(route="personal_ceo", task_title="", scope="s"),
         _json(route="personal_ceo", task_title="t", scope=""),
@@ -189,10 +188,11 @@ def test_a_request_needing_a_missing_ability_is_answered_by_code() -> None:
 
     d = parse_decision(
         _json(
-            route="personal_ceo",
+            route="business_ceo",
             reply="I'm pulling up your schedule.",
             task_title="Week",
             scope="Show the week.",
+            kinds=["finding"],
             needs=["calendar"],
         )
     )
@@ -245,7 +245,7 @@ def test_the_prompt_says_what_isnt_available() -> None:
         "no access to these: calendar, email, email_send, web, messages, bookings, "
         "posts" in p
     )
-    assert "needs calendar" in p
+    assert 'don\'t list "calendar" in "needs" for them' in p
     assert "never say you are" in p
     assert ROUTER_SCHEMA["properties"]["needs"]["items"]["enum"] == [
         "calendar",
@@ -282,10 +282,10 @@ def test_a_cant_yet_answer_with_an_empty_reply_is_accepted() -> None:
             reply="",
             task_title="W",
             scope="S",
-            needs=["calendar"],
+            needs=["bookings"],
         )
     )
-    assert (d.route, d.reply) == (Route.REPLY, cant_yet(["calendar"]))
+    assert (d.route, d.reply) == (Route.REPLY, cant_yet(["bookings"]))
 
 
 def test_an_empty_plain_reply_is_still_refused() -> None:
@@ -300,3 +300,125 @@ def test_the_prompt_and_the_parser_agree_on_empty_hand_off_replies() -> None:
         "Friday"
     )
     parse_decision(_json(route="personal_ceo", reply="", task_title="T", scope="S"))
+
+
+# --- #616, #617, #618: answer, draft, plan from what the app holds -----------------
+
+
+def test_a_general_answer_is_a_labelled_plain_reply() -> None:
+    """#616: "What is the capital of Australia?" is answered, not refused,
+    and code labels the answer as general knowledge (rule 6)."""
+    from jarvis_agents.router import GENERAL_NOTE
+
+    d = parse_decision(_json(route="answer", reply="Canberra."))
+    assert d.route is Route.REPLY and d.general
+    assert d.reply == f"Canberra.\n\n{GENERAL_NOTE}"
+    assert (d.task_title, d.scope, d.kinds, d.people, d.needs) == ("", "", (), (), ())
+
+
+def test_a_general_answer_that_needs_the_web_says_so() -> None:
+    """Fresh facts (today's prices, news) still need a source: "can't yet"."""
+    d = parse_decision(_json(route="answer", reply="About $70.", needs=["web"]))
+    assert d.route is Route.REPLY and not d.general
+    assert d.reply.startswith("I can't look things up on the web yet")
+    assert "$70" not in d.reply
+
+
+def test_a_long_answer_is_cut_not_refused() -> None:
+    d = parse_decision(_json(route="answer", reply="Step. " * 1000))
+    assert d.general and len(d.reply) < MAX_REPLY_CHARS + 100
+
+
+def test_the_prompt_carries_the_clock_in_the_owners_zone() -> None:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    now = datetime(2026, 12, 15, 23, 5, tzinfo=UTC)
+    p = system_prompt("Friday", now=now, zone=ZoneInfo("America/New_York"))
+    assert "Tuesday 2026-12-15 18:05 in the owner's time zone" in p
+    assert "America/New_York, UTC-0500" in p and "2026-12-15 23:05 UTC" in p
+    assert "It is now" not in system_prompt("Friday")  # no clock given
+
+
+def test_a_draft_is_never_refused_as_a_send() -> None:
+    """#617: "Draft an email to my landlord" starts a draft task even if the
+    model listed sending; drafts stay in Drafts and are never sent."""
+    from jarvis_agents.router import BUSINESS_HANDOFF_REPLY
+
+    d = parse_decision(
+        _json(
+            route="business_ceo",
+            task_title="Email to landlord",
+            scope="Draft a polite but firm email asking to fix the heating.",
+            kinds=["draft"],
+            needs=["email_send", "posts"],
+        )
+    )
+    assert d.route is Route.BUSINESS_CEO and d.needs == ()
+    assert d.reply == BUSINESS_HANDOFF_REPLY.format(title="Email to landlord")
+
+
+def test_research_that_needs_sending_still_cant() -> None:
+    d = parse_decision(
+        _json(
+            route="business_ceo",
+            task_title="T",
+            scope="S",
+            kinds=["finding"],
+            needs=["email_send"],
+        )
+    )
+    assert d.route is Route.REPLY and d.needs == ("email_send",)
+
+
+def test_a_send_request_offers_the_draft_instead() -> None:
+    """#617: "Send Niha an email" says it never sends and offers a draft."""
+    from jarvis_agents.router import cant_yet
+
+    d = parse_decision(_json(route="reply", reply="Sending!", needs=["email_send"]))
+    assert d.route is Route.REPLY and d.reply == cant_yet(["email_send"])
+    assert d.reply.startswith("I never send email for you")
+    assert '"draft"' in d.reply and "Drafts" in d.reply
+    assert cant_yet(["posts"]).startswith("I never post or publish anything for you")
+    # Mixed with something else, the plain "can't yet" wording.
+    assert cant_yet(["email_send", "web"]).startswith("I can't send email")
+
+
+def test_plan_my_week_goes_to_the_personal_ceo_with_what_it_cant_see() -> None:
+    """#618: calendar questions are answered from the app's own data; the
+    hand-off says the owner's Google Calendar isn't connected."""
+    from jarvis_agents.router import CALENDAR_NOTE, HANDOFF_REPLY
+
+    d = parse_decision(
+        _json(
+            route="personal_ceo",
+            task_title="Plan my week",
+            scope="Plan the owner's week.",
+            kinds=["checklist", "reminder"],
+            needs=["calendar"],
+        )
+    )
+    assert d.route is Route.PERSONAL_CEO and d.needs == ()
+    assert d.reply == HANDOFF_REPLY.format(title="Plan my week") + CALENDAR_NOTE
+    # Without a calendar question, no note.
+    d = parse_decision(_json(route="personal_ceo", task_title="T", scope="S"))
+    assert CALENDAR_NOTE not in d.reply
+
+
+def test_inbox_questions_go_to_the_personal_ceo_only_with_gmail() -> None:
+    email = frozenset({"email"})
+    ask = _json(route="personal_ceo", task_title="Inbox", scope="S", needs=["email"])
+    assert parse_decision(ask, email).route is Route.PERSONAL_CEO
+    assert parse_decision(ask).route is Route.REPLY  # no Gmail: can't yet
+
+
+def test_a_personal_task_still_cant_send_or_book() -> None:
+    d = parse_decision(
+        _json(route="personal_ceo", task_title="T", scope="S", needs=["bookings"])
+    )
+    assert d.route is Route.REPLY and d.needs == ("bookings",)
+
+
+def test_a_router_field_of_the_wrong_shape_is_refused() -> None:
+    with pytest.raises(RouterOutputError, match="people must be text"):
+        parse_decision(json.dumps({**json.loads(_json()), "people": [{"name": "x"}]}))

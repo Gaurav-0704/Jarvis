@@ -1991,7 +1991,7 @@ def test_the_router_is_told_email_is_connected(
     missing = system.split("no access to these:")[1].split(".")[0]
     assert "email_send" in missing and "calendar" in missing
     assert "email," not in missing.replace("email_send", "")
-    assert "only their bills and orders" in system
+    assert "what the inbox reader pulled out" in system
 
 
 def test_a_ceo_reply_claiming_to_send_email_is_replaced_by_code(

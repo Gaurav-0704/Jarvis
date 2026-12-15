@@ -442,15 +442,17 @@ def test_five_concurrent_chats_neither_deadlock_nor_serialise(
 # --- no pretend abilities (#81) ----------------------------------------------------
 
 
-def test_a_request_for_the_calendar_gets_a_plain_answer_and_no_task(
+def test_a_calendar_question_starts_a_task_that_says_what_it_cant_see(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
-    """The click-through: "What is my week schedule?" started a task and said
-    it was pulling up the schedule. There's no calendar access yet."""
-    from jarvis_agents.router import cant_yet
+    """The click-through: "What is my week schedule?" said it was pulling up
+    the schedule. Since #618 the Personal CEO answers from the app's own data,
+    so a task starts; the model's claim is never shown (code writes the
+    hand-off), and it says the owner's Google Calendar isn't connected."""
+    from jarvis_agents.router import CALENDAR_NOTE, HANDOFF_REPLY
 
     claim = "I'm pulling up your schedule for this week."
-    provider = _install(
+    _install(
         client,
         FakeProvider(
             script=[
@@ -466,17 +468,37 @@ def test_a_request_for_the_calendar_gets_a_plain_answer_and_no_task(
     )
     owner, h = _owner(migrated_engine, app_settings)
     _, reply = _post(client, h, "What is my week schedule?")
-    assert reply["body"] == cant_yet(["calendar"])
-    assert reply["body"].startswith("I can't read or change your calendar yet")
-    assert len(provider.calls) == 1  # the router only
+    assert reply["body"] == HANDOFF_REPLY.format(title="Week schedule") + CALENDAR_NOTE
     with Session(migrated_engine) as db:
-        assert db.scalars(select(Task).where(Task.owner_id == owner)).all() == []
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
         bodies = [
             m.body for m in db.scalars(select(Message).where(Message.owner_id == owner))
         ]
+    assert task.ceo == "personal"
     assert not any(claim in b for b in bodies)
     (entry,) = _audit(migrated_engine, owner, "agent.route")
-    assert (entry.details["route"], entry.details["needs"]) == ("reply", ["calendar"])
+    assert entry.details["route"] == "personal_ceo" and "needs" not in entry.details
+
+
+def test_a_general_question_is_answered_and_labelled(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#616: answered in the thread, labelled general knowledge, no task;
+    the router is given the clock in the owner's zone."""
+    from jarvis_agents.router import GENERAL_NOTE
+
+    provider = _install(
+        client,
+        FakeProvider(script=[_decision(route="answer", reply="Canberra.")]),
+    )
+    owner, h = _owner(migrated_engine, app_settings)
+    _, reply = _post(client, h, "What is the capital of Australia?")
+    assert reply["body"] == f"Canberra.\n\n{GENERAL_NOTE}"
+    assert "It is now" in provider.calls[0].system
+    with Session(migrated_engine) as db:
+        assert db.scalars(select(Task).where(Task.owner_id == owner)).all() == []
+    (entry,) = _audit(migrated_engine, owner, "agent.route")
+    assert (entry.details["route"], entry.details["general"]) == ("reply", True)
 
 
 def test_hand_off_replies_are_written_by_code(

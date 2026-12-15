@@ -139,11 +139,11 @@ async def test_a_connected_ability_still_cant_be_claimed_by_the_router() -> None
     )
     assert decision.reply != claim
     assert decision.claim_refused == ("email",)
-    assert decision.reply.startswith("I can't read emails other than bills and orders")
+    assert decision.reply.startswith("I can't read your emails in full")
     listed = provider.calls[0].system.split("no access to these:")[1].split(".")[0]
     assert "calendar" in listed and "email_send" in listed
     assert "email," not in listed
-    assert "only their bills and orders" in provider.calls[0].system
+    assert "what the inbox reader" in provider.calls[0].system
 
 
 def test_the_check_off_lets_claims_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -308,16 +308,19 @@ def test_needs_with_email_connected() -> None:
         )
 
     email = frozenset({"email"})
+    # A personal task answers from what the inbox reader pulled out (#618).
     d = parse_decision(needs("email"), email)
+    assert (d.route.value, d.needs) == ("personal_ceo", ())
+    d = parse_decision(needs("email").replace('"personal_ceo"', '"reply"'), email)
     assert d.needs == ("email",)
     assert d.reply.startswith(f"I can't {EMAIL_BEYOND_BILLS} yet")
     d = parse_decision(needs("email_send"), frozenset({"email", "email_send"}))
     assert d.needs == ("email_send",)
-    assert d.reply.startswith("I can't send email for you")
+    assert d.reply.startswith("I never send email for you")  # offers a draft
     # Without the connection, the plain wording.
-    assert parse_decision(needs("email")).reply.startswith(
-        "I can't read your email yet"
-    )
+    assert parse_decision(
+        needs("email").replace('"personal_ceo"', '"reply"')
+    ).reply.startswith("I can't read your email yet")
 
 
 # --- #339 review: internal recipients, the owner's own material, bypasses -----------

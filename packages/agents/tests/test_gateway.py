@@ -232,7 +232,7 @@ async def test_role_cap_is_the_default_max_tokens(guard: FakeSpendGuard) -> None
 async def test_max_tokens_above_role_cap_refused(guard: FakeSpendGuard) -> None:
     provider = FakeProvider()
     with pytest.raises(ValueError, match="router cap"):
-        await _gateway(provider, guard).complete(_request(max_tokens=1025))
+        await _gateway(provider, guard).complete(_request(max_tokens=4097))
     assert provider.calls == []
     assert guard.held == [] and guard.settled == []
 

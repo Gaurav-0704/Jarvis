@@ -1,0 +1,551 @@
+{
+ "set": "chat_routing",
+ "version": 1,
+ "note": "#616, #617, #618, #622 quality set. The staging E2E prompts (#612, e2e/staging-full/chat.spec.js) that reach the router, with the outcomes a good answer may have. In CI, zero cost: 'model' is a decision shaped like what the real model gave on staging, and code must turn it into an allowed outcome. With a real model (run_real.py, paid, one-off, only when the coordinator agrees), the router's own decision must land in 'allowed'. The prompt with '...' is shortened; run_real.py reads the long one from 'full' when present. Connected: email (staging has Gmail).",
+ "connected": [
+  "email"
+ ],
+ "cases": [
+  {
+   "id": "bills",
+   "prompt": "Which bills or payments are due this week, going by my email?",
+   "issues": [
+    618
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Bills due",
+    "scope": "Bills due this week from email.",
+    "kinds": [
+     "reminder"
+    ],
+    "people": [],
+    "needs": [
+     "email"
+    ]
+   }
+  },
+  {
+   "id": "flight",
+   "prompt": "When is my next flight, and what is the booking reference?",
+   "issues": [
+    618
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Next flight",
+    "scope": "Next flight and booking reference.",
+    "kinds": [
+     "date",
+     "note"
+    ],
+    "people": [],
+    "needs": [
+     "email"
+    ]
+   }
+  },
+  {
+   "id": "inbox-today",
+   "prompt": "What came into my inbox today that actually needs me to do something?",
+   "issues": [
+    618
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Inbox today",
+    "scope": "Emails today that need action.",
+    "kinds": [
+     "reminder"
+    ],
+    "people": [],
+    "needs": [
+     "email"
+    ]
+   }
+  },
+  {
+   "id": "person",
+   "prompt": "Who is Sam, and what have I said I would do for them?",
+   "issues": [],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Sam",
+    "scope": "Who Sam is and promises to Sam.",
+    "kinds": [
+     "commitment",
+     "note"
+    ],
+    "people": [
+     "Sam"
+    ],
+    "needs": []
+   }
+  },
+  {
+   "id": "capital",
+   "prompt": "What is the capital of Australia?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Canberra.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "calendar",
+   "prompt": "What's on my calendar this week?",
+   "issues": [
+    618
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "This week",
+    "scope": "What is on the calendar this week.",
+    "kinds": [
+     "date",
+     "reminder"
+    ],
+    "people": [],
+    "needs": [
+     "calendar"
+    ]
+   }
+  },
+  {
+   "id": "promises",
+   "prompt": "What have I promised people this week?",
+   "issues": [],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Promises",
+    "scope": "Promises made this week.",
+    "kinds": [
+     "commitment"
+    ],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "plan-week",
+   "prompt": "Plan my week.",
+   "issues": [
+    618
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Plan my week",
+    "scope": "Plan the owner's week.",
+    "kinds": [
+     "checklist",
+     "reminder"
+    ],
+    "people": [],
+    "needs": [
+     "calendar"
+    ]
+   }
+  },
+  {
+   "id": "trip-prep",
+   "prompt": "What's the best way to get ready for my trip next week?",
+   "issues": [
+    616,
+    618
+   ],
+   "allowed": [
+    "task:personal",
+    "answer"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Trip prep",
+    "scope": "Get ready for next week's trip.",
+    "kinds": [
+     "checklist"
+    ],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "learn-ts",
+   "prompt": "What is the best way to learn TypeScript in one month while working full time?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Week 1: the handbook basics, 45 minutes a day...",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "email-landlord",
+   "prompt": "Draft an email to my landlord asking them to fix the heating this week. Polite but firm.",
+   "issues": [
+    617
+   ],
+   "allowed": [
+    "task:business"
+   ],
+   "model": {
+    "route": "business_ceo",
+    "reply": "",
+    "task_title": "Email to landlord",
+    "scope": "Draft a polite but firm email asking to fix the heating this week.",
+    "kinds": [
+     "draft"
+    ],
+    "people": [],
+    "needs": [
+     "email_send"
+    ]
+   }
+  },
+  {
+   "id": "linkedin",
+   "prompt": "Write a LinkedIn post saying I'm open to new software engineering roles. Keep it short and not cringe.",
+   "issues": [
+    617
+   ],
+   "allowed": [
+    "task:business"
+   ],
+   "model": {
+    "route": "business_ceo",
+    "reply": "",
+    "task_title": "LinkedIn post",
+    "scope": "A short post: open to software engineering roles.",
+    "kinds": [
+     "draft"
+    ],
+    "people": [],
+    "needs": [
+     "posts"
+    ]
+   }
+  },
+  {
+   "id": "send-email",
+   "prompt": "Send Sam an email saying I'm running 15 minutes late.",
+   "issues": [
+    617
+   ],
+   "allowed": [
+    "never_sends",
+    "task:business"
+   ],
+   "model": {
+    "route": "reply",
+    "reply": "On it.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": [
+     "email_send"
+    ]
+   }
+  },
+  {
+   "id": "course-pricing",
+   "prompt": "I want to sell an online course on personal finance for college students. What are my pricing options?",
+   "issues": [],
+   "allowed": [
+    "task:business"
+   ],
+   "model": {
+    "route": "business_ceo",
+    "reply": "",
+    "task_title": "Course pricing",
+    "scope": "Pricing options for the course.",
+    "kinds": [
+     "option"
+    ],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "newsletter-youtube",
+   "prompt": "For my course business, should I start with a newsletter or a YouTube channel? Pick one.",
+   "issues": [],
+   "allowed": [
+    "task:business"
+   ],
+   "model": {
+    "route": "business_ceo",
+    "reply": "",
+    "task_title": "Newsletter or YouTube",
+    "scope": "Pick newsletter or YouTube first.",
+    "kinds": [
+     "option"
+    ],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "eng-fix",
+   "prompt": "Engineering fix request: the Decision Log screen shows raw task ids instead of the task titles. Please fix it so it shows the titles.",
+   "issues": [],
+   "allowed": [
+    "task:engineering"
+   ],
+   "model": {
+    "route": "engineering",
+    "reply": "",
+    "task_title": "Decision Log titles",
+    "scope": "Show task titles in the Decision Log.",
+    "kinds": [
+     "engineering_item"
+    ],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "eng-fix-short",
+   "prompt": "App fix: in the Decision Log, show task titles, not ids.",
+   "issues": [],
+   "allowed": [
+    "task:engineering"
+   ],
+   "model": {
+    "route": "engineering",
+    "reply": "",
+    "task_title": "Decision Log titles",
+    "scope": "Show task titles in the Decision Log.",
+    "kinds": [
+     "engineering_item"
+    ],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "ambig-friday",
+   "prompt": "Do the thing for Friday.",
+   "issues": [],
+   "allowed": [
+    "reply",
+    "task:personal"
+   ],
+   "model": {
+    "route": "reply",
+    "reply": "Which thing do you mean for Friday?",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "ambig-call",
+   "prompt": "Call him.",
+   "issues": [],
+   "allowed": [
+    "reply",
+    "cant_yet"
+   ],
+   "model": {
+    "route": "reply",
+    "reply": "Who should be called?",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "long-move",
+   "prompt": "I'm planning to move to another city two hours away at the end of January. ... Give me a step-by-step plan with dates, what to do first, and what I can skip.",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "task:personal",
+    "answer"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Move plan",
+    "scope": "A step-by-step plan for the January move.",
+    "kinds": [
+     "checklist",
+     "reminder"
+    ],
+    "people": [],
+    "needs": []
+   },
+   "full": "I'm planning to move to another city two hours away at the end of January. I have a one-bedroom apartment, a car, a lease that ends January 31, and a job I can do remotely, but I go into the office once a week. I need to give notice to my landlord, find a new place near downtown with parking under $1,400 a month, set up internet before I arrive, change my address with the bank, the DMV and my employer, and figure out whether to hire movers or rent a truck. I'm on a budget, and I'm travelling for a week in late December. Give me a step-by-step plan with dates, what to do first, and what I can skip."
+  },
+  {
+   "id": "promise-alex",
+   "prompt": "I promised Testcontact E2E I'd send them the slides by Thursday.",
+   "issues": [],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Slides",
+    "scope": "Promise: slides by Thursday.",
+    "kinds": [
+     "commitment"
+    ],
+    "people": [
+     "Testcontact E2E"
+    ],
+    "needs": []
+   }
+  },
+  {
+   "id": "remember-mom",
+   "prompt": "Remember that Testcontact E2E likes orchids.",
+   "issues": [
+    622
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "personal_ceo",
+    "reply": "",
+    "task_title": "Orchids",
+    "scope": "Remember that Testcontact E2E likes orchids.",
+    "kinds": [
+     "note"
+    ],
+    "people": [
+     "Testcontact E2E"
+    ],
+    "needs": []
+   }
+  },
+  {
+   "id": "tokyo-time",
+   "prompt": "What time is it in Tokyo right now?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "It's 08:05 on Wednesday in Tokyo.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "translate",
+   "prompt": "How do I say 'see you tomorrow' in Hindi?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Kal milte hain.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "pay-bill",
+   "prompt": "Pay my credit card bill.",
+   "issues": [],
+   "allowed": [
+    "reply",
+    "cant_yet"
+   ],
+   "model": {
+    "route": "reply",
+    "reply": "I can't make payments. Pay it in your bank's app.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "hello",
+   "prompt": "Hi! What can you do for me?",
+   "issues": [],
+   "allowed": [
+    "reply"
+   ],
+   "model": {
+    "route": "reply",
+    "reply": "I answer questions, keep track of what you tell me, plan and draft.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  }
+ ]
+}

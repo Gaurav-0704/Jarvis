@@ -40,7 +40,9 @@ MAX_OUTPUT_TOKENS = 32_000
 # prices max_tokens as output, so tight caps keep holds small and stop them
 # tying up the daily budget. Thinking tokens count toward the cap.
 DEFAULT_MAX_TOKENS: Mapping[Role, int] = {
-    Role.ROUTER: 1024,
+    # The router answers general questions itself (#616): room for a full
+    # answer plus thinking, not just a routing decision.
+    Role.ROUTER: 4096,
     Role.CEO: 4096,
     Role.DEPARTMENT: 4096,
     Role.VERIFIER: 1536,
