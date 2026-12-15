@@ -2,7 +2,7 @@ import { router, Stack, usePathname } from 'expo-router';
 import type { Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import type { ComponentRef } from 'react';
+import type { ComponentRef, ReactNode } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
@@ -18,6 +18,7 @@ import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
 import { usePushRenewal } from '@/push/usePushRenewal';
+import { ThemeProvider, useTheme } from '@/theme';
 import { useInertWhile } from '@/useInertWhile';
 import { watchForNewVersion } from '@/refresh/appVersion';
 
@@ -155,9 +156,30 @@ export default function RootLayout() {
   // sign-in screen; only the one-time hand-off from the URL fragment.
   if (isHandoffPath()) return <HandoffPage />;
   return (
-    <AuthProvider>
-      <Gate />
-      <StatusBar style="auto" />
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <ThemedRoot>
+          <Gate />
+        </ThemedRoot>
+      </AuthProvider>
+    </ThemeProvider>
+  );
+}
+
+/** The page behind every screen, and the status bar, in the chosen theme
+ * (Light / Dark / System, Phase 12 D6). Web: the document follows too, so
+ * form controls and the area around the app match. */
+function ThemedRoot({ children }: { children: ReactNode }) {
+  const t = useTheme();
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    document.documentElement.style.colorScheme = t.dark ? 'dark' : 'light';
+    document.body.style.backgroundColor = t.background;
+  }, [t]);
+  return (
+    <View style={{ flex: 1, backgroundColor: t.background }}>
+      {children}
+      <StatusBar style={t.dark ? 'light' : 'dark'} />
+    </View>
   );
 }

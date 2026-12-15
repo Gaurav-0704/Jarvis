@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-nat
 import type { ReactNode } from 'react';
 
 import { ApiError } from '@/api/client';
+import { AppearanceSetting } from '@/AppearanceSetting';
 import type { Device, UserSettings } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { LinkDevice } from '@/auth/LinkDevice';
@@ -199,6 +200,10 @@ export default function SettingsScreen() {
             <VerifierEval />
           </Section>
         )}
+
+        <Section title="Appearance" help="Light, dark, or follow this device’s setting. Saved on this device only.">
+          <AppearanceSetting />
+        </Section>
 
         <Section
           title="Time zone"
