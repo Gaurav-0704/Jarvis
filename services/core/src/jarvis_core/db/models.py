@@ -1309,7 +1309,7 @@ class EmailMessage(Base):
     )
     # Failed lookups of that category; after a few the email is skipped.
     category_lookups: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, server_default="0"
+        Integer, nullable=False, default=0, server_default=text("0")
     )
     created_at: Mapped[datetime] = _created_at()
 
@@ -2313,6 +2313,20 @@ class MemoryItem(Base):
         CheckConstraint(
             "valid_to IS NULL OR valid_from IS NULL OR valid_to >= valid_from",
             name="valid_range",
+        ),
+        # Defence in depth behind the write gate: owner trust only from the
+        # owner's own words (typed in, chat messages, captures), and an
+        # inferred or quoted memory is never active until the owner accepts.
+        CheckConstraint(
+            "trust NOT IN ('owner_said', 'owner_edited') OR ("
+            "jsonb_typeof(source_refs) = 'array' "
+            "AND jsonb_array_length(source_refs) > 0 "
+            "AND NOT jsonb_path_exists(source_refs, "
+            "'$[*] ? (!(@ like_regex \"^(user|message|capture):\"))'))",
+            name="owner_trust_sources",
+        ),
+        CheckConstraint(
+            "trust <> 'derived' OR status <> 'active'", name="derived_not_active"
         ),
         UniqueConstraint("owner_id", "id", name="uq_memory_items_owner_id_id"),
         ForeignKeyConstraint(

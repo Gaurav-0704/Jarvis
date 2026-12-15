@@ -150,6 +150,18 @@ def upgrade() -> None:
             "valid_to IS NULL OR valid_from IS NULL OR valid_to >= valid_from",
             name=op.f("ck_memory_items_valid_range"),
         ),
+        sa.CheckConstraint(
+            "trust NOT IN ('owner_said', 'owner_edited') OR ("
+            "jsonb_typeof(source_refs) = 'array' "
+            "AND jsonb_array_length(source_refs) > 0 "
+            "AND NOT jsonb_path_exists(source_refs, "
+            "'$[*] ? (!(@ like_regex \"^(user|message|capture):\"))'))",
+            name=op.f("ck_memory_items_owner_trust_sources"),
+        ),
+        sa.CheckConstraint(
+            "trust <> 'derived' OR status <> 'active'",
+            name=op.f("ck_memory_items_derived_not_active"),
+        ),
         sa.ForeignKeyConstraint(
             ["owner_id", "supersedes_id"],
             ["memory_items.owner_id", "memory_items.id"],
@@ -496,8 +508,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM deletion_receipts WHERE service = 'memory'")
-    _receipt_checks(_SERVICES_OLD, _REVOCATION_OLD)
+    # Deletion receipts are the owner's proof that memories were forgotten:
+    # a downgrade keeps them. While any memory receipt exists, the widened
+    # receipt checks stay; otherwise the old ones come back.
+    kept = op.get_bind().scalar(
+        sa.text("SELECT count(*) FROM deletion_receipts WHERE service = 'memory'")
+    )
+    if not kept:
+        _receipt_checks(_SERVICES_OLD, _REVOCATION_OLD)
     op.drop_column("tasks", "off_the_record")
     op.drop_column("messages", "pasted")
     for table in ("memory_links", "memory_terms", "memory_events", "memory_entities"):

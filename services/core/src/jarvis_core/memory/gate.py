@@ -9,7 +9,8 @@ words become memory. In code, not in a prompt:
   only outside the topics the owner switched off, and only from sources
   they cite: the owner's own chat messages (``message:``, role ``user``,
   not in an off-the-record task) and captures (``capture:``).
-- A message flagged ``pasted`` (an email or page the owner pasted in), an
+- A message flagged ``pasted``, or a message or capture that carries a
+  pasted email (headers, quote lines, a forward marker), an
   untrusted source (``email:``, ``email_item:``, ``web:``,
   ``peer_message:``) and anything ``derived`` (inferred, not said) is at
   most a ``suggested`` memory with trust ``derived``; only the owner's
@@ -33,6 +34,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from jarvis_agents.abilities import owner_gave
 from jarvis_core.db.models import (
     MEMORY_KINDS,
     MEMORY_SENSITIVITY,
@@ -162,6 +164,15 @@ def _off_record(db: Session, task_id: uuid.UUID | None) -> bool:
     return bool(db.scalar(select(Task.off_the_record).where(Task.id == task_id)))
 
 
+def looks_pasted(text: str) -> bool:
+    """True when the owner's message carries a pasted email (headers, a
+    quote line, a forward marker), the same detector the reply check uses
+    (:func:`jarvis_agents.abilities.owner_gave`). Words in it are someone
+    else's, so a memory citing it is at most a suggestion (rule 7). A link
+    alone does not count: the owner often shares their own."""
+    return "email" in owner_gave((text,))
+
+
 def _source(db: Session, owner_id: uuid.UUID, ref: str) -> bool:
     """Check one cited source. Returns True if it is the owner's own words,
     False if it is quoted or untrusted (so at most a suggestion)."""
@@ -174,14 +185,14 @@ def _source(db: Session, owner_id: uuid.UUID, ref: str) -> bool:
             raise Refused("not_owner_words")
         if _off_record(db, msg.task_id):
             raise Refused("off_the_record")
-        return not msg.pasted
+        return not (msg.pasted or looks_pasted(msg.body))
     if kind == "capture":
         cap = db.get(Capture, rid)
         if cap is None or cap.owner_id != owner_id:
             raise Refused("unknown_source")
         if _off_record(db, cap.task_id):
             raise Refused("off_the_record")
-        return True
+        return not looks_pasted(cap.body)
     model = UNTRUSTED_MODELS.get(kind)
     if model is None:
         raise Refused("source_kind")

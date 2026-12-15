@@ -20,6 +20,8 @@ Status: **proposed** (Phase 13 slice 13.1a, #632). The design and owner decision
    - The owner typing in the Memory screen writes `active` memory, sourced `user:<owner id>`.
    - The extractor and consolidator write only when memory is on, outside the topics the owner switched off, and only from cited sources: the owner's own chat messages (role `user`, not in an off-the-record task) and captures.
    - A `pasted` message, an untrusted source (`email:`, `email_item:`, `web:`, `peer_message:`) and anything `derived` is at most `suggested` (trust `derived`). The owner's accept makes it `active`, trust `owner_confirmed`, with the original ref kept.
+   - "Pasted" is decided by code, not only by the `pasted` flag (which the app does not set yet): a message or capture that carries a pasted email (headers such as `From:`/`Subject:`, `>` quote lines, a forward marker, an "On ... wrote:" header; the same detector the reply check uses) counts as quoted. A link alone does not.
+   - The database backs the gate: a CHECK lets `owner_said`/`owner_edited` rows cite only `user:`, `message:` and `capture:` refs (at least one), and refuses an `active` row with trust `derived`.
    - Assistant and system messages are never a source.
    - DLP runs on the text and reason before anything is stored. A memory that is only redacted secrets is refused.
    - A refusal is a code; nothing is written.

@@ -257,20 +257,36 @@ def _delete_items(db: Session, owner_id: uuid.UUID, ids: Sequence[uuid.UUID]) ->
     return int(terms_gone or 0)
 
 
-def _delete_messages(db: Session, owner_id: uuid.UUID, refs: Iterable[str]) -> int:
+def _delete_messages(
+    db: Session, owner_id: uuid.UUID, refs: Iterable[str]
+) -> tuple[int, int]:
+    """Delete the cited chat messages that no remaining memory still cites.
+    Returns (deleted, kept). Call after the forgotten memories are gone."""
     ids = []
+    kept = 0
     for ref in refs:
         kind, _, raw = ref.partition(":")
-        if kind == "message":
+        if kind != "message":
+            continue
+        cited = db.scalar(
+            select(func.count())
+            .select_from(MemoryItem)
+            .where(
+                MemoryItem.owner_id == owner_id, MemoryItem.source_refs.contains([ref])
+            )
+        )
+        if cited:
+            kept += 1
+        else:
             ids.append(uuid.UUID(raw))
     if not ids:
-        return 0
+        return 0, kept
     gone = db.execute(
         delete(Message)
         .where(Message.owner_id == owner_id, Message.id.in_(ids))
         .returning(Message.id)
     ).all()
-    return len(gone)
+    return len(gone), kept
 
 
 def _receipt(
@@ -308,7 +324,9 @@ def forget(
     """Forget a memory: delete it and every earlier and later version, their
     keyword hashes, links and events. With ``delete_messages``, also the
     owner's chat messages it came from (otherwise they stay in their
-    thread: they are the conversation, not the memory). Returns the
+    thread: they are the conversation, not the memory), except a message
+    another memory still cites: that one stays, and the receipt counts it
+    as ``messages_kept_cited``. Returns the
     receipt, whose counts say what went."""
     versions = chain(db, owner_id, item_id)
     refs = {r for v in versions for r in v.source_refs}
@@ -322,13 +340,15 @@ def forget(
         )
     )
     words = _delete_items(db, owner_id, [v.id for v in versions])
-    messages = _delete_messages(db, owner_id, refs) if delete_messages else 0
+    messages, kept = _delete_messages(db, owner_id, refs) if delete_messages else (0, 0)
     counts = {
         "memories": len(versions),
         "keyword_hashes": words,
         "links": int(links or 0),
         "messages": messages,
     }
+    if kept:
+        counts["messages_kept_cited"] = kept
     return _receipt(db, owner_id, who, Ref.of("memory", item_id), counts)
 
 
