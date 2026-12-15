@@ -1,9 +1,11 @@
 """Run the chat routing set against the real router model. PAID.
 
 One router call per prompt (26 prompts, about $0.30 at Sonnet 5.5 prices),
-stopped by a hard cap. Run only when the coordinator agrees (zero-cost
-first). The key comes from a prompt, never from a file or the
-environment, and is never printed.
+stopped by a hard cap. It runs where the app's key already is (staging,
+after merge), never by asking anyone for a key: it reads
+``JARVIS_ANTHROPIC_API_KEY`` from the environment, as the app does, and
+without it refuses cleanly and calls nothing. CI never runs it; CI runs
+``test_chat_routing.py`` on the fake model. The key is never printed.
 
     python evals/quality/chat_routing/run_real.py [--cap-usd 2]
 
@@ -14,7 +16,7 @@ file. Exit code 1 when any prompt lands outside its allowed outcomes.
 from __future__ import annotations
 
 import argparse
-import getpass
+import os
 import sys
 import uuid
 from datetime import UTC, datetime
@@ -34,9 +36,15 @@ from jarvis_agents.router import route_message
 sys.path.insert(0, str(Path(__file__).parent))
 from outcomes import CASES, CONNECTED, outcome
 
+KEY_VAR = "JARVIS_ANTHROPIC_API_KEY"
+NO_KEY = 2  # exit code: refused, nothing called
+
 
 async def main(cap: Decimal) -> int:
-    key = getpass.getpass("Anthropic API key (not echoed): ")
+    key = os.environ.get(KEY_VAR, "")
+    if not key:
+        print(f"{KEY_VAR} is not set: nothing run. This check runs on staging.")
+        return NO_KEY
     guard = FakeSpendGuard(limit_usd=cap)  # a hard cap: refuses past it
     gateway = Gateway(RoleModels(models=DEFAULT_MODELS), AnthropicProvider(key), guard)
     failed = 0

@@ -58,3 +58,17 @@ def test_remember_covers_the_memory_kinds() -> None:
         parse_decision(json.dumps(case["model"]), CONNECTED), case["prompt"]
     )
     assert {"note", "want", "date"} <= set(decision.kinds)
+
+
+def test_the_real_run_refuses_cleanly_without_a_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No key is ever asked for: without the app's key it calls nothing."""
+    from decimal import Decimal
+
+    import anyio
+    import run_real
+
+    monkeypatch.delenv(run_real.KEY_VAR, raising=False)
+    assert anyio.run(run_real.main, Decimal(2)) == run_real.NO_KEY
+    assert "nothing run" in capsys.readouterr().out
