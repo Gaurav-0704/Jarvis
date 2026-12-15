@@ -90,12 +90,16 @@ first=$(sums)
 bash init-secrets.sh </dev/null >/dev/null
 [ "$(sums)" = "$first" ] || fail "rerun replaced a key"
 # set-secret.sh: fills a typed secret (hidden input, here from stdin), keeps
-# owner and mode, refuses a malformed value and refuses keyrings.
+# owner, mode and inode (a rename leaves Docker Desktop's bind mount stale,
+# #605), refuses a malformed value and refuses keyrings.
+inode() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint stat "$IMAGE" -c %i "/s/$1"; }
+g_inode=$(inode google_client_secret)
 printf 'test-google-secret-value-123456\n' | bash set-secret.sh google_client_secret >/dev/null 2>&1 \
   || fail "set-secret refused a valid Google secret"
 g=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c \
   'stat -c "%a %u" /s/google_client_secret; wc -c < /s/google_client_secret')
 [ "$g" = "$(printf '400 10001\n31')" ] || fail "set-secret wrote: $g"
+[ "$(inode google_client_secret)" = "$g_inode" ] || fail "set-secret replaced the file (new inode)"
 printf 'not a key\n' | bash set-secret.sh anthropic_api_key >/dev/null 2>&1 \
   && fail "set-secret accepted a malformed API key"
 printf 'too-short\n' | bash set-secret.sh twilio_api_key_secret >/dev/null 2>&1 \
@@ -115,6 +119,20 @@ role=$("${COMPOSE[@]}" exec -T db psql -U jarvis -d jarvis -tAc \
   "SELECT usename FROM pg_stat_activity WHERE datname = 'jarvis' AND usename <> 'jarvis' LIMIT 1")
 [ "$role" = jarvis_app ] || fail "core connects as '$role', expected jarvis_app"
 ok "core connects as jarvis_app"
+
+# 2a. set-secret with the core running (#605): emptying the bootstrap token
+# keeps the inode, recreates the core by itself, and the new core reads the
+# empty file. A plain restart then works too (the mount isn't stale).
+b_inode=$(inode bootstrap_token)
+out=$(printf '\n' | bash set-secret.sh bootstrap_token 2>/dev/null) || fail "set-secret with the core running"
+echo "$out" | grep -q "recreated the core" || fail "set-secret didn't recreate the core: $out"
+[ "$(inode bootstrap_token)" = "$b_inode" ] || fail "set-secret replaced bootstrap_token (new inode)"
+healthy || fail "health after set-secret"
+n=$("${COMPOSE[@]}" exec -T core sh -c 'wc -c < /run/secrets/bootstrap_token') || fail "core can't read bootstrap_token"
+[ "$n" = 0 ] || fail "the core still reads a $n-byte bootstrap_token"
+"${COMPOSE[@]}" restart core >/dev/null 2>&1 || fail "restart core after set-secret"
+healthy || fail "health after restart"
+ok "set-secret keeps the inode and recreates a running core, which reads the new value"
 
 # 3. listeners
 core_ports=$(docker port "$PROJECT-core-1")

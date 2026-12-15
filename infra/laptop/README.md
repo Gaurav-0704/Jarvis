@@ -243,7 +243,14 @@ bash infra/laptop/set-secret.sh twilio_api_key_secret   # emergency calls, docs/
 bash infra/laptop/set-secret.sh bootstrap_token   # Enter alone empties it after setup
 ```
 Only these four can be set this way; keyrings and database passwords are
-never replaced. Google also needs, in `~/.jarvis/laptop.env`,
+never replaced. The file is rewritten in place, and if the core is running
+the script recreates it so it reads the new value (it prints `recreated the
+core`); if the core isn't running it prints the command to start it. Don't
+replace a secret file by hand (`mv` over it, or an editor that saves by rename): Docker
+Desktop then keeps a stale mount, and `restart core` or `up -d` fails with
+`error mounting ... no such file or directory` (#605). If that happens,
+`docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d --force-recreate --no-deps core`
+fixes it. Google also needs, in `~/.jarvis/laptop.env`,
 `JARVIS_GOOGLE_CLIENT_ID=...` and
 `JARVIS_GOOGLE_REDIRECT_URI=https://jarvis.tail1234.ts.net/app/google-callback`
 (the same URI in the Google Cloud OAuth client).
