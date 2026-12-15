@@ -13,6 +13,7 @@ from softauthn import issue_session
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from jarvis_core import daily
 from jarvis_core.db.models import (
     Approval,
     AuditLogEntry,
@@ -21,6 +22,7 @@ from jarvis_core.db.models import (
     Device,
     Message,
     User,
+    UserSettings,
 )
 from jarvis_core.settings import Settings
 
@@ -69,6 +71,32 @@ def _seed(engine: Engine, owner: uuid.UUID) -> dict[str, uuid.UUID]:
 
 
 # --- tasks ---------------------------------------------------------------------
+
+
+def test_daily_task_is_the_owners_daily_thread_and_never_created_by_reading(
+    client: TestClient, owners: Any, migrated_engine: Engine
+) -> None:
+    """``GET /tasks/daily`` (Phase 12 slice 4): null before the first
+    checklist, then the owner's Daily thread; another owner never sees it."""
+    (uid, h), (other_uid, other) = owners
+    r = client.get("/tasks/daily", headers=h)
+    assert r.status_code == 200 and r.json() is None
+    with Session(migrated_engine) as db:
+        row = db.scalar(select(UserSettings).where(UserSettings.owner_id == uid))
+    assert row is None
+
+    with Session(migrated_engine) as db, db.begin():
+        db.add(UserSettings(owner_id=uid, kill_switch=False))
+        db.flush()
+        mine = daily.daily_task(db, uid).id
+        db.add(UserSettings(owner_id=other_uid, kill_switch=False))
+        db.flush()
+        theirs = daily.daily_task(db, other_uid).id
+
+    got = client.get("/tasks/daily", headers=h).json()
+    assert got["id"] == str(mine) and got["title"] == daily.DAILY_TITLE
+    assert client.get("/tasks/daily", headers=other).json()["id"] == str(theirs)
+    assert client.get("/tasks/daily").status_code == 401
 
 
 def test_create_list_get_and_update_task(

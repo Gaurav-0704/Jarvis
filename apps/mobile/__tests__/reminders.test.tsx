@@ -199,13 +199,21 @@ describe('opened from "Review suggestions" after a capture (#78)', () => {
 });
 
 describe('the Tasks tab says which box files a capture (#74)', () => {
-  it('labels quick capture and the plain task field', async () => {
+  // One field since Phase 12 (D12): it files by default and says so; the
+  // "Just a task" switch turns it into a plain title and the help changes.
+  it('files by default and says what the Just a task switch does', async () => {
     await mount(<TasksScreen />, { tasks: jest.fn(async () => ({ items: [], next_cursor: null })) });
-    expect(screen.getByText('Quick capture')).toBeTruthy();
+    expect(screen.getByLabelText('Quick capture')).toBeTruthy();
     expect(screen.getByText(CAPTURE_HELP)).toBeTruthy();
-    expect(screen.getByText('Plain task')).toBeTruthy();
+    expect(screen.queryByText(PLAIN_TASK_HELP)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Capture' })).toBeTruthy();
+    await act(async () => {
+      fireEvent(screen.getByLabelText('Just a task'), 'valueChange', true);
+    });
     expect(screen.getByText(PLAIN_TASK_HELP)).toBeTruthy();
     expect(screen.getByPlaceholderText('Task title (not filed)')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add task' })).toBeTruthy();
+    expect(screen.queryByLabelText('Quick capture')).toBeNull();
   });
 });
 

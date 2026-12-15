@@ -313,6 +313,22 @@ def test_the_turn_is_working_while_the_run_is(
     assert _turn(client, h, cap["task_id"]) == {"state": "working", "note": None}
 
 
+def test_the_turn_is_working_as_soon_as_the_post_returns(
+    client: TestClient,
+    migrated_engine: Engine,
+    app_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run is recorded in the request (``claim_run``), before the
+    background work starts: a client asking right after posting sees
+    ``working``, never the previous turn's outcome (Phase 12 slice 4)."""
+    _install(client, StepScript(plan=[PLAN], work=[_work], review=[REVIEW]))
+    monkeypatch.setattr(personal, "run_task", lambda *a, **k: None)
+    _, h = _owner(migrated_engine, app_settings)
+    cap = _capture(client, h)
+    assert _turn(client, h, cap["task_id"]) == {"state": "working", "note": None}
+
+
 def test_a_refused_turn_says_why(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:

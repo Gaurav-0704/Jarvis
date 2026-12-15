@@ -22,7 +22,7 @@ from jarvis_core.api.common import (
 )
 from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
-from jarvis_core.db.models import Message, Task, TaskRun
+from jarvis_core.db.models import Message, Task, TaskRun, UserSettings
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
@@ -175,6 +175,24 @@ def create_task(body: TaskIn, principal: CurrentPrincipal, db: DbSession) -> Tas
     )
     db.refresh(task)
     return TaskOut.model_validate(task)
+
+
+@router.get("/daily")
+def get_daily_task(principal: CurrentPrincipal, db: DbSession) -> TaskOut | None:
+    """The owner's Daily thread (checklist, briefs, nudges), or null before
+    the first one is built. Read-only: never creates it. The app pins it in
+    Chat and Tasks so the checklist is easy to find (Phase 12 slice 4)."""
+    task_id = db.scalar(
+        select(UserSettings.daily_task_id).where(
+            UserSettings.owner_id == principal.user_id
+        )
+    )
+    if task_id is None:
+        return None
+    task = db.scalar(
+        select(Task).where(Task.id == task_id, Task.owner_id == principal.user_id)
+    )
+    return TaskOut.model_validate(task) if task is not None else None
 
 
 @router.get("/{task_id}")

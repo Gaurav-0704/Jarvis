@@ -798,6 +798,12 @@ export class ApiClient {
     return this.request<Task>('GET', `/tasks/${encodeURIComponent(id)}`);
   }
 
+  /** The owner's Daily thread (checklist, briefs, nudges), or null before
+   * the first one is built (Phase 12 slice 4). */
+  dailyTask() {
+    return this.request<Task | null>('GET', '/tasks/daily');
+  }
+
   updateTask(id: string, status: TaskStatus) {
     return this.request<Task>('PATCH', `/tasks/${encodeURIComponent(id)}`, { status });
   }

@@ -2,10 +2,21 @@
  * A message thread with a composer. Used for the main chat and for task
  * threads. Newest messages sit at the bottom (inverted list); scrolling up
  * loads older pages.
+ *
+ * Phase 12 slice 4: the main chat is where the owner talks to the
+ * assistant, so it
+ * - shows "thinking" at once while a message is being sent (the first reply
+ *   takes a few seconds);
+ * - shows each task a message started right in the chat (`TaskCard`): the
+ *   plan, live progress, then the answer with its verification and sources,
+ *   or a next step when there is no usable answer;
+ * - lets the owner add detail to such a task from the same composer.
  */
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentRef, ReactNode } from 'react';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
@@ -21,15 +32,21 @@ import type { TextInputKeyPressEvent } from 'react-native';
 
 import type { ApiClient, Message, Page, Posted } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { Orb } from '@/chat/Orb';
+import { TaskCard } from '@/chat/TaskCard';
 import { VerificationBadge } from '@/chat/VerificationBadge';
-import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { EmptyState } from '@/components/EmptyState';
+import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
+import { useAssistantName } from '@/useAssistantName';
 import { useTheme } from '@/theme';
+import { MIN_TARGET, radius, space, type } from '@/themeTokens';
 import { errorText, usePaged } from '@/usePaged';
 
 export const MAX_MESSAGE_LENGTH = 8000;
 /** How often an open thread checks for new messages (#76). */
 export const THREAD_POLL_MS = 10_000;
+/** How many of the newest task cards keep following their task live. */
+export const LIVE_TASKS = 3;
 
 export interface ThreadProps {
   /** Stable key for the thread (reloads when it changes). */
@@ -43,6 +60,11 @@ export interface ThreadProps {
   /** Fixed messages the owner can send with one tap, above the composer
    * (for example "Ask the board", #141). Sent exactly like typed text. */
   quick?: readonly { label: string; body: string }[];
+  /** Main chat: show each task a message started, with its answer, in the
+   * thread (Phase 12 slice 4). */
+  followTasks?: boolean;
+  /** Shown above the thread, always in view (the main chat's Today card). */
+  header?: ReactNode;
 }
 
 export function Thread({
@@ -53,9 +75,12 @@ export function Thread({
   emptyBody,
   onCount,
   quick = [],
+  followTasks = false,
+  header,
 }: ThreadProps) {
   const t = useTheme();
   const { call } = useAuth();
+  const assistantName = useAssistantName();
   const list = usePaged<Message, string>(
     threadKey,
     async (api, cursor) => {
@@ -76,12 +101,46 @@ export function Thread({
   const listRef = useRef<FlatList<Message>>(null);
   const atBottom = useRef(true);
   const count = list.items.length;
+  // New replies are announced (rule: screen readers hear what arrives). Web
+  // reads the live region below; native announces it.
+  const newest = list.items[0];
+  const heard =
+    newest && newest.role !== 'user'
+      ? `${newest.role === 'system' ? 'Note' : assistantName}: ${newest.body}`
+      : '';
+  useEffect(() => {
+    if (heard && Platform.OS !== 'web') AccessibilityInfo.announceForAccessibility(heard);
+  }, [heard]);
   useEffect(() => {
     onCount?.(count);
   }, [count, onCount]);
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  /** "Add detail": the next message goes to this task's thread. */
+  const [target, setTarget] = useState<string | null>(null);
+  /** Bumped when the owner posts to a task, so its card follows it again. */
+  const [kicks, setKicks] = useState<Record<string, number>>({});
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+
+  // Each started task is shown under the reply to the message that started
+  // it (the message just after it), or under the message itself when the
+  // reply hasn't loaded. The newest few follow their task live.
+  const cards = useMemo(() => {
+    const under = new Map<string, string>();
+    const live = new Set<string>();
+    const shown = new Set<string>();
+    if (!followTasks) return { under, live, shown };
+    const oldestFirst = [...list.items].reverse();
+    oldestFirst.forEach((m, i) => {
+      if (m.role !== 'user' || !m.started_task) return;
+      const next = oldestFirst[i + 1];
+      under.set(next && next.role !== 'user' ? next.id : m.id, m.started_task);
+      shown.add(m.id);
+    });
+    for (const id of [...under.values()].slice(-LIVE_TASKS)) live.add(id);
+    return { under, live, shown };
+  }, [followTasks, list.items]);
 
   const text = draft.trim();
   const canSend = !sending && text.length > 0 && text.length <= MAX_MESSAGE_LENGTH;
@@ -93,19 +152,33 @@ export function Thread({
 
   async function post(body: string, typed: boolean) {
     if (sending) return;
-    setSending(true);
+    const task = typed ? target : null;
+    setSending(body);
     setSendError(null);
+    if (typed) setDraft('');
     try {
-      const posted = await call((api) => send(api, body));
-      // The list is newest first; the response is oldest first.
-      atBottom.current = true; // show what was just sent
-      list.prepend([...posted.messages].reverse());
-      if (typed) setDraft('');
+      if (task) {
+        // Adds to the task's own thread; its card here follows the new turn.
+        await call((api) => api.sendTaskMessage(task, body));
+        setKicks((k) => ({ ...k, [task]: (k[task] ?? 0) + 1 }));
+        setTarget(null);
+      } else {
+        const posted = await call((api) => send(api, body));
+        // The list is newest first; the response is oldest first.
+        atBottom.current = true; // show what was just sent
+        list.prepend([...posted.messages].reverse());
+      }
     } catch (err) {
+      if (typed) setDraft(body); // the text is never lost
       setSendError(errorText(err).replace("Couldn't load", "Couldn't send"));
     } finally {
-      setSending(false);
+      setSending(null);
     }
+  }
+
+  function addDetail(taskId: string) {
+    setTarget(taskId);
+    input.current?.focus();
   }
 
   function onKeyPress(e: TextInputKeyPressEvent) {
@@ -117,14 +190,29 @@ export function Thread({
     }
   }
 
+  const pending = sending ? (
+    <View style={styles.pending} accessibilityLiveRegion="polite" aria-live="polite">
+      <View style={[styles.item, styles.mine]}>
+        <View style={[styles.bubble, { backgroundColor: t.primary }, styles.faded]}>
+          <Text style={[type.body, { color: t.onPrimary }]}>{sending}</Text>
+        </View>
+      </View>
+      <View style={styles.thinking}>
+        <Orb working size={20} />
+        <Text style={[type.callout, { color: t.muted }]}>{`${assistantName} is thinking…`}</Text>
+      </View>
+    </View>
+  ) : null;
+
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {header}
+      <Text style={styles.hidden} accessibilityLiveRegion="polite" aria-live="polite">
+        {heard}
+      </Text>
       {list.loading ? (
         <ActivityIndicator style={styles.flex} accessibilityLabel="Loading messages" />
-      ) : list.items.length === 0 && !list.error ? (
+      ) : list.items.length === 0 && !list.error && !sending ? (
         <EmptyState title={emptyTitle} body={emptyBody} />
       ) : (
         <FlatList
@@ -139,26 +227,30 @@ export function Thread({
           onScroll={(e) => {
             if (!web) return;
             const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-            atBottom.current =
-              contentSize.height - contentOffset.y - layoutMeasurement.height < 80;
+            atBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 80;
           }}
           onContentSizeChange={() => {
             if (web && atBottom.current) listRef.current?.scrollToEnd({ animated: false });
           }}
           ListHeaderComponent={
-            web && list.hasMore ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Load earlier messages"
-                onPress={() => {
-                  atBottom.current = false;
-                  void list.loadMore();
-                }}
-                style={styles.earlier}
-              >
-                <Text style={{ color: t.primary }}>Load earlier messages</Text>
-              </Pressable>
-            ) : undefined
+            web ? (
+              list.hasMore ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Load earlier messages"
+                  onPress={() => {
+                    atBottom.current = false;
+                    void list.loadMore();
+                  }}
+                  style={styles.earlier}
+                >
+                  <Text style={[type.label, { color: t.primary }]}>Load earlier messages</Text>
+                </Pressable>
+              ) : undefined
+            ) : (
+              // Inverted: the header sits at the bottom, by the composer.
+              (pending ?? undefined)
+            )
           }
           refreshControl={
             // Native only; on the web the thread updates on its own (above).
@@ -166,13 +258,33 @@ export function Thread({
           }
           // Web: a short thread sits at the bottom, by the composer.
           contentContainerStyle={[styles.list, web && styles.bottom]}
-          renderItem={({ item }) => <Bubble message={item} />}
+          renderItem={({ item }) => {
+            const task = cards.under.get(item.id);
+            return (
+              <View style={styles.entry}>
+                <Bubble message={item} showTaskLink={!cards.shown.has(item.id)} />
+                {task ? (
+                  <View style={styles.card}>
+                    <TaskCard
+                      taskId={task}
+                      live={cards.live.has(task)}
+                      kick={kicks[task] ?? 0}
+                      onAddDetail={addDetail}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            );
+          }}
           ListFooterComponent={
-            list.error ? (
-              <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
-                {list.error}
-              </Text>
-            ) : undefined
+            <>
+              {web ? pending : null}
+              {list.error ? (
+                <Text accessibilityRole="alert" style={[styles.error, { color: t.danger }]}>
+                  {list.error}
+                </Text>
+              ) : null}
+            </>
           }
         />
       )}
@@ -188,26 +300,50 @@ export function Thread({
               key={q.label}
               accessibilityRole="button"
               accessibilityLabel={q.label}
-              disabled={sending}
+              disabled={!!sending}
               onPress={() => void post(q.body, false)}
               style={[styles.chip, { borderColor: t.primary }, sending && styles.disabled]}
             >
-              <Text style={{ color: t.primary, fontWeight: '600' }}>{q.label}</Text>
+              <Text style={[type.label, { color: t.primary }]}>{q.label}</Text>
             </Pressable>
           ))}
         </View>
       )}
+      {target && (
+        <View style={[styles.target, { backgroundColor: t.primarySoft }]}>
+          <Text style={[type.caption, { color: t.text, flex: 1 }]}>
+            Adding detail to this task. It picks up from where it stopped.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel adding detail"
+            onPress={() => setTarget(null)}
+            style={styles.cancel}
+          >
+            <Text style={[type.label, { color: t.primary }]}>Cancel</Text>
+          </Pressable>
+        </View>
+      )}
       <View style={[styles.composer, { borderColor: t.border, backgroundColor: t.surface }]}>
         <TextInput
+          ref={input}
           accessibilityLabel="Message"
-          placeholder="Message"
+          placeholder={target ? 'Add detail' : 'Message'}
           placeholderTextColor={t.muted}
           multiline
           maxLength={MAX_MESSAGE_LENGTH}
           value={draft}
           onChangeText={setDraft}
           onKeyPress={onKeyPress}
-          style={[styles.input, { color: t.text, borderColor: t.border }]}
+          style={[
+            type.body,
+            styles.input,
+            {
+              color: t.text,
+              borderColor: t.controlBorder,
+              backgroundColor: t.background,
+            },
+          ]}
         />
         <Pressable
           accessibilityRole="button"
@@ -216,30 +352,52 @@ export function Thread({
           onPress={() => void submit()}
           style={[styles.send, { backgroundColor: t.primary }, !canSend && styles.disabled]}
         >
-          <Text style={{ color: t.onPrimary, fontWeight: '600' }}>{sending ? '…' : 'Send'}</Text>
+          <Text style={[type.label, { color: t.onPrimary }]}>{sending ? '…' : 'Send'}</Text>
         </Pressable>
       </View>
     </KeyboardAvoidingView>
   );
 }
 
-function Bubble({ message }: { message: Message }) {
+function Bubble({ message, showTaskLink }: { message: Message; showTaskLink: boolean }) {
   const t = useTheme();
   const router = useRouter();
   const mine = message.role === 'user';
-  const who = mine ? 'You' : message.role === 'system' ? 'System' : 'Assistant';
+  const system = message.role === 'system';
+  const who = mine ? 'You' : system ? 'System' : 'Assistant';
   return (
-    <View style={[styles.item, { alignSelf: mine ? 'flex-end' : 'flex-start' }]}>
-      <View
-        style={[
-          styles.bubble,
-          mine
-            ? { backgroundColor: t.primary }
-            : { backgroundColor: t.surface, borderColor: t.border, borderWidth: 1 },
-        ]}
-        accessibilityLabel={`${who}: ${message.body}`}
-      >
-        <Text style={{ color: mine ? t.onPrimary : t.text }}>{message.body}</Text>
+    <View style={[styles.item, mine ? styles.mine : styles.theirs]}>
+      <View style={styles.row}>
+        {!mine && !system ? <Orb size={20} /> : null}
+        <View
+          style={[
+            styles.bubble,
+            mine
+              ? { backgroundColor: t.primary }
+              : system
+                ? {
+                    backgroundColor: t.surfaceRaised,
+                    borderColor: t.border,
+                    borderWidth: 1,
+                  }
+                : {
+                    backgroundColor: t.surface,
+                    borderColor: t.border,
+                    borderWidth: 1,
+                  },
+          ]}
+          accessibilityLabel={`${who}: ${message.body}`}
+        >
+          <Text
+            style={[
+              system ? type.callout : type.body,
+              { color: mine ? t.onPrimary : system ? t.muted : t.text },
+            ]}
+            selectable
+          >
+            {message.body}
+          </Text>
+        </View>
       </View>
       {message.verification && <VerificationBadge verification={message.verification} />}
       {message.started_task && (
@@ -247,10 +405,16 @@ function Bubble({ message }: { message: Message }) {
           accessibilityRole="link"
           accessibilityLabel="Open the task this started"
           onPress={() =>
-            router.push({ pathname: '/task/[id]', params: { id: message.started_task as string } })
+            router.push({
+              pathname: '/task/[id]',
+              params: { id: message.started_task as string },
+            })
           }
+          style={styles.link}
         >
-          <Text style={{ color: t.primary, fontSize: 13 }}>Started a task. Open it</Text>
+          <Text style={[type.caption, { color: t.primary, fontWeight: '600' }]}>
+            {showTaskLink ? 'Started a task. Open it' : 'Open the task'}
+          </Text>
         </Pressable>
       )}
     </View>
@@ -258,17 +422,82 @@ function Bubble({ message }: { message: Message }) {
 }
 
 const styles = StyleSheet.create({
-  earlier: { alignSelf: 'center', padding: 8 },
+  earlier: {
+    alignSelf: 'center',
+    minHeight: MIN_TARGET,
+    justifyContent: 'center',
+    padding: space.sm,
+  },
   flex: { flex: 1 },
-  list: { padding: 12, gap: 8 },
+  list: { padding: space.md, gap: space.md },
   bottom: { flexGrow: 1, justifyContent: 'flex-end' },
-  item: { maxWidth: '85%', gap: 2 },
-  bubble: { borderRadius: 14, paddingVertical: 8, paddingHorizontal: 12 },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, padding: 8, borderTopWidth: 1 },
-  input: { flex: 1, maxHeight: 140, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  send: { borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
+  entry: { gap: space.xs },
+  item: { maxWidth: '88%', gap: space.xs },
+  mine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
+  theirs: { alignSelf: 'flex-start' },
+  row: { flexDirection: 'row', alignItems: 'flex-end', gap: space.sm },
+  bubble: {
+    borderRadius: radius.card - 4,
+    paddingVertical: space.sm + 2,
+    paddingHorizontal: space.lg,
+    flexShrink: 1,
+  },
+  faded: { opacity: 0.7 },
+  card: { maxWidth: 640, width: '100%', alignSelf: 'flex-start' },
+  pending: { gap: space.sm, paddingTop: space.sm },
+  thinking: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  link: { minHeight: MIN_TARGET, justifyContent: 'center' },
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: space.sm,
+    padding: space.sm,
+    borderTopWidth: 1,
+  },
+  input: {
+    flex: 1,
+    minHeight: MIN_TARGET,
+    maxHeight: 140,
+    borderWidth: 1,
+    borderRadius: radius.control,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  send: {
+    minHeight: MIN_TARGET,
+    minWidth: MIN_TARGET,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRadius: radius.control,
+    paddingHorizontal: space.lg,
+  },
   disabled: { opacity: 0.5 },
-  error: { padding: 8, textAlign: 'center' },
-  quick: { flexDirection: 'row', gap: 8, paddingHorizontal: 8, paddingTop: 8, borderTopWidth: 1 },
-  chip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
+  // Read by screen readers only.
+  hidden: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', opacity: 0 },
+  error: { padding: space.sm, textAlign: 'center' },
+  quick: {
+    flexDirection: 'row',
+    gap: space.sm,
+    paddingHorizontal: space.sm,
+    paddingTop: space.sm,
+    borderTopWidth: 1,
+  },
+  chip: {
+    minHeight: MIN_TARGET,
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.md,
+  },
+  target: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    paddingHorizontal: space.md,
+  },
+  cancel: {
+    minHeight: MIN_TARGET,
+    justifyContent: 'center',
+    paddingHorizontal: space.sm,
+  },
 });
