@@ -1,0 +1,12 @@
+{
+  "name": "jarvis-e2e-staging-full",
+  "private": true,
+  "description": "Full end-to-end test of the web app on real staging (dev only; not part of the app)",
+  "type": "module",
+  "scripts": {
+    "staging": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}
