@@ -8,7 +8,7 @@
  * `ThemeProvider` (tests, the hand-off page) it follows the OS.
  */
 import * as SecureStore from 'expo-secure-store';
-import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Platform, useColorScheme } from 'react-native';
 
@@ -29,6 +29,9 @@ const KEY = 'app.appearance';
 export interface AppearanceStore {
   load(): Promise<Appearance | null>;
   save(value: Appearance): Promise<void>;
+  /** The saved choice, read at once where the store allows it (web), so the
+   * first frame already has the right theme. */
+  peek?(): Appearance | null;
 }
 
 function isAppearance(v: unknown): v is Appearance {
@@ -46,9 +49,12 @@ function webStorage(): Storage | null {
 export const deviceAppearanceStore: AppearanceStore =
   Platform.OS === 'web'
     ? {
-        async load() {
+        peek() {
           const v = webStorage()?.getItem(KEY);
           return isAppearance(v) ? v : null;
+        },
+        async load() {
+          return this.peek!();
         },
         async save(value) {
           webStorage()?.setItem(KEY, value);
@@ -63,6 +69,14 @@ export const deviceAppearanceStore: AppearanceStore =
           await SecureStore.setItemAsync(KEY, value).catch(() => undefined);
         },
       };
+
+function peek(store: AppearanceStore): Appearance | null {
+  try {
+    return store.peek?.() ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** Resolve the owner's choice against the OS scheme. */
 export function themeFor(appearance: Appearance, os: string | null | undefined): Theme {
@@ -85,13 +99,17 @@ export function ThemeProvider({
   children: ReactNode;
   store?: AppearanceStore;
 }) {
-  const [appearance, setState] = useState<Appearance>('system');
+  // Web reads the saved choice before the first paint; no flash of the
+  // other theme on load. Native reads it once SecureStore answers.
+  const [appearance, setState] = useState<Appearance>(() => peek(store) ?? 'system');
+  // A choice the owner makes before a slow read answers wins over it.
+  const chosen = useRef(false);
   useEffect(() => {
     let live = true;
     void store
       .load()
       .then((v) => {
-        if (live && v) setState(v);
+        if (live && v && !chosen.current) setState(v);
       })
       .catch(() => undefined);
     return () => {
@@ -100,6 +118,7 @@ export function ThemeProvider({
   }, [store]);
   const setAppearance = useCallback(
     (value: Appearance) => {
+      chosen.current = true;
       setState(value);
       void store.save(value).catch(() => undefined);
     },

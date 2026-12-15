@@ -43,9 +43,6 @@ export function Sheet({
           tabIndex={-1}
         />
         <View
-          role="dialog"
-          aria-modal
-          aria-label={title}
           style={[styles.sheet, { backgroundColor: t.glass, borderColor: t.glassRim }, elevation(2, t)]}
         >
           <View style={styles.header}>

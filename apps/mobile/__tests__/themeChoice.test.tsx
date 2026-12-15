@@ -72,6 +72,41 @@ describe('appearance', () => {
     expect(screen.getByTestId('probe')).toHaveTextContent('light');
   });
 
+  it('paints the saved choice on the first frame when the store can read at once (web)', async () => {
+    jest.spyOn(RN, 'useColorScheme').mockReturnValue('light');
+    const store = { ...memoryStore('dark'), peek: () => 'dark' as const };
+    const seen: string[] = [];
+    function Spy() {
+      seen.push(useTheme().dark ? 'dark' : 'light');
+      return null;
+    }
+    await render(
+      <ThemeProvider store={store}>
+        <Spy />
+      </ThemeProvider>,
+    );
+    expect(seen[0]).toBe('dark');
+    expect(seen).not.toContain('light');
+  });
+
+  it('keeps a choice made before a slow saved read answers', async () => {
+    jest.spyOn(RN, 'useColorScheme').mockReturnValue('light');
+    let answer: (v: Appearance | null) => void = () => undefined;
+    const slow: AppearanceStore = {
+      load: jest.fn(() => new Promise<Appearance | null>((r) => (answer = r))),
+      save: jest.fn(async () => undefined),
+    };
+    await render(
+      <ThemeProvider store={slow}>
+        <AppearanceSetting />
+        <Probe />
+      </ThemeProvider>,
+    );
+    await fireEvent.press(screen.getByRole('tab', { name: 'Dark' }));
+    await act(async () => answer('light'));
+    expect(screen.getByTestId('probe')).toHaveTextContent('dark');
+  });
+
   it('ignores a saved value it does not know, and a store that fails', async () => {
     jest.spyOn(RN, 'useColorScheme').mockReturnValue('dark');
     const broken: AppearanceStore = {

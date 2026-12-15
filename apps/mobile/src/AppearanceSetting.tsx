@@ -11,5 +11,5 @@ const OPTIONS: readonly { label: string; value: Appearance }[] = [
 /** Light / Dark / System for this device (Phase 12, D6). Saved on the device only. */
 export function AppearanceSetting() {
   const { appearance, setAppearance } = useAppearance();
-  return <SegmentTabs label="Appearance" options={OPTIONS} value={appearance} onChange={setAppearance} />;
+  return <SegmentTabs label="Theme" options={OPTIONS} value={appearance} onChange={setAppearance} />;
 }
