@@ -13,16 +13,22 @@ import { MIN_TARGET, space, type } from '@/themeTokens';
 export function ListRow({
   title,
   subtitle,
+  leading,
   trailing,
   onPress,
+  accessibilityRole = 'button',
   accessibilityLabel,
   accessibilityHint,
   last,
 }: {
   title: string;
   subtitle?: string;
+  /** An icon before the text (decoration: hidden from screen readers). */
+  leading?: ReactNode;
   trailing?: ReactNode;
   onPress?: () => void;
+  /** A row that opens another screen may say so ("link"). */
+  accessibilityRole?: 'button' | 'link';
   accessibilityLabel?: string;
   accessibilityHint?: string;
   /** The last row of its group draws no divider. */
@@ -31,6 +37,11 @@ export function ListRow({
   const t = useTheme();
   const body = (
     <>
+      {leading ? (
+        <View aria-hidden importantForAccessibility="no-hide-descendants">
+          {leading}
+        </View>
+      ) : null}
       <View style={styles.text}>
         <Text style={[type.body, { color: t.text }]}>{title}</Text>
         {subtitle ? <Text style={[type.caption, { color: t.muted }]}>{subtitle}</Text> : null}
@@ -43,11 +54,15 @@ export function ListRow({
       ) : null}
     </>
   );
-  const style = [styles.row, { backgroundColor: t.surface }, !last && { borderBottomWidth: 1, borderBottomColor: t.border }];
+  const style = [
+    styles.row,
+    { backgroundColor: t.surface },
+    !last && { borderBottomWidth: 1, borderBottomColor: t.border },
+  ];
   if (!onPress) return <View style={style}>{body}</View>;
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel ?? (subtitle ? `${title}, ${subtitle}` : title)}
       accessibilityHint={accessibilityHint}
       onPress={onPress}

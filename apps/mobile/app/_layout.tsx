@@ -13,7 +13,7 @@ import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { appBasePath, FALLBACK_ASSISTANT_NAME } from '@/config';
-import { EmailCheckBanner, useEmailCheckOnOpen } from '@/google/emailCheck';
+import { EmailCheckingContext, useEmailCheckOnOpen } from '@/google/emailCheck';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
@@ -122,7 +122,6 @@ export function Gate() {
   return (
     <View style={{ flex: 1 }}>
       {state.status === 'signedIn' && <OfflineBanner assistantName={state.me.assistant_name} />}
-      {state.status === 'signedIn' && <EmailCheckBanner checking={checkingEmail} />}
       <View
         ref={screens}
         // Laid out but invisible: `display: none` would give the navigator
@@ -131,7 +130,9 @@ export function Gate() {
         aria-hidden={checking}
         testID="app-screens"
       >
-        <Stack screenOptions={{ headerShown: false }} />
+        <EmailCheckingContext.Provider value={checkingEmail}>
+          <Stack screenOptions={{ headerShown: false }} />
+        </EmailCheckingContext.Provider>
       </View>
       {checking && <Spinner />}
     </View>

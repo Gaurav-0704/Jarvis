@@ -7,11 +7,12 @@
  * writes reload if open (they opt in, #371): an open email, Settings > Google
  * and the activity log.
  */
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { AppState, Text, View } from 'react-native';
 
 import type { ApiClient } from '@/api/client';
 import { useTheme } from '@/theme';
+import { space, type } from '@/themeTokens';
 
 type Call = <T>(fn: (api: ApiClient) => Promise<T>) => Promise<T>;
 
@@ -107,8 +108,29 @@ export function EmailCheckBanner({ checking }: { checking: boolean }) {
   if (!checking) return null;
   return (
     <View style={{ paddingVertical: 4, paddingHorizontal: 8, backgroundColor: t.surface }}>
-      <Text accessibilityRole="text" accessibilityLiveRegion="polite" style={{ color: t.muted, fontSize: 13 }}>
+      <Text
+        accessibilityRole="text"
+        accessibilityLiveRegion="polite"
+        style={{ color: t.muted, fontSize: 13 }}
+      >
         {CHECKING_TEXT}
+      </Text>
+    </View>
+  );
+}
+
+/** Whether a check runs, for the tab header (Phase 12 F14: the strip is
+ * folded into the header instead of pushing every screen down). */
+export const EmailCheckingContext = createContext(false);
+
+/** "Checking email…" in the tab header's right side while a check runs. */
+export function EmailCheckStatus() {
+  const t = useTheme();
+  const checking = useContext(EmailCheckingContext);
+  return (
+    <View style={{ paddingHorizontal: space.lg }}>
+      <Text accessibilityLiveRegion="polite" aria-live="polite" style={[type.caption, { color: t.muted }]}>
+        {checking ? CHECKING_TEXT : ''}
       </Text>
     </View>
   );

@@ -15,7 +15,7 @@ import { previewLine, TODAY_TITLE, TodayRow } from '@/chat/TodayRow';
 import TasksScreen from '../app/(tabs)/tasks';
 
 const mockPush = jest.fn();
-jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }), useLocalSearchParams: () => ({}) }));
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
 let clock = 0;

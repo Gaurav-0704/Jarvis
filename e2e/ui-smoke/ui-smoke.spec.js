@@ -141,7 +141,7 @@ async function open(page, path) {
 
 /** Screens reached by their address, checked at both widths. */
 const PLAIN = [
-  ['commitments', '/commitments', /Commitments|promise/i],
+  ['commitments', '/tasks?show=commitments', /Commitments|promise/i],
   ['people', '/people', /People|people/],
   ['inbox', '/inbox', /Inbox|email/i],
   ['decisions', '/decisions', /Decision/],
@@ -191,10 +191,18 @@ async function run(browser) {
     await p.getByLabel('Your name').fill('Smoke Owner');
     await p.getByLabel('Device name').fill('Smoke phone');
     await p.getByRole('button', { name: /Create passkey/ }).click();
-    await expect(p.getByLabel('Message', { exact: true })).toBeVisible({ timeout: 30_000 });
+    // The app opens on Today (Phase 12 D2).
+    await expect(p.getByRole('heading', { name: /need|Checking what needs you/ })).toBeVisible({ timeout: 30_000 });
+  });
+
+  await screen(phone, 'today', async () => {
+    await expect(p.getByRole('heading', { name: 'Nothing needs you right now' })).toBeVisible({ timeout: 15_000 });
+    for (const h of ['NEEDS YOU', 'TODAY', 'GUARDIAN']) await expect(p.getByRole('heading', { name: h, exact: true })).toBeVisible();
+    await expect(p.getByText('All clear')).toBeVisible();
   });
 
   await screen(phone, 'chat-empty', async () => {
+    await open(p, '/chat');
     await expect(p.getByText(/Nothing leaves the system without your approval/)).toBeVisible();
   });
 
@@ -216,8 +224,21 @@ async function run(browser) {
     await p.getByLabel(/^Accept: /).first().click();
   });
 
-  await screen(phone, 'business-task', async () => {
+  await screen(phone, 'task-detail-back', async () => {
+    // One Back control, named Back, that goes back (#624).
+    await expect(p.getByRole('button', { name: 'Back', exact: true })).toBeVisible();
+    await expect(p.getByRole('link', { name: /\(tabs\)/ })).toHaveCount(0);
+    await p.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(p).toHaveURL(/\/app\/tasks$/);
+  });
+
+  await screen(phone, 'today-needs-you', async () => {
     await open(p, '/');
+    await expect(p.getByRole('heading', { name: /\d+ things? needs? you/ })).toBeVisible({ timeout: 15_000 });
+  });
+
+  await screen(phone, 'business-task', async () => {
+    await open(p, '/chat');
     await p.getByLabel('Message', { exact: true }).fill('What are my pricing options for the course?');
     await p.getByRole('button', { name: 'Send' }).click();
     const started = p.getByRole('link', { name: 'Open the task this started' });
@@ -253,19 +274,41 @@ async function run(browser) {
 
   await screen(phone, 'more', async () => {
     await open(p, '/more');
-    await expect(p.getByRole('link', { name: 'Open Settings' })).toBeVisible();
+    for (const h of ['WORK', 'RECORDS', 'CONNECTIONS', 'SETTINGS']) await expect(p.getByRole('heading', { name: h, exact: true })).toBeVisible();
+    await expect(p.getByRole('link', { name: /^Open Settings/ })).toBeVisible();
+  });
+
+  await screen(phone, 'more-back', async () => {
+    // A screen opened from More has Back to More, and so does the browser (#623).
+    await p.getByRole('link', { name: /^Open People/ }).click();
+    await expect(p).toHaveURL(/\/app\/people$/);
+    await p.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(p).toHaveURL(/\/app\/more$/);
+    await p.getByRole('link', { name: /^Open Inbox/ }).click();
+    await expect(p).toHaveURL(/\/app\/inbox$/);
+    await p.goBack();
+    await expect(p).toHaveURL(/\/app\/more$/);
   });
 
   await screen(phone, 'tab-bar-labels', async () => {
     // Every phone tab label is inside the window, not cut off at the bottom.
     const cut = await p.evaluate(() =>
-      ['Chat', 'Tasks', 'Approvals', 'Commitments', 'More'].flatMap((label) => {
+      ['Today', 'Chat', 'Approvals', 'Tasks', 'More'].flatMap((label) => {
         const el = [...document.querySelectorAll('div,span')].find(
-          (e) => e.children.length === 0 && e.textContent === label,
+          (e) => e.children.length === 0 && e.textContent === label && e.getBoundingClientRect().top > window.innerHeight / 2,
         );
         if (!el) return [`${label}: missing`];
         const r = el.getBoundingClientRect();
-        return r.bottom > window.innerHeight + 0.5 ? [`${label}: bottom ${Math.round(r.bottom)} > ${window.innerHeight}`] : [];
+        const size = parseFloat(getComputedStyle(el).fontSize);
+        return [
+          ...(r.bottom > window.innerHeight + 0.5 ? [`${label}: bottom ${Math.round(r.bottom)} > ${window.innerHeight}`] : []),
+          ...(size < 11 ? [`${label}: ${size}px label (F3: 11 or more)`] : []),
+          // Not cut off by the bar or the item around it.
+          ...[...(function* up(e) { for (let x = e.parentElement; x; x = x.parentElement) yield x; })(el)]
+            .filter((x) => getComputedStyle(x).overflow !== 'visible' && x.getBoundingClientRect().bottom < r.bottom - 0.5)
+            .slice(0, 1)
+            .map((x) => `${label}: clipped at ${Math.round(x.getBoundingClientRect().bottom)} < ${Math.round(r.bottom)}`),
+        ];
       }),
     );
     expect(cut).toEqual([]);
@@ -347,7 +390,9 @@ async function run(browser) {
   });
 
   await screen(desk, 'linked-chat', async () => {
-    await expect(d.getByLabel('Message', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(d.getByRole('heading', { name: /need/ })).toBeVisible({ timeout: 60_000 });
+    await open(d, '/chat');
+    await expect(d.getByLabel('Message', { exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(d.getByText('Started a task: A promise to keep').first()).toBeVisible({ timeout: 15_000 });
   });
 
@@ -393,7 +438,7 @@ async function run(browser) {
   });
 
   await screen(desk, 'chat', async () => {
-    await open(d, '/');
+    await open(d, '/chat');
     await d.getByLabel('Message', { exact: true }).fill('Hello there');
     await d.getByRole('button', { name: 'Send' }).click();
     await expect(d.getByText('Hello.').first()).toBeVisible({ timeout: TURN_MS });

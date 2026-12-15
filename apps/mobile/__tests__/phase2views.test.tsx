@@ -97,9 +97,9 @@ const commitment = (over: Partial<Commitment> = {}): Commitment => ({
 
 describe('sources and verification', () => {
   it('maps source links onto app routes', () => {
-    expect(routeFor('/chat#message-1')).toEqual({ pathname: '/' });
+    expect(routeFor('/chat#message-1')).toEqual({ pathname: '/chat' });
     expect(routeFor('/task/t1#message-1')).toEqual({ pathname: '/task/[id]', params: { id: 't1' } });
-    expect(routeFor('/commitments/c1')).toEqual({ pathname: '/commitments' });
+    expect(routeFor('/commitments/c1')).toEqual({ pathname: '/tasks', params: { show: 'commitments' } });
     expect(routeFor('/people/p1#fact-f1')).toEqual({ pathname: '/person/[id]', params: { id: 'p1' } });
     expect(routeFor(null)).toBeNull();
     expect(routeFor('/elsewhere')).toBeNull();

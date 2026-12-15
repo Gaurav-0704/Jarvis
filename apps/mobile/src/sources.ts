@@ -15,13 +15,13 @@ export function routeFor(link: string | null, web?: boolean): Route | null {
   const parts = path.split('/').filter(Boolean);
   switch (parts[0]) {
     case 'chat':
-      return { pathname: '/' };
+      return { pathname: '/chat' };
     case 'task':
       return parts[1] ? { pathname: '/task/[id]', params: { id: parts[1] } } : null;
     case 'tasks':
       return { pathname: '/tasks' };
     case 'commitments':
-      return { pathname: '/commitments' };
+      return { pathname: '/tasks', params: { show: 'commitments' } };
     case 'people':
       return parts[1] ? { pathname: '/person/[id]', params: { id: parts[1] } } : null;
     case 'email':

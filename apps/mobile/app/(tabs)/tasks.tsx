@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
@@ -30,11 +30,19 @@ const FILTERS: { label: string; value: Show }[] = [
  * Tasks tab: one thread per task (#30). Phase 12 slice 4:
  * - one capture field (D12): filed by default, "Just a task" for a plain title;
  * - the daily checklist and briefs pinned at the top;
- * - Commitments as a segment here (the phone bar changes in slice 2).
+ * - Commitments as a segment here (no longer in the phone bar, slice 2);
+ *   `?show=commitments` opens it (links, Today).
  */
 export default function TasksScreen() {
   const router = useRouter();
-  const [filter, setFilter] = useState<Show>('open');
+  const { show } = useLocalSearchParams<{ show?: string }>();
+  const [filter, setFilter] = useState<Show>(show === 'commitments' ? 'commitments' : 'open');
+  // Opened again with ?show=commitments while it was open: follow the link.
+  const [linked, setLinked] = useState(show);
+  if (show !== linked) {
+    setLinked(show);
+    if (show === 'commitments') setFilter('commitments');
+  }
   const status = filter === 'commitments' ? 'open' : filter;
   const list = usePaged<Task, string>(status, async (api, cursor) => {
     const page = await api.tasks({ status: status === 'all' ? undefined : status, cursor });

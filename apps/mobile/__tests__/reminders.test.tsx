@@ -12,7 +12,7 @@ import type { ReactElement } from 'react';
 import type { ApiClient, Commitment, Me, Message, TaskSuggestions } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { MORE_TABS, TABS } from '@/navigation';
+import { MORE_GROUPS, MORE_TABS, TABS } from '@/navigation';
 
 import CommitmentsScreen, { promiseLine } from '../app/(tabs)/commitments';
 import MoreScreen from '../app/(tabs)/more';
@@ -31,9 +31,13 @@ const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', 
 
 async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest.Mock>>) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const client = { me: jest.fn(async () => ME), setToken: jest.fn(),
+  const client = {
+    me: jest.fn(async () => ME),
+    setToken: jest.fn(),
     newKey: jest.fn(async () => undefined),
-    forgetKey: jest.fn(async () => undefined), ...api } as unknown as ApiClient;
+    forgetKey: jest.fn(async () => undefined),
+    ...api,
+  } as unknown as ApiClient;
   await render(
     <AuthProvider store={store} makeClient={() => client}>
       {ui}
@@ -218,18 +222,37 @@ describe('the Tasks tab says which box files a capture (#74)', () => {
 });
 
 describe('More (#74)', () => {
-  it('keeps four tabs plus More on phones and lists the rest', async () => {
-    expect(TABS.filter((t) => t.phone).map((t) => t.title)).toEqual([
+  it('keeps four tabs plus More on phones and lists the rest in groups', async () => {
+    expect(TABS.filter((t) => t.group === 'bar').map((t) => t.title)).toEqual([
+      'Today',
       'Chat',
-      'Tasks',
       'Approvals',
-      'Commitments',
+      'Tasks',
+    ]);
+    expect(MORE_GROUPS.map((g) => [g.title, g.tabs.map((t) => t.title)])).toEqual([
+      ['Work', ['Inbox', 'Calendar', 'People', 'Drafts', 'Engineering']],
+      ['Records', ['Decision Log', 'Activity']],
+      ['Connections', ['Other assistants']],
+      ['Settings', ['Settings']],
     ]);
     await mount(<MoreScreen />, {});
+    for (const g of MORE_GROUPS)
+      expect(screen.getByRole('header', { name: g.title.toUpperCase() })).toBeTruthy();
     for (const tab of MORE_TABS) {
       expect(screen.getByLabelText(`Open ${tab.title}`)).toBeTruthy();
     }
     await press('Open People');
     expect(mockPush).toHaveBeenCalledWith('/people');
+  });
+
+  it('shows what waits on each screen, and leaves out what can\u2019t load', async () => {
+    await mount(<MoreScreen />, {
+      drafts: jest.fn(async () => ({ items: [{ id: 'd1' }, { id: 'd2' }], next_cursor: 'more' })),
+      engineeringItems: jest.fn(async () => Promise.reject(new Error('offline'))),
+      securityReport: jest.fn(async () => ({ open_findings: 1 })),
+    });
+    expect(await screen.findByLabelText('Open Drafts, 2+ drafts')).toBeTruthy();
+    expect(screen.getByLabelText('Open Settings, 1 finding to review')).toBeTruthy();
+    expect(screen.getByLabelText('Open Engineering')).toBeTruthy();
   });
 });
