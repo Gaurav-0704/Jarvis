@@ -10,7 +10,7 @@ Scope: open-source memory systems, research papers, benchmarks, commercial assis
   - **[U]** means unverified (general knowledge, or one weak source).
   - Untagged rows in the tables come from the detailed sections, which carry the tags and URLs.
 - **Repository data.** Stars, licences and release dates come from the GitHub API and PyPI, pulled 2026-12-15. They are approximate and change daily.
-- **Benchmark scores are almost all reported by a vendor about its own system or a competitor's.** The same system has been reported anywhere from 58 to 95 on LoCoMo, depending on who ran it. Section 5 explains why. Read every number as "claimed by X".
+- **Benchmark scores are almost all reported by a vendor about its own system or a competitor's.** The same system has been reported up to 17 points apart on LoCoMo depending on who ran it (Zep: 58.4 to 75.1, or 84 under Zep's earlier counting), and vendors' own newer numbers run far above independent ones (Supermemory: 58.4 on LongMemEval by MemOS, 93-94 by Supermemory). Section 5 explains why. Read every number as "claimed by X".
 - **What was not checked:**
   - Letta's filesystem-benchmark blog returned 403; its content comes from search summaries.
   - The scripts behind the LoCoMo answer-key audit were not run.
@@ -101,7 +101,7 @@ Scope: open-source memory systems, research papers, benchmarks, commercial assis
 - **Privacy:**
   - Telemetry is on by default: PostHog with a hard-coded key; `MEM0_TELEMETRY=false` must be set in the environment before import ([telemetry.py](https://github.com/mem0ai/mem0/blob/main/mem0/memory/telemetry.py), [issue #2062](https://github.com/mem0ai/mem0/issues/2062)) [V].
   - History is kept in SQLite at `~/.mem0/history.db` ([configs/base.py](https://github.com/mem0ai/mem0/blob/main/mem0/configs/base.py)) [V].
-- **OpenMemory MCP (by Mem0):** removed from the monorepo on 2026-07-29 (commit "chore: remove OpenMemory from the monorepo (#6530)") [V].
+- **OpenMemory MCP (by Mem0):** removed from the monorepo on 2026-07-29 (commit `ea2ee075`, "chore: remove OpenMemory from the monorepo (#6530)"; checked again 2026-12-15 through the GitHub API: the commit exists and `openmemory/` returns 404 on the default branch) [V].
 
 ### 3.2 Letta (formerly MemGPT)
 - **Status:** the Python V1 server is retired: the README says the "`archive` branch contains the retired Letta V1 API server" ([repo](https://github.com/letta-ai/letta)) [V].
@@ -265,7 +265,7 @@ Scope: open-source memory systems, research papers, benchmarks, commercial assis
 | **MERIT** ([arXiv 2609.05441](https://arxiv.org/abs/2609.05441)) | Does memory change what a tool agent does? Update-on-write stores beat embedding retrieval; agents act on a correctly retrieved value only 55% of the time | – | [U] | Retrieval isn't enough; the answer must use it |
 
 ### 5.1 Reported scores (who ran what)
-LoCoMo, LLM judge, gpt-4o-mini reader unless noted:
+LoCoMo, LLM judge, gpt-4o-mini reader unless noted. The widest spread for one system on LoCoMo is Zep's (58.4 to 75.1, or 84 with Zep's original claim); the larger gaps below (for example Supermemory 58.4 to 93-94) are on LongMemEval.
 
 | System | Score | Reported by |
 |---|---|---|
