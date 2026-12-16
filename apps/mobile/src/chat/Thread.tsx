@@ -33,6 +33,7 @@ import type { TextInputKeyPressEvent } from 'react-native';
 import type { ApiClient, Message, Page, Posted } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { splitBudget } from '@/chat/budgetLine';
+import { stripUnverified } from '@/chat/taskProgress';
 import { Orb } from '@/chat/Orb';
 import { TaskCard } from '@/chat/TaskCard';
 import { VerificationBadge } from '@/chat/VerificationBadge';
@@ -107,7 +108,7 @@ export function Thread({
   const newest = list.items[0];
   const heard =
     newest && newest.role !== 'user'
-      ? `${newest.role === 'system' ? 'Note' : assistantName}: ${newest.body}`
+      ? `${newest.role === 'system' ? 'Note' : assistantName}: ${readBubble(newest).text}`
       : '';
   useEffect(() => {
     if (heard && Platform.OS !== 'web') AccessibilityInfo.announceForAccessibility(heard);
@@ -362,13 +363,29 @@ export function Thread({
 
 export { BUDGET_PREFIX, splitBudget } from './budgetLine';
 
+/**
+ * A message's text, its budget line and whether it is a CEO reply nobody
+ * checked (#621). The budget line comes off first, then code's not-verified
+ * marker, as on the task card. A checked message is never split, and only
+ * an assistant reply that carried the marker or a budget line is marked
+ * "Not checked" (router replies carry neither).
+ */
+export function readBubble(message: Message): { text: string; budget: string | null; unchecked: boolean } {
+  if (message.role !== 'assistant' || message.verification) {
+    return { text: message.body, budget: null, unchecked: false };
+  }
+  const split = splitBudget(message.body);
+  const { body, unverified } = stripUnverified(split.text);
+  return { text: body, budget: split.budget, unchecked: unverified || split.budget !== null };
+}
+
 function Bubble({ message, showTaskLink }: { message: Message; showTaskLink: boolean }) {
   const t = useTheme();
   const router = useRouter();
   const mine = message.role === 'user';
   const system = message.role === 'system';
   const who = mine ? 'You' : system ? 'System' : 'Assistant';
-  const { text, budget } = mine ? { text: message.body, budget: null } : splitBudget(message.body);
+  const { text, budget, unchecked } = readBubble(message);
   return (
     <View style={[styles.item, mine ? styles.mine : styles.theirs]}>
       <View style={styles.row}>
@@ -390,7 +407,7 @@ function Bubble({ message, showTaskLink }: { message: Message; showTaskLink: boo
                     borderWidth: 1,
                   },
           ]}
-          accessibilityLabel={`${who}: ${message.body}`}
+          accessibilityLabel={`${who}: ${text}`}
         >
           <Text
             style={[
@@ -404,7 +421,11 @@ function Bubble({ message, showTaskLink }: { message: Message; showTaskLink: boo
         </View>
       </View>
       {budget && <Text style={[type.caption, styles.budget, { color: t.muted }]}>{budget}</Text>}
-      {message.verification && <VerificationBadge verification={message.verification} />}
+      {message.verification ? (
+        <VerificationBadge verification={message.verification} />
+      ) : unchecked ? (
+        <VerificationBadge verification={null} />
+      ) : null}
       {message.started_task && (
         <Pressable
           accessibilityRole="link"

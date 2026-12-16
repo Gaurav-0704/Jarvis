@@ -55,7 +55,9 @@ export interface TaskProgress {
   asked: string | null;
 }
 
-function stripUnverified(body: string): { body: string; unverified: boolean } {
+/** Code's not-verified marker off the end of a reply (after its budget
+ * line is split off), and whether it was there. */
+export function stripUnverified(body: string): { body: string; unverified: boolean } {
   for (const marker of [REPLY_NOT_VERIFIED, REPLY_NOT_VERIFIED_ASCII]) {
     if (body.trimEnd().endsWith(marker)) {
       return {
