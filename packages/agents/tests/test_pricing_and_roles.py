@@ -133,7 +133,7 @@ def test_default_output_caps() -> None:
     from jarvis_agents.roles import DEFAULT_MAX_TOKENS
 
     assert DEFAULT_MAX_TOKENS == {
-        Role.ROUTER: 1024,
+        Role.ROUTER: 4096,
         Role.CEO: 4096,
         Role.DEPARTMENT: 4096,
         Role.VERIFIER: 1536,
@@ -145,7 +145,7 @@ def test_default_output_caps() -> None:
 def test_output_cap_overrides_and_bounds() -> None:
     models = RoleModels.with_overrides({}, {Role.CEO: 2000, Role.ROUTER: None})
     assert models.max_tokens_for(Role.CEO) == 2000
-    assert models.max_tokens_for(Role.ROUTER) == 1024
+    assert models.max_tokens_for(Role.ROUTER) == 4096
     with pytest.raises(ValueError, match="max_tokens for ceo"):
         RoleModels.with_overrides({}, {Role.CEO: 0})
     with pytest.raises(ValueError, match="max_tokens for ceo"):

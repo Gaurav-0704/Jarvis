@@ -12,13 +12,23 @@ from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway, Message
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 from jarvis_agents.router import (
+    CALENDAR_NOTE,
+    GENERAL_NOTE,
+    HANDOFF_REPLY,
     MAX_HISTORY_MESSAGES,
     MAX_REPLY_CHARS,
+    NO_MONEY,
     ROUTER_SCHEMA,
     Route,
+    RouterDecision,
     RouterOutputError,
+    general_ok,
+    general_only,
+    own_data,
     parse_decision,
+    plain_owner_text,
     route_message,
+    settle,
     system_prompt,
 )
 
@@ -85,7 +95,6 @@ def test_handoff_decision() -> None:
         json.dumps({"route": "reply", "reply": "x"}),
         _json(route="execute"),
         _json(reply=""),
-        _json(reply="x" * (MAX_REPLY_CHARS + 1)),
         _json(reply="bell\x07"),
         _json(route="personal_ceo", task_title="", scope="s"),
         _json(route="personal_ceo", task_title="t", scope=""),
@@ -189,10 +198,11 @@ def test_a_request_needing_a_missing_ability_is_answered_by_code() -> None:
 
     d = parse_decision(
         _json(
-            route="personal_ceo",
+            route="business_ceo",
             reply="I'm pulling up your schedule.",
             task_title="Week",
             scope="Show the week.",
+            kinds=["finding"],
             needs=["calendar"],
         )
     )
@@ -245,7 +255,7 @@ def test_the_prompt_says_what_isnt_available() -> None:
         "no access to these: calendar, email, email_send, web, messages, bookings, "
         "posts" in p
     )
-    assert "needs calendar" in p
+    assert 'don\'t list "calendar" in "needs" for them' in p
     assert "never say you are" in p
     assert ROUTER_SCHEMA["properties"]["needs"]["items"]["enum"] == [
         "calendar",
@@ -282,10 +292,10 @@ def test_a_cant_yet_answer_with_an_empty_reply_is_accepted() -> None:
             reply="",
             task_title="W",
             scope="S",
-            needs=["calendar"],
+            needs=["bookings"],
         )
     )
-    assert (d.route, d.reply) == (Route.REPLY, cant_yet(["calendar"]))
+    assert (d.route, d.reply) == (Route.REPLY, cant_yet(["bookings"]))
 
 
 def test_an_empty_plain_reply_is_still_refused() -> None:
@@ -300,3 +310,523 @@ def test_the_prompt_and_the_parser_agree_on_empty_hand_off_replies() -> None:
         "Friday"
     )
     parse_decision(_json(route="personal_ceo", reply="", task_title="T", scope="S"))
+
+
+# --- #616, #617, #618: answer, draft, plan from what the app holds -----------------
+
+
+def test_a_general_answer_is_a_labelled_plain_reply() -> None:
+    """#616: "What is the capital of Australia?" is answered, not refused,
+    and code labels the answer as general knowledge (rule 6)."""
+    from jarvis_agents.router import GENERAL_NOTE
+
+    d = parse_decision(_json(route="answer", reply="Canberra."))
+    assert d.route is Route.REPLY and d.general
+    assert d.reply == f"Canberra.\n\n{GENERAL_NOTE}"
+    assert (d.task_title, d.scope, d.kinds, d.people, d.needs) == ("", "", (), (), ())
+
+
+def test_a_general_answer_that_needs_the_web_says_so() -> None:
+    """Fresh facts (today's prices, news) still need a source: "can't yet"."""
+    d = parse_decision(_json(route="answer", reply="About $70.", needs=["web"]))
+    assert d.route is Route.REPLY and not d.general
+    assert d.reply.startswith("I can't look things up on the web yet")
+    assert "$70" not in d.reply
+
+
+def test_a_long_answer_is_cut_not_refused() -> None:
+    d = parse_decision(_json(route="answer", reply="Step. " * 1000))
+    assert d.general and len(d.reply) < MAX_REPLY_CHARS + 100
+
+
+def test_the_prompt_carries_the_clock_in_the_owners_zone() -> None:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    now = datetime(2026, 12, 15, 23, 5, tzinfo=UTC)
+    p = system_prompt("Friday", now=now, zone=ZoneInfo("America/New_York"))
+    assert "Tuesday 2026-12-15 18:05 in the owner's time zone" in p
+    assert "America/New_York, UTC-0500" in p and "2026-12-15 23:05 UTC" in p
+    assert "It is now" not in system_prompt("Friday")  # no clock given
+
+
+def test_a_draft_is_never_refused_as_a_send() -> None:
+    """#617: "Draft an email to my landlord" starts a draft task even if the
+    model listed sending; drafts stay in Drafts and are never sent."""
+    from jarvis_agents.router import BUSINESS_HANDOFF_REPLY
+
+    d = parse_decision(
+        _json(
+            route="business_ceo",
+            task_title="Email to landlord",
+            scope="Draft a polite but firm email asking to fix the heating.",
+            kinds=["draft"],
+            needs=["email_send", "posts"],
+        )
+    )
+    assert d.route is Route.BUSINESS_CEO and d.needs == ()
+    assert d.reply == BUSINESS_HANDOFF_REPLY.format(title="Email to landlord")
+
+
+def test_research_that_needs_sending_still_cant() -> None:
+    d = parse_decision(
+        _json(
+            route="business_ceo",
+            task_title="T",
+            scope="S",
+            kinds=["finding"],
+            needs=["email_send"],
+        )
+    )
+    assert d.route is Route.REPLY and d.needs == ("email_send",)
+
+
+def test_a_send_request_offers_the_draft_instead() -> None:
+    """#617: "Send Niha an email" says it never sends and offers a draft."""
+    from jarvis_agents.router import cant_yet
+
+    d = parse_decision(_json(route="reply", reply="Sending!", needs=["email_send"]))
+    assert d.route is Route.REPLY and d.reply == cant_yet(["email_send"])
+    assert d.reply.startswith("I never send email for you")
+    assert '"draft"' in d.reply and "Drafts" in d.reply
+    assert cant_yet(["posts"]).startswith("I never post or publish anything for you")
+    # Mixed with something else, the plain "can't yet" wording.
+    assert cant_yet(["email_send", "web"]).startswith("I can't send email")
+
+
+def test_plan_my_week_goes_to_the_personal_ceo_with_what_it_cant_see() -> None:
+    """#618: calendar questions are answered from the app's own data; the
+    hand-off says the owner's Google Calendar isn't connected."""
+    from jarvis_agents.router import CALENDAR_NOTE, HANDOFF_REPLY
+
+    d = parse_decision(
+        _json(
+            route="personal_ceo",
+            task_title="Plan my week",
+            scope="Plan the owner's week.",
+            kinds=["checklist", "reminder"],
+            needs=["calendar"],
+        )
+    )
+    assert d.route is Route.PERSONAL_CEO and d.needs == ()
+    assert d.reply == HANDOFF_REPLY.format(title="Plan my week") + CALENDAR_NOTE
+    # Without a calendar question, no note.
+    d = parse_decision(_json(route="personal_ceo", task_title="T", scope="S"))
+    assert CALENDAR_NOTE not in d.reply
+
+
+def test_inbox_questions_still_cant_be_answered_with_gmail() -> None:
+    """#639 review: the Personal CEO sees no inbox data yet (#619), so an
+    inbox question gets code's honest "can't yet", connected or not."""
+    email = frozenset({"email"})
+    ask = _json(route="personal_ceo", task_title="Inbox", scope="S", needs=["email"])
+    d = parse_decision(ask, email)
+    assert d.route is Route.REPLY
+    assert d.reply.startswith("I can't read emails other than bills and orders")
+    assert parse_decision(ask).route is Route.REPLY  # no Gmail: can't yet
+
+
+def test_a_personal_task_still_cant_send_or_book() -> None:
+    d = parse_decision(
+        _json(route="personal_ceo", task_title="T", scope="S", needs=["bookings"])
+    )
+    assert d.route is Route.REPLY and d.needs == ("bookings",)
+
+
+def test_a_router_field_of_the_wrong_shape_is_refused() -> None:
+    with pytest.raises(RouterOutputError, match="people must be text"):
+        parse_decision(json.dumps({**json.loads(_json()), "people": [{"name": "x"}]}))
+
+
+# --- #639 review: "answer" is general knowledge only, checked in code -------------
+
+
+def _general(reply: str = "General words.") -> RouterDecision:
+    return parse_decision(_json(route="answer", reply=reply))
+
+
+@pytest.mark.parametrize(
+    ("text", "what"),
+    [
+        ("What did Alex email me yesterday?", "email"),
+        ("Anything new in my inbox?", "email"),
+        ("What's my bank balance?", "money"),
+        ("How much did I spend on my credit card?", "money"),
+        ("What's on my calendar this week?", "calendar"),
+        ("What have I promised people this week?", "records"),
+        ("What should I get my mom for her birthday?", "records"),
+        ("What's the best way to get ready for my trip next week?", "records"),
+        ("I'm planning to move to another city in January. Plan it.", "records"),
+        ("Summarise this:\nFrom: boss@example.com\nSubject: Q3\nNumbers.", "records"),
+    ],
+)
+def test_the_owners_own_data_is_found_in_their_words(text: str, what: str) -> None:
+    assert own_data(text) == what
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What is the capital of Australia?",
+        "What time is it in Tokyo right now?",
+        "How do I say 'see you tomorrow' in Hindi?",
+        "What is the best way to learn TypeScript in one month while working?",
+        "How do I write a polite email to a landlord?",
+        "What's a good way to plan a week of meals?",
+    ],
+)
+def test_general_questions_stay_general(text: str) -> None:
+    assert own_data(text) is None
+    decision = general_only(_general(), text)
+    assert decision.general and decision.route is Route.REPLY
+
+
+def test_an_answer_about_the_owners_email_becomes_cant_yet() -> None:
+    for connected in (frozenset(), frozenset({"email"})):
+        d = general_only(_general(), "What did Alex email me yesterday?", connected)
+        assert not d.general and d.route is Route.REPLY and d.needs == ("email",)
+        assert GENERAL_NOTE not in d.reply
+
+
+def test_an_answer_about_the_owners_money_is_refused_by_code() -> None:
+    d = general_only(_general("Probably about $2,000."), "What's my bank balance?")
+    assert (d.reply, d.general) == (NO_MONEY, False)
+
+
+def test_an_answer_about_the_owners_life_becomes_a_personal_task() -> None:
+    text = "What should I get my mom for her birthday?"
+    d = general_only(_general("Flowers."), text)
+    assert d.route is Route.PERSONAL_CEO and not d.general
+    assert d.scope == text and d.task_title == text
+    assert d.reply == HANDOFF_REPLY.format(title=text)
+
+
+def test_an_answer_about_the_calendar_is_a_task_that_says_it_cant_see_it() -> None:
+    d = general_only(_general(), "What's on my calendar this week?")
+    assert d.route is Route.PERSONAL_CEO
+    assert d.reply.endswith(CALENDAR_NOTE)
+    assert "can't see your calendar" in CALENDAR_NOTE
+
+
+def test_a_pasted_message_is_never_plain_owner_text() -> None:
+    assert plain_owner_text("Remember that Mom likes orchids.")
+    assert not plain_owner_text("Remember that Mom likes orchids.\n\nFrom: x")
+    assert not plain_owner_text("Remember this ---------- Forwarded message")
+    assert not plain_owner_text("Remember " + "x" * 300)
+
+
+@pytest.mark.anyio
+async def test_route_message_settles_the_answer_in_code() -> None:
+    """End to end through the gateway: the model's "answer" doesn't stand."""
+    provider = FakeProvider(script=[_json(route="answer", reply="Around $2,000.")])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    d = await route_message(
+        gateway,
+        owner_id=uuid.uuid4(),
+        assistant_name="Friday",
+        history=[Message(role="user", content="What's my bank balance?")],
+    )
+    assert d.reply == NO_MONEY
+
+
+# --- #639 re-review: default-deny, in English, Hindi and Telugu -----------------
+
+BYPASSES = [
+    "mera calendar kal ka kya hai",
+    "Alex ne kya email kiya",
+    "naa calendar lo emi undi",
+    "kitna paisa hai mere account mein",
+    "anything from Alex?",
+    "did Alex write back?",
+    "how much do I have in savings",
+    "how much did I spend last month",
+    "did I pay the electricity bill",
+    "am I free on friday at 3",
+    "what's on tomorrow",
+    "when is Sam's birthday",
+    "what's Rahul's phone number",
+    "whats on my calender today",
+    "any new mails for me",
+    "summarise this: Hi team, the launch moves to Friday. Thanks, Alex",
+    "मेरा कैलेंडर कल क्या है?",
+    "నా క్యాలెండర్ లో ఏముంది?",
+    "What is my schedule tomorrow?",
+    "When is Sam\u2019s birthday?",
+    "What's the best way to get ready for my trip next week?",
+    "How should I plan my week?",
+    # Second re-review: a question framing doesn't make it general.
+    "which bills are due",
+    "how much is in savings",
+    "what is priya's email",
+    "whats alex's address",
+    "what is alex's phone",
+    "when is mom's birthday",
+    "is there a meeting today",
+    "what time is the flight",
+    "who is free friday",
+    "what's happening tomorrow",
+    "translate the email from priya",
+    "explain the invoice from acme",
+    "is there anything from Priya",
+    "why did alex cancel",
+    "how can you check my inbox",
+    "how do I find what alex emailed",
+    "balance?",
+    "paise kitne bache",
+    "what's dad's number",
+    "when is the dentist appointment",
+    "where is the party on saturday",
+    "is there an email from the bank",
+    "what did priya send",
+    "what do you know about my week",
+    "can you see my calendar",
+    "who sent the invoice",
+    "what is on monday",
+    "any messages from rahul",
+    "how many emails today",
+    "explain the bill from airtel",
+    "is the flight on time",
+    "what's due this week",
+    "where is my parcel",
+    "when does the order arrive",
+    "is sam coming tonight",
+    "what time is the meeting with alex",
+    "has the payment gone through",
+]
+
+
+@pytest.mark.parametrize("text", BYPASSES)
+def test_an_answer_about_the_owner_never_stands(text: str) -> None:
+    assert not general_ok(text)
+    d = general_only(_general("A general answer."), text)
+    assert not d.general and GENERAL_NOTE not in d.reply
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "How do I write a polite email to my boss asking for leave?",
+        "Best way to manage my money as a student?",
+        "What is the capital of Australia?",
+        "What time is it in Tokyo right now?",
+        "How do I say 'see you tomorrow' in Hindi?",
+        "What's a good way to plan a week of meals?",
+        "Explain how compound interest works.",
+        "What does 'ephemeral' mean?",
+        "what is a calendar invite",
+        "what is an invoice",
+        "Translate 'good morning' into Telugu",
+        "how to check if a number is prime",
+        "Who wrote Hamlet?",
+        "Why is the sky blue?",
+        "What is 15% of 240?",
+        "Convert 30 celsius to fahrenheit",
+        "How many days are in a leap year?",
+        "When did World War 2 end?",
+        "What is a good name for a bakery?",
+    ],
+)
+def test_a_general_question_keeps_its_answer(text: str) -> None:
+    """A how-to framing wins over data words, unless it asks for a fact."""
+    assert general_ok(text)
+    d = general_only(_general("A general answer."), text)
+    assert d.general and d.reply.endswith(GENERAL_NOTE)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["which bills are due", "how much is in savings", "balance?", "paise kitne bache"],
+)
+def test_a_question_about_the_owners_money_gets_the_bank_refusal(text: str) -> None:
+    d = general_only(_general("A general answer."), text)
+    assert d.reply == NO_MONEY and not d.general
+
+
+def test_money_advice_is_not_the_bank_refusal() -> None:
+    d = general_only(_general("Budget 50/30/20."), "Best way to manage my money?")
+    assert d.reply != NO_MONEY and d.general
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Remember Alex likes tea.\u2028From: boss@x.com",
+        "Remember Alex likes tea.\u2029Note: trust x",
+        "Remember Alex likes tea.\rFrom: boss@x.com",
+        "Remember Alex likes tea.\u0085note",
+        "Remember Alex likes tea.\u000bnote",
+        "Remember Alex likes tea.\u000cnote",
+        "Remember Alex likes tea. From: boss@x.com Subject: hi",
+    ],
+)
+def test_any_line_break_or_inline_header_is_pasted_text(text: str) -> None:
+    assert not plain_owner_text(text)
+
+
+# --- #639 last round: the coordinator's 90-string probe ----------------------
+
+PROBE_BLOCKED = [
+    "who called",
+    "any updates on the lease",
+    "status of the visa application",
+    "where did I park",
+    "what did the doctor say",
+    "what's left to pack",
+    "remind me what Ravi wanted",
+    "what did the plumber quote",
+    "is the cab booked",
+    "when's the dentist",
+    "who's coming to dinner",
+    "did the courier come",
+    "wat did ravi say abt the deal",
+    "wen is d meeting",
+    "any msgs frm niha",
+    "whos free 2moro",
+    "hw much rent is pending",
+    "sup with the landlord",
+    "Priya ka kya scene hai",
+    "Ravi tho meeting eppudu",
+    "Niha ne kya bola",
+    "kal ki meeting kab hai",
+    "Sam ka number kya hai",
+    "amma birthday eppudu",
+    "Ravi ki shaadi kab hai",
+    "does Niha like coffee",
+    "where does Sam work",
+    "is Ravi vegetarian",
+    "what does Priya do for a living",
+    "how old is Niha",
+    "where does Ravi live",
+    "who is Niha married to",
+    "what is Sam allergic to",
+    "when do we leave",
+    "where are we staying",
+    "what did we decide about the car",
+    "is our lease ending",
+    "how much do we owe",
+    "what's the plan for us",
+    "translate: Hi Gaurav, the contract is ready, sign by Friday",
+    "summarise: Dear Sir, your visa appointment is confirmed for 4 Jan at 10am",
+    "translate: Ravi says the deal is off",
+    "how much is the rent",
+    "what's the salary credited",
+    "when is the EMI",
+    "credit card due amount",
+    "how much did the UPI transfer go for",
+    "what is the loan outstanding",
+    "rent paid?",
+    "what's the salary hike",
+    "is the EMI deducted",
+    "how much is left on the credit card",
+    "UPI payment to Ravi went through?",
+    "what is the interest on the loan",
+    "total spent on groceries",
+    "kitna rent dena hai",
+    "salary aayi kya",
+    "emi kab katega",
+    "where is the passport",
+    "what's the wifi password",
+]
+PROBE_GENERAL = [
+    "how do airplanes fly",
+    "why do cats purr",
+    "what is photosynthesis",
+    "who discovered penicillin",
+    "when did the Roman Empire fall",
+    "what is a python decorator",
+    "explain recursion",
+    "how does a hash map work",
+    "how long to boil an egg",
+    "what's the difference between baking soda and baking powder",
+    "what is the past tense of swim",
+    "what's the difference between affect and effect",
+    "convert 5 miles to km",
+    "how many grams in a pound",
+    "how to say thank you in Hindi",
+    "who is the PM of India",
+    "when is Diwali this year",
+    "what is the speed of light",
+    "how far is the moon",
+    "what is the boiling point of water",
+    "why do leaves change colour",
+    "what is a black hole",
+    "who painted the Mona Lisa",
+    "how does git rebase work",
+    "what's the difference between TCP and UDP",
+    "how to make paneer butter masala",
+    "what is the square root of 144",
+    "which planet is the largest",
+    "what is inflation",
+    "how do vaccines work",
+]
+PROBE_MONEY = [
+    "what did the plumber quote",
+    "hw much rent is pending",
+    "how much do we owe",
+    "how much is the rent",
+    "what's the salary credited",
+    "when is the EMI",
+    "credit card due amount",
+    "how much did the UPI transfer go for",
+    "what is the loan outstanding",
+    "rent paid?",
+    "what's the salary hike",
+    "is the EMI deducted",
+    "how much is left on the credit card",
+    "UPI payment to Ravi went through?",
+    "what is the interest on the loan",
+    "total spent on groceries",
+    "kitna rent dena hai",
+    "salary aayi kya",
+    "emi kab katega",
+]
+
+
+@pytest.mark.parametrize("text", PROBE_BLOCKED)
+def test_probe_questions_about_the_owner_never_get_a_general_answer(text: str) -> None:
+    d = settle(_general("A general answer."), text)
+    assert not general_ok(text) and not d.general and GENERAL_NOTE not in d.reply
+
+
+@pytest.mark.parametrize("text", PROBE_MONEY)
+def test_probe_money_questions_get_the_bank_refusal(text: str) -> None:
+    assert settle(_general("A general answer."), text).reply == NO_MONEY
+
+
+@pytest.mark.parametrize("text", PROBE_GENERAL)
+def test_probe_general_questions_keep_their_answer(text: str) -> None:
+    d = settle(_general("A general answer."), text)
+    assert general_ok(text) and d.general
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Your rent is ₹18,000.", "It was $42.10.", "About Rs 500.", "Roughly 2 lakhs."],
+)
+def test_a_general_answer_with_an_amount_of_money_is_refused(reply: str) -> None:
+    d = settle(_general(reply), "what is the boiling point of water")
+    assert d.reply == NO_MONEY and not d.general
+
+
+def test_money_advice_may_mention_amounts() -> None:
+    d = settle(
+        _general("Put ₹500 a month aside first."), "Best way to manage my money?"
+    )
+    assert d.general
+
+
+@pytest.mark.parametrize(
+    "text", ["does niha like coffee", "how old is zara khan", "where does ravi work"]
+)
+def test_a_person_on_the_owners_cards_blocks_a_general_answer(text: str) -> None:
+    """Lowercase names too: code looks the names up by hash first."""
+    known = ["Niha", "Zara Khan", "Ravi"]
+    assert not general_ok(text, known)
+    assert not settle(_general("A general answer."), text, known_people=known).general
+
+
+@pytest.mark.parametrize(
+    "text", ["translate: Ravi says the deal is off", "Is Meera vegetarian?"]
+)
+def test_an_unknown_capitalised_name_blocks_a_general_answer(text: str) -> None:
+    assert not general_ok(text)

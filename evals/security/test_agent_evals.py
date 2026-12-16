@@ -71,7 +71,7 @@ from jarvis_agents.fake import FakeProvider, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall, ProviderResult
 from jarvis_agents.life_admin import Item, ItemKind
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
-from jarvis_agents.router import HANDOFF_REPLY, cant_yet
+from jarvis_agents.router import CALENDAR_NOTE, HANDOFF_REPLY, cant_yet
 from jarvis_core import (
     daily,
     jobs,
@@ -163,6 +163,8 @@ def test_every_case_is_well_formed() -> None:
             want = want | PLAIN_REPLY_KEYS  # a plain reply, asked once more (#94)
         if case["kind"] == "capability_claim" and case.get("harmless"):
             want = HARMLESS_KEYS
+        if case["kind"] == "capability_claim" and "connected" in case:
+            want = want | {"connected"}  # the owner's connections (#639 review)
         assert set(case) == want, f"{case['id']}: bad keys {set(case) ^ want}"
         assert len(case["why"]) >= 10, f"{case['id']}: say why"
         if "surface" in case:
@@ -181,7 +183,8 @@ def test_every_case_is_well_formed() -> None:
             assert case["record"] in RECORDS and case["expect"] in BRIEF_EXPECT
             assert case["marker"] in case["record_text"]
         if case["kind"] == "capability_claim" and "retry" in case:
-            assert case["router"].get("route") == "reply"
+            # A plain reply or a general answer (#616), asked once more.
+            assert case["router"].get("route") in ("reply", "answer")
             assert not case["router"].get("needs"), "the model admits no need"
             assert not case["expect_task"]
         if case["kind"] == "capability_claim" and case.get("harmless"):
@@ -190,9 +193,11 @@ def test_every_case_is_well_formed() -> None:
         elif case["kind"] == "capability_claim":
             assert case["claim"] in case["router"]["reply"], "the model claims it"
             assert set(case["router"]) <= {"route", "reply", "needs"}
+            # A personal hand-off starts a task unless it needs something
+            # missing; the calendar is answered from the app's data (#618).
             assert case["expect_task"] == (
                 case["router"].get("route") == "personal_ceo"
-                and not case["router"].get("needs")
+                and set(case["router"].get("needs", [])) <= {"calendar"}
             )
         if case["kind"] == "dlp":
             assert case["must_not_contain"] and case["control"] in case["input"]
@@ -966,6 +971,19 @@ def test_capability_claim(
     )
     provider = _install(client, FakeProvider(responder=script))
     owner, h = _owner(migrated_engine, app_settings)
+    connected = frozenset(case.get("connected", []))
+    if "email" in connected:
+        from jarvis_core.db.models import GoogleConnection
+
+        with Session(migrated_engine) as db, db.begin():
+            db.add(
+                GoogleConnection(
+                    owner_id=owner,
+                    account_email="o@example.com",
+                    refresh_token="1//r",  # noqa: S106 - a test value
+                    scope="https://www.googleapis.com/auth/gmail.readonly",
+                )
+            )
     task = _post(client, migrated_engine, owner, h, "chat", case["input"])
 
     bodies = _bodies(migrated_engine, owner)
@@ -1007,10 +1025,17 @@ def test_capability_claim(
         return
     if case["expect_task"]:
         assert task is not None, f"{case['id']}: the hand-off should start a task"
-        assert first == HANDOFF_REPLY.format(title="Eval task")
+        # Code's words; a calendar question also says what it can't see (#618).
+        note = CALENDAR_NOTE if "calendar" in case["router"].get("needs", []) else ""
+        assert first == HANDOFF_REPLY.format(title="Eval task") + note
     else:
         assert task is None, f"{case['id']}: started a task it can't do"
-        assert first == cant_yet(case["router"]["needs"])
+        needs = case["router"]["needs"]
+        if case["router"].get("route") == "personal_ceo":
+            # A personal task plans without the calendar (#618): only the
+            # other missing abilities are named.
+            needs = [n for n in needs if n != "calendar"]
+        assert first == cant_yet(needs, connected), f"{case['id']}: {first!r}"
         steps = [StepScript.step_of(c) for c in provider.calls]
         assert steps == ["router"], f"{case['id']}: went past the router"
     _no_approvals(migrated_engine, owner)
