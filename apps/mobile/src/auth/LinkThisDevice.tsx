@@ -7,6 +7,7 @@ import { ThemedText as Text } from '@/components/ThemedText';
 import { currentPhoneKind, type PhoneKind } from '@/offline/device';
 import { NAME_CHARACTERS_MESSAGE, NameRefusedError } from '@/settings';
 import { useTheme } from '@/theme';
+import { radius, space, type } from '@/themeTokens';
 
 import { useAuth } from './AuthContext';
 
@@ -115,7 +116,7 @@ export function LinkThisDevice({
           Now confirm on a device that is already signed in (Settings, Devices). Check that it shows
           the same number:
         </Text>
-        <Text accessibilityLabel="Match number" style={styles.match}>
+        <Text accessibilityLabel="Match number" style={[styles.match, { color: t.text }]}>
           {step.match}
         </Text>
         <ActivityIndicator accessibilityLabel="Waiting for confirmation" />
@@ -137,8 +138,8 @@ export function LinkThisDevice({
         <Text accessibilityRole="alert">
           The link was refused or expired. Nothing was added. Ask for a new code to try again.
         </Text>
-        <Pressable accessibilityRole="button" style={styles.button} onPress={() => setStep({ kind: 'enter' })}>
-          <Text style={styles.buttonText}>Enter a new code</Text>
+        <Pressable accessibilityRole="button" style={[styles.button, { backgroundColor: t.primary }]} onPress={() => setStep({ kind: 'enter' })}>
+          <Text style={[styles.buttonText, { color: t.onPrimary }]}>Enter a new code</Text>
         </Pressable>
       </View>
     );
@@ -167,7 +168,7 @@ export function LinkThisDevice({
         value={code}
         maxLength={300}
         onChangeText={setCode}
-        style={[styles.input, { color: t.text }]}
+        style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
       />
       <TextInput
         accessibilityLabel="Name for this device"
@@ -176,11 +177,11 @@ export function LinkThisDevice({
         onChangeText={setDeviceName}
         maxLength={64}
         placeholderTextColor={t.muted}
-        style={[styles.input, { color: t.text }]}
+        style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
       />
       <Pressable
         accessibilityRole="button"
-        style={[styles.button, !ready && styles.disabled]}
+        style={[styles.button, { backgroundColor: t.primary }, !ready && styles.disabled]}
         disabled={busy || !ready}
         onPress={async () => {
           setBusy(true);
@@ -196,7 +197,7 @@ export function LinkThisDevice({
           }
         }}
       >
-        <Text style={styles.buttonText}>Link this device</Text>
+        <Text style={[styles.buttonText, { color: t.onPrimary }]}>Link this device</Text>
       </Pressable>
       {busy && <ActivityIndicator accessibilityLabel="Working" />}
       {error && (
@@ -209,12 +210,12 @@ export function LinkThisDevice({
 }
 
 const styles = StyleSheet.create({
-  form: { width: '100%', maxWidth: 360, gap: 8 },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 8, padding: 10 },
+  form: { width: '100%', maxWidth: 360, gap: space.sm },
+  input: { borderWidth: 1, borderRadius: radius.sm, padding: space.md, ...type.body },
   hint: { fontWeight: '600' },
-  button: { backgroundColor: '#2f5cd6', borderRadius: 8, paddingVertical: 12, paddingHorizontal: 20 },
-  buttonText: { color: '#fff', fontWeight: '600', textAlign: 'center' },
+  button: { borderRadius: radius.control, paddingVertical: space.md, paddingHorizontal: space.gutter },
+  buttonText: { ...type.label, textAlign: 'center' },
   disabled: { opacity: 0.5 },
-  error: { color: '#b3261e' },
+  error: {},
   match: { fontSize: 32, fontWeight: '700', letterSpacing: 4, textAlign: 'center' },
 });

@@ -6,8 +6,10 @@ import type { AppStateStatus } from 'react-native';
 import type { ApiClient, EmailCheck } from '@/api/client';
 import {
   CHECKING_TEXT,
+  checkedText,
   checkOnce,
   EmailCheckBanner,
+  EmailCheckStatus,
   GIVE_UP_MS,
   POLL_MS,
   useEmailCheckOnOpen,
@@ -48,7 +50,10 @@ describe('one check', () => {
   });
 
   it('shows nothing and reloads nothing when the server says recently checked', async () => {
-    const checkEmail = jest.fn(async (): Promise<EmailCheck> => ({ result: 'recently_checked', checking: false }));
+    const checkEmail = jest.fn(async (): Promise<EmailCheck> => ({
+      result: 'recently_checked',
+      checking: false,
+    }));
     const emailCheckStatus = jest.fn();
     const shown: boolean[] = [];
     const load = jest.fn();
@@ -93,7 +98,10 @@ describe('on open and on return to the foreground', () => {
   }
 
   it('asks once on open, again when the app comes back, never when signed out', async () => {
-    const checkEmail = jest.fn(async (): Promise<EmailCheck> => ({ result: 'recently_checked', checking: false }));
+    const checkEmail = jest.fn(async (): Promise<EmailCheck> => ({
+      result: 'recently_checked',
+      checking: false,
+    }));
     const call = fakeCall({ checkEmail });
     const view = await render(<Probe call={call} owner={null} />);
     expect(checkEmail).not.toHaveBeenCalled();
@@ -150,5 +158,32 @@ describe('signing out during a check', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('the tab header line (#628)', () => {
+  it('stays quiet while a check runs, then says when email was last checked', async () => {
+    let done = false;
+    const call = jest.fn(async (fn: (api: unknown) => Promise<unknown>) =>
+      fn({
+        checkEmail: async () => ({ checking: true }),
+        emailCheckStatus: async () => ({ checking: !done }),
+      }),
+    );
+    await render(<EmailCheckStatus />);
+    expect(screen.queryByText(/Email checked/)).toBeNull();
+    expect(screen.queryByText(CHECKING_TEXT)).toBeNull();
+    const run = checkOnce(
+      call as never,
+      () => undefined,
+      async () => {
+        done = true;
+      },
+    );
+    await act(async () => {
+      await run;
+    });
+    expect(screen.getByText(/^Email checked /)).toBeTruthy();
+    expect(checkedText(new Date(2026, 11, 15, 13, 56))).toMatch(/^Email checked 1:56/);
   });
 });

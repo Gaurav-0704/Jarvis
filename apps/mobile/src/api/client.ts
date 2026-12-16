@@ -1699,6 +1699,9 @@ export interface Approval {
   executable?: boolean;
   /** "standing" (ADR 0038) never goes to the executor. */
   mode?: 'once' | 'standing';
+  /** The verifier result of the proposal that made it (Phase 12 D4); null
+   * when it wasn't verified. Shown, never signed. */
+  verification?: Verification | null;
 }
 
 /** A page the executor fetched (ADR 0028). Its text is untrusted and is

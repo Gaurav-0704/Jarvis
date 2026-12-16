@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 
@@ -5,7 +6,9 @@ import { refreshBadges } from '@/badges';
 import { ApiError } from '@/api/client';
 import type { Approval } from '@/api/client';
 import { ApprovalCard } from '@/approvals/ApprovalCard';
+import { ApprovalSummary } from '@/approvals/ApprovalSummary';
 import { useAuth } from '@/auth/AuthContext';
+import { appHref } from '@/navigation';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
 import { useTheme } from '@/theme';
@@ -123,8 +126,11 @@ export function LiveApproval({ approval, pollMs = POLL_MS }: { approval: Approva
   );
 }
 
-/** Approvals tab: what would happen, to what, and how risky (#30, ADR 0022). */
+/** Approvals tab: summaries only (Phase 12 D10). Approve is only on the
+ * full card a row opens, after the whole diff (D5); there is no batch,
+ * swipe or long-press approve here (#30, ADR 0022). */
 export default function ApprovalsScreen() {
+  const router = useRouter();
   const list = usePaged<Approval, string>('approvals', async (api, cursor) => {
     const page = await api.approvals({ cursor });
     return { items: page.items, next: page.next_cursor };
@@ -136,7 +142,13 @@ export default function ApprovalsScreen() {
         keyOf={(a) => a.id}
         emptyTitle="Nothing waiting for approval"
         emptyBody="Anything that leaves the system (an email draft, a calendar event) waits here for your yes."
-        render={(a) => <LiveApproval approval={a} />}
+        render={(a) => (
+          <ApprovalSummary
+            approval={a}
+            // Through appHref: a bare "/approval…" loses its "/app" on the web (#363).
+            onOpen={() => router.push(appHref(`/approval/${encodeURIComponent(a.id)}`) as never)}
+          />
+        )}
       />
     </Screen>
   );

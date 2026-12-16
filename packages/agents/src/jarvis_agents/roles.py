@@ -40,7 +40,12 @@ MAX_OUTPUT_TOKENS = 32_000
 # prices max_tokens as output, so tight caps keep holds small and stop them
 # tying up the daily budget. Thinking tokens count toward the cap.
 DEFAULT_MAX_TOKENS: Mapping[Role, int] = {
-    Role.ROUTER: 1024,
+    # The router answers general questions itself (#616): room for a full
+    # answer plus thinking, not just a routing decision. 1024 -> 4096 is an
+    # owner decision 2026-12-15, supersedes 2026-11-24 (worst-case hold about
+    # $0.04 a message). A reply that reaches the cap stops early and is
+    # refused, not cut (#614: no retry on max_tokens).
+    Role.ROUTER: 4096,
     Role.CEO: 4096,
     Role.DEPARTMENT: 4096,
     Role.VERIFIER: 1536,

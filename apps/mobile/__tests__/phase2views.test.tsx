@@ -16,8 +16,10 @@ import type {
 } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { Thread } from '@/chat/Thread';
+import { splitBudget, Thread } from '@/chat/Thread';
 import { verificationLabel } from '@/chat/VerificationBadge';
+import { notifyRemoved } from '@/removed';
+import { actionError, CHANGED, errorText, REMOVED } from '@/usePaged';
 import { routeFor, sourceLabel } from '@/sources';
 import { money, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { HeldItems } from '@/tasks/HeldItems';
@@ -26,12 +28,13 @@ import { rateLine, VerifierEval } from '@/verifier/VerifierEval';
 import { ApiError } from '@/api/client';
 import CommitmentsScreen, { dueValue, promiseLine } from '../app/(tabs)/commitments';
 import PeopleScreen from '../app/(tabs)/people';
-import PersonScreen from '../app/person/[id]';
+import PersonScreen, { DELETE_CONFIRM, FORGET_CONFIRM } from '../app/person/[id]';
 
 const mockPush = jest.fn();
 const mockBack = jest.fn();
+const mockReplace = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: mockPush, back: mockBack, canGoBack: () => true }),
+  useRouter: () => ({ push: mockPush, back: mockBack, replace: mockReplace, canGoBack: () => true }),
   useLocalSearchParams: () => ({ id: 'p1' }),
   Stack: { Screen: () => null },
 }));
@@ -40,9 +43,13 @@ const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', 
 
 async function mount(ui: ReactElement, api: Partial<Record<keyof ApiClient, jest.Mock>>) {
   const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
-  const client = { me: jest.fn(async () => ME), setToken: jest.fn(),
+  const client = {
+    me: jest.fn(async () => ME),
+    setToken: jest.fn(),
     newKey: jest.fn(async () => undefined),
-    forgetKey: jest.fn(async () => undefined), ...api } as unknown as ApiClient;
+    forgetKey: jest.fn(async () => undefined),
+    ...api,
+  } as unknown as ApiClient;
   await render(
     <AuthProvider store={store} makeClient={() => client}>
       {ui}
@@ -302,7 +309,12 @@ describe('People', () => {
       items: [{ id: 'p1', name: 'Maya', status: 'suggested' as const, created_at: '' }],
       next_cursor: null,
     }));
-    const addPerson = jest.fn(async (name: string) => ({ id: 'p2', name, status: 'known' as const, created_at: '' }));
+    const addPerson = jest.fn(async (name: string) => ({
+      id: 'p2',
+      name,
+      status: 'known' as const,
+      created_at: '',
+    }));
     await mount(<PeopleScreen />, { people, addPerson });
     await waitFor(() => expect(screen.getByText('Maya')).toBeTruthy());
     expect(screen.getByText('suggested')).toBeTruthy();
@@ -348,9 +360,59 @@ describe('People', () => {
     expect(screen.getByText('Buy the gift')).toBeTruthy();
     await press('Accept fact');
     expect(moveFact).toHaveBeenCalledWith('f1', 'accept');
+    // Nothing is deleted until the owner says yes (#627).
     await press('Forget this person');
+    expect(forgetPerson).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(FORGET_CONFIRM);
+    await press('Keep');
+    expect(screen.queryByText(FORGET_CONFIRM)).toBeNull();
+    await press('Forget this person');
+    await press('Yes, forget');
     expect(forgetPerson).toHaveBeenCalledWith('p1');
     expect(mockBack).toHaveBeenCalled();
+  });
+
+  it('Delete card asks first and says what goes (#627)', async () => {
+    const deletePerson = jest.fn(async () => undefined);
+    await mount(<PersonScreen />, {
+      personCard: jest.fn(async () => ({
+        person: { id: 'p1', name: 'Maya', status: 'known', created_at: '' },
+        facts: [],
+        commitments: [],
+      })),
+      deletePerson,
+    });
+    await waitFor(() => expect(screen.getByLabelText('Delete card')).toBeTruthy());
+    await press('Delete card');
+    expect(screen.getByRole('alert')).toHaveTextContent(DELETE_CONFIRM);
+    expect(deletePerson).not.toHaveBeenCalled();
+    await press('Yes, delete');
+    expect(deletePerson).toHaveBeenCalledWith('p1');
+  });
+
+  it('a removed person says so, with a way back, not an error code (#627)', async () => {
+    await mount(<PersonScreen />, {
+      personCard: jest.fn(async () => Promise.reject(new ApiError(404, 'not_found'))),
+    });
+    expect(await screen.findByText('This person was removed')).toBeTruthy();
+    expect(screen.queryByText(/\(404\)/)).toBeNull();
+    await press('Back to People');
+    expect(mockReplace).toHaveBeenCalledWith(expect.stringMatching(/\/people$/));
+  });
+
+  it('the People list drops a person removed on their page (#627)', async () => {
+    const people = jest.fn(async () => ({
+      items: [
+        { id: 'p1', name: 'Maya', status: 'known', created_at: '' },
+        { id: 'p2', name: 'Sam', status: 'known', created_at: '' },
+      ],
+      next_cursor: null,
+    }));
+    await mount(<PeopleScreen />, { people });
+    await waitFor(() => expect(screen.getByText('Maya')).toBeTruthy());
+    await act(async () => notifyRemoved('person', 'p1'));
+    expect(screen.queryByText('Maya')).toBeNull();
+    expect(screen.getByText('Sam')).toBeTruthy();
   });
 });
 
@@ -384,7 +446,9 @@ describe('Held-back items', () => {
   });
 
   it('shows nothing when nothing was held back', async () => {
-    await mount(<HeldItems taskId="t1" />, { heldItems: jest.fn(async () => [held({ status: 'dismissed' })]) });
+    await mount(<HeldItems taskId="t1" />, {
+      heldItems: jest.fn(async () => [held({ status: 'dismissed' })]),
+    });
     await act(async () => {});
     expect(screen.queryByText(/Held back/)).toBeNull();
   });
@@ -396,7 +460,11 @@ describe('Settings additions', () => {
   });
 
   it('saves a time zone and explains an unknown one', async () => {
-    const settings: UserSettings = { assistant_name: 'Friday', kill_switch: false, time_zone: 'America/New_York' };
+    const settings: UserSettings = {
+      assistant_name: 'Friday',
+      kill_switch: false,
+      time_zone: 'America/New_York',
+    };
     const onSaved = jest.fn();
     const updateTimeZone = jest
       .fn()
@@ -431,7 +499,7 @@ describe('Verifier eval', () => {
     model,
     results: 30,
     failed_calls: [],
-    catch: rate(18, 20, 0.6990, 0.9721),
+    catch: rate(18, 20, 0.699, 0.9721),
     catch_by_error: { wrong_date: rate(4, 4, 0.5101, 1), scope_creep: rate(2, 4, 0.15, 0.85) },
     false_alarm: rate(1, 15, 0.0119, 0.2982),
     cost_usd: '0.31',
@@ -468,5 +536,27 @@ describe('Verifier eval', () => {
     await press('Run verifier eval');
     expect(startVerifierEval).toHaveBeenCalled();
     expect(screen.getByRole('alert')).toHaveTextContent('The verifier eval runs on staging only.');
+  });
+});
+
+describe('the budget line (#628)', () => {
+  it('splits the code-written last line off the answer', () => {
+    expect(splitBudget('Here is the plan.\n\nModel budget: up to $0.77 of $4.58 left today.')).toEqual({
+      text: 'Here is the plan.',
+      budget: 'Model budget: up to $0.77 of $4.58 left today.',
+    });
+    expect(splitBudget('No line here.')).toEqual({ text: 'No line here.', budget: null });
+    // Only a last line counts: the same words mid-answer stay in the answer.
+    const mid = 'Model budget: quoted\nmore text';
+    expect(splitBudget(`a\n${mid}`)).toEqual({ text: `a\n${mid}`, budget: null });
+  });
+});
+
+describe('action errors say what happened, not a status code (#628)', () => {
+  it('removed and already-changed items read plainly', () => {
+    expect(actionError(new ApiError(404, 'x'), 'update')).toBe(REMOVED);
+    expect(actionError(new ApiError(409, 'x'), 'update')).toBe(CHANGED);
+    expect(actionError(new ApiError(500, 'x'), 'update')).toBe("Couldn't update (500). Try again.");
+    expect(errorText(new ApiError(404, 'x'))).toBe(REMOVED);
   });
 });

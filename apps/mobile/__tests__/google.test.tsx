@@ -12,6 +12,7 @@ import { GoogleSettings, isGoogleConsentUrl, receiptSummary } from '@/google/Goo
 import { routeFor, sourceLabel } from '@/sources';
 
 import EmailScreen, { itemLine } from '../app/email/[id]';
+import { showWholeCard } from '../testing/approvalCard';
 import GoogleCallbackScreen, { callbackParams, forgetCallbackParams, REDEEM_TIMEOUT_MS } from '../app/google-callback';
 
 const mockReplace = jest.fn();
@@ -701,6 +702,7 @@ describe('signed approvals (ADR 0022)', () => {
     expect(screen.getByText('Gmail draft (not sent) to bills@power.example')).toBeTruthy();
     expect(screen.getByText('Subject: Re: Your bill')).toBeTruthy();
     expect(screen.getByText('I will pay Friday.')).toBeTruthy();
+    await showWholeCard(screen);
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
@@ -722,6 +724,7 @@ describe('signed approvals (ADR 0022)', () => {
       approveOptions,
       approveVerify,
     });
+    await showWholeCard(screen);
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
@@ -766,6 +769,7 @@ describe('signed approvals (ADR 0022)', () => {
       .mockResolvedValueOnce({ ...approved, exec_status: 'executing' })
       .mockResolvedValue({ ...approved, exec_status: 'refused', exec_error: 'outbound_stopped' });
     await mount(<LiveApproval approval={PENDING} pollMs={1} />, { approveOptions, approveVerify, approval });
+    await showWholeCard(screen);
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
@@ -798,6 +802,7 @@ describe('signed approvals (ADR 0022)', () => {
     expect(passkeys.get).not.toHaveBeenCalled(); // proposing signs nothing
     expect(screen.queryByRole('button', { name: 'Propose again' })).toBeNull();
     expect(screen.getByText('Not sent: outbound was stopped.')).toBeTruthy(); // the refusal stays
+    await showWholeCard(screen);
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });
@@ -824,6 +829,7 @@ describe('signed approvals (ADR 0022)', () => {
       approveOptions: jest.fn(async () => ({ challenge_id: 'c9', options: { challenge: 'h' }, payload: PENDING.payload })),
       approveVerify: jest.fn(async () => ({ ...PENDING, status: 'approved' })),
     });
+    await showWholeCard(screen);
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: /^Approve: / }));
     });

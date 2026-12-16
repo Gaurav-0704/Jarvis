@@ -29,6 +29,7 @@ import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { NAME_CHARACTERS_MESSAGE, NameRefusedError, sendingName } from '@/settings';
 import { useTheme } from '@/theme';
+import { radius, space, type } from '@/themeTokens';
 
 import { linkCodeFromInput } from './LinkThisDevice';
 
@@ -175,7 +176,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
     const linkCode = linkCodeFromInput(code);
     return (
       <View style={[styles.box, { backgroundColor: t.background }]}>
-        <Text accessibilityRole="header" style={styles.title}>
+        <Text accessibilityRole="header" style={[styles.title, { color: t.text }]}>
           Link this phone
         </Text>
         <Text>
@@ -191,7 +192,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
           value={code}
           maxLength={300}
           onChangeText={setCode}
-          style={[styles.input, { color: t.text }]}
+          style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
         />
         <TextInput
           accessibilityLabel="Name for this device"
@@ -199,7 +200,7 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
           maxLength={64}
           onChangeText={setName}
           placeholderTextColor={t.muted}
-          style={[styles.input, { color: t.text }]}
+          style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
         />
         <Button
           label="Continue with a passkey"
@@ -232,12 +233,12 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
   const title = view?.kind === 'approve' ? 'Approve' : 'Confirm it’s you';
   return (
     <View style={[styles.box, { backgroundColor: t.background }]}>
-      <Text accessibilityRole="header" style={styles.title}>
+      <Text accessibilityRole="header" style={[styles.title, { color: t.text }]}>
         {title}
       </Text>
       {!view && !error && <ActivityIndicator accessibilityLabel="Loading" />}
       {view?.kind === 'approve' && (
-        <View style={styles.card}>
+        <View style={[styles.card, { borderColor: t.border }]}>
           <Text style={styles.strong}>{view.summary}</Text>
           {view.action && <Text style={{ color: t.muted }}>{`Action: ${view.action}`}</Text>}
           {view.risk && <Text style={{ color: t.muted }}>{`${view.risk} risk`}</Text>}
@@ -286,9 +287,17 @@ export function HandoffPage({ api, passkeys, finish, hash, scheme }: HandoffDeps
 }
 
 const styles = StyleSheet.create({
-  box: { flex: 1, justifyContent: 'center', gap: 12, padding: 16, maxWidth: 560, alignSelf: 'center', width: '100%' },
-  title: { fontSize: 24, fontWeight: '600' },
-  card: { gap: 4, padding: 12, borderWidth: 1, borderColor: '#999', borderRadius: 8 },
+  box: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: space.md,
+    padding: space.lg,
+    maxWidth: 560,
+    alignSelf: 'center',
+    width: '100%',
+  },
+  title: { ...type.title },
+  card: { gap: space.xs, padding: space.md, borderWidth: 1, borderRadius: radius.sm },
   strong: { fontWeight: '600' },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 8, padding: 10 },
+  input: { borderWidth: 1, borderRadius: radius.sm, padding: space.md, ...type.body },
 });

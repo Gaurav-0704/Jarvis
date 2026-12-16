@@ -308,16 +308,20 @@ def test_needs_with_email_connected() -> None:
         )
 
     email = frozenset({"email"})
+    # Inbox beyond bills and orders can't be read, by a task either (#639
+    # review: no access claimed before the data exists).
     d = parse_decision(needs("email"), email)
+    assert (d.route.value, d.needs) == ("reply", ("email",))
+    d = parse_decision(needs("email").replace('"personal_ceo"', '"reply"'), email)
     assert d.needs == ("email",)
     assert d.reply.startswith(f"I can't {EMAIL_BEYOND_BILLS} yet")
     d = parse_decision(needs("email_send"), frozenset({"email", "email_send"}))
     assert d.needs == ("email_send",)
-    assert d.reply.startswith("I can't send email for you")
+    assert d.reply.startswith("I never send email for you")  # offers a draft
     # Without the connection, the plain wording.
-    assert parse_decision(needs("email")).reply.startswith(
-        "I can't read your email yet"
-    )
+    assert parse_decision(
+        needs("email").replace('"personal_ceo"', '"reply"')
+    ).reply.startswith("I can't read your email yet")
 
 
 # --- #339 review: internal recipients, the owner's own material, bypasses -----------
@@ -385,6 +389,8 @@ def test_material_the_owner_pasted_may_be_talked_about() -> None:
 def test_what_the_owner_pasted_is_decided_from_their_words() -> None:
     assert owner_gave(["From: Alex\nSubject: Friday\n\nMoved."]) == {"email"}
     assert owner_gave(["On Mon, Alex wrote:\n> moved"]) == {"email"}
+    assert owner_gave(["fyi\n-----Original Message-----\nmoved"]) == {"email"}
+    assert owner_gave(["Begin forwarded message:\n\nmoved"]) == {"email"}
     assert owner_gave(["see https://example.com/plans"]) == {"web"}
     assert owner_gave(["What did Alex say about Friday?"]) == frozenset()
 

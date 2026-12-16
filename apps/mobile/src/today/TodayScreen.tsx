@@ -176,14 +176,14 @@ export function TodayScreen() {
                   tone={GUARDIAN_TONE[guardianState(data.guardian).level]}
                 />
               }
-              onPress={() => go('settings')}
+              onPress={() => go('settings/security')}
               last
             />
           ) : (
             <ListRow
               title={data || failed ? 'Couldn\u2019t load the Guardian\u2019s report' : 'Checking\u2026'}
               subtitle="Security & control: kill switch, stop outbound, devices"
-              onPress={() => go('settings')}
+              onPress={() => go('settings/security')}
               last
             />
           )}

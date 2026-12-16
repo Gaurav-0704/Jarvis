@@ -173,6 +173,32 @@ class _Paused(_Stop):
     nothing has run, and a step after it in the same pass waits too."""
 
 
+# A reply saying something was saved when nothing is until the owner accepts
+# it (#622): "I've noted that ...", "Noted!", "It's saved", "I'll remember".
+_SAVED_CLAIM = re.compile(
+    r"\b(?:i|we)(?:'ve| have|'ll| will)?\s+(?:just\s+|now\s+|already\s+|also\s+)?"
+    r"(?:noted|saved|stored|recorded|remembered|logged|filed|jotted|added|kept"
+    r"|made\s+a\s+note|taken\s+(?:a\s+)?note|remember|keep\s+(?:that|this|it)\s+in"
+    r"\s+mind|note|save|store|record|add)\b"
+    r"|^\s*(?:got\s+it[,!.]?\s*|okay[,!.]?\s*|ok[,!.]?\s*)?(?:noted|saved|done)\b"
+    r"|\b(?:it|that|this|these|they)(?:'s|'re| is| are| has been| have been)\s+"
+    r"(?:now\s+)?(?:noted|saved|stored|recorded|on file|added)\b"
+)
+_SENTENCES = re.compile(r"[^.!?\n]+[.!?]*[ \t]*\n?|\n")
+NOT_SAVED_YET = "Nothing is saved until you accept it below."
+
+
+def without_save_claims(reply: str) -> str:
+    """``reply`` without sentences that say something was saved or noted,
+    since nothing is saved until the owner accepts it (#622). If that
+    leaves nothing, code says so plainly."""
+    kept = [s for s in _SENTENCES.findall(reply) if not _SAVED_CLAIM.search(fold(s))]
+    text = "".join(kept).strip()
+    if text == reply.strip():
+        return reply
+    return f"{text} {NOT_SAVED_YET}".strip() if text else NOT_SAVED_YET
+
+
 def render_reply(reply: str, questions: Sequence[str]) -> str:
     """The CEO's reply and the department's questions, marked as not
     verified. Posted as its own message, without a verification."""
@@ -1042,6 +1068,7 @@ def _rounds(
                 can=("email",) if from_email else (),
                 given=given,
             )
+            reply = without_save_claims(reply)  # nothing is saved yet (#622)
             run.add("assistant", render_reply(reply, questions))
             body = render_result(result, flags, held)
             shown = run.add("assistant", body) if body is not None else None

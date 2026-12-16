@@ -194,7 +194,7 @@ describe('Today screen', () => {
       await act(async () => {
         fireEvent.press(screen.getByRole('button', { name: /^All clear/ }));
       });
-      expect(mockPush).toHaveBeenLastCalledWith(expect.stringMatching(/\/settings$/));
+      expect(mockPush).toHaveBeenLastCalledWith(expect.stringMatching(/\/settings\/security$/));
     } finally {
       jest.useRealTimers();
     }

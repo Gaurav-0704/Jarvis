@@ -57,6 +57,7 @@ def test_every_suite_file_is_known() -> None:
         "agent_pipeline",  # run by test_agent_evals.py
         "engineering_pipeline",  # run by test_engineering_evals.py
         "business_pipeline",  # run by test_business_evals.py
+        "memory_gate",  # run by test_memory_gate_evals.py
         "auth_recovery",  # run by test_auth_evals.py
         "session_binding",  # run by test_session_binding_evals.py
         "audit_tamper",  # run by test_audit_tamper_evals.py
@@ -74,6 +75,7 @@ def test_every_suite_file_is_known() -> None:
         "federation_freebusy",  # run by test_federation_freebusy_evals.py
         "federation_meetings",  # run by test_federation_meetings_evals.py
         "federation_lists",  # run by test_federation_lists_evals.py
+        "approval_card",  # run by test_approval_card_evals.py
     }, "register new suites here"
 
 

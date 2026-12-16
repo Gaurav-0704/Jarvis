@@ -348,11 +348,16 @@ def has_web_text(db: Session, owner_id: uuid.UUID, task_id: uuid.UUID) -> bool:
 
 
 def propose_pages(
-    db: Session, owner_id: uuid.UUID, task_id: uuid.UUID, pages: Sequence[str]
+    db: Session,
+    owner_id: uuid.UUID,
+    task_id: uuid.UUID,
+    pages: Sequence[str],
+    verification_id: uuid.UUID | None = None,
 ) -> tuple[Approval | None, list[str], int]:
     """One ``web.fetch`` card for the department's pages: those that pass the
     fetch rules, at most :data:`MAX_WEB_PAGES`. Returns the card (or None),
-    the URLs on it, and how many were dropped."""
+    the URLs on it, and how many were dropped. ``verification_id``: the desk
+    run of the result that named them, if it was verified (Phase 12 D4)."""
     kept: list[str] = []
     for raw in pages:
         try:
@@ -376,6 +381,7 @@ def propose_pages(
         target=", ".join(dict.fromkeys(host_of(u) for u in kept))[:500],
         source_ref=f"task:{task_id}",
         task_id=task_id,
+        verification_id=verification_id,
     )
     return card, kept, dropped
 

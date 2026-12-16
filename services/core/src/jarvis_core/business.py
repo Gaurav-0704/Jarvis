@@ -88,6 +88,7 @@ from jarvis_core.db.models import (
     ContentDraft,
     Message,
     Task,
+    Verification,
 )
 from jarvis_core.orchestrator import BUDGET_REACHED, PAUSED_MID_RUN, assistant_name
 from jarvis_core.personal import (
@@ -645,14 +646,26 @@ DEPTS: dict[Department, _Dept] = {
 }
 
 
-def _offer_pages(run: _Run, task: Task, result: Any, extra: dict[str, Any]) -> None:
+def _offer_pages(
+    run: _Run,
+    task: Task,
+    result: Any,
+    extra: dict[str, Any],
+    verified: Verification | None = None,
+) -> None:
     """Pages the department named become one ``web.fetch`` card, only when
-    pages were allowed (no web text in the task yet, #68). Shown by code."""
+    pages were allowed (no web text in the task yet, #68). Shown by code.
+    ``verified``: the desk run of the result that named them; the card shows
+    it (Phase 12 D4). None when the result wasn't verified (questions only)."""
     pages = getattr(result, "pages", ())
     if not pages or not extra.get("pages_allowed"):
         return
     card, urls, dropped = web_research.propose_pages(
-        run.db, run.owner_id, task.id, pages
+        run.db,
+        run.owner_id,
+        task.id,
+        pages,
+        verification_id=verified.id if verified is not None else None,
     )
     run.record(
         web_research.DEPARTMENT_ACTOR,
@@ -1039,7 +1052,7 @@ def _rounds(
             run.add("assistant", render_reply(reply, questions))
             body = dept.render(result, held)
             shown = run.add("assistant", body) if body is not None else None
-            verification.store(
+            checked = verification.store(
                 run.db,
                 owner_id=run.owner_id,
                 report=report(STAKES, *checks, Check(Level.L3, passed=True)),
@@ -1051,7 +1064,7 @@ def _rounds(
                 claims=claims,
             )
             dept.keep(run, result, shown)
-            _offer_pages(run, task, result, extra)
+            _offer_pages(run, task, result, extra, checked)
             run.db.commit()
             return
         l3 = Check(Level.L3, passed=False, problems=(f"L3:{review.verdict.value}",))

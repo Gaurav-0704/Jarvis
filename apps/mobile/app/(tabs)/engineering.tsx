@@ -5,6 +5,7 @@ import { ApiError, type EngineeringItem, type GitHubStatus } from '@/api/client'
 import { useAuth } from '@/auth/AuthContext';
 import { copyText } from '@/clipboard';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { useEmptyActions } from '@/components/emptyActions';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
 import { SafeMarkdown } from '@/text/SafeMarkdown';
@@ -33,6 +34,7 @@ export const OWNER_ONLY_TEXT =
  */
 export default function EngineeringScreen() {
   const t = useTheme();
+  const { askInChat } = useEmptyActions();
   const { call } = useAuth();
   const [filed, setFiled] = useState(false);
   const [github, setGithub] = useState<GitHubStatus | null>(null);
@@ -67,6 +69,7 @@ export default function EngineeringScreen() {
         header={header}
         keyOf={(i) => i.id}
         emptyTitle={filed ? 'Nothing filed yet' : 'No engineering items yet'}
+        emptyAction={filed ? undefined : askInChat}
         emptyBody="Ask in chat for a fix or a feature to the assistant. A checked draft shows up here."
         render={(i) => (
           <ItemCard

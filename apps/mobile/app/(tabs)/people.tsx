@@ -7,6 +7,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardTitle } from '@/components/Card';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
+import { useRemoved } from '@/removed';
 import { useTheme } from '@/theme';
 import { errorText, usePaged } from '@/usePaged';
 
@@ -21,6 +22,8 @@ export default function PeopleScreen() {
     const page = await api.people(cursor);
     return { items: page.items, next: page.next_cursor };
   });
+  // A card deleted or forgotten on its own page leaves the list at once (#627).
+  useRemoved('person', (id) => list.remove((p) => p.id === id));
 
   async function add() {
     const clean = name.trim();

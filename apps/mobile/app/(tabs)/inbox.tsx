@@ -9,6 +9,7 @@ import { StyleSheet, Text } from 'react-native';
 
 import type { InboxEmail } from '@/api/client';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { useEmptyActions } from '@/components/emptyActions';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
 import { closedLabel, itemLine } from '@/emailItems';
@@ -43,6 +44,7 @@ export function subjectText(subject: string): string {
 
 export default function InboxScreen() {
   const router = useRouter();
+  const { openConnections } = useEmptyActions();
   const list = usePaged<InboxEmail, string>(
     'emails',
     async (api, cursor) => {
@@ -57,12 +59,10 @@ export default function InboxScreen() {
         list={list}
         keyOf={(e) => e.id}
         emptyTitle="No emails yet"
-        emptyBody="Connect Gmail in Settings. Recent emails show up here after the next check."
+        emptyBody="Connect Gmail in Settings › Connections. Recent emails show up here after the next check."
+        emptyAction={openConnections}
         render={(e) => (
-          <EmailRow
-            email={e}
-            onOpen={() => router.push({ pathname: '/email/[id]', params: { id: e.id } })}
-          />
+          <EmailRow email={e} onOpen={() => router.push({ pathname: '/email/[id]', params: { id: e.id } })} />
         )}
       />
     </Screen>
