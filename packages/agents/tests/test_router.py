@@ -501,11 +501,12 @@ def test_an_answer_about_the_owners_life_becomes_a_personal_task() -> None:
     assert d.reply == HANDOFF_REPLY.format(title=text)
 
 
-def test_an_answer_about_the_calendar_is_a_task_that_says_it_cant_see_it() -> None:
+def test_an_answer_about_the_calendar_is_a_task_that_says_what_it_sees() -> None:
     d = general_only(_general(), "What's on my calendar this week?")
     assert d.route is Route.PERSONAL_CEO
     assert d.reply.endswith(CALENDAR_NOTE)
-    assert "can't see your calendar" in CALENDAR_NOTE
+    assert "not your Google Calendar" in CALENDAR_NOTE
+    assert "assistant's own calendar" in CALENDAR_NOTE
 
 
 def test_a_pasted_message_is_never_plain_owner_text() -> None:

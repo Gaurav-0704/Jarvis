@@ -7,16 +7,16 @@ version = 3
 sha256 = "d90ff32691e148c68436ea1bf286696f6ee36541004479c2b01b52cd7f0edea9"
 
 [life_admin]
-version = 6
-sha256 = "6cf8b166fdff02f575347305e665d597cb124cbe41c1a6732db51333d4256772"
+version = 7
+sha256 = "ce93c48c75b4e4ac3397551dcae95cf1fd07fe7a875e8d14431a79edee7d8a63"
 
 [personal_ceo_plan]
 version = 3
 sha256 = "8d1c0a426a307c97a14303f3dbffc7c87a7d78c293cd0d57c067d70f189928f5"
 
 [personal_ceo_review]
-version = 3
-sha256 = "ce202c323344f2fc028d806eeb285ec83503da53e3c4fee134b9be849134af76"
+version = 4
+sha256 = "f8a9e89fa19e95ed32ac6d60eaa0a95f6e56db07167a518c003e8710b9a454ee"
 
 [verifier]
 version = 4
@@ -27,8 +27,8 @@ version = 1
 sha256 = "a7a62f5d4c09e31b6a736a4135ebd716b1bec79b19bce788506df268a5c9bded"
 
 [business_ceo_plan]
-version = 3
-sha256 = "90dbfcee2a5dc74ca59bd78b0708080937a2ed36e03578bf7642ff66254d2154"
+version = 4
+sha256 = "98216d38c953b7c3dcf066e62dadbad2ce51b8884f55e524c2b801de390370f8"
 
 [business_ceo_review]
 version = 2

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from jarvis_core import people, sources, verification
 from jarvis_core.db.models import (
+    CalendarEvent,
     Capture,
     Commitment,
     Device,
@@ -72,9 +73,18 @@ def _seed(engine: Engine, owner: uuid.UUID) -> dict[str, Any]:
             source_ref=f"message:{main.id}",
             person_id=person.id,
         )
-        db.add_all([cap, fact, com])
+        start = datetime(2026, 12, 16, 15, tzinfo=UTC)
+        event = CalendarEvent(
+            owner_id=owner,
+            title="Dentist",
+            starts_at=start,
+            ends_at=start + timedelta(hours=1),
+            status="confirmed",
+        )
+        db.add_all([cap, fact, com, event])
         db.flush()
         return {
+            "event": event.id,
             "task": task.id,
             "main": main.id,
             "in_task": in_task.id,
@@ -96,6 +106,10 @@ def test_each_kind_resolves_to_its_app_link(
         f"capture:{ids['capture']}": f"/task/{ids['task']}",
         f"commitment:{ids['commitment']}": f"/commitments/{ids['commitment']}",
         f"fact:{ids['fact']}": f"/people/{ids['person']}#fact-{ids['fact']}",
+        # The owner's own records as facts (#619, #618).
+        f"person:{ids['person']}": f"/people/{ids['person']}",
+        f"task:{ids['task']}": f"/task/{ids['task']}",
+        f"event:{ids['event']}": f"/calendar#event-{ids['event']}",
     }
     with Session(migrated_engine) as db:
         found = sources.resolve_many(db, owner, refs)
@@ -131,6 +145,9 @@ def test_another_owners_sources_never_resolve(
         f"capture:{ids['capture']}",
         f"commitment:{ids['commitment']}",
         f"fact:{ids['fact']}",
+        f"person:{ids['person']}",
+        f"task:{ids['task']}",
+        f"event:{ids['event']}",
     ]
     mine = client.get("/sources", headers=h_a, params={"ref": refs}).json()
     assert all(s["link"] for s in mine)  # control: A sees them

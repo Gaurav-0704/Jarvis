@@ -1,0 +1,45 @@
+{
+  "about": "Staging E2E prompts (#612) that answered 'I couldn't find anything on record' or 'none is in this task yet' (#619, #618, #620). Each lists the kinds of record Life Admin must be given as facts for the owner's seeded records (services/core/tests/test_owner_data.py runs them against the database, zero cost). The real-model check of the answers runs on staging after merge, with the app's own key.",
+  "cases": [
+    {
+      "id": "who-is-niha",
+      "issues": [619],
+      "prompt": "Who is Niha, and what have I said I would do for her?",
+      "inbox": false,
+      "expect": ["person", "fact", "commitment", "task"],
+      "first": "person"
+    },
+    {
+      "id": "promises-this-week",
+      "issues": [619],
+      "prompt": "What have I promised people this week?",
+      "inbox": false,
+      "expect": ["commitment"],
+      "absent": ["person", "task"]
+    },
+    {
+      "id": "trip-next-week",
+      "issues": [619, 618],
+      "prompt": "What's the best way to get ready for my Lisbon trip next week?",
+      "inbox": true,
+      "expect": ["email_item", "event"],
+      "from_email": true
+    },
+    {
+      "id": "plan-my-week",
+      "issues": [618],
+      "prompt": "Can you plan my week?",
+      "inbox": true,
+      "expect": ["commitment", "event", "fact", "email_item"],
+      "from_email": true
+    },
+    {
+      "id": "calendar-this-week",
+      "issues": [618],
+      "prompt": "What's on my calendar this week?",
+      "inbox": false,
+      "expect": ["event"],
+      "from_email": false
+    }
+  ]
+}

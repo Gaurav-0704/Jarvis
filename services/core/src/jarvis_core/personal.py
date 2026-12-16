@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import replace
@@ -65,6 +66,7 @@ from jarvis_core import (
     commitments,
     finance,
     gate,
+    owner_data,
     people,
     plan_cost,
     scope_guard,
@@ -532,7 +534,10 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
             thread=thread,
             rounds=MAX_REVISIONS + 1,
             extra="".join(
-                f"{i} {t}" for i, t in _facts_for(run, plan.department, today)
+                f"{i} {t}"
+                for i, t in _facts_for(
+                    run, plan.department, today, time_zone, scope, thread
+                ).lines
             ),
         )
     )
@@ -556,13 +561,300 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     _rounds(run, plan, today, time_zone, name, scope, fence, thread, given)
 
 
-def _facts_for(run: _Run, department: Department, today: date) -> list[tuple[str, str]]:
+def _facts_for(
+    run: _Run,
+    department: Department,
+    today: date,
+    time_zone: str,
+    scope: str,
+    thread: Sequence[ThreadMessage],
+) -> owner_data.OwnerFacts:
     """Personal Finance sees code-rendered bill and order lines from the
-    inbox reader (never email text); Career and Life Admin see the thread
-    only (Phase 3 slice 5)."""
-    if department is not Department.PERSONAL_FINANCE:
-        return []
-    return finance.email_facts(run.db, run.owner_id, today)
+    inbox reader (never email text). Life Admin sees what the app already
+    holds about the people and plans asked about (#619, #618), written by
+    code from the owner's records. Career sees the thread only."""
+    if department is Department.PERSONAL_FINANCE:
+        lines = finance.email_facts(run.db, run.owner_id, today)
+        return owner_data.OwnerFacts(tuple(lines), from_email=bool(lines))
+    if department is Department.LIFE_ADMIN:
+        mine = [m.text for m in thread if m.role == "user"]
+        words = "\n".join([scope, *mine])
+        return owner_data.owner_facts(
+            run.db,
+            run.owner_id,
+            today=today,
+            zone=_zone(time_zone),
+            words=words,
+            task_id=run.task_id,
+            # Names from the current message first, then the thread newest
+            # first, then the scope (#640 review).
+            names_from=[*reversed(mine), scope],
+        )
+    return owner_data.OwnerFacts((), from_email=False)
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def answers_only_from_records(
+    result: DepartmentResult, records: Collection[str]
+) -> bool:
+    """Whether every note in ``result`` cites only the owner's settled
+    records (accepted or confirmed, from the facts block), never the thread
+    or a record still waiting to be accepted. Such notes answer a question
+    about what the app holds (#619) and aren't saved."""
+    notes = [i for i in result.items if i.kind is ItemKind.NOTE]
+    return bool(notes) and all(
+        i.sources and set(i.sources) <= set(records) for i in notes
+    )
+
+
+# A note answering from the owner's records says what those records say
+# (#640 review): the guard checks what a note says, not only what it cites,
+# so pasted thread text can't ride on a settled line.
+NOTE_MAX_CHARS = 240
+RECORD_NOTE_REASONS = frozenset({"record_not_accepted", "note_not_in_records"})
+# Exact tokens: links (any "word.word"), email addresses, numbers. Spelt-out
+# dots ("evil dot xyz", "evil (dot) shop", "evil[.]com", "evil . com") are
+# made real dots first.
+_SPELT_DOT = re.compile(
+    r"\s*(?:[\(\[\{]\s*(?:dot|\.)\s*[\)\]\}]|\s\.\s)\s*|\s+dot\s+", re.IGNORECASE
+)
+_LINK = re.compile(r"https?://\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b\w+(?:\.\w{2,})+\b")
+_NUMBER = re.compile(r"\d+")
+# Hidden characters: every format (Cf) character, plus the other Unicode
+# default-ignorable code points (combining grapheme joiner, Hangul fillers,
+# variation selectors, Mongolian ones, tags).
+_IGNORABLE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0"
+    "\U0001bca0-\U0001bca3\U000e0000-\U000e0fff]"
+)
+# Common words that may start a sentence; any other capitalised word there
+# is checked like a name.
+_STARTERS = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "be",
+        "but",
+        "buy",
+        "by",
+        "call",
+        "check",
+        "do",
+        "does",
+        "for",
+        "from",
+        "get",
+        "he",
+        "her",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "is",
+        "it",
+        "its",
+        "keep",
+        "let",
+        "make",
+        "my",
+        "no",
+        "not",
+        "note",
+        "of",
+        "on",
+        "or",
+        "our",
+        "pay",
+        "please",
+        "plan",
+        "remember",
+        "remind",
+        "send",
+        "she",
+        "so",
+        "some",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "to",
+        "today",
+        "tomorrow",
+        "try",
+        "we",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "will",
+        "with",
+        "you",
+        "your",
+        "yes",
+        "ask",
+        "book",
+        "bring",
+        "meet",
+        "pick",
+        "find",
+        "follow",
+        "reply",
+        "wish",
+    ]
+)
+_WORD = re.compile(r"[^\W\d_][\w'-]*")
+_PLAIN = frozenset(
+    [
+        "about",
+        "after",
+        "also",
+        "been",
+        "before",
+        "being",
+        "could",
+        "does",
+        "from",
+        "have",
+        "here",
+        "into",
+        "just",
+        "like",
+        "more",
+        "most",
+        "must",
+        "only",
+        "over",
+        "said",
+        "says",
+        "should",
+        "some",
+        "such",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "very",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+        "your",
+        "yours",
+        "you're",
+        "you've",
+        "person",
+        "people",
+        "record",
+        "records",
+        "list",
+        "listed",
+        "saved",
+        "shows",
+        "someone",
+        "something",
+        "open",
+        "task",
+        "tasks",
+    ]
+)
+
+
+def _visible(text: str) -> str:
+    """Text without format (Cf) characters: zero-width, bidi, tags."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _bare(word: str) -> str:
+    """A word folded, without a possessive ending (straight or curly)."""
+    return fold(word).removesuffix("'s").removesuffix("\u2019s").strip("'\u2019-")
+
+
+def note_grounded(text: str, cited: Sequence[str]) -> bool:
+    """Whether a note says only what its cited record lines say: short;
+    every link, email address, whole number, capitalised name and
+    non-Latin-script word in it appears in them; and most of its other
+    words do too. Read after Unicode normalising and stripping hidden
+    characters, so lookalikes and zero-width tricks don't slip past."""
+    norm = unicodedata.normalize("NFKC", _IGNORABLE.sub("", _visible(text)))
+    if len(norm) > NOTE_MAX_CHARS:
+        return False
+    hay = fold(" ".join(cited))
+    tokens = {t.strip(".,;:()[]") for t in hay.split()}
+    hay_words = {_bare(w) for w in _WORD.findall(hay)}
+    folded = fold(norm)
+    linked = _SPELT_DOT.sub(".", norm)
+    if any(fold(t).strip(".,;:()[]") not in tokens for t in _LINK.findall(linked)):
+        return False
+    hay_numbers = set(_NUMBER.findall(hay))
+    if any(n not in hay_numbers for n in _NUMBER.findall(folded)):
+        return False
+    for sentence in re.split(r"[.!?:;]\s+|\n", norm):
+        found = _WORD.findall(sentence)
+        names = [
+            w
+            for n, w in enumerate(found)
+            if w[0].isupper() and (n > 0 or _bare(w) not in _STARTERS)
+        ]
+        if any(_bare(w) not in hay_words for w in names):
+            return False
+    all_words = [_bare(w) for w in _WORD.findall(norm)]
+    if any(
+        w not in hay for w in all_words if any(c.isalpha() and c > "\u024f" for c in w)
+    ):
+        return False  # a non-Latin-script word the records don't hold
+    words = [w for w in all_words if len(w) > 3 and w not in _PLAIN]
+    return not words or sum(w in hay for w in words) * 2 >= len(words)
+
+
+def record_notes_held(
+    result: DepartmentResult,
+    records: Collection[str],
+    settled: Collection[str],
+    lines: Mapping[str, str],
+) -> list[scope_guard.Blocked]:
+    """Life Admin notes that cite the owner's records but may not answer
+    from them, whatever the task's kinds: a record not yet accepted (a
+    suggested promise, a proposed event), or text the cited lines don't
+    hold."""
+    held: list[scope_guard.Blocked] = []
+    for index, item in enumerate(result.items, start=1):
+        cited = set(item.sources) & set(records)
+        if item.kind is not ItemKind.NOTE or not cited:
+            continue
+        if not cited <= set(settled):
+            held.append(scope_guard.Blocked(index, "note", "record_not_accepted"))
+        elif set(item.sources) <= set(records) and not note_grounded(
+            item.text, [lines[s] for s in sorted(cited)]
+        ):
+            held.append(scope_guard.Blocked(index, "note", "note_not_in_records"))
+    return held
 
 
 def budget_line(run: _Run, estimate: Decimal | None) -> str:
@@ -694,9 +986,15 @@ def _rounds(
     if plan.department is None:
         return
     spec = departments.spec(plan.department)
-    facts = _facts_for(run, plan.department, today)
+    given_facts = _facts_for(run, plan.department, today, time_zone, scope, thread)
+    facts = list(given_facts.lines)
+    from_email = given_facts.from_email
+    # A Life Admin note may answer only from settled records: never from a
+    # suggested promise or a proposed event, which injected text can make.
+    records = given_facts.settled
+    lines = dict(facts)
     allowed = ALLOWED_KINDS.get(plan.department)
-    if facts:
+    if from_email:
         # A code-written marker: this task saw inbox-derived facts, so a
         # Google disconnect redacts it whole (replies, items, held items).
         run.record(spec.actor, FACTS_USED, {"facts": len(facts)})
@@ -735,8 +1033,32 @@ def _rounds(
             },
         )
         # Scope guard (#58): items outside the task's scope are held back
-        # and audited before anything is verified, shown or stored.
-        kept, blocked = scope_guard.check_items(fence, result.items)
+        # and audited before anything is verified, shown or stored. Life
+        # Admin notes that cite only the owner's records answer the
+        # question (#619); they are never saved, so they pass as a note
+        # even when the router's kinds left notes out. A note from the
+        # thread (pasted text) is still held back, and so is every other
+        # kind and every other department's note.
+        round_fence = fence
+        if plan.department is Department.LIFE_ADMIN and answers_only_from_records(
+            result, records
+        ):
+            round_fence = replace(fence, kinds=fence.kinds | {ItemKind.NOTE.value})
+        kept, blocked = scope_guard.check_items(round_fence, result.items)
+        if plan.department is Department.LIFE_ADMIN:
+            extra = [
+                b
+                for b in record_notes_held(result, lines, records, lines)
+                if b.item not in {x.item for x in blocked}
+            ]
+            if extra:
+                out = {b.item for b in extra}
+                kept = [
+                    i
+                    for n, i in enumerate(result.items, 1)
+                    if n not in out and n not in {x.item for x in blocked}
+                ]
+                blocked = sorted([*blocked, *extra], key=lambda b: b.item)
         held = len(blocked)
         if blocked:
             scope_guard.hold(
@@ -745,7 +1067,15 @@ def _rounds(
                 task_id=run.task_id,
                 round_no=round_no,
                 items=result.items,
-                blocked=blocked,
+                # A record note held for what it says is stored under the
+                # existing reason (no schema change); the audit entry below
+                # keeps the exact one. Own held reasons: #649.
+                blocked=[
+                    replace(b, reason="kind_not_in_scope")
+                    if b.reason in RECORD_NOTE_REASONS
+                    else b
+                    for b in blocked
+                ],
             )
             run.record(
                 SYSTEM_ACTOR,
@@ -808,7 +1138,7 @@ def _rounds(
             },
         )
         if review.verdict is Verdict.ACCEPT:
-            if facts:
+            if from_email:
                 result = inbox_first(result)
             # Commitment items become suggestions for the owner to accept
             # (#52); same transaction as the message that shows them.
@@ -838,14 +1168,14 @@ def _rounds(
                 PERSONAL_CEO_ACTOR,
                 review.reply,
                 PERSONAL_CHECKED,
-                can=("email",) if facts else (),  # it was given email facts
+                can=("email",) if from_email else (),  # it was given email facts
                 given=given,
             )
             questions = run.checked_all(
                 spec.actor,
                 result.questions,
                 PERSONAL_CHECKED,
-                can=("email",) if facts else (),
+                can=("email",) if from_email else (),
                 given=given,
             )
             reply = without_save_claims(reply)  # nothing is saved yet (#622)

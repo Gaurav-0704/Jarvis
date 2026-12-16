@@ -13,6 +13,9 @@ email:<id>      a synced email (untrusted, ADR 0014)        /email/<id>
 email_item:<id> an item the inbox reader found in an email  /email/<email id>
 web:<id>        a page the owner approved, as the web       /task/<task id>
                 reader read it (untrusted, ADR 0029)
+person:<id>     a person in People (#619)                   /people/<id>
+task:<id>       an open task (#619)                         /task/<id>
+event:<id>      an event on the assistant's calendar (#618) /calendar#event-<id>
 ==============  =========================================  ======================
 
 Resolution is owner-scoped: a ref to another owner's data, or to nothing,
@@ -31,16 +34,30 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jarvis_core.db.models import (
+    CalendarEvent,
     Capture,
     Commitment,
     EmailItem,
     EmailMessage,
     Message,
+    Person,
     PersonFact,
+    Task,
     WebPage,
 )
 
-KINDS = ("message", "capture", "commitment", "fact", "email", "email_item", "web")
+KINDS = (
+    "message",
+    "capture",
+    "commitment",
+    "fact",
+    "email",
+    "email_item",
+    "web",
+    "person",
+    "task",
+    "event",
+)
 
 
 @dataclass(frozen=True)
@@ -143,6 +160,31 @@ def resolve_many(
             ref = f"web:{w.id}"
             where = f"/task/{w.task_id}" if w.task_id else "/approvals"
             out[ref] = SourceLink(ref, "web", f"{where}#web-{w.id}", w.fetched_at)
+    if wanted["person"]:
+        for p in db.execute(
+            select(Person.id, Person.created_at).where(
+                Person.owner_id == owner_id, Person.id.in_(wanted["person"])
+            )
+        ):
+            ref = f"person:{p.id}"
+            out[ref] = SourceLink(ref, "person", f"/people/{p.id}", p.created_at)
+    if wanted["task"]:
+        for t in db.execute(
+            select(Task.id, Task.created_at).where(
+                Task.owner_id == owner_id, Task.id.in_(wanted["task"])
+            )
+        ):
+            ref = f"task:{t.id}"
+            out[ref] = SourceLink(ref, "task", f"/task/{t.id}", t.created_at)
+    if wanted["event"]:
+        for e in db.execute(
+            select(CalendarEvent.id, CalendarEvent.created_at).where(
+                CalendarEvent.owner_id == owner_id,
+                CalendarEvent.id.in_(wanted["event"]),
+            )
+        ):
+            ref = f"event:{e.id}"
+            out[ref] = SourceLink(ref, "event", f"/calendar#event-{e.id}", e.created_at)
     return out
 
 
