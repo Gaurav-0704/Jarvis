@@ -27,6 +27,7 @@ PROTECTED_PATHS = [
     "/services/executor/",
     "**/approvals/",
     "**/permissions/",
+    "/services/core/src/jarvis_core/memory/gate.py",
     "/.github/",
     "/CLAUDE.md",
 ]

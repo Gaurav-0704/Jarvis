@@ -78,6 +78,7 @@ OWNER_ONLY_LABEL = "owner-only-review"
 # CLAUDE.md rule 11, word for word (a repo test checks it against the file).
 PROTECTED_RULE = (
     "`packages/guardian/`, `services/executor/`, approval and permission code, "
+    "the memory write gate (`services/core/src/jarvis_core/memory/gate.py`), "
     "`.github/`, `.claude/`, `CLAUDE.md`, `docs/BUILD_PROMPT.md`, "
     "`evals/security/`, the laptop backup and restore scripts in "
     "`infra/laptop/`, the release trust root in `infra/release/`, and the "
@@ -119,6 +120,7 @@ class ItemKind(StrEnum):
 PROTECTED_PATHS = (
     "packages/guardian",
     "services/executor",
+    "services/core/src/jarvis_core/memory/gate.py",
     ".github",
     ".claude",
     "CLAUDE.md",
