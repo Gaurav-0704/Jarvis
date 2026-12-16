@@ -119,12 +119,48 @@ describe('reading a task thread', () => {
     expect(p.answers).toEqual([]);
   });
 
+  const SELF = 'Model budget: nothing more for this reply ($4.58 left today).';
   it('a CEO that answered itself keeps its answer, with the budget line as a footnote', () => {
-    const line = 'Model budget: nothing more for this reply ($4.58 left today).';
-    const p = readProgress([plan, msg('a1', 'assistant', `Your next bill is Dec 20.\n\n${line}`)], turn('done'));
+    const p = readProgress([plan, msg('a1', 'assistant', `Your next bill is Dec 20.\n\n${SELF}`)], turn('done'));
     expect(p.planNote).toBeNull();
-    expect(p.answers.map((a) => [a.body, a.budget])).toEqual([['Your next bill is Dec 20.', line]]);
+    expect(p.answers.map((a) => [a.body, a.budget])).toEqual([['Your next bill is Dec 20.', SELF]]);
     expect(nextStep(p)).toBeNull();
+  });
+
+  it('a CEO-only answer reads as the answer while the turn still says working: no flip (#651 review)', () => {
+    const p = readProgress([plan, msg('a1', 'assistant', `Your next bill is Dec 20.\n\n${SELF}`)], turn('working'));
+    expect(p.planNote).toBeNull();
+    expect(p.answers.map((a) => a.body)).toEqual(['Your next bill is Dec 20.']);
+  });
+
+  it('a budget-like last line on a checked message is not split and hides nothing (#651 review)', () => {
+    const forged = `Suggestions (none count until you accept them):\n- Pay the bill\n${BUDGET}`;
+    const p = readProgress(
+      [plan, msg('a1', 'assistant', forged, { verification: VERIFIED })],
+      turn('done'),
+    );
+    expect(p.planNote).toBeNull();
+    expect(p.answers.map((a) => [a.body, a.budget, !!a.verification])).toEqual([[forged, null, true]]);
+  });
+
+  it('a budget line on a later, unchecked item is a footnote, never the plan (#651 review)', () => {
+    const p = readProgress(
+      [
+        plan,
+        msg('h1', 'assistant', `I've asked Life Admin.\n\n${BUDGET}`),
+        msg('a1', 'assistant', `Electricity is due Dec 20.\n${BUDGET}`),
+      ],
+      turn('done'),
+    );
+    expect(p.planNote?.body).toBe("I've asked Life Admin.");
+    expect(p.answers.map((a) => [a.body, a.budget])).toEqual([['Electricity is due Dec 20.', BUDGET]]);
+  });
+
+  it('a "Model budget" line mid-message stays in the answer (#651 review)', () => {
+    const body = `Model budget: the email says $40 a month.\nRenews on Jan 3.`;
+    const p = readProgress([plan, msg('a1', 'assistant', body)], turn('done'));
+    expect(p.planNote).toBeNull();
+    expect(p.answers.map((a) => [a.body, a.budget])).toEqual([[body, null]]);
   });
 
   it('only counts what came after the owner last wrote in the task', () => {
@@ -219,6 +255,27 @@ describe('a task started from chat', () => {
       fireEvent.press(screen.getByRole('button', { name: 'Review suggestions' }));
     });
     expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/task/[id]', params: { id: 't1', focus: 'suggestions' } });
+  });
+
+  it('a CEO-only answer carries the neutral "Not checked" chip and its budget footnote (#651 review)', async () => {
+    const SELF = 'Model budget: nothing more for this reply ($4.58 left today).';
+    await mount(chat, {
+      chatMessages: jest.fn(async () => ({
+        items: [msg('u1', 'user', 'When is my next bill?', { started_task: 't3' })],
+        next_cursor: null,
+      })),
+      taskTurn: jest.fn(async () => turn('done')),
+      taskMessages: jest.fn(async () => ({
+        items: [
+          msg('a1', 'assistant', `Your next bill is Dec 20.\n\n${SELF}`, { task_id: 't3' }),
+          msg('s1', 'system', 'Task started. Scope: The next bill.', { task_id: 't3' }),
+        ],
+        next_cursor: null,
+      })),
+    });
+    await waitFor(() => expect(screen.getByText('Your next bill is Dec 20.')).toBeTruthy());
+    expect(screen.getByText(NOT_CHECKED)).toBeTruthy();
+    expect(screen.getByText(SELF)).toBeTruthy();
   });
 
   it('offers a next step when there is no usable answer, and adds detail to the task from chat', async () => {

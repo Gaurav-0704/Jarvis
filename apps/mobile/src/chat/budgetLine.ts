@@ -1,6 +1,9 @@
 /** The code-written budget line a plan reply ends with (core
  * ``plan_cost.BUDGET_PREFIX``). */
 export const BUDGET_PREFIX = 'Model budget:';
+/** How code's line starts when no department was asked: the CEO answered
+ * itself (core ``plan_cost.budget_line`` with no estimate). */
+export const NOTHING_MORE = `${BUDGET_PREFIX} nothing more`;
 
 /** An answer and its budget line apart: the line is shown as a small
  * quiet detail, not as part of the answer (#628, #621). */

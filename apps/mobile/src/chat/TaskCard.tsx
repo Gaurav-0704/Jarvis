@@ -217,11 +217,9 @@ export function TaskCard({
               <Text style={[type.body, { color: t.text }]} selectable>
                 {a.body}
               </Text>
-              {a.verification ? (
-                <VerificationBadge verification={a.verification} />
-              ) : a.unverified ? (
-                <VerificationBadge verification={null} />
-              ) : null}
+              {/* Every answer says whether it was checked: one with no
+                  verification is "Not checked" (neutral), marker or not (#651 review). */}
+              <VerificationBadge verification={a.verification} />
               {a.budget ? <Text style={[type.caption, { color: t.muted }]}>{a.budget}</Text> : null}
             </View>
           ) : null,

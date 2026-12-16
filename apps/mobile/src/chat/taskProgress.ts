@@ -10,7 +10,7 @@
  */
 import type { Message, TaskTurn, Verification } from '@/api/client';
 
-import { splitBudget } from './budgetLine';
+import { NOTHING_MORE, splitBudget } from './budgetLine';
 
 /** The task's first note, written by code when the router hands off. */
 const PLAN_PREFIX = 'Task started. Scope: ';
@@ -93,7 +93,9 @@ export function readProgress(messages: readonly Message[], turn: TaskTurn): Task
       const line = m.body.split('\n')[0]!.trim();
       if (line) steps.push(line);
     } else if (m.role === 'assistant') {
-      const { text, budget } = splitBudget(m.body);
+      // A checked message (suggestions, items) is never split: a budget-like
+      // last line in it stays part of what was checked (#651 review).
+      const { text, budget } = m.verification ? { text: m.body, budget: null } : splitBudget(m.body);
       const { body, unverified } = stripUnverified(text);
       answers.push({
         id: m.id,
@@ -104,29 +106,26 @@ export function readProgress(messages: readonly Message[], turn: TaskTurn): Task
       });
     }
   }
-  return { plan, steps, ...planApart(answers, state), heldBack, state, note, asked };
+  return { plan, steps, ...planApart(answers), heldBack, state, note, asked };
 }
 
 /**
- * The reply that ends with code's budget line is the CEO's plan: it handed
- * the work to a department, so it says what will happen, not the answer
- * (#621). One exception: when it is the last reply of a finished turn, the
- * CEO answered itself (no department), so it stays the answer and the line
- * is its footnote.
+ * The CEO's plan (#621): the turn's first reply, unchecked, ending with
+ * code's budget line for a department ("Model budget: up to $X …"). It
+ * says what will happen, not the answer. When no department was asked the
+ * line says "nothing more for this reply": the CEO answered itself, so the
+ * reply stays the answer (with the line as its footnote), from the first
+ * poll on, with no flip when the turn ends.
+ *
+ * This reads code-written wording; a server-side message kind would be
+ * sturdier (see the issue linked from #651).
  */
-function planApart(
-  answers: Answer[],
-  state: TaskTurn['state'],
-): { planNote: PlanNote | null; answers: Answer[] } {
-  const at = answers.findIndex((a) => a.budget !== null);
-  const found = answers[at];
-  if (!found || found.budget === null || (state === 'done' && at === answers.length - 1)) {
+function planApart(answers: Answer[]): { planNote: PlanNote | null; answers: Answer[] } {
+  const first = answers[0];
+  if (!first || first.verification || first.budget === null || first.budget.startsWith(NOTHING_MORE)) {
     return { planNote: null, answers };
   }
-  return {
-    planNote: { body: found.body, budget: found.budget },
-    answers: answers.filter((_, i) => i !== at),
-  };
+  return { planNote: { body: first.body, budget: first.budget }, answers: answers.slice(1) };
 }
 
 /**
