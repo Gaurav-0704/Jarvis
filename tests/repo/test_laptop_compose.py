@@ -67,8 +67,8 @@ def test_database_is_unpublished_and_on_an_internal_network() -> None:
 
 def test_images_are_pinned_by_digest() -> None:
     images = re.findall(r"^\s+image:\s+(\S+)", TEXT, re.MULTILINE)
-    # Built here from this repo (core, redactor); everything else pinned.
-    local = ("${JARVIS_IMAGE", "${JARVIS_REDACTOR_IMAGE")
+    # Built here from this repo (core, redactor, embedder); everything else pinned.
+    local = ("${JARVIS_IMAGE", "${JARVIS_REDACTOR_IMAGE", "${JARVIS_EMBEDDER_IMAGE")
     external = [i for i in images if not i.startswith(local)]
     assert external, "control: the database image is listed"
     assert all("@sha256:" in i for i in external), external
@@ -207,6 +207,29 @@ def test_the_redactor_sidecar_has_no_way_out_and_no_way_in() -> None:
     assert 'JARVIS_REQUIRE_REDACTOR: "true"' in core  # never silently off
     assert "JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token" in core
     assert "redact: {}" in core  # control: the core is on that network
+
+
+def test_the_embedding_sidecar_has_no_way_out_and_no_way_in() -> None:
+    """Phase 13.1b, ADR 0046: built like the redactor, on its own internal
+    "embed" network shared only with the core."""
+    embedder = _service("embedder")
+    assert "ports:" not in embedder
+    # Its only network: the list holds "embed" and nothing else.
+    assert re.search(r"\n    networks:\n      - embed\n    healthcheck:", embedder)
+    assert re.search(r"^  embed:\n    internal: true$", TEXT, re.MULTILINE)
+    assert "read_only: true" in embedder
+    assert re.search(r"/embedder:/models:ro\"", embedder)
+    assert "EMBEDDER_TOKEN_FILE: /run/secrets/embedder_token" in embedder
+    core = _service("core")
+    assert "JARVIS_EMBEDDER_URL: http://embedder:8080" in core
+    assert "JARVIS_EMBEDDER_TOKEN_FILE: /run/secrets/embedder_token" in core
+    assert "embed: {}" in core  # control: the core is on that network
+    # Only the core shares the network.
+    services = TEXT.split("\nservices:\n", 1)[1].split("\nnetworks:\n", 1)[0]
+    names = re.findall(r"^  ([a-z][\w-]*):$", services, re.M)
+    assert "db" in names  # control: services are found
+    on_embed = [n for n in names if re.search(r"- embed\n|\bembed: \{\}", _service(n))]
+    assert sorted(on_embed) == ["core", "embedder"]
 
 
 def test_the_core_gets_the_spend_caps_and_models() -> None:

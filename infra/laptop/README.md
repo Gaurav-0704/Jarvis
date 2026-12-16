@@ -303,6 +303,16 @@ bash infra/redactor/fetch-model.sh
 ```
 It lands in `~/.jarvis/models/gliner-pii-edge`, read-only. Then build and start as usual (`docker compose ... up -d --build`).
 
+## The local embedding model (Phase 13, ADR 0046)
+
+Memory search finds things by meaning as well as by words, through a small multilingual model (multilingual-e5-small; English, Hindi and Telugu, including romanised text) in the `embedder` container. Like the redactor, it has no route out and no published port, and every request needs the shared token. If it is down or not fetched, nothing breaks: memory searches by keyword, and new memories wait to be embedded until it is back.
+
+Fetch the model once (about 135 MB, checked against pinned SHA-256 values; the container checks them again at every start):
+```bash
+bash infra/embedder/fetch-models.sh
+```
+It lands in `~/.jarvis/models/embedder/e5-small`, read-only. Then build and start as usual (`docker compose ... up -d --build`). The container uses about 0.5 GB of RAM.
+
 ## Federation: talking to a friend's assistant (Phase 10, ADR 0034)
 
 Off by default. When you turn it on, a second tailnet node, `jarvis-fed`, serves **only** the federation inbox and the public agent card; never the app or sign-in. That node is the one you share with a friend (Tailscale's "Share" in the admin console), so they can reach those two routes and nothing else. They share theirs with you, so replies can arrive. Pairing itself comes with Phase 10 slice 3.

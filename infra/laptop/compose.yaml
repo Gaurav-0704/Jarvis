@@ -106,6 +106,10 @@ services:
       JARVIS_REQUIRE_REDACTOR: "true"
       JARVIS_REDACTOR_URL: http://redactor:8080
       JARVIS_REDACTOR_TOKEN_FILE: /run/secrets/redactor_token
+      # The local embedding model for memory search (Phase 13.1b, ADR 0046).
+      # If it is down, memory searches by keyword and new memories wait.
+      JARVIS_EMBEDDER_URL: http://embedder:8080
+      JARVIS_EMBEDDER_TOKEN_FILE: /run/secrets/embedder_token
       JARVIS_DATABASE_URL_FILE: /run/secrets/database_url
       JARVIS_ENCRYPTION_KEYS_FILE: /run/secrets/encryption_keys
       JARVIS_NAME_HASH_KEYS_FILE: /run/secrets/name_hash_keys
@@ -144,6 +148,7 @@ services:
       - bootstrap_token
       - google_client_secret
       - redactor_token
+      - embedder_token
       - twilio_api_key_secret
     volumes:
       # Signed audit checkpoints outside Postgres (ADR 0015). The image makes
@@ -161,6 +166,7 @@ services:
       backend: {}
       egress: {}
       redact: {}
+      embed: {}
       tailnet:
         ipv4_address: ${JARVIS_TAILNET_PREFIX:-172.30.47}.3
     depends_on:
@@ -192,6 +198,37 @@ services:
         - python
         - -c
         - "import http.client,pathlib;t=pathlib.Path('/run/secrets/redactor_token').read_text().strip();c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3);c.request('GET','/health',headers={'Authorization':'Bearer '+t});assert c.getresponse().status==200"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  embedder:
+    # The local embedding model for memory search (Phase 13.1b, ADR 0046),
+    # built like the redactor: no published port, no route out (the "embed"
+    # network is internal), a read-only file system, the model mounted
+    # read-only from outside git and checked against pinned SHA-256 values
+    # at start (bash infra/embedder/fetch-models.sh). Every route needs the
+    # token.
+    image: ${JARVIS_EMBEDDER_IMAGE:-jarvis-embedder:laptop}
+    build:
+      context: ../..
+      dockerfile: services/embedder/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    environment:
+      EMBEDDER_TOKEN_FILE: /run/secrets/embedder_token
+    secrets:
+      - embedder_token
+    volumes:
+      - "${JARVIS_MODELS_DIR:-${HOME}/.jarvis/models}/embedder:/models:ro"
+    networks:
+      - embed
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import http.client,pathlib;t=pathlib.Path('/run/secrets/embedder_token').read_text().strip();c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3);c.request('GET','/health',headers={'Authorization':'Bearer '+t});assert c.getresponse().status==200"
       interval: 10s
       timeout: 5s
       retries: 30
@@ -269,6 +306,9 @@ networks:
   # Core to the redactor sidecar only. No route out (#155).
   redact:
     internal: true
+  # Core to the embedding sidecar only. No route out (Phase 13.1b).
+  embed:
+    internal: true
   # Sidecar to core only, fixed addresses: the core believes X-Forwarded-For
   # only from 172.30.47.2 (#201). No route out.
   # JARVIS_TAILNET_PREFIX exists for the stack test only (its own subnet
@@ -311,5 +351,7 @@ secrets:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/google_client_secret
   redactor_token:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/redactor_token
+  embedder_token:
+    file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/embedder_token
   twilio_api_key_secret:
     file: ${JARVIS_SECRETS_DIR:-${HOME}/.jarvis/secrets}/twilio_api_key_secret
