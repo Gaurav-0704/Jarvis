@@ -45,6 +45,10 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
         "Runtime lock for services/redactor (the local redaction model sidecar, #155).",
         ["./services/redactor"],
     ),
+    ROOT / "services/embedder/requirements.txt": (
+        "Runtime lock for services/embedder (the local embedding model sidecar, #656).",
+        ["./services/embedder"],
+    ),
     ROOT / "services/relay/requirements.txt": (
         "Runtime lock for services/relay and the laptop connector in services/worker "
         "(ADR 0030 Design A, #538).",
@@ -66,6 +70,14 @@ LOCKS: dict[Path, tuple[str, list[str]]] = {
 # the redactor lock is resolved within the core and dev pins (#155).
 CONSTRAINED_BY: dict[Path, list[Path]] = {
     ROOT / "services/relay/requirements.txt": [
+        ROOT / "services/core/requirements.txt",
+        ROOT / "infra/requirements/dev.txt",
+        ROOT / "infra/requirements/audit.txt",
+        ROOT / "infra/requirements/build.txt",
+    ],
+    # The same runtime as the redactor: one version of each package.
+    ROOT / "services/embedder/requirements.txt": [
+        ROOT / "services/redactor/requirements.txt",
         ROOT / "services/core/requirements.txt",
         ROOT / "infra/requirements/dev.txt",
         ROOT / "infra/requirements/audit.txt",

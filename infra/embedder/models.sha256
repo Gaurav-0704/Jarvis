@@ -1,0 +1,12 @@
+# The local embedding models (Phase 13.1b, ADR 0046), kept OUTSIDE git.
+# Fetched by infra/embedder/fetch-models.sh from Hugging Face at pinned
+# commits and checked against these SHA-256 values; the sidecar checks them
+# again at every start (jarvis_embedder.models).
+# intfloat/multilingual-e5-small @ 614241f622f53c4eeff9890bdc4f31cfecc418b3 (MIT): shipped (D4 eval)
+dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88  e5-small/onnx/model_qint8_avx512_vnni.onnx
+0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39  e5-small/tokenizer.json
+987f7a67a38fa564c849bb5d277c52ab9088a84368fc0be31a354125aebb12a0  e5-small/1_Pooling/config.json
+# sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 @ e8f8c211226b894fcb81acc59f3b34ba3efd5f42 (Apache-2.0): evaluated, not shipped
+98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f  minilm-l12/onnx/model_quint8_avx2.onnx
+2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8  minilm-l12/tokenizer.json
+4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23  minilm-l12/1_Pooling/config.json

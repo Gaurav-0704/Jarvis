@@ -48,6 +48,8 @@ files = [
   "packages/verify/tests",
   "packages/federation/src",
   "packages/federation/tests",
+  "services/embedder/src",
+  "services/embedder/tests",
   "services/relay/src",
   "services/relay/tests",
   "services/worker/src",
@@ -57,11 +59,16 @@ files = [
 mypy_path = ["services/core/tests/support", "services/relay/tests/support"]
 
 [[tool.mypy.overrides]]
+# onnxruntime 1.32.0 ships no py.typed marker (the embedding sidecar).
+module = ["onnxruntime", "onnxruntime.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # webauthn 3.0.1 ships no py.typed marker.
 module = ["webauthn", "webauthn.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "services/core/tests", "packages/guardian/tests", "packages/agents/tests", "packages/verify/tests", "packages/federation/tests", "evals/dlp", "evals/agentdojo", "evals/quality", "services/redactor/tests", "services/relay/tests"]
+testpaths = ["tests", "services/core/tests", "packages/guardian/tests", "packages/agents/tests", "packages/verify/tests", "packages/federation/tests", "evals/dlp", "evals/agentdojo", "evals/quality", "services/redactor/tests", "services/embedder/tests", "services/relay/tests"]
 pythonpath = ["services/core/tests/support", "services/relay/tests/support"]
 addopts = "-ra --strict-markers --import-mode=importlib -p skip_guard"
