@@ -56,7 +56,8 @@ export default function InboxScreen() {
     let live = true;
     call((api) => api.googleStatus())
       .then((s) => live && setConnected(isActive(s)))
-      .catch(() => undefined);
+      // Status unknown: offer Connections, the way to check it.
+      .catch(() => live && setConnected(false));
     return () => {
       live = false;
     };
@@ -72,6 +73,7 @@ export default function InboxScreen() {
   return (
     <Screen>
       <PagedList
+        riseIn
         list={list}
         keyOf={(e) => e.id}
         emptyTitle="No emails yet"

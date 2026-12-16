@@ -20,6 +20,7 @@ export default function ActivityScreen() {
   return (
     <Screen>
       <PagedList
+        riseIn
         list={list}
         afterEmailCheck
         keyOf={(e) => String(e.seq)}

@@ -84,6 +84,7 @@ export default function TasksScreen() {
     <Screen>
       <TodayRow />
       <PagedList
+        riseIn
         list={list}
         header={header}
         keyOf={(task) => task.id}

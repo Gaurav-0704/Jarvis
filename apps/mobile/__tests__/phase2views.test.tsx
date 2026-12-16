@@ -592,4 +592,12 @@ describe('#645 review follow-ups', () => {
     expect(screen.getByText('Recent emails show up here after the next check.')).toBeTruthy();
     expect(screen.queryByLabelText('Open Connections')).toBeNull();
   });
+
+  it("an empty Inbox still offers Connections when the Gmail status can't be read (#648 review)", async () => {
+    await mount(<InboxScreen />, {
+      emails: jest.fn(async () => ({ items: [], next_cursor: null })),
+      googleStatus: jest.fn(async () => Promise.reject(new ApiError(500, 'down'))),
+    });
+    expect(await screen.findByLabelText('Open Connections')).toBeTruthy();
+  });
 });

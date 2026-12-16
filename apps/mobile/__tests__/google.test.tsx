@@ -250,6 +250,22 @@ describe('Google callback page', () => {
     expect(replaceState).toHaveBeenCalledWith(null, '', '/app/google-callback');
   });
 
+  it('Back to Settings returns to Settings › Connections, where Gmail is (#648 review)', async () => {
+    atUrl('?code=4%2Fabc&state=st8');
+    const googleCallback = jest.fn(async () => ({
+      connected: true,
+      account: 'owner@example.com',
+      reconnected: false,
+    }));
+    await mount(<GoogleCallbackScreen />, { googleCallback });
+    await waitFor(() => expect(screen.getByText('Connected owner@example.com (read-only).')).toBeTruthy());
+    mockReplace.mockClear();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Back to Settings' }));
+    });
+    expect(mockReplace).toHaveBeenCalledWith(expect.stringMatching(/(^|\/app)\/settings\/connections$/));
+  });
+
   const connected = () =>
     jest.fn(async () => ({ connected: true, account: 'owner@example.com', reconnected: false }));
 

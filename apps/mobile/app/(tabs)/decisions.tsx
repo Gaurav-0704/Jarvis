@@ -16,6 +16,7 @@ export default function DecisionsScreen() {
   return (
     <Screen>
       <PagedList
+        riseIn
         list={list}
         keyOf={(d) => d.id}
         emptyTitle="No decisions logged yet"

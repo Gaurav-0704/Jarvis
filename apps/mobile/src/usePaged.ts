@@ -35,9 +35,9 @@ export interface Paged<T> {
 
 /** Said for an item that no longer exists: retrying can't help (#628). */
 export const REMOVED = 'This was removed.';
-/** Said when an item changed before the action reached it (#628). */
 /** Said when the owner cancels (or lets time out) a passkey check. */
 export const PASSKEY_CANCELLED = 'The passkey check was cancelled, so nothing was changed.';
+/** Said when an item changed before the action reached it (#628). */
 export const CHANGED = 'This was already changed. The list now shows it as it is.';
 
 export function errorText(err: unknown): string {
