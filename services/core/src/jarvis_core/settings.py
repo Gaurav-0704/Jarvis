@@ -141,6 +141,11 @@ class Settings(BaseSettings):
     # The laptop profile sets this: the core then refuses to start without
     # the redactor settings, so the second layer can't be silently off.
     require_redactor: bool = False
+    # The local embedding sidecar for memory search (Phase 13.1b, ADR 0046).
+    # Both set, or neither. Unset (Railway staging, CI): memory searches by
+    # keyword only and new memories wait as pending.
+    embedder_url: str | None = None
+    embedder_token: SecretStr | None = None
     # Per-role model overrides; unset means the default in jarvis_agents.roles.
     # Every model must be in the price table (jarvis_agents.pricing).
     model_router: str | None = None
@@ -275,6 +280,8 @@ class Settings(BaseSettings):
         "anthropic_api_key",
         "redactor_url",
         "redactor_token",
+        "embedder_url",
+        "embedder_token",
         "google_client_id",
         "google_client_secret",
         "google_redirect_uri",
@@ -442,6 +449,7 @@ class Settings(BaseSettings):
             # The SDK reads ANTHROPIC_* variables on its own (ADR 0007).
             check_no_anthropic_env()
         self._check_redactor()
+        self._check_embedder()
         self.role_models()  # raises ValueError for an unpriced or empty model
         self._check_google()
         if self.federation_origin is not None:
@@ -525,6 +533,22 @@ class Settings(BaseSettings):
                 raise RuntimeError(str(exc)) from None
             if len(self.redactor_token.get_secret_value()) < 32:
                 msg = "JARVIS_REDACTOR_TOKEN must be at least 32 characters"
+                raise RuntimeError(msg)
+
+    def _check_embedder(self) -> None:
+        """Both embedder settings or neither; a usable URL; a long token."""
+        if (self.embedder_url is None) != (self.embedder_token is None):
+            msg = "JARVIS_EMBEDDER_URL and JARVIS_EMBEDDER_TOKEN go together"
+            raise RuntimeError(msg)
+        if self.embedder_url is not None and self.embedder_token is not None:
+            from jarvis_core.memory.embedder_client import check_url
+
+            try:
+                check_url(self.embedder_url)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from None
+            if len(self.embedder_token.get_secret_value()) < 32:
+                msg = "JARVIS_EMBEDDER_TOKEN must be at least 32 characters"
                 raise RuntimeError(msg)
 
     def role_models(self) -> RoleModels:

@@ -871,3 +871,60 @@ def test_an_accept_racing_a_forget_on_one_chain_never_deadlocks(
                 .where(MemoryItem.owner_id == owner)
             )
         assert left == 0
+
+
+# --- the pending-vector job (13.1b part 2) ---------------------------------------
+
+
+class _Unique(vectors.HashEmbedder):
+    """A hash embedder under a model name no other test uses, so the job
+    only sees this test's owners."""
+
+    def __init__(self, dims: int = 16) -> None:
+        super().__init__(dims)
+        self.model = f"test-{uuid.uuid4().hex[:8]}/{dims}"
+        self.calls = 0
+
+    def embed(self, texts: Sequence[str], *, query: bool = False) -> vectors.Matrix:
+        self.calls += 1
+        return super().embed(texts, query=query)
+
+
+def test_the_job_embeds_owners_with_memory_on_within_its_budget(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory, owners = committed
+    e = _Unique()
+    with factory() as db, db.begin():
+        on, off = _user(db), _user(db)
+        for n in range(vectors.EMBED_BATCH + 5):
+            _say(db, on, f"memory number {n}")
+        _say(db, off, "kept, then memory turned off")
+        settings = db.get(MemorySettings, off)
+        assert settings is not None
+        settings.enabled = False
+    owners += [on, off]
+    assert vectors.embed_due(factory, e, batches=1) == vectors.EMBED_BATCH
+    assert vectors.embed_due(factory, e, batches=4) == 5
+    assert vectors.embed_due(factory, e) == 0
+    with factory() as db:
+        assert vectors.pending(db, on, e.model) == []
+        assert len(vectors.pending(db, off, e.model)) == 1  # memory off: left alone
+
+
+def test_the_job_stops_quietly_when_the_embedder_is_down(
+    committed: tuple[Factory, list[uuid.UUID]], caplog: pytest.LogCaptureFixture
+) -> None:
+    factory, owners = committed
+    with factory() as db, db.begin():
+        owner = _user(db)
+        _say(db, owner, "calls after 4 pm")
+    owners.append(owner)
+    broken = _Broken()
+    broken.model = f"broken-{uuid.uuid4().hex[:8]}/8"
+    with caplog.at_level(logging.WARNING):
+        assert vectors.embed_due(factory, broken) == 0
+    assert "memory embedding paused" in caplog.text
+    assert "calls after" not in caplog.text  # never the text
+    with factory() as db:
+        assert len(vectors.pending(db, owner, broken.model)) == 1  # still waiting

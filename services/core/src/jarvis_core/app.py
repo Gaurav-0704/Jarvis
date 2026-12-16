@@ -296,6 +296,19 @@ def _monitor_tick(app: FastAPI) -> bool:
     return True
 
 
+def _memory_tick(app: FastAPI) -> None:
+    """Embed pending memories through the local sidecar (Phase 13.1b, ADR
+    0046). Never stops the heartbeat: with the sidecar down, memories wait
+    as pending and search uses keywords."""
+    embedder = getattr(app.state, "embedder", None)
+    if embedder is None:
+        return
+    try:
+        memory_vectors.embed_due(app.state.session_factory, embedder)
+    except Exception as exc:
+        logger.error("memory embedding failed", extra={"error": type(exc).__name__})
+
+
 def _jobs_once(app: FastAPI) -> None:
     daily_ok = True
     try:
@@ -310,6 +323,7 @@ def _jobs_once(app: FastAPI) -> None:
     # After the monitor: this pass's findings can be called about (ADR 0038).
     calls_ok = _escalation_tick(app)
     reminders_ok = _reminder_tick(app)
+    _memory_tick(app)
     if daily_ok and audit_ok and monitor_ok and calls_ok and reminders_ok:
         app.state.worker.beat()  # only completed ticks count (#95)
 
@@ -475,6 +489,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.memory_vector_owner_mb * memory_vectors.MB,
         settings.memory_vector_process_mb * memory_vectors.MB,
     )
+    # The local embedding sidecar (laptop only); None means keyword-only memory.
+    app.state.embedder = None
+    if settings.embedder_url is not None and settings.embedder_token is not None:
+        from jarvis_core.memory.embedder_client import EmbedderClient
+
+        app.state.embedder = EmbedderClient(
+            settings.embedder_url, settings.embedder_token.get_secret_value()
+        )
     _register_error_handlers(app)
     _add_cors(app, settings)
     add_security_headers(app)

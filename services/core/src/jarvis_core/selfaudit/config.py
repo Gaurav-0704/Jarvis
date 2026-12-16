@@ -449,6 +449,7 @@ _DB_DEFAULTS = frozenset({"postgres", "jarvis", "password", "admin", "root"})
 _SECRETS = {
     "bootstrap_token": "JARVIS_BOOTSTRAP_TOKEN",
     "redactor_token": "JARVIS_REDACTOR_TOKEN",
+    "embedder_token": "JARVIS_EMBEDDER_TOKEN",
     "app_role_password": "JARVIS_APP_ROLE_PASSWORD",
     "github_token": "JARVIS_GITHUB_TOKEN",
     "google_client_secret": "JARVIS_GOOGLE_CLIENT_SECRET",
@@ -456,7 +457,7 @@ _SECRETS = {
 }
 # Ours to choose, so a length is required (the others are issued by Google,
 # GitHub or Twilio in their own formats).
-_CHOSEN = ("bootstrap_token", "redactor_token", "app_role_password")
+_CHOSEN = ("bootstrap_token", "redactor_token", "embedder_token", "app_role_password")
 
 
 # "<your token>", "<APP_ROLE_PASSWORD>": a template's blank, not a generated

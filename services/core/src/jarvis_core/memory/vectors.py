@@ -14,7 +14,8 @@ loads each owner once however many queries wait for it.
 
 The embedding model sits behind :class:`Embedder`. CI and tests use
 :class:`HashEmbedder` (deterministic, no model); the real model runs in its
-own sidecar (slice 13.1b part 2). Memories not yet embedded, or any failure
+own sidecar (``services/embedder``, reached through
+:mod:`jarvis_core.memory.embedder_client`). Memories not yet embedded, or any failure
 to embed the question, fall back to keyword search over the blind index, so
 recall never stops because the model is down.
 """
@@ -27,7 +28,7 @@ import logging
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -71,8 +72,11 @@ class Embedder(Protocol):
     """Turns texts into unit-length float32 vectors of ``dims`` values.
     ``model`` names the model and its weights (it is stored per vector)."""
 
-    model: str
-    dims: int
+    @property
+    def model(self) -> str: ...
+
+    @property
+    def dims(self) -> int: ...
 
     def embed(self, texts: Sequence[str], *, query: bool = False) -> Matrix: ...
 
@@ -278,6 +282,50 @@ def embed_pending(
         raise EmbedderError("embed_conflict") from exc
     bump(db, owner_id)
     return len(items)
+
+
+def owners_pending(db: Session, model: str, limit: int = 20) -> list[uuid.UUID]:
+    """Owners with memory on and live memories not yet embedded under
+    ``model`` (at most ``limit``)."""
+    has = (
+        select(MemoryVector.id)
+        .where(MemoryVector.item_id == MemoryItem.id, MemoryVector.model == model)
+        .exists()
+    )
+    query = (
+        select(MemoryItem.owner_id)
+        .join(MemorySettings, MemorySettings.owner_id == MemoryItem.owner_id)
+        .where(MemorySettings.enabled.is_(True), MemoryItem.status.in_(LIVE), ~has)
+        .group_by(MemoryItem.owner_id)
+        .order_by(func.min(MemoryItem.recorded_at))
+        .limit(limit)
+    )
+    return list(db.scalars(query))
+
+
+def embed_due(
+    factory: Callable[[], Session], embedder: Embedder, *, batches: int = 4
+) -> int:
+    """The pending-vector job: up to ``batches`` batches, one owner's oldest
+    pending memories per batch, each in its own transaction. Returns how
+    many memories were embedded. Stops quietly when the embedder is down
+    (memory waits; search uses keywords meanwhile)."""
+    done = 0
+    budget = batches
+    try:
+        with factory() as db:
+            owners = owners_pending(db, embedder.model)
+        for owner_id in owners:
+            while budget > 0:
+                budget -= 1
+                with factory() as db, db.begin():
+                    n = embed_pending(db, owner_id, embedder)
+                done += n
+                if n < EMBED_BATCH:
+                    break  # this owner is done
+    except EmbedderError as exc:
+        logger.warning("memory embedding paused", extra={"error": str(exc)})
+    return done
 
 
 # --- the per-process cache ----------------------------------------------------------
