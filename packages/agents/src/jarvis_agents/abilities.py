@@ -310,6 +310,8 @@ _PASTED_EMAIL = re.compile(
     r"^\s*(?:from|subject|to|date|sent)\s*:"
     r"|^\s*on\b.{0,120}\bwrote\s*:"
     r"|-{2,}\s*forwarded message\s*-{2,}"
+    r"|-{2,}\s*original message\s*-{2,}"
+    r"|^\s*begin forwarded message\s*:"
     r"|^\s*>",
     re.MULTILINE,
 )

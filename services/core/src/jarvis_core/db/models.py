@@ -463,6 +463,10 @@ class Task(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
     title: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # Off the record (Phase 13): nothing in this task is remembered.
+    off_the_record: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="open", server_default="open"
     )
@@ -510,6 +514,11 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    # Quoted material (an email or page the owner pasted in), not the
+    # owner's own words: memory takes it only as a suggestion (Phase 13).
+    pasted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -533,6 +542,7 @@ class Person(Base):
     __table_args__ = (
         CheckConstraint(_in("status", PERSON_STATUSES), name="status_valid"),
         UniqueConstraint("owner_id", "name_hash", name="uq_people_owner_name"),
+        UniqueConstraint("owner_id", "id", name="uq_people_owner_id_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -626,6 +636,8 @@ class Commitment(Base):
             _in("direction", COMMITMENT_DIRECTIONS), name="direction_valid"
         ),
         Index("ix_commitments_owner_status_due", "owner_id", "status", "due"),
+        # Memory links point here by (owner_id, id) (Phase 13, #401 pattern).
+        UniqueConstraint("owner_id", "id", name="uq_commitments_owner_id_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -1014,7 +1026,10 @@ class Decision(Base):
     """A decision with its reasoning and provenance (rule 6)."""
 
     __tablename__ = "decisions"
-    __table_args__ = (Index("ix_decisions_owner_created", "owner_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_decisions_owner_created", "owner_id", "created_at"),
+        UniqueConstraint("owner_id", "id", name="uq_decisions_owner_id_id"),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     owner_id: Mapped[uuid.UUID] = _owner_fk()
@@ -1357,8 +1372,9 @@ class EgressBlock(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
-RECEIPT_SERVICES = ("google",)
-REVOCATION_OUTCOMES = ("revoked", "failed", "not_configured")
+RECEIPT_SERVICES = ("google", "memory")
+# ``not_applicable``: nothing outside the database to revoke (memory).
+REVOCATION_OUTCOMES = ("revoked", "failed", "not_configured", "not_applicable")
 
 
 class DeletionReceipt(Base):
@@ -2216,6 +2232,304 @@ class SharedListChange(Base):
     skipped: Mapped[int | None] = mapped_column(Integer)
 
 
+# --- memory (Phase 13, ADR 0046) ---------------------------------------------
+
+MEMORY_KINDS = (
+    "fact",
+    "preference",
+    "goal",
+    "idea",
+    "decision",
+    "thinking",
+    "routine",
+    "skill",
+    "constraint",
+    "profile_note",
+)
+MEMORY_STATUSES = ("active", "suggested", "superseded")
+MEMORY_TRUST = ("owner_said", "owner_confirmed", "owner_edited", "derived")
+MEMORY_SENSITIVITY = ("normal", "personal", "sensitive")
+MEMORY_TOPICS = ("general", "work", "health", "relationships", "finances")
+MEMORY_ENTITY_KINDS = (
+    "person",
+    "project",
+    "business",
+    "organisation",
+    "place",
+    "topic",
+    "idea",
+)
+MEMORY_RELS = (
+    "about",
+    "involves",
+    "part_of",
+    "decided_in",
+    "because_of",
+    "supersedes",
+    "idea_for",
+    "blocks",
+    "related_to",
+)
+MEMORY_EVENTS = ("created", "superseded", "edited", "accepted", "recalled")
+MEMORY_ACTORS = ("owner", "extractor", "consolidator")
+MEMORY_DIGESTS = ("evening", "off")
+
+
+def _same_owner(source: str, column: str, table: str) -> ForeignKeyConstraint:
+    """A key from ``source.column`` to ``table`` by (owner_id, id): it can
+    only point at a row of the same owner (#401). Deletes cascade."""
+    return ForeignKeyConstraint(
+        ["owner_id", column],
+        [f"{table}.owner_id", f"{table}.id"],
+        name=f"fk_{source}_{column}_same_owner",
+        ondelete="CASCADE",
+    )
+
+
+class MemoryItem(Base):
+    """One remembered statement (Phase 13, ADR 0046).
+
+    Written only through :mod:`jarvis_core.memory.store`, after the write
+    gate (:mod:`jarvis_core.memory.gate`). Never changed in place: a change
+    is a new row that supersedes this one (``supersedes_id``), so history
+    answers "what did I think before". ``valid_from``/``valid_to`` are world
+    time (when it was true); ``recorded_at``/``retired_at`` are when Jarvis
+    learned it and when it stopped counting. Forgetting deletes the row and
+    its whole supersedes chain. ``source_refs`` are the owner's messages or
+    captures it came from (rule 6), or for an accepted suggestion the
+    original untrusted ref; ``user:<id>`` when the owner typed it in.
+    """
+
+    __tablename__ = "memory_items"
+    __table_args__ = (
+        CheckConstraint(_in("kind", MEMORY_KINDS), name="kind_valid"),
+        CheckConstraint(_in("status", MEMORY_STATUSES), name="status_valid"),
+        CheckConstraint(_in("trust", MEMORY_TRUST), name="trust_valid"),
+        CheckConstraint(
+            _in("sensitivity", MEMORY_SENSITIVITY), name="sensitivity_valid"
+        ),
+        CheckConstraint(_in("topic", MEMORY_TOPICS), name="topic_valid"),
+        CheckConstraint("importance BETWEEN 1 AND 5", name="importance_valid"),
+        CheckConstraint(
+            "valid_to IS NULL OR valid_from IS NULL OR valid_to >= valid_from",
+            name="valid_range",
+        ),
+        # Defence in depth behind the write gate: owner trust only from the
+        # owner's own words (typed in, chat messages, captures), and an
+        # inferred or quoted memory is never active until the owner accepts.
+        CheckConstraint(
+            "trust NOT IN ('owner_said', 'owner_edited') OR ("
+            "jsonb_typeof(source_refs) = 'array' "
+            "AND jsonb_array_length(source_refs) > 0 "
+            "AND NOT jsonb_path_exists(source_refs, "
+            '\'$[*] ? (@.type() != "string" || !(@ like_regex '
+            '"^(user|message|capture):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-'
+            "[0-9a-f]{4}-[0-9a-f]{12}$\"))'))",
+            name="owner_trust_sources",
+        ),
+        CheckConstraint(
+            "trust <> 'derived' OR status <> 'active'", name="derived_not_active"
+        ),
+        UniqueConstraint("owner_id", "id", name="uq_memory_items_owner_id_id"),
+        ForeignKeyConstraint(
+            ["owner_id", "supersedes_id"],
+            ["memory_items.owner_id", "memory_items.id"],
+            name="fk_memory_items_supersedes_same_owner",
+        ),
+        Index("ix_memory_items_owner_status_kind", "owner_id", "status", "kind"),
+        Index("ix_memory_items_owner_id_supersedes_id", "owner_id", "supersedes_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    why: Mapped[str | None] = mapped_column(Text)  # sealed
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    trust: Mapped[str] = mapped_column(String(16), nullable=False)
+    importance: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3, server_default="3"
+    )
+    sensitivity: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="normal", server_default="normal"
+    )
+    topic: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="general", server_default="general"
+    )
+    valid_from: Mapped[date | None] = mapped_column(Date)
+    valid_to: Mapped[date | None] = mapped_column(Date)
+    recorded_at: Mapped[datetime] = _created_at()
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    source_refs: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    last_recalled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recall_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class MemoryEntity(Base):
+    """A person, project, place or topic memories link to (Phase 13).
+
+    People stay in ``people``: a ``person`` entity just links that card
+    into the memory graph. Names are sealed and matched by keyed hash
+    (ADR 0009 decision 4), one entity per kind and name per owner."""
+
+    __tablename__ = "memory_entities"
+    __table_args__ = (
+        CheckConstraint(_in("kind", MEMORY_ENTITY_KINDS), name="kind_valid"),
+        UniqueConstraint("owner_id", "id", name="uq_memory_entities_owner_id_id"),
+        UniqueConstraint(
+            "owner_id", "kind", "name_hash", name="uq_memory_entities_owner_kind_name"
+        ),
+        _same_owner("memory_entities", "person_id", "people"),
+        Index("ix_memory_entities_owner_id_person_id", "owner_id", "person_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    name_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+    aliases: Mapped[str | None] = mapped_column(Text)  # sealed, one per line
+    person_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = _created_at()
+
+
+# The columns a link end may use; each end uses exactly one.
+LINK_ENDS = {
+    "from": ("from_item_id", "from_entity_id"),
+    "to": ("to_item_id", "to_entity_id", "to_decision_id", "to_commitment_id"),
+}
+
+
+def _one_of(columns: tuple[str, ...]) -> str:
+    """SQL: exactly one of ``columns`` is set."""
+    terms = (f"(CASE WHEN {c} IS NULL THEN 0 ELSE 1 END)" for c in columns)
+    return " + ".join(terms) + " = 1"
+
+
+class MemoryLink(Base):
+    """A typed edge in the memory graph (Phase 13). Each end is exactly one
+    real, same-owner key, so a delete cascades and no link can point at
+    another owner's row. Later slices add project and episode ends."""
+
+    __tablename__ = "memory_links"
+    __table_args__ = (
+        CheckConstraint(_in("rel", MEMORY_RELS), name="rel_valid"),
+        CheckConstraint(_one_of(LINK_ENDS["from"]), name="one_from"),
+        CheckConstraint(_one_of(LINK_ENDS["to"]), name="one_to"),
+        _same_owner("memory_links", "from_item_id", "memory_items"),
+        _same_owner("memory_links", "from_entity_id", "memory_entities"),
+        _same_owner("memory_links", "to_item_id", "memory_items"),
+        _same_owner("memory_links", "to_entity_id", "memory_entities"),
+        _same_owner("memory_links", "to_decision_id", "decisions"),
+        _same_owner("memory_links", "to_commitment_id", "commitments"),
+        Index("ix_memory_links_owner_id_from_item_id", "owner_id", "from_item_id"),
+        Index("ix_memory_links_owner_id_from_entity_id", "owner_id", "from_entity_id"),
+        Index("ix_memory_links_owner_id_to_item_id", "owner_id", "to_item_id"),
+        Index("ix_memory_links_owner_id_to_entity_id", "owner_id", "to_entity_id"),
+        Index("ix_memory_links_owner_id_to_decision_id", "owner_id", "to_decision_id"),
+        Index(
+            "ix_memory_links_owner_id_to_commitment_id", "owner_id", "to_commitment_id"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    rel: Mapped[str] = mapped_column(String(16), nullable=False)
+    from_item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    from_entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    to_item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    to_entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    to_decision_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    to_commitment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    valid_from: Mapped[date | None] = mapped_column(Date)
+    valid_to: Mapped[date | None] = mapped_column(Date)
+    source_ref: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class MemoryTerm(Base):
+    """One keyed hash of a word in a memory (a blind keyword index, ADR
+    0046): keyword search over sealed text without the text in the
+    database. Leaks how often a hashed word appears, not the word."""
+
+    __tablename__ = "memory_terms"
+    __table_args__ = (
+        _same_owner("memory_terms", "item_id", "memory_items"),
+        UniqueConstraint("item_id", "term_hash", name="uq_memory_terms_item_term"),
+        Index("ix_memory_terms_owner_term", "owner_id", "term_hash"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    term_hash: Mapped[str] = mapped_column(String(80), nullable=False)
+
+
+class MemorySettings(Base):
+    """The owner's memory switches (Phase 13). ``enabled`` is off by
+    default: Jarvis learns nothing until the owner switches memory on."""
+
+    __tablename__ = "memory_settings"
+    __table_args__ = (
+        CheckConstraint(_in("digest", MEMORY_DIGESTS), name="digest_valid"),
+    )
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    auto_save: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    topics_off: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    digest: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="evening", server_default="evening"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class MemoryEvent(Base):
+    """A memory's own history for the Memory screen ("learned 3 Dec, changed
+    9 Dec"): codes only. Goes with the memory when it is forgotten; the
+    tamper-evident record stays the audit log."""
+
+    __tablename__ = "memory_events"
+    __table_args__ = (
+        CheckConstraint(_in("event", MEMORY_EVENTS), name="event_valid"),
+        CheckConstraint(_in("actor", MEMORY_ACTORS), name="actor_valid"),
+        _same_owner("memory_events", "item_id", "memory_items"),
+        Index("ix_memory_events_owner_id_item_id", "owner_id", "item_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    event: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
 sealed.register(Task, "title", "scope", "scope_people")
 sealed.register(
     FederationIdentity,
@@ -2248,6 +2562,8 @@ sealed.register(WebPage, "url", "text", "reading")
 sealed.register(Commitment, "who", "what")
 sealed.register(Person, "name")
 sealed.register(PersonFact, "text")
+sealed.register(MemoryItem, "text", "why")
+sealed.register(MemoryEntity, "name", "aliases")
 sealed.register(GoogleConnection, "account_email", "refresh_token", "access_token")
 sealed.register(OAuthState, "verifier")
 sealed.register(
