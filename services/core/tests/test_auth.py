@@ -66,6 +66,22 @@ def test_bootstrap_creates_owner_and_session(client: TestClient) -> None:
     assert me.json()["device_id"] == session["device_id"]
 
 
+def test_bootstrap_switches_memory_on_for_the_installs_owner(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    """Owner decision D14 (Phase 13): memory is on for the account bootstrap
+    makes, from that moment; every other account keeps the default (off)."""
+    _bootstrap(client, SoftAuthenticator())
+    with migrated_engine.connect() as conn:
+        enabled, since = conn.execute(
+            text(
+                "SELECT s.enabled, s.enabled_at FROM memory_settings s "
+                "JOIN users u ON u.id = s.owner_id"
+            )
+        ).one()
+    assert enabled is True and since is not None
+
+
 @pytest.mark.parametrize("headers", [{}, {"X-Bootstrap-Token": "wrong-token"}])
 def test_bootstrap_requires_token(client: TestClient, headers: dict[str, str]) -> None:
     r = client.post(

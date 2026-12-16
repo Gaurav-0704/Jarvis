@@ -83,6 +83,7 @@ from jarvis_core.db.models import (
 )
 from jarvis_core.google import jobs as google_jobs
 from jarvis_core.jobs import Claimed, Handler
+from jarvis_core.memory import extract as memory_extract
 from jarvis_core.orchestrator import Clock, assistant_name
 from jarvis_core.push import service as push
 from jarvis_core.settings import Settings
@@ -749,6 +750,7 @@ def tick(
         schedule_due(db, at)
         google_jobs.schedule_due(db, at, settings)
         web_research.schedule_due(db)
+        memory_extract.schedule_due(db, at, settings)
         if settings is not None:
             web_research.purge_expired(db, settings.web_page_retention_days, at)
         engineering_filing.sweep(db)
@@ -769,5 +771,6 @@ def run_jobs(
             **execute_job.handlers(settings),
             **web_research.handlers(gateway),
             **federation_reader.handlers(gateway),
+            **memory_extract.handlers(gateway, settings),
         },
     )

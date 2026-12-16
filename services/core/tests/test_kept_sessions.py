@@ -127,7 +127,7 @@ def test_setup_can_keep_and_the_audit_says_so(
             ),
             {"o": r.json()["user_id"]},
         ).scalar_one()
-    assert details == {"kept": True}
+    assert details == {"kept": True, "memory": True}  # D14: memory on (#662)
 
 
 def test_a_kept_session_outlasts_the_idle_limit(

@@ -1,6 +1,6 @@
 # ADR 0046: The memory store and its write gate (Phase 13)
 
-Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, #644, and for the embedding sidecar and model by 13.1b part 2, #656). The design and owner decisions D1-D15 are in `docs/phases/phase-13.md` (decided 2026-12-15). Later slices amend this ADR for vectors (13.1b), extraction (13.2) and recall (13.3).
+Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, #644, for the embedding sidecar and model by 13.1b part 2, #656, and for extraction by 13.2a, #662). The design and owner decisions D1-D15 are in `docs/phases/phase-13.md` (decided 2026-12-15). Later slices amend this ADR for vectors (13.1b), extraction (13.2) and recall (13.3).
 
 ## Context
 - Jarvis forgets everything outside a task thread. The owner asked it to remember what he says: facts, preferences, decisions and their reasons, people, projects and ideas.
@@ -65,9 +65,45 @@ Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, 
       - An unreachable sidecar pauses the run quietly. Any other failure skips that owner only. It never stops the heartbeat.
     - **Model: `intfloat/multilingual-e5-small`** (MIT, 384 dims, the int8 ONNX file), chosen by the D4 eval below over `paraphrase-multilingual-MiniLM-L12-v2` (Apache-2.0). The other candidate stays pinned so the eval can be run again. The sidecar's `EMBEDDER_MODEL` setting switches models; vectors are keyed by model id, so a switch re-embeds and never mixes vectors.
 
+12. **Extraction (13.2a, #662).** A memory is written only by code: a model reads the owner's messages and *proposes* typed ops, and every op goes through the write gate (decision 3) and the store.
+    - **The extractor** (`jarvis_agents.memory_extractor`, prompt `memory_extractor@1`) uses the new `memory` gateway role, Haiku 5.5 by default (D5).
+      - It has no tools. Its answer is strict JSON: `ops[]` of `add`, `supersede` or `conflict`, with closed kinds, sensitivity and topics, capped text, dates, and refs.
+      - A field outside the schema, a wrong type or a control character refuses the whole answer. A well-formed but unusable op is dropped alone, with a reason code.
+      - `link` and `trigger` ops wait for 13.4, with entities and triggers.
+    - **What it sees**, all as quoted data:
+      - the owner's new messages, under `S` refs with their dates;
+      - the assistant's turns between them, under `C` refs, as context only (to resolve "go with option 2");
+      - up to 30 existing memories found by keyword search, under `M` refs;
+      - today's date, the owner's time zone and the topics they switched off.
+    - **Code checks (L0/L1, free)**:
+      - only shown `S` refs may be sources; a `C` ref as a source drops the op; `replaces` must be a shown `M` ref;
+      - a `valid_from` after the newest message cited is dropped;
+      - a capitalised name found in no message, reply or memory shown is dropped (an invented person is a hard fail);
+      - text with no word in common with the owner's cited messages, or with two or more words found only in the assistant's replies, is written as `derived`: at most a suggestion the owner accepts, never auto-saved.
+      - Then the gate: memory on, topic not switched off, sources the owner's own words (pasted or quoted text is a suggestion), DLP.
+    - **`conflict` is held**, not written: the owner's question about it comes with 13.4's conflict handling.
+    - **The scope guard exception (ADR 0011 decision 8).** Extraction is not a task; it runs on its own when the owner has memory on. It writes only its closed list of memory kinds, not a task's scope kinds, so the task scope guard does not cover it. Its own guard is the closed kind list, the owner-only source rule and the topics-off list, all in code.
+    - **When.** A job per chat thread (`memory_extract`), queued by the job tick:
+      - 10 minutes after the thread's last owner message, or at once when 15 are waiting.
+      - "Remember that ..." (English, Hindi and Telugu, both scripts; recognised by code) queues it at once and makes what it cites importance 5.
+      - A per-thread cursor (`memory_cursors`, migration 0056, ids and times only) records what was read. Its `busy_until` keeps two runs off the same messages.
+      - Only messages sent since memory was switched on are read (`memory_settings.enabled_at`), so switching on never sends the whole chat history to the model.
+      - Messages that are only an acknowledgement or emoji are passed over without a model call.
+      - A refused answer passes the batch over (the messages stay in the chat), so a bad answer costs once. A provider error retries the job.
+    - **Never runs**:
+      - for an owner with memory off;
+      - in an off-the-record task;
+      - without a memory budget. `JARVIS_MEMORY_MONTHLY_BUDGET_USD` is unset by default, which means no extraction at all: it fails closed, so memory spends nothing until the owner sets a number (D9 sets $40).
+      - when the memory role's spend this month, plus the call's worst case, would pass that cap.
+
+      The spend guard's day and month caps (ADR 0010) still apply to every call.
+    - **Haiku 5.5's price** has a prompt-size tier: over 100K input tokens, the whole request costs 5×. `jarvis_agents.pricing` prices both the actual cost and the worst-case hold at the tier the prompt reaches.
+    - **D14.** Memory is on for the install's owner (the bootstrap account): set at bootstrap for a new install, and by migration 0056 for an existing one, unless the owner already has memory settings. Every other account keeps the code default, off.
+    - Not in 13.2a: the evening digest with Undo, and the recorded-answer extraction gate (13.2b). Captures as a source come in a later slice; the gate already accepts them.
+
 ## Not decided here
 - The `jarvis-memory-v1` eval set and harness: slice 13.1c.
-- Extraction and its exception to the task scope guard (ADR 0011 decision 8): slice 13.2.
+- The evening digest with Undo, and the recorded-answer extraction gate: slice 13.2b.
 - Raw message chunks, episodes and recall, including how vectors, keywords, entities and recency are blended: slice 13.3. Their forget rules follow decision 6.
 - Triggers: slice 13.4.
 

@@ -64,6 +64,7 @@ from jarvis_core.db.models import (
     AuthChallenge,
     AuthSession,
     Device,
+    MemorySettings,
     PushSubscription,
     User,
     UserSettings,
@@ -349,6 +350,9 @@ def bootstrap_verify(
     db.add(User(id=user_id, owner_id=user_id, display_name=row.data["display_name"]))
     db.flush()
     db.add(UserSettings(owner_id=user_id))
+    # Owner decision D14 (Phase 13): memory is on for the install's owner
+    # from the start. Every other account keeps the code default (off).
+    db.add(MemorySettings(owner_id=user_id, enabled=True, enabled_at=datetime.now(UTC)))
     device = _add_device(db, user_id, row.data["device_name"], verified)
     session = _issue_session(db, settings, device, jkt=jkt, kept=kept)
     audit.append(
@@ -357,7 +361,7 @@ def bootstrap_verify(
         actor=f"user:{user_id}",
         action="auth.owner.bootstrap",
         target=Ref.of("device", device.id),
-        details={"kept": kept},
+        details={"kept": kept, "memory": True},
     )
     return session
 
