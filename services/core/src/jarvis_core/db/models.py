@@ -2516,8 +2516,9 @@ class MemoryVector(Base):
 class MemorySettings(Base):
     """The owner's memory switches (Phase 13). ``enabled`` is off by
     default: Jarvis learns nothing until the owner switches memory on.
-    ``generation`` counts every change to the owner's memories and vectors;
-    a vector cache whose generation differs reloads before it answers."""
+    ``generation`` counts every change to the owner's memories and vectors
+    and ``vector_token`` is replaced by a random one with it; a vector cache
+    whose pair differs reloads before it answers."""
 
     __tablename__ = "memory_settings"
     __table_args__ = (
@@ -2543,6 +2544,9 @@ class MemorySettings(Base):
     )
     generation: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default="0"
+    )
+    vector_token: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

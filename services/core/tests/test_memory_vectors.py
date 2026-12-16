@@ -5,15 +5,19 @@ benchmark's pass/fail logic."""
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 import pytest
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+from jarvis_core.db import sealed
 from jarvis_core.db.models import MemoryItem, MemorySettings, MemoryVector, User
 from jarvis_core.memory import benchmark, gate, store, vectors
 
@@ -158,22 +162,6 @@ def test_bump_creates_the_settings_row_with_memory_off(db: Session) -> None:
     assert settings is not None and settings.enabled is False
 
 
-def test_cache_reloads_only_when_the_generation_moves(db: Session) -> None:
-    owner = _user(db)
-    e = vectors.HashEmbedder(32)
-    tea = _say(db, owner, "I like green tea in the morning")
-    _say(db, owner, "Pricing for Acme is per seat")
-    vectors.embed_pending(db, owner, e)
-    cache = vectors.VectorCache()
-    q = e.embed(["green tea"], query=True)[0]
-    assert cache.nearest(db, owner, e.model, q, 1)[0][0] == tea.id
-    cache.nearest(db, owner, e.model, q, 1)
-    assert cache.loads == 1  # warm
-    store.forget(db, owner, tea.id, who="user")
-    assert tea.id not in [i for i, _ in cache.nearest(db, owner, e.model, q, 5)]
-    assert cache.loads == 2
-
-
 def test_supersede_hides_the_old_version_from_every_cache(db: Session) -> None:
     owner = _user(db)
     e = vectors.HashEmbedder(32)
@@ -207,22 +195,6 @@ def test_owners_never_see_each_others_vectors(db: Session) -> None:
     q = e.embed(["bank"], query=True)[0]
     assert cache.nearest(db, b, e.model, q, 5) == []
     assert len(cache.nearest(db, a, e.model, q, 5)) == 1
-
-
-def test_cache_keeps_a_few_owners_only(db: Session) -> None:
-    e = vectors.HashEmbedder(16)
-    cache = vectors.VectorCache(max_owners=2)
-    owners = [_user(db) for _ in range(3)]
-    for o in owners:
-        _say(db, o, "I like tea")
-        vectors.embed_pending(db, o, e)
-        cache.loaded(db, o, e.model)
-    assert cache.loads == 3
-    cache.loaded(db, owners[0], e.model)  # evicted, so loaded again
-    assert cache.loads == 4
-    cache.drop(owners[0])
-    cache.loaded(db, owners[0], e.model)
-    assert cache.loads == 5
 
 
 # --- search ------------------------------------------------------------------------
@@ -282,10 +254,12 @@ def test_benchmark_fails_on_any_limit() -> None:
         vectors=50_000,
         dims=384,
         cold_load_s=1.0,
+        reload_s=1.0,
         warm_p50_ms=5.0,
         warm_p95_ms=10.0,
         matrix_mb=73.2,
         rss_delta_mb=80.0,
+        peak_rss_delta_mb=85.0,
         invalidation_checks=100,
         invalidation_failures=0,
         ram_limit_mb=100.0,
@@ -295,12 +269,13 @@ def test_benchmark_fails_on_any_limit() -> None:
 
     assert not replace(ok, cold_load_s=2.5).passed
     assert not replace(ok, warm_p95_ms=51.0).passed
-    assert not replace(ok, rss_delta_mb=120.0).passed
+    assert not replace(ok, reload_s=2.1).passed
+    assert not replace(ok, peak_rss_delta_mb=120.0).passed  # the peak counts
+    assert not replace(ok, peak_rss_delta_mb=None, rss_delta_mb=120.0).passed
     assert not replace(ok, invalidation_failures=1).passed
 
 
 def test_open_column_streams_only_sealed_columns(db: Session) -> None:
-    from jarvis_core.db import sealed
     from jarvis_guardian.crypto import CryptoError
 
     owner = _user(db)
@@ -336,3 +311,401 @@ def test_open_column_streams_only_sealed_columns(db: Session) -> None:
                 db, MemoryVector, "vector", MemoryVector.owner_id == owner
             )
         )
+
+
+# --- committed state (what other workers see) --------------------------------------
+
+Factory = sessionmaker[Session]
+
+
+@pytest.fixture
+def committed(migrated_engine: Engine) -> Iterator[tuple[Factory, list[uuid.UUID]]]:
+    """Sessions that really commit, as separate workers do; the owners made
+    are deleted afterwards."""
+    factory = sessionmaker(migrated_engine)
+    owners: list[uuid.UUID] = []
+    yield factory, owners
+    with factory() as db, db.begin():
+        db.execute(delete(User).where(User.id.in_(owners)))
+
+
+def _owner(
+    committed: tuple[Factory, list[uuid.UUID]],
+    texts: Sequence[str],
+    embedder: vectors.Embedder,
+) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    factory, owners = committed
+    with factory() as db, db.begin():
+        owner = _user(db)
+        ids = [_say(db, owner, t).id for t in texts]
+        vectors.embed_pending(db, owner, embedder)
+    owners.append(owner)
+    return owner, ids
+
+
+def test_cache_reloads_only_when_the_state_moves(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, (tea, _) = _owner(
+        committed,
+        ["I like green tea in the morning", "Pricing for Acme is per seat"],
+        e,
+    )
+    cache = vectors.VectorCache()
+    q = e.embed(["green tea"], query=True)[0]
+    with factory() as db:
+        assert cache.nearest(db, owner, e.model, q, 1)[0][0] == tea
+        cache.nearest(db, owner, e.model, q, 1)
+    assert cache.loads == 1  # warm
+    with factory() as db, db.begin():
+        store.forget(db, owner, tea, who="user")
+    with factory() as db:
+        assert tea not in [i for i, _ in cache.nearest(db, owner, e.model, q, 5)]
+    assert cache.loads == 2
+
+
+def test_uncommitted_writes_never_fill_the_shared_cache(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, _ = _owner(committed, ["I like tea"], e)
+    cache = vectors.VectorCache()
+    with factory() as db:
+        _say(db, owner, "I like coffee")  # uncommitted
+        cache.loaded(db, owner, e.model)
+        assert cache.nbytes == 0  # loaded for itself, not kept
+        db.rollback()
+        cache.loaded(db, owner, e.model)  # clean again: now it is kept
+        assert cache.nbytes > 0
+
+
+def test_a_rolled_back_change_cant_alias_a_later_one(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    """ABA: a rolled-back bump and a later committed one reach the same
+    generation; the random token still tells them apart."""
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, (old,) = _owner(committed, ["I prefer morning meetings"], e)
+    cache = vectors.VectorCache()
+    q = e.embed(["morning meetings"], query=True)[0]
+    with factory() as db:
+        start = vectors.state(db, owner)
+        cache.loaded(db, owner, e.model)
+    # A worker's change that rolls back: the same generation number again
+    # later. Forge the worst case, a cache entry holding exactly that number.
+    with factory() as db:
+        vectors.bump(db, owner)
+        forged = (vectors.state(db, owner)[0], start[1])
+        db.rollback()
+    with cache._lock:
+        key = (owner, e.model)
+        cache._owners[key] = vectors._Loaded(
+            forged,
+            cache._owners[key].ids,
+            cache._owners[key].statuses,
+            cache._owners[key].matrix,
+            cache._owners[key].nbytes,
+        )
+    with factory() as db, db.begin():
+        store.supersede(
+            db,
+            owner,
+            old,
+            gate.Proposed(kind="preference", text="evenings now"),
+            "owner",
+            who="user",
+        )
+    with factory() as db:
+        assert vectors.state(db, owner)[0] == forged[0]  # same number...
+        got = [i for i, _ in cache.nearest(db, owner, e.model, q, 5)]
+    assert old not in got  # ...but a new token, so it reloaded
+
+
+def test_rollback_then_supersede_then_search_is_never_stale(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, (old,) = _owner(committed, ["I prefer morning meetings"], e)
+    cache = vectors.VectorCache()
+    q = e.embed(["morning meetings"], query=True)[0]
+    with factory() as db:  # a change that searches, then rolls back
+        _say(db, owner, "I like tea")
+        assert old in [i for i, _ in cache.nearest(db, owner, e.model, q, 5)]
+        db.rollback()
+    with factory() as db, db.begin():
+        store.supersede(
+            db,
+            owner,
+            old,
+            gate.Proposed(kind="preference", text="evenings now"),
+            "owner",
+            who="user",
+        )
+    with factory() as db:
+        assert old not in [i for i, _ in cache.nearest(db, owner, e.model, q, 5)]
+        got = vectors.search(db, owner, "morning meetings", e, k=5, cache=cache)
+    assert old not in [i.id for i in got]
+
+
+def test_concurrent_searches_load_once(
+    committed: tuple[Factory, list[uuid.UUID]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, _ = _owner(committed, ["I like tea", "I like coffee"], e)
+    cache = vectors.VectorCache()
+    real = sealed.open_column
+
+    def slow(*a: object, **kw: object) -> Iterator[tuple[object, ...]]:
+        time.sleep(0.3)  # every waiting query arrives during the load
+        yield from real(*a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sealed, "open_column", slow)
+    q = e.embed(["tea"], query=True)[0]
+    results: list[int] = []
+
+    def ask() -> None:
+        with factory() as db:
+            results.append(len(cache.nearest(db, owner, e.model, q, 5)))
+
+    threads = [threading.Thread(target=ask) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [2] * 8
+    assert cache.loads == 1
+
+
+def test_a_write_during_a_load_is_seen_by_the_next_query(
+    committed: tuple[Factory, list[uuid.UUID]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, _ = _owner(committed, ["I like tea"], e)
+    cache = vectors.VectorCache()
+    real = sealed.open_column
+    added: list[uuid.UUID] = []
+
+    def racing(*a: object, **kw: object) -> Iterator[tuple[object, ...]]:
+        if not added:  # another worker commits a new memory mid-load
+            with factory() as other, other.begin():
+                added.append(_say(other, owner, "green tea at night").id)
+                vectors.embed_pending(other, owner, e)
+        yield from real(*a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sealed, "open_column", racing)
+    q = e.embed(["green tea at night"], query=True)[0]
+    with factory() as db:
+        cache.nearest(db, owner, e.model, q, 5)  # loaded with the state before
+    monkeypatch.setattr(sealed, "open_column", real)
+    with factory() as db:
+        got = [i for i, _ in cache.nearest(db, owner, e.model, q, 5)]
+    assert added[0] in got and cache.loads == 2
+
+
+def test_byte_caps(committed: tuple[Factory, list[uuid.UUID]]) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)  # 128 bytes a vector
+    a, _ = _owner(committed, ["green tea", "black tea", "white tea"], e)
+    b, _ = _owner(committed, ["green tea"], e)
+    c, _ = _owner(committed, ["green tea"], e)
+    small = vectors.VectorCache(owner_bytes=256, process_bytes=256)
+    with factory() as db:
+        with pytest.raises(vectors.CacheLimitError):
+            small.loaded(db, a, e.model)  # 384 bytes > 256
+        # Search still answers, by keyword.
+        got = vectors.search(db, a, "green tea", e, k=5, cache=small)
+        assert len(got) >= 1
+        small.loaded(db, b, e.model)
+        small.loaded(db, c, e.model)  # 128 + 128 fits; b stays
+        assert small.nbytes == 256
+    with pytest.raises(ValueError):
+        vectors.VectorCache(owner_bytes=512, process_bytes=256)
+
+
+def test_process_cap_drops_the_least_recently_used(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owners = [_owner(committed, ["green tea"], e)[0] for _ in range(3)]
+    cache = vectors.VectorCache(owner_bytes=128, process_bytes=256)
+    with factory() as db:
+        for o in owners:
+            cache.loaded(db, o, e.model)
+        assert cache.loads == 3 and cache.nbytes == 256
+        cache.loaded(db, owners[0], e.model)  # dropped first, so loaded again
+        assert cache.loads == 4
+        cache.loaded(db, owners[2], e.model)  # kept
+        assert cache.loads == 4
+
+
+def test_a_corrupt_vector_is_skipped_and_logged_by_id(
+    committed: tuple[Factory, list[uuid.UUID]], caplog: pytest.LogCaptureFixture
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, (tea, coffee) = _owner(committed, ["I like tea", "I like coffee"], e)
+    with factory() as db, db.begin():
+        bad = db.execute(
+            text("SELECT id FROM memory_vectors WHERE item_id = :i"), {"i": coffee}
+        ).scalar_one()
+        db.execute(  # tea's token on coffee's row: the binding refuses it
+            text(
+                "UPDATE memory_vectors SET vector = (SELECT vector FROM "
+                "memory_vectors WHERE item_id = :t) WHERE id = :b"
+            ),
+            {"t": tea, "b": bad},
+        )
+    cache = vectors.VectorCache()
+    with caplog.at_level(logging.WARNING), factory() as db:
+        ids, _, _ = cache.loaded(db, owner, e.model)
+        got = vectors.search(db, owner, "coffee", e, k=5, cache=cache)
+    assert ids == [tea]
+    assert coffee in [i.id for i in got]  # keywords still find it
+    logged = [r.getMessage() for r in caplog.records if r.name == vectors.__name__]
+    assert logged == [f"memory vector unreadable, skipped: {bad}"]
+
+
+def test_forget_all_drops_the_matrix_here(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, _ = _owner(committed, ["I like tea"], e)
+    with factory() as db:
+        vectors.CACHE.loaded(db, owner, e.model)
+    assert any(k[0] == owner for k in vectors.CACHE._owners)
+    with factory() as db, db.begin():
+        store.forget_all(db, owner, who="user")
+    assert not any(k[0] == owner for k in vectors.CACHE._owners)
+
+
+def test_embed_pending_batches_for_one_owner_take_turns(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(16)
+    owner, _ = _owner(committed, [], e)
+    with factory() as db, db.begin():
+        for n in range(4):
+            _say(db, owner, f"memory number {n}")
+    done: list[int] = []
+    with factory() as one:
+        assert vectors.embed_pending(one, owner, e, limit=2) == 2
+
+        def second() -> None:
+            with factory() as two, two.begin():
+                done.append(vectors.embed_pending(two, owner, e, limit=4))
+
+        worker = threading.Thread(target=second)
+        worker.start()
+        time.sleep(0.3)
+        assert done == []  # waits for the first batch
+        one.commit()
+        worker.join(10)
+    assert done == [2]  # took only what the first left
+    with factory() as db:
+        assert vectors.pending(db, owner, e.model) == []
+
+
+def test_a_forget_during_a_batch_waits_then_wins(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(16)
+    owner, _ = _owner(committed, [], e)
+    with factory() as db, db.begin():
+        tea = _say(db, owner, "I like tea").id
+    errors: list[BaseException] = []
+    with factory() as batch:
+        assert vectors.embed_pending(batch, owner, e) == 1
+
+        def forget() -> None:
+            try:
+                with factory() as db, db.begin():
+                    store.forget(db, owner, tea, who="user")
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=forget)
+        worker.start()
+        time.sleep(0.3)
+        batch.commit()
+        worker.join(10)
+    assert errors == [] and not worker.is_alive()
+    with factory() as db:
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(MemoryVector)
+                .where(MemoryVector.owner_id == owner)
+            )
+            == 0
+        )
+
+
+def test_a_store_conflict_is_an_embedder_error(
+    db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = _user(db)
+    item = _say(db, owner, "I like tea")
+    e = vectors.HashEmbedder(16)
+    vectors.embed_pending(db, owner, e)
+    # A second worker that saw the memory as pending before the first stored.
+    monkeypatch.setattr(vectors, "pending", lambda *a, **kw: [item])
+    with pytest.raises(vectors.EmbedderError, match="embed_conflict"):
+        vectors.embed_pending(db, owner, e)
+    assert db.scalar(select(func.count()).select_from(MemoryVector)) is not None
+
+
+def test_benchmark_refuses_anything_but_a_local_test_database() -> None:
+    ok = "postgresql+psycopg://u@localhost:5432/jarvis_test"
+    assert benchmark.check_target(ok, deployed=False) is None
+    assert (
+        benchmark.check_target(
+            "postgresql+psycopg://u@jarvis-testdb-f/jarvis_test", deployed=False
+        )
+        is None
+    )
+    assert benchmark.check_target(ok, deployed=True)
+    assert benchmark.check_target(
+        "postgresql+psycopg://u@localhost/jarvis", deployed=False
+    )
+    assert benchmark.check_target(
+        "postgresql+psycopg://u@db.railway.internal/jarvis_test", deployed=False
+    )
+
+
+def test_a_reload_never_holds_the_old_matrix(
+    committed: tuple[Factory, list[uuid.UUID]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gc
+    import weakref
+
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, _ = _owner(committed, ["I like tea"], e)
+    cache = vectors.VectorCache()
+    with factory() as db:
+        old = weakref.ref(cache.loaded(db, owner, e.model)[2].base)
+    with factory() as db, db.begin():
+        _say(db, owner, "I like coffee")
+    alive: list[bool] = []
+    real = cache._load
+
+    def check(*a: object, **kw: object) -> object:
+        gc.collect()
+        alive.append(old() is not None)
+        return real(*a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cache, "_load", check)
+    with factory() as db:
+        cache.loaded(db, owner, e.model)
+    assert alive == [False]

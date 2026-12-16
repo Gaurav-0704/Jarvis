@@ -4,8 +4,10 @@ slice 13.1b, ADR 0046, D2 option (a)).
 ``memory_vectors``: one sealed float32 vector per memory and embedding
 model, keyed to the memory by ``(owner_id, item_id)`` so it can only point
 at the same owner's memory, and deleted with it.
-``memory_settings.generation``: bumped by every memory or vector write; a
-vector cache whose generation differs reloads before it answers.
+``memory_settings.generation`` and ``vector_token``: bumped (the token made
+random) by every memory or vector write; a vector cache whose pair differs
+reloads before it answers. The token stops a rolled-back change and a later
+one from looking the same.
 
 Revision ID: 0055
 Revises: 0054
@@ -71,9 +73,13 @@ def upgrade() -> None:
         "memory_settings",
         sa.Column("generation", sa.BigInteger(), server_default="0", nullable=False),
     )
+    op.add_column(
+        "memory_settings", sa.Column("vector_token", sa.UUID(), nullable=True)
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("memory_settings", "vector_token")
     op.drop_column("memory_settings", "generation")
     op.drop_index("ix_memory_vectors_owner_model", table_name="memory_vectors")
     op.drop_index(op.f("ix_memory_vectors_owner_id"), table_name="memory_vectors")

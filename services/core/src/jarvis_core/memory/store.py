@@ -376,6 +376,7 @@ def forget_all(db: Session, owner_id: uuid.UUID, *, who: str) -> DeletionReceipt
         .where(MemoryLink.owner_id == owner_id)
     )
     words, vecs = _delete_items(db, owner_id, ids)
+    vectors.CACHE.drop(owner_id)  # free this process's matrix now
     entities = len(
         db.execute(
             delete(MemoryEntity)

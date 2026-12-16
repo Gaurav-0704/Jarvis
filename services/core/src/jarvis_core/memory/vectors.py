@@ -4,9 +4,13 @@ Vectors are sealed at rest like memory text (``memory_vectors.vector``):
 nothing readable, and nothing that inverts back to the text, sits in the
 database. To search, each process keeps one owner's vectors decrypted in
 memory (a ``numpy`` matrix, brute-force cosine), and checks the owner's
-``memory_settings.generation`` before every query: every memory or vector
-write bumps it (:func:`bump`), so after a forget or supersede no process
-answers from a stale matrix. The cache holds a few owners at most.
+``memory_settings`` generation and token before every query: every memory
+or vector write bumps both (:func:`bump`), so after a forget or supersede
+no process answers from a stale matrix. The token is random, so a rolled
+back change can't make a later one look the same (no ABA), and a session
+with its own uncommitted memory writes never fills the shared cache. The
+cache holds a few owners, within a byte cap per owner and per process, and
+loads each owner once however many queries wait for it.
 
 The embedding model sits behind :class:`Embedder`. CI and tests use
 :class:`HashEmbedder` (deterministic, no model); the real model runs in its
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import threading
 import uuid
 from collections import OrderedDict
@@ -28,8 +33,9 @@ from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from jarvis_core.db import sealed
@@ -40,10 +46,24 @@ Matrix = NDArray[np.float32]
 LIVE = ("active", "suggested")
 MAX_OWNERS = 4  # decrypted matrices kept per process
 EMBED_BATCH = 32
+MB = 2**20
+# Byte caps (Settings: memory_vector_owner_mb, memory_vector_process_mb).
+# 160 MB holds 50,000 vectors at 768 dims; two such owners per process.
+OWNER_BYTES = 160 * MB
+PROCESS_BYTES = 320 * MB
+_DIRTY = "jarvis_memory_dirty_owners"  # Session.info: owners written, uncommitted
+
+logger = logging.getLogger(__name__)
 
 
 class EmbedderError(RuntimeError):
-    """The embedder could not produce vectors (down, refused, malformed)."""
+    """The embedder could not produce vectors (down, refused, malformed), or
+    they could not be stored (a concurrent writer got there first)."""
+
+
+class CacheLimitError(RuntimeError):
+    """One owner's vectors don't fit the per-owner byte cap: search falls
+    back to keywords for that owner."""
 
 
 class Embedder(Protocol):
@@ -96,53 +116,92 @@ def decode(value: str, dims: int) -> Matrix:
     return np.frombuffer(raw, dtype="<f4").astype(np.float32)
 
 
+State = tuple[int, uuid.UUID | None]
+
+
 def bump(db: Session, owner_id: uuid.UUID) -> int:
-    """Count one change to this owner's memories; returns the new
-    generation. Creates the settings row (memory still off) if missing."""
+    """Count one change to this owner's memories: the generation goes up
+    and the token is replaced by a random one. Returns the new generation.
+    Creates the settings row (memory still off) if missing. Marks the
+    session as holding uncommitted writes for this owner until it commits
+    or rolls back, so its reads never fill the shared cache."""
     stmt = (
         pg_insert(MemorySettings)
-        .values(owner_id=owner_id, generation=1)
+        .values(owner_id=owner_id, generation=1, vector_token=func.gen_random_uuid())
         .on_conflict_do_update(
             index_elements=[MemorySettings.owner_id],
-            set_={"generation": MemorySettings.generation + 1},
+            set_={
+                "generation": MemorySettings.generation + 1,
+                "vector_token": func.gen_random_uuid(),
+            },
         )
         .returning(MemorySettings.generation)
     )
+    db.info.setdefault(_DIRTY, set()).add(owner_id)
     return int(db.execute(stmt).scalar_one())
+
+
+def state(db: Session, owner_id: uuid.UUID) -> State:
+    """The owner's current (generation, token); (0, None) before any change
+    or once the account is gone."""
+    row = db.execute(
+        select(MemorySettings.generation, MemorySettings.vector_token).where(
+            MemorySettings.owner_id == owner_id
+        )
+    ).first()
+    return (0, None) if row is None else (int(row[0]), row[1])
 
 
 def generation(db: Session, owner_id: uuid.UUID) -> int:
     """The owner's current generation (0 before any change)."""
-    value = db.scalar(
-        select(MemorySettings.generation).where(MemorySettings.owner_id == owner_id)
-    )
-    return int(value or 0)
+    return state(db, owner_id)[0]
+
+
+def _clean(session: Session, *_: object) -> None:
+    session.info.pop(_DIRTY, None)
+
+
+event.listen(Session, "after_commit", _clean)
+event.listen(Session, "after_rollback", _clean)
+
+
+def _dirty(db: Session, owner_id: uuid.UUID) -> bool:
+    return owner_id in db.info.get(_DIRTY, ())
 
 
 # --- the pending queue ------------------------------------------------------------
 
 
 def pending(
-    db: Session, owner_id: uuid.UUID, model: str, limit: int = EMBED_BATCH
+    db: Session,
+    owner_id: uuid.UUID,
+    model: str,
+    limit: int = EMBED_BATCH,
+    *,
+    lock: bool = False,
 ) -> list[MemoryItem]:
-    """Live memories with no vector under ``model`` yet, oldest first."""
+    """Live memories with no vector under ``model`` yet, oldest first. With
+    ``lock``, the rows are locked for this transaction and rows another
+    worker holds are skipped, so two workers never embed the same memory
+    and a forget waits for the batch instead of racing it."""
     has = (
         select(MemoryVector.id)
         .where(MemoryVector.item_id == MemoryItem.id, MemoryVector.model == model)
         .exists()
     )
-    return list(
-        db.scalars(
-            select(MemoryItem)
-            .where(
-                MemoryItem.owner_id == owner_id,
-                MemoryItem.status.in_(LIVE),
-                ~has,
-            )
-            .order_by(MemoryItem.recorded_at, MemoryItem.id)
-            .limit(limit)
+    query = (
+        select(MemoryItem)
+        .where(
+            MemoryItem.owner_id == owner_id,
+            MemoryItem.status.in_(LIVE),
+            ~has,
         )
+        .order_by(MemoryItem.recorded_at, MemoryItem.id)
+        .limit(limit)
     )
+    if lock:
+        query = query.with_for_update(skip_locked=True, of=MemoryItem)
+    return list(db.scalars(query))
 
 
 def embed_pending(
@@ -150,8 +209,20 @@ def embed_pending(
 ) -> int:
     """Embed up to ``limit`` pending memories (text and reason) and store
     their sealed vectors. Returns how many. Raises :class:`EmbedderError`
-    (nothing is written) when the embedder fails or answers wrongly."""
-    items = pending(db, owner_id, embedder.model, limit)
+    and writes nothing when the embedder fails or answers wrongly, or when
+    the vectors can't be stored (another writer stored one first); the
+    caller's session stays usable.
+
+    Locks: the owner's settings row first, then the batch with SKIP LOCKED.
+    A forget locks its memory and then the settings row, so it waits for
+    this batch to commit; this never waits while holding a memory, so the
+    two can't deadlock. Two batches for one owner run one after the other."""
+    db.execute(
+        select(MemorySettings.owner_id)
+        .where(MemorySettings.owner_id == owner_id)
+        .with_for_update()
+    )
+    items = pending(db, owner_id, embedder.model, limit, lock=True)
     if not items:
         return 0
     try:
@@ -162,17 +233,21 @@ def embed_pending(
         raise EmbedderError("embed_failed") from exc
     if vectors.shape != (len(items), embedder.dims) or not np.isfinite(vectors).all():
         raise EmbedderError("embed_shape")
-    for item, vector in zip(items, normalise(vectors), strict=True):
-        db.add(
-            MemoryVector(
-                owner_id=owner_id,
-                item_id=item.id,
-                model=embedder.model,
-                dims=embedder.dims,
-                vector=encode(vector),
-            )
-        )
-    db.flush()
+    try:
+        with db.begin_nested():
+            for item, vector in zip(items, normalise(vectors), strict=True):
+                db.add(
+                    MemoryVector(
+                        owner_id=owner_id,
+                        item_id=item.id,
+                        model=embedder.model,
+                        dims=embedder.dims,
+                        vector=encode(vector),
+                    )
+                )
+            db.flush()
+    except IntegrityError as exc:
+        raise EmbedderError("embed_conflict") from exc
     bump(db, owner_id)
     return len(items)
 
@@ -182,92 +257,158 @@ def embed_pending(
 
 @dataclass(frozen=True)
 class _Loaded:
-    generation: int
+    state: State | None  # None: newer rows were seen, reload on the next query
     ids: list[uuid.UUID]
     statuses: NDArray[np.str_]
     matrix: Matrix
+    nbytes: int
+
+
+def _bad_row(vector_id: object) -> None:
+    logger.warning("memory vector unreadable, skipped: %s", vector_id)
 
 
 class VectorCache:
-    """Decrypted vector matrices for a few owners, per process. Every query
-    first reads the owner's generation; on any difference the matrix is
-    reloaded (and decrypted) before answering."""
+    """Decrypted vector matrices for a few owners, per process.
 
-    def __init__(self, max_owners: int = MAX_OWNERS) -> None:
+    - Every query first reads the owner's (generation, token); on any
+      difference the matrix is reloaded before answering.
+    - A session with uncommitted memory writes for the owner loads for
+      itself and never fills the shared cache.
+    - One load per (owner, model) at a time: queries arriving meanwhile wait
+      for it and use its result (single flight).
+    - Byte caps: an owner whose matrix would pass ``owner_bytes`` is refused
+      (:class:`CacheLimitError`, search uses keywords); past
+      ``process_bytes`` the least recently used owners are dropped.
+    - The stale matrix is dropped before a reload, so a reload never holds
+      two copies.
+    - A vector that doesn't open or decode is skipped and logged by id.
+    """
+
+    def __init__(
+        self,
+        max_owners: int = MAX_OWNERS,
+        owner_bytes: int = OWNER_BYTES,
+        process_bytes: int = PROCESS_BYTES,
+    ) -> None:
         self._max = max_owners
         self._lock = threading.Lock()
         self._owners: OrderedDict[tuple[uuid.UUID, str], _Loaded] = OrderedDict()
+        self._flights: dict[tuple[uuid.UUID, str], threading.Lock] = {}
         self.loads = 0
+        self.configure(owner_bytes, process_bytes)
 
-    def _load(self, db: Session, owner_id: uuid.UUID, model: str, gen: int) -> _Loaded:
+    def configure(self, owner_bytes: int, process_bytes: int) -> None:
+        """Set the byte caps (the owner cap can't pass the process cap)."""
+        if not 0 < owner_bytes <= process_bytes:
+            raise ValueError("need 0 < owner_bytes <= process_bytes")
+        self.owner_bytes = owner_bytes
+        self.process_bytes = process_bytes
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes of decrypted matrices held now."""
+        with self._lock:
+            return sum(e.nbytes for e in self._owners.values())
+
+    def _load(self, db: Session, owner_id: uuid.UUID, model: str, st: State) -> _Loaded:
+        mine = (MemoryVector.owner_id == owner_id, MemoryVector.model == model)
+        count, dims = db.execute(
+            select(func.count(), func.max(MemoryVector.dims)).where(*mine)
+        ).one()
+        count = int(count or 0)
+        self.loads += 1
+        if not count:
+            empty = np.empty((0, 1), dtype=np.float32)
+            return _Loaded(st, [], np.array([], dtype=np.str_), empty, 0)
+        need = count * int(dims) * 4
+        if need > self.owner_bytes:
+            raise CacheLimitError("owner_bytes")
         status = {
-            item_id: state
-            for item_id, state in db.execute(
+            item_id: s
+            for item_id, s in db.execute(
                 select(MemoryItem.id, MemoryItem.status).where(
                     MemoryItem.owner_id == owner_id
                 )
             )
         }
+        # Preallocated from the count and filled in place: one copy at most.
+        matrix: Matrix = np.empty((count, int(dims)), dtype=np.float32)
+        ids: list[uuid.UUID] = []
+        statuses: list[str] = []
+        complete = True
         rows = sealed.open_column(
             db,
             MemoryVector,
             "vector",
-            MemoryVector.owner_id == owner_id,
-            MemoryVector.model == model,
+            *mine,
             extra=("item_id", "dims"),
+            on_error=_bad_row,
         )
-        # Filled in place (no second copy at its peak); grown if rows arrive
-        # between the count and the read.
-        expected = db.scalar(
-            select(func.count())
-            .select_from(MemoryVector)
-            .where(MemoryVector.owner_id == owner_id, MemoryVector.model == model)
-        )
-        matrix: Matrix | None = None
-        ids: list[uuid.UUID] = []
-        statuses: list[str] = []
-        for _, item_id, dims, plain in rows:
+        for vector_id, item_id, row_dims, plain in rows:
             if item_id not in status:
-                continue  # its memory went after the status read: skip it
-            if matrix is None:
-                matrix = np.empty((max(int(expected or 0), 1), dims), dtype=np.float32)
-            elif dims != matrix.shape[1]:
-                raise ValueError("vector_dims")  # one model, one size
-            if len(ids) == len(matrix):
-                matrix = np.resize(matrix, (2 * len(matrix), dims))
-            matrix[len(ids)] = decode(plain, dims)
+                continue  # its memory went after the status read
+            if len(ids) == count:
+                complete = False  # rows newer than the count: reload next time
+                continue
+            if row_dims != dims:
+                _bad_row(vector_id)
+                continue
+            try:
+                matrix[len(ids)] = decode(plain, row_dims)
+            except ValueError:
+                _bad_row(vector_id)
+                continue
             ids.append(item_id)
             statuses.append(status[item_id])
-        self.loads += 1
-        final = (
-            matrix[: len(ids)].copy()
-            if matrix is not None and len(ids) < len(matrix)
-            else matrix
-            if matrix is not None
-            else np.empty((0, 1), dtype=np.float32)
+        return _Loaded(
+            st if complete else None,
+            ids,
+            np.array(statuses, dtype=np.str_),
+            matrix[: len(ids)],
+            need,
         )
-        return _Loaded(gen, ids, np.array(statuses, dtype=np.str_), final)
+
+    def _store(self, key: tuple[uuid.UUID, str], entry: _Loaded) -> None:
+        with self._lock:
+            self._owners[key] = entry
+            self._owners.move_to_end(key)
+            total = sum(e.nbytes for e in self._owners.values())
+            while len(self._owners) > 1 and (
+                len(self._owners) > self._max or total > self.process_bytes
+            ):
+                _, gone = self._owners.popitem(last=False)
+                total -= gone.nbytes
 
     def loaded(
         self, db: Session, owner_id: uuid.UUID, model: str
     ) -> tuple[list[uuid.UUID], NDArray[np.str_], Matrix]:
         """The owner's current ids, statuses and matrix (reloaded if stale).
-        The generation is read before the rows: a write committed in between
-        leaves rows newer than the generation (the next query reloads again),
+        The state is read before the rows: a write committed in between
+        leaves rows newer than the state (the next query reloads again),
         never older."""
-        gen = generation(db, owner_id)
+        st = state(db, owner_id)
+        if _dirty(db, owner_id):
+            own = self._load(db, owner_id, model, st)  # uncommitted: not shared
+            return own.ids, own.statuses, own.matrix
         key = (owner_id, model)
         with self._lock:
             hit = self._owners.get(key)
-            if hit is not None and hit.generation == gen:
+            if hit is not None and hit.state == st:
                 self._owners.move_to_end(key)
                 return hit.ids, hit.statuses, hit.matrix
-        fresh = self._load(db, owner_id, model, gen)
-        with self._lock:
-            self._owners[key] = fresh
-            self._owners.move_to_end(key)
-            while len(self._owners) > self._max:
-                self._owners.popitem(last=False)
+            flight = self._flights.setdefault(key, threading.Lock())
+        with flight:
+            with self._lock:
+                hit = self._owners.get(key)
+                if hit is not None and hit.state == st:
+                    self._owners.move_to_end(key)
+                    return hit.ids, hit.statuses, hit.matrix
+                self._owners.pop(key, None)  # never two copies during a reload
+            hit = None  # nor a local reference to the stale one
+            fresh = self._load(db, owner_id, model, st)
+            if st[1] is not None:  # no settings row: nothing worth keeping
+                self._store(key, fresh)
         return fresh.ids, fresh.statuses, fresh.matrix
 
     def nearest(
@@ -291,10 +432,14 @@ class VectorCache:
         return [(ids[i], float(scores[i])) for i in top if np.isfinite(scores[i])]
 
     def drop(self, owner_id: uuid.UUID) -> None:
-        """Forget an owner's matrices in this process."""
+        """Forget an owner's matrices in this process (forget-all, account
+        removal). Other processes reload on their next query: the change
+        moved the owner's state."""
         with self._lock:
             for key in [k for k in self._owners if k[0] == owner_id]:
                 del self._owners[key]
+            for key in [k for k in self._flights if k[0] == owner_id]:
+                del self._flights[key]
 
 
 CACHE = VectorCache()
@@ -312,7 +457,8 @@ def search(
 ) -> list[MemoryItem]:
     """Memories for a question: nearest by meaning first, then keyword
     matches not already found (which covers memories not embedded yet).
-    With no embedder, or if embedding the question fails, keyword only."""
+    With no embedder, if embedding the question fails, or if the owner's
+    vectors pass the byte cap, keyword only."""
     from jarvis_core.memory import store  # store imports this module
 
     found: list[uuid.UUID] = []
@@ -327,12 +473,14 @@ def search(
         ):
             vector = None
     if embedder is not None and vector is not None:
-        found = [
-            item_id
-            for item_id, _ in cache.nearest(
+        try:
+            nearest = cache.nearest(
                 db, owner_id, embedder.model, normalise(vector)[0], k, statuses
             )
-        ]
+        except CacheLimitError:
+            logger.warning("memory vectors over the owner cap: keyword search only")
+            nearest = []
+        found = [item_id for item_id, _ in nearest]
     by_id = {
         i.id: i
         for i in db.scalars(

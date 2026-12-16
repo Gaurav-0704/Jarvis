@@ -168,6 +168,13 @@ class Settings(BaseSettings):
     # (#269; privacy policy, "Keeping and deleting").
     web_page_retention_days: int = Field(default=30, ge=1, le=3650)
 
+    # Decrypted memory vectors kept in each worker (Phase 13, ADR 0046
+    # decision 10): one owner's matrix may not pass the first, all owners'
+    # together not the second (least recently used dropped first). 160 MB
+    # holds 50,000 vectors at 768 dims. Size to the box: owners x workers.
+    memory_vector_owner_mb: int = Field(default=160, ge=8, le=4096)
+    memory_vector_process_mb: int = Field(default=320, ge=8, le=16384)
+
     # --- Filing Engineering issues on GitHub (Phase 7 slice 2, ADR 0040) ---
     # Owner decisions (phase-07.md): the repository is set per instance and a
     # model never chooses it (decision 8); a fine-grained token for that one

@@ -25,7 +25,7 @@ import hashlib
 import hmac
 import sys
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -261,12 +261,14 @@ def open_column(
     *where: ColumnElement[bool],
     extra: Iterable[str] = (),
     batch: int = 1000,
+    on_error: Callable[[Any], None] | None = None,
 ) -> Iterator[tuple[Any, ...]]:
     """Stream one sealed column of many rows, opened, without building ORM
     objects: ``(id, *extra columns, plain value)`` per row, fetched in
     batches. For bulk readers (the memory vector cache) where 50,000 ORM
     objects would cost seconds and hundreds of MB. Same envelope check as
-    the mapper events; a bad token raises ``CryptoError``."""
+    the mapper events; a bad token raises ``CryptoError``, or, with
+    ``on_error``, is passed by row id to it and skipped."""
     if column not in SEALED.get(model, ()):
         raise ValueError(f"{model.__name__}.{column} is not sealed")
     table = model.__table__
@@ -274,13 +276,19 @@ def open_column(
     cols = [table.c.id, table.c.owner_id, *(table.c[n] for n in names), table.c[column]]
     result = db.execute(select(*cols).where(*where).execution_options(yield_per=batch))
     for row in result:
-        plain = unseal(
-            row[-1],
-            table=table.name,
-            column=column,
-            owner_id=row[1],
-            row_id=row[0],
-        )
+        try:
+            plain = unseal(
+                row[-1],
+                table=table.name,
+                column=column,
+                owner_id=row[1],
+                row_id=row[0],
+            )
+        except crypto.CryptoError:
+            if on_error is None:
+                raise
+            on_error(row[0])
+            continue
         yield (row[0], *row[2:-1], plain)
 
 

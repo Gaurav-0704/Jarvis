@@ -36,12 +36,17 @@ Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, 
 9. **Export** is a zip of Markdown files, one per kind, plus a links file.
 10. **Vectors, sealed and searched in process memory (D2 option (a), 13.1b, migration 0055).**
     - `memory_vectors` holds one vector per memory and embedding model: float32, little-endian, base64, **sealed** like the text (ADR 0009 envelope bound to table, column, owner and row). Same-owner key to the memory; it goes with the memory on forget, and the deletion receipt counts it (`vectors`). `model` names the model and its weights; a new model means re-embedding, not converting.
-    - Search decrypts one owner's vectors into a `numpy` matrix per process (`jarvis_core.memory.vectors.VectorCache`, a few owners at most) and ranks by cosine, brute force. Before every query it reads `memory_settings.generation`; every memory write (add, supersede, accept, forget) and every new vector bumps it, so a process with an older matrix reloads first. After a forget or supersede no process answers from the old matrix. The generation is read before the rows, so a race only causes one extra reload.
+    - Search decrypts one owner's vectors into a `numpy` matrix per process (`jarvis_core.memory.vectors.VectorCache`, a few owners at most) and ranks by cosine, brute force. Before every query it reads the owner's `memory_settings` generation and `vector_token`. Every memory write (add, supersede, accept, forget) and every new vector bumps the generation and replaces the token with a random one, so a process with an older matrix reloads first. After a forget or supersede no process answers from the old matrix.
+    - The token stops ABA: a rolled-back bump and a later committed one can reach the same generation number, never the same token. A session holding its own uncommitted memory writes for the owner loads for itself and never fills the shared cache, so the cache only ever holds committed state. The state is read before the rows, so a race only causes one extra reload.
+    - One load per owner and model at a time (single flight); queries arriving meanwhile wait and reuse it. The stale matrix is dropped before a reload, so a reload never holds two copies. The matrix is preallocated from a count and filled in place.
+    - Byte caps, set per install (`memory_vector_owner_mb`, default 160; `memory_vector_process_mb`, default 320): an owner past the first gets keyword search only, and past the second the least recently used owners are dropped. Size them to the box: owners × workers × matrix.
+    - A vector that doesn't open (wrong binding, tampered) or decode is skipped and logged by its row id only; the memory is still found by keyword.
+    - Forget-all drops the owner's matrix in that process at once; other processes reload on their next query because the state moved. There is no account-deletion path in core yet; when one is added, it should call `VectorCache.drop` too (the cascade already removes the settings row, so other processes reload anyway).
     - Plain vectors exist only in process memory, never in the database, logs or traces.
-    - **Pending queue:** a live memory with no vector under the current model is pending (`vectors.pending`); `embed_pending` embeds a batch and writes nothing if the embedder fails or answers with the wrong shape.
+    - **Pending queue:** a live memory with no vector under the current model is pending (`vectors.pending`). `embed_pending` locks the owner's settings row, then the batch with SKIP LOCKED, so a forget waits for the batch instead of racing it and the two can't deadlock. It writes nothing, and raises `EmbedderError`, if the embedder fails, answers with the wrong shape, or a vector can't be stored.
     - **Keyword fallback:** search takes the nearest by meaning first, then keyword matches not already found (which covers memories not embedded yet). With no embedder, or one that fails, it is keyword only. Recall never stops because the model is down.
     - The embedder sits behind a small interface. CI uses `HashEmbedder` (deterministic, no model); the real model runs in its own sidecar (13.1b part 2, like the redactor, ADR 0033).
-    - Benchmark: `python -m jarvis_core.memory.benchmark` (results under Consequences).
+    - Benchmark: `python -m jarvis_core.memory.benchmark --local-test-db` (results under Consequences). It writes a throwaway owner, so it refuses a deployed environment, a database not named for tests, or a host that isn't local or a test host.
     - Only memories are embedded so far. Vectors for message chunks, episodes, facts, commitments and decisions (phase plan) come with the slices that search them (13.3).
 
 ## Not decided here
@@ -53,14 +58,14 @@ Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, 
 
 ## Consequences
 - Keyword search is exact-word: no stemming, no typo tolerance. Vectors cover meaning once the sidecar ships.
-- Vectors cost RAM: owners × workers × matrix (about 73 MB per 50,000 memories at 384 dims, double at 768). The D2 benchmark passes (2026-12-16, dev container on the laptop, 50,000 sealed vectors for one owner, 200 queries, 50 forgets or supersedes seen by two caches):
+- Vectors cost RAM: owners × workers × matrix (about 73 MB per 50,000 memories at 384 dims, double at 768). The D2 benchmark passes (2026-12-16, dev container on the laptop, 50,000 sealed vectors for one owner, 200 queries, a reload after a change, and 50 forgets or supersedes seen by two caches):
 
-  | Dims | Cold load (≤ 2 s) | Warm p95 (≤ 50 ms) | RAM growth (≤ 100 / 200 MB) | Stale results after a change (0) |
-  |---|---|---|---|---|
-  | 384 | 1.24 s | 4.3 ms | 75 MB | 0 of 100 |
-  | 768 | 1.90 s | 8.3 ms | 151 MB | 0 of 100 |
+  | Dims | Cold load (≤ 2 s) | Reload (≤ 2 s) | Warm p95 (≤ 50 ms) | Peak RAM growth over a load and a reload (≤ 100 / 200 MB) | Stale results after a change (0) |
+  |---|---|---|---|---|---|
+  | 384 | 1.24 s | 1.35 s | 4.9 ms | 85 MB | 0 of 100 |
+  | 768 | 1.90 s | 1.76 s | 7.9 ms | 154 MB | 0 of 100 |
 
-  The first run failed (cold load 2.2 s, RAM growth ~400 MB) because it loaded 50,000 ORM objects at once. The cache now streams the sealed column in batches of 1,000 through `sealed.open_column` (in the sealing module, the one place allowed to read sealed columns outside the ORM) into a preallocated matrix. Block sealing (the plan's fallback) was not needed. 768 dims is close to the cold-load limit, so the D4 eval must show a clear gain to choose it.
+  The first run failed (cold load 2.2 s, RAM growth ~400 MB) because it loaded 50,000 ORM objects at once. The cache now streams the sealed column in batches of 1,000 through `sealed.open_column` (in the sealing module, the one place allowed to read sealed columns outside the ORM) into a matrix preallocated from a count. Measuring the peak found the reload briefly holding the stale matrix as well (157 MB at 384 dims); it now lets go of it first. Block sealing (the plan's fallback) was not needed. 768 dims is close to the cold-load limit, so the D4 eval must show a clear gain to choose it.
 - Every memory write makes each process reload its owner's whole matrix on the next query (about 1.2 s at 50,000 vectors and 384 dims). That is fine at chat speed; bulk imports should embed in batches, not one memory at a time.
 - A database dump shows how many memories an owner has, their kinds, dates and word-hash counts, but no text.
 - **Residual paste risk.** The detector needs a marker. These still reach the gate looking like the owner's own words and come out `owner_said`:
