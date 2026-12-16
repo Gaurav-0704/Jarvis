@@ -16,6 +16,7 @@ import { FreeBusySection } from '@/federation/FreeBusy';
 import { MeetingsSection } from '@/federation/Meetings';
 import { ListsSection } from '@/federation/Lists';
 import { useTheme } from '@/theme';
+import { radius, space, type } from '@/themeTokens';
 
 /** Shown at the top: nothing leaves without the owner's passkey. */
 export const ASSISTANTS_NOTE =
@@ -373,11 +374,11 @@ function PeerCard({
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 12, gap: 12 },
-  heading: { fontSize: 17, fontWeight: '600', marginTop: 8 },
-  empty: { fontSize: 16, marginTop: 8 },
-  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  code: { borderWidth: 1, borderRadius: 10, padding: 8, fontFamily: 'monospace', fontSize: 12 },
+  content: { padding: space.md, gap: space.md },
+  heading: { ...type.headline, marginTop: space.sm },
+  empty: { ...type.body, marginTop: space.sm },
+  input: { borderWidth: 1, borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: space.sm },
+  code: { borderWidth: 1, borderRadius: radius.sm, padding: space.sm, fontFamily: 'monospace', ...type.caption },
   number: { fontSize: 22, fontWeight: '700', letterSpacing: 2 },
-  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  row: { flexDirection: 'row', gap: space.sm, flexWrap: 'wrap' },
 });

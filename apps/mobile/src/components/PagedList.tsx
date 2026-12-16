@@ -7,6 +7,7 @@ import { useTheme } from '@/theme';
 import type { Paged } from '@/usePaged';
 
 import { EmptyState } from './EmptyState';
+import type { EmptyAction } from './EmptyState';
 
 export interface PagedListProps<T> {
   list: Paged<T>;
@@ -14,6 +15,8 @@ export interface PagedListProps<T> {
   render(item: T): ReactElement;
   emptyTitle: string;
   emptyBody?: string;
+  /** The next step from the empty list (F13). */
+  emptyAction?: EmptyAction;
   header?: ReactElement;
   /** Reload when an email check finishes (#371): only lists showing what a check writes. */
   afterEmailCheck?: boolean;
@@ -30,6 +33,7 @@ export function PagedList<T>({
   render,
   emptyTitle,
   emptyBody,
+  emptyAction,
   header,
   afterEmailCheck = false,
 }: PagedListProps<T>) {
@@ -60,7 +64,9 @@ export function PagedList<T>({
             ) : null}
           </>
         }
-        ListEmptyComponent={list.error ? undefined : <EmptyState title={emptyTitle} body={emptyBody} />}
+        ListEmptyComponent={
+          list.error ? undefined : <EmptyState title={emptyTitle} body={emptyBody} action={emptyAction} />
+        }
       />
     </View>
   );

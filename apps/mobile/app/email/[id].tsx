@@ -20,6 +20,7 @@ import { formatDateTime } from '@/format';
 import { onEmailChecked } from '@/google/emailCheck';
 import { appHref } from '@/navigation';
 import { useTheme } from '@/theme';
+import { radius, space } from '@/themeTokens';
 import { errorText } from '@/usePaged';
 
 const FLAG_TEXT: Record<string, string> = {
@@ -231,7 +232,7 @@ export default function EmailScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 16, gap: 12 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  input: { borderWidth: 1, borderRadius: 10, padding: 10, minHeight: 100, textAlignVertical: 'top' },
+  content: { padding: space.lg, gap: space.md },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  input: { borderWidth: 1, borderRadius: radius.sm, padding: 10, minHeight: 100, textAlignVertical: 'top' },
 });

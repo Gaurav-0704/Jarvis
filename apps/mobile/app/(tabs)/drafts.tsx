@@ -5,9 +5,11 @@ import type { Draft } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { copyText } from '@/clipboard';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
+import { useEmptyActions } from '@/components/emptyActions';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
 import { useTheme } from '@/theme';
+import { radius, space } from '@/themeTokens';
 import { errorText, usePaged } from '@/usePaged';
 
 export const KIND_LABEL: Record<Draft['kind'], string> = {
@@ -36,6 +38,7 @@ export const DISCARD_CONFIRM = 'Discard this draft? You can’t undo this here.'
  */
 export default function DraftsScreen() {
   const t = useTheme();
+  const { askInChat } = useEmptyActions();
   const list = usePaged<Draft, string>(
     'drafts',
     async (api, cursor) => {
@@ -51,6 +54,7 @@ export default function DraftsScreen() {
         header={<Text style={[styles.note, { color: t.muted }]}>{DRAFTS_NOTE}</Text>}
         keyOf={(d) => d.id}
         emptyTitle="No drafts yet"
+        emptyAction={askInChat}
         emptyBody="Ask for a post, email or page in chat. Drafts show up here once they're checked."
         render={(d) => <DraftCard draft={d} onGone={() => list.remove((x) => x.id === d.id)} />}
       />
@@ -183,9 +187,9 @@ function Action({
 }
 
 const styles = StyleSheet.create({
-  note: { marginBottom: 4 },
-  row: { flexDirection: 'row', gap: 16, marginTop: 6 },
-  confirm: { gap: 4, marginTop: 6 },
-  input: { borderWidth: 1, borderRadius: 10, padding: 8, minHeight: 120 },
+  note: { marginBottom: space.xs },
+  row: { flexDirection: 'row', gap: space.lg, marginTop: 6 },
+  confirm: { gap: space.xs, marginTop: 6 },
+  input: { borderWidth: 1, borderRadius: radius.sm, padding: space.sm, minHeight: 120 },
   disabled: { opacity: 0.5 },
 });

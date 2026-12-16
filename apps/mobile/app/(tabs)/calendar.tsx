@@ -5,12 +5,14 @@ import type { CalendarEvent } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
+import { useEmptyActions } from '@/components/emptyActions';
 import { Screen } from '@/components/Screen';
 import { AGENDA_DAYS, groupByDay } from '@/calendar';
 import { formatTime } from '@/format';
 import { calendarAccess } from '@/google/access';
 import type { CalendarAccess } from '@/google/access';
 import { useTheme } from '@/theme';
+import { space, type } from '@/themeTokens';
 import { usePullToRefresh } from '@/refresh/usePullToRefresh';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { usePaged } from '@/usePaged';
@@ -47,7 +49,9 @@ function useCalendarAccess(): { access: CalendarAccess | null; reread: () => Pro
 /** The empty agenda's text: what the calendar's state really is, and where
  * the owner can change it on this platform (#375). */
 export function emptyBody(access: CalendarAccess | null, web: boolean = Platform.OS === 'web'): string {
-  const where = web ? 'in Settings, under Gmail' : 'in the web app, under Settings › Gmail';
+  const where = web
+    ? 'in Settings › Connections, under Gmail'
+    : 'in the web app, under Settings › Connections › Gmail';
   switch (access) {
     case 'granted':
       return 'Events you approve for the assistant’s calendar appear here.';
@@ -65,6 +69,7 @@ export function emptyBody(access: CalendarAccess | null, web: boolean = Platform
 /** Calendar tab: the next two weeks as an agenda (#30). */
 export default function CalendarScreen() {
   const t = useTheme();
+  const { openConnections } = useEmptyActions();
   const list = usePaged<CalendarEvent, never>('agenda', async (api) => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -97,7 +102,11 @@ export default function CalendarScreen() {
         // Inside the list, so a pull re-checks an empty agenda too (#582).
         ListEmptyComponent={
           list.loading || list.error ? undefined : (
-            <EmptyState title="Nothing in the next two weeks" body={emptyBody(access)} />
+            <EmptyState
+              title="Nothing in the next two weeks"
+              body={emptyBody(access)}
+              action={access && access !== 'granted' ? openConnections : undefined}
+            />
           )
         }
         renderSectionHeader={({ section }) => (
@@ -121,7 +130,7 @@ export default function CalendarScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 12, gap: 8, flexGrow: 1 },
-  day: { fontSize: 15, fontWeight: '600', marginTop: 8 },
-  error: { padding: 8, textAlign: 'center' },
+  content: { padding: space.md, gap: space.sm, flexGrow: 1 },
+  day: { ...type.label, marginTop: space.sm },
+  error: { padding: space.sm, textAlign: 'center' },
 });

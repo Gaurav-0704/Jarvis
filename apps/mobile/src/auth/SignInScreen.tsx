@@ -5,6 +5,7 @@ import { ApiError } from '@/api/client';
 import { EXISTING_PASSKEY_MESSAGE, isExistingPasskeyError, passkeysSupported } from '@/api/webauthn';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { useTheme } from '@/theme';
+import { radius, space, type } from '@/themeTokens';
 
 import { useAuth } from './AuthContext';
 import { KeepSignedIn } from './KeepSignedIn';
@@ -76,7 +77,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
   if (!supported) {
     return (
       <View style={[styles.container, { backgroundColor: t.background }]}>
-        <Text accessibilityRole="header" style={styles.title}>Sign in</Text>
+        <Text accessibilityRole="header" style={[styles.title, { color: t.text }]}>Sign in</Text>
         <Text>This browser doesn&apos;t support passkeys. Use a current browser.</Text>
       </View>
     );
@@ -99,7 +100,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
 
   return (
     <View style={[styles.container, { backgroundColor: t.background }]}>
-      <Text accessibilityRole="header" style={styles.title}>
+      <Text accessibilityRole="header" style={[styles.title, { color: t.text }]}>
         {title}
       </Text>
       {mode === 'link' ? (
@@ -121,7 +122,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             maxLength={40}
             onChangeText={setCode}
             placeholderTextColor={t.muted}
-            style={[styles.input, { color: t.text }]}
+            style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
           />
           <TextInput
             accessibilityLabel="Device name"
@@ -130,11 +131,11 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             onChangeText={setDeviceName}
             maxLength={100}
             placeholderTextColor={t.muted}
-            style={[styles.input, { color: t.text }]}
+            style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
           />
           <Pressable
             accessibilityRole="button"
-            style={[styles.button, !canRecover && styles.disabled]}
+            style={[styles.button, { backgroundColor: t.primary }, !canRecover && styles.disabled]}
             disabled={busy || !canRecover}
             onPress={() =>
               run(async () => {
@@ -144,17 +145,17 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
               })
             }
           >
-            <Text style={styles.buttonText}>Recover and create passkey</Text>
+            <Text style={[styles.buttonText, { color: t.onPrimary }]}>Recover and create passkey</Text>
           </Pressable>
         </View>
       ) : mode === 'signIn' ? (
         <Pressable
           accessibilityRole="button"
-          style={styles.button}
+          style={[styles.button, { backgroundColor: t.primary }]}
           disabled={busy}
           onPress={() => run(signIn)}
         >
-          <Text style={styles.buttonText}>Sign in with a passkey</Text>
+          <Text style={[styles.buttonText, { color: t.onPrimary }]}>Sign in with a passkey</Text>
         </Pressable>
       ) : (
         <View style={styles.form}>
@@ -167,7 +168,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             value={bootstrapToken}
             onChangeText={setBootstrapToken}
             placeholderTextColor={t.muted}
-            style={[styles.input, { color: t.text }]}
+            style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
           />
           <TextInput
             accessibilityLabel="Your name"
@@ -176,7 +177,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             onChangeText={setDisplayName}
             maxLength={100}
             placeholderTextColor={t.muted}
-            style={[styles.input, { color: t.text }]}
+            style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
           />
           <TextInput
             accessibilityLabel="Device name"
@@ -185,11 +186,11 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
             onChangeText={setDeviceName}
             maxLength={100}
             placeholderTextColor={t.muted}
-            style={[styles.input, { color: t.text }]}
+            style={[styles.input, { color: t.text, borderColor: t.controlBorder }]}
           />
           <Pressable
             accessibilityRole="button"
-            style={[styles.button, !canSetup && styles.disabled]}
+            style={[styles.button, { backgroundColor: t.primary }, !canSetup && styles.disabled]}
             disabled={busy || !canSetup}
             onPress={() =>
               run(async () => {
@@ -198,7 +199,7 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
               })
             }
           >
-            <Text style={styles.buttonText}>Create passkey</Text>
+            <Text style={[styles.buttonText, { color: t.onPrimary }]}>Create passkey</Text>
           </Pressable>
         </View>
       )}
@@ -231,13 +232,13 @@ export function SignInScreen({ supported = passkeysSupported() }: { supported?: 
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 16 },
-  title: { fontSize: 24, fontWeight: '600' },
-  form: { width: '100%', maxWidth: 360, gap: 8 },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 8, padding: 10 },
-  button: { backgroundColor: '#2f5cd6', borderRadius: 8, paddingVertical: 12, paddingHorizontal: 20 },
-  buttonText: { color: '#fff', fontWeight: '600', textAlign: 'center' },
+  container: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.md, padding: space.lg },
+  title: { ...type.title },
+  form: { width: '100%', maxWidth: 360, gap: space.sm },
+  input: { borderWidth: 1, borderRadius: radius.sm, padding: space.md, ...type.body },
+  button: { borderRadius: radius.control, paddingVertical: space.md, paddingHorizontal: space.gutter },
+  buttonText: { ...type.label, textAlign: 'center' },
   disabled: { opacity: 0.5 },
-  error: { color: '#b3261e' },
-  link: { color: '#2f5cd6', textDecorationLine: 'underline' },
+  error: {},
+  link: { ...type.callout, textDecorationLine: 'underline' },
 });
