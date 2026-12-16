@@ -2,12 +2,12 @@
  * Check email when the app opens (#349): on open and each time the app comes
  * back to the foreground (on web, the page becomes visible), ask the server
  * for a check. The server decides (one every 2 minutes, no duplicate jobs,
- * nothing while the kill switch is on). While a check runs, a small strip
- * says "Checking email…"; when it's done, the screens that show what a check
+ * nothing while the kill switch is on). The tab header stays quiet while it
+ * runs and says "Email checked 1:56 PM" after (#628); the screens that show what a check
  * writes reload if open (they opt in, #371): an open email, Settings > Google
  * and the activity log.
  */
-import { createContext, useContext, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppState, Text, View } from 'react-native';
 
 import type { ApiClient } from '@/api/client';
@@ -119,19 +119,21 @@ export function EmailCheckBanner({ checking }: { checking: boolean }) {
   );
 }
 
-/** Whether a check runs, for the tab header (Phase 12 F14: the strip is
- * folded into the header instead of pushing every screen down). */
-export const EmailCheckingContext = createContext(false);
+/** What the tab header says about email checks (#628): nothing while the
+ * automatic check on open runs (it reads as stuck when it runs every few
+ * minutes), then a quiet "Email checked 1:56 PM" once one finishes. */
+export function checkedText(at: Date): string {
+  return `Email checked ${at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+}
 
-/** "Checking email…" in the tab header's right side while a check runs. */
+/** The tab header's quiet email-check line. */
 export function EmailCheckStatus() {
   const t = useTheme();
-  const checking = useContext(EmailCheckingContext);
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  useEffect(() => onEmailChecked(() => setCheckedAt(new Date())), []);
   return (
     <View style={{ paddingHorizontal: space.lg }}>
-      <Text accessibilityLiveRegion="polite" aria-live="polite" style={[type.caption, { color: t.muted }]}>
-        {checking ? CHECKING_TEXT : ''}
-      </Text>
+      <Text style={[type.caption, { color: t.muted }]}>{checkedAt ? checkedText(checkedAt) : ''}</Text>
     </View>
   );
 }
