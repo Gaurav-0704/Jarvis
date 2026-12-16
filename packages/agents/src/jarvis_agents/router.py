@@ -31,6 +31,7 @@ answer claims too, code writes the reply.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Collection, Sequence
@@ -125,11 +126,15 @@ SEND_WHAT = {
 # The label on a general-knowledge answer (#616, rule 6): the source is the
 # model's general knowledge, not the owner's data or a page.
 GENERAL_NOTE = "(General knowledge, not checked against a source.)"
-# Said on a hand-off that was asked about the owner's calendar (#618): the
-# app's own calendar and dated items are there, their Google Calendar isn't.
-CALENDAR_NOTE = (
-    " I can see the assistant's calendar and your dated items, not your own "
-    "Google Calendar."
+# Said on a hand-off that was asked about the owner's calendar (#618). The
+# Personal CEO doesn't see any calendar yet (#619 brings the app's own data),
+# so code says what is true (#639 review, #81/#94): it plans from the thread.
+CALENDAR_NOTE = " I can't see your calendar yet, so I'll plan from what you tell me."
+# Rule 2: no banks or payments. A question about the owner's money is never
+# answered from general knowledge (#639 review).
+NO_MONEY = (
+    "I don't connect to banks, cards or payments, so I can't see your money "
+    "or accounts. I can help you plan or keep reminders from what you tell me."
 )
 HANDOFF_REPLY = "Started a task: {title}. Suggestions will show there to accept."
 BUSINESS_HANDOFF_REPLY = (
@@ -142,10 +147,9 @@ ENGINEERING_HANDOFF_REPLY = (
 TASK_REPLY = "Working on it in this task."
 
 
-# With Gmail connected, the inbox reader pulls bills, orders, meetings and
-# deadlines out of email (#327, #618); reading an email in full still can't
-# be done.
-EMAIL_BEYOND_BILLS = "read your emails in full"
+# With Gmail connected, only bills and orders are read from email (Personal
+# Finance, #327); anything else from the inbox still can't be done.
+EMAIL_BEYOND_BILLS = "read emails other than bills and orders"
 
 
 def cant_yet(needs: Sequence[str], connected: Collection[str] = NONE_CONNECTED) -> str:
@@ -252,11 +256,10 @@ def system_prompt(
     name = " ".join(assistant_name.split())[:64] or "the assistant"
     missing = ", ".join(unavailable(connected)) or "nothing"
     email = (
-        " From the owner's email you can see what the inbox reader pulled out "
-        "(read-only; you never send email): bills, orders, meetings and "
-        'deadlines. Route questions about those, and "what in my inbox needs '
-        'me", to "personal_ceo". What someone wrote beyond that you can\'t '
-        'see: list "email" in "needs" only for that.'
+        " From the owner's email you can see only their bills and orders "
+        '(read-only; you never send email): route questions about those to "'
+        'personal_ceo". Anything else from their email (what someone wrote, '
+        'what is in the inbox) you can\'t see: list "email" in "needs" for it.'
         if "email" in connected
         else ""
     )
@@ -281,9 +284,9 @@ availability, live scores. For those list "web" in "needs".
 - "personal_ceo": anything about the owner's life admin: promises they made \
 or were made to them, people, dates, reminders, plans, checklists, their \
 week, schedule and deadlines, or any request that needs their stored \
-information. The app holds their tasks, commitments, reminders, dated \
-items and the assistant's own calendar, so "plan my week" and "what's on \
-my calendar" go here; don't list "calendar" in "needs" for them. "Remember \
+information. "Plan my week" and "what's on my calendar" go here too: the \
+Personal CEO plans from what the owner tells it, and code tells the owner \
+it can't see their calendar, so don't list "calendar" in "needs" for them. "Remember \
 that ..." goes here too. Give a short task_title and write the scope: \
 exactly what the owner asked for, in one or two sentences, adding nothing \
 they didn't ask for. Also list "kinds": only the kinds of item the request \
@@ -419,16 +422,12 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
     )
     calendar_asked = False
     if route is Route.PERSONAL_CEO:
-        # The Personal CEO answers from what the app holds (#618): the
-        # assistant's own calendar and dated items, and with Gmail connected
-        # what the inbox reader pulled out. Its hand-off says what it can't
-        # see. Sending, booking and the web still can't be done.
+        # "Plan my week" starts a task (#618) that plans from the thread;
+        # its hand-off says plainly that no calendar is seen. Email beyond
+        # bills and orders, sending, booking and the web still can't be
+        # done (#639 review: no access claimed before #619 brings the data).
         calendar_asked = "calendar" in needs
-        needs = tuple(
-            n
-            for n in needs
-            if n != "calendar" and not (n == "email" and n in connected)
-        )
+        needs = tuple(n for n in needs if n != "calendar")
     if route is Route.BUSINESS_CEO and kinds and set(kinds) <= {"draft"}:
         # A draft is never sent or posted (#617): it stays in Drafts.
         needs = tuple(n for n in needs if n not in SEND_WHAT)
@@ -544,13 +543,129 @@ _REMEMBER = re.compile(
 )
 MEMORY_KINDS = ("note", "want", "date")
 
+# "answer" is general knowledge only (#616). The prompt says so, and code
+# checks the owner's own words too (#639 review): a question about their
+# email, calendar, money, records or the people they know, or one with a
+# pasted document, is never answered from general knowledge. Read from the
+# owner's message only, never from the model.
+_MINE = r"(?:my|mine|our|me|us)"
+_OWN = {
+    "email": r"e-?mails?|e-?mailed|inbox|gmail|mail",
+    "calendar": r"calendar|schedule|meetings?|appointments?|agenda",
+    "money": (
+        r"bank|banking|balance|accounts?|money|salary|savings|spending|spent"
+        r"|bills?|payments?|credit\s+card|debit\s+card|transactions?"
+    ),
+    "records": (
+        r"tasks?|reminders?|promises?|commitments?|to-?dos?|notes?|contacts?"
+        r"|week|weekend|day|trip|flight|move|plans?|birthday|anniversary|people"
+    ),
+}
+_RELATION = re.compile(
+    r"\b(?:my|our)\s+(?:mom|mum|mother|dad|father|parents?|wife|husband|partner"
+    r"|son|daughter|kids?|children|brother|sister|friends?|boss|manager"
+    r"|colleagues?|family|girlfriend|boyfriend|landlord|doctor|team)\b"
+)
+_I_PLAN = re.compile(
+    r"\bi(?:'m|\s+am)\s+(?:planning|going|moving|travel+ing)\b"
+    r"|\b(?:have|did)\s+i\s+(?:promise|promised|say|said|tell|told)\b"
+    r"|\bi\s+promised\b"
+)
+_PASTED = re.compile(
+    r"(?m)^\s*(?:from|to|subject|sent|date|cc):|^\s*>|-{4,}|forwarded message"
+)
+
+
+def own_data(owner_text: str) -> str | None:
+    """What of the owner's own the message is about: "email", "calendar",
+    "money", "records" (their tasks, promises, plans, people they know, a
+    pasted document), or None for a general question."""
+    text = fold(owner_text)
+    for what, nouns in _OWN.items():
+        near = rf"\b{_MINE}\b[^.?!\n]{{0,40}}\b(?:{nouns})\b"
+        after = rf"\b(?:{nouns})\b[^.?!\n]{{0,40}}\b{_MINE}\b"
+        if re.search(near, text) or (what == "email" and re.search(after, text)):
+            return what
+    if _RELATION.search(text) or _I_PLAN.search(text):
+        return "records"
+    if not plain_owner_text(owner_text) and _PASTED.search(text):
+        return "records"
+    return None
+
+
+def general_only(
+    decision: RouterDecision,
+    owner_text: str,
+    connected: Collection[str] = NONE_CONNECTED,
+    *,
+    in_task: bool = False,
+) -> RouterDecision:
+    """A general answer to a question about the owner's own data becomes
+    what it should have been: money is refused (rule 2); anything else is a
+    Personal CEO hand-off in the owner's own words, through the same checks
+    as any decision (so email and the web still get "can't yet")."""
+    if not decision.general:
+        return decision
+    what = own_data(owner_text)
+    if what is None:
+        return decision
+    if what == "money":
+        return replace(decision, reply=NO_MONEY, general=False)
+    words = " ".join(owner_text.split())
+    title = (
+        words[:MAX_TITLE_CHARS].rsplit(" ", 1)[0]
+        if len(words) > MAX_TITLE_CHARS
+        else words
+    )
+    handoff = {
+        "route": Route.PERSONAL_CEO.value,
+        "reply": "",
+        "task_title": title,
+        "scope": words[:MAX_SCOPE_CHARS],
+        "kinds": list(KINDS_FOR[Ceo.PERSONAL]),
+        "people": [],
+        "needs": [what] if what in ("email", "calendar") else [],
+    }
+    routed = parse_decision(json.dumps(handoff), connected, in_task=in_task)
+    return replace(routed, request_id=decision.request_id)
+
+
+def settle(
+    decision: RouterDecision,
+    owner_text: str,
+    connected: Collection[str] = NONE_CONNECTED,
+    *,
+    in_task: bool = False,
+) -> RouterDecision:
+    """Code's checks on a parsed decision that read the owner's own words."""
+    decision = general_only(decision, owner_text, connected, in_task=in_task)
+    return with_memory_kinds(decision, owner_text)
+
+
+MAX_PLAIN_CHARS = 280
+
+
+def plain_owner_text(owner_text: str) -> bool:
+    """Whether the message is only the owner's own short words: one
+    paragraph, nothing pasted below it (#639 review). A pasted email or
+    document always has more than one line or is long."""
+    text = owner_text.strip()
+    return (
+        bool(text)
+        and len(text) <= MAX_PLAIN_CHARS
+        and "\n" not in text
+        and not _PASTED.search(fold(text))
+    )
+
 
 def with_memory_kinds(decision: RouterDecision, owner_text: str) -> RouterDecision:
     """A new personal task asked for with "Remember ..." covers every kind
-    of memory item (note, want, date); anything else is unchanged."""
+    of memory item (note, want, date), only when the message is the owner's
+    own short words with nothing pasted (#639 review): an injected note in
+    a pasted email is still held back. Anything else is unchanged."""
     if decision.route is not Route.PERSONAL_CEO or not decision.kinds:
         return decision  # a follow-up's kinds are dropped (empty)
-    if not _REMEMBER.match(fold(owner_text)):
+    if not plain_owner_text(owner_text) or not _REMEMBER.match(fold(owner_text)):
         return decision
     return replace(
         decision, kinds=tuple(dict.fromkeys((*decision.kinds, *MEMORY_KINDS)))
@@ -592,4 +707,4 @@ async def _ask[R: Reservation](
         parse_decision(response.text, connected, in_task=in_task),
         request_id=response.request_id,
     )
-    return with_memory_kinds(decision, recent[-1].content)
+    return settle(decision, recent[-1].content, connected, in_task=in_task)

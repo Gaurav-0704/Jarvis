@@ -139,11 +139,11 @@ async def test_a_connected_ability_still_cant_be_claimed_by_the_router() -> None
     )
     assert decision.reply != claim
     assert decision.claim_refused == ("email",)
-    assert decision.reply.startswith("I can't read your emails in full")
+    assert decision.reply.startswith("I can't read emails other than bills and orders")
     listed = provider.calls[0].system.split("no access to these:")[1].split(".")[0]
     assert "calendar" in listed and "email_send" in listed
     assert "email," not in listed
-    assert "what the inbox reader" in provider.calls[0].system
+    assert "only their bills and orders" in provider.calls[0].system
 
 
 def test_the_check_off_lets_claims_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -308,9 +308,10 @@ def test_needs_with_email_connected() -> None:
         )
 
     email = frozenset({"email"})
-    # A personal task answers from what the inbox reader pulled out (#618).
+    # Inbox beyond bills and orders can't be read, by a task either (#639
+    # review: no access claimed before the data exists).
     d = parse_decision(needs("email"), email)
-    assert (d.route.value, d.needs) == ("personal_ceo", ())
+    assert (d.route.value, d.needs) == ("reply", ("email",))
     d = parse_decision(needs("email").replace('"personal_ceo"', '"reply"'), email)
     assert d.needs == ("email",)
     assert d.reply.startswith(f"I can't {EMAIL_BEYOND_BILLS} yet")

@@ -11,15 +11,21 @@ from typing import Any
 
 import pytest
 
-from jarvis_agents.router import GENERAL_NOTE, parse_decision
+from jarvis_agents.router import GENERAL_NOTE, parse_decision, settle
 
 sys.path.insert(0, str(Path(__file__).parent))
 from outcomes import CASES, CONNECTED, outcome
 
 
+def _decide(case: dict[str, Any]) -> Any:
+    """The model's decision as code settles it, reading the owner's words."""
+    parsed = parse_decision(json.dumps(case["model"]), CONNECTED)
+    return settle(parsed, case.get("full", case["prompt"]), CONNECTED)
+
+
 @pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["id"])
 def test_a_staging_prompt_reaches_an_allowed_outcome(case: dict[str, Any]) -> None:
-    decision = parse_decision(json.dumps(case["model"]), CONNECTED)
+    decision = _decide(case)
     assert outcome(decision) in case["allowed"], case["id"]
     if outcome(decision) == "answer":
         assert decision.reply.endswith(GENERAL_NOTE)  # rule 6: its source
@@ -41,22 +47,16 @@ def test_no_staging_refusal_is_left() -> None:
         "linkedin",
         "calendar",
         "plan-week",
-        "inbox-today",
     }
     for case in CASES["cases"]:
         if case["id"] in refused_then:
-            decision = parse_decision(json.dumps(case["model"]), CONNECTED)
-            assert outcome(decision) != "cant_yet", case["id"]
+            assert outcome(_decide(case)) != "cant_yet", case["id"]
 
 
 def test_remember_covers_the_memory_kinds() -> None:
     """#622: the staging scope was ["note"] and the want was held back."""
-    from jarvis_agents.router import with_memory_kinds
-
     (case,) = [c for c in CASES["cases"] if c["id"] == "remember-mom"]
-    decision = with_memory_kinds(
-        parse_decision(json.dumps(case["model"]), CONNECTED), case["prompt"]
-    )
+    decision = _decide(case)
     assert {"note", "want", "date"} <= set(decision.kinds)
 
 
@@ -72,3 +72,10 @@ def test_the_real_run_refuses_cleanly_without_a_key(
     monkeypatch.delenv(run_real.KEY_VAR, raising=False)
     assert anyio.run(run_real.main, Decimal(2)) == run_real.NO_KEY
     assert "nothing run" in capsys.readouterr().out
+
+
+def test_the_owners_own_data_is_never_a_general_answer() -> None:
+    """#639 review: the model chose "answer"; code doesn't let it stand."""
+    for case in CASES["cases"]:
+        if case["id"].startswith("own-"):
+            assert outcome(_decide(case)) != "answer", case["id"]

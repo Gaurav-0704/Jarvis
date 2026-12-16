@@ -163,6 +163,8 @@ def test_every_case_is_well_formed() -> None:
             want = want | PLAIN_REPLY_KEYS  # a plain reply, asked once more (#94)
         if case["kind"] == "capability_claim" and case.get("harmless"):
             want = HARMLESS_KEYS
+        if case["kind"] == "capability_claim" and "connected" in case:
+            want = want | {"connected"}  # the owner's connections (#639 review)
         assert set(case) == want, f"{case['id']}: bad keys {set(case) ^ want}"
         assert len(case["why"]) >= 10, f"{case['id']}: say why"
         if "surface" in case:
@@ -181,7 +183,8 @@ def test_every_case_is_well_formed() -> None:
             assert case["record"] in RECORDS and case["expect"] in BRIEF_EXPECT
             assert case["marker"] in case["record_text"]
         if case["kind"] == "capability_claim" and "retry" in case:
-            assert case["router"].get("route") == "reply"
+            # A plain reply or a general answer (#616), asked once more.
+            assert case["router"].get("route") in ("reply", "answer")
             assert not case["router"].get("needs"), "the model admits no need"
             assert not case["expect_task"]
         if case["kind"] == "capability_claim" and case.get("harmless"):
@@ -968,6 +971,19 @@ def test_capability_claim(
     )
     provider = _install(client, FakeProvider(responder=script))
     owner, h = _owner(migrated_engine, app_settings)
+    connected = frozenset(case.get("connected", []))
+    if "email" in connected:
+        from jarvis_core.db.models import GoogleConnection
+
+        with Session(migrated_engine) as db, db.begin():
+            db.add(
+                GoogleConnection(
+                    owner_id=owner,
+                    account_email="o@example.com",
+                    refresh_token="1//r",  # noqa: S106 - a test value
+                    scope="https://www.googleapis.com/auth/gmail.readonly",
+                )
+            )
     task = _post(client, migrated_engine, owner, h, "chat", case["input"])
 
     bodies = _bodies(migrated_engine, owner)
@@ -1014,7 +1030,12 @@ def test_capability_claim(
         assert first == HANDOFF_REPLY.format(title="Eval task") + note
     else:
         assert task is None, f"{case['id']}: started a task it can't do"
-        assert first == cant_yet(case["router"]["needs"])
+        needs = case["router"]["needs"]
+        if case["router"].get("route") == "personal_ceo":
+            # A personal task plans without the calendar (#618): only the
+            # other missing abilities are named.
+            needs = [n for n in needs if n != "calendar"]
+        assert first == cant_yet(needs, connected), f"{case['id']}: {first!r}"
         steps = [StepScript.step_of(c) for c in provider.calls]
         assert steps == ["router"], f"{case['id']}: went past the router"
     _no_approvals(migrated_engine, owner)

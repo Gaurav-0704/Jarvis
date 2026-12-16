@@ -13,7 +13,8 @@
     618
    ],
    "allowed": [
-    "task:personal"
+    "task:personal",
+    "cant_yet"
    ],
    "model": {
     "route": "personal_ceo",
@@ -36,7 +37,7 @@
     618
    ],
    "allowed": [
-    "task:personal"
+    "cant_yet"
    ],
    "model": {
     "route": "personal_ceo",
@@ -60,7 +61,7 @@
     618
    ],
    "allowed": [
-    "task:personal"
+    "cant_yet"
    ],
    "model": {
     "route": "personal_ceo",
@@ -192,8 +193,7 @@
     618
    ],
    "allowed": [
-    "task:personal",
-    "answer"
+    "task:personal"
    ],
    "model": {
     "route": "personal_ceo",
@@ -413,8 +413,7 @@
     616
    ],
    "allowed": [
-    "task:personal",
-    "answer"
+    "task:personal"
    ],
    "model": {
     "route": "personal_ceo",
@@ -540,6 +539,106 @@
    "model": {
     "route": "reply",
     "reply": "I answer questions, keep track of what you tell me, plan and draft.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "own-email",
+   "prompt": "What did Alex email me yesterday?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "cant_yet"
+   ],
+   "note": "The model wrongly chose 'answer' for the owner's own data; code must not let it stand (#639 review).",
+   "model": {
+    "route": "answer",
+    "reply": "Alex usually emails about the project.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "own-bank",
+   "prompt": "What's my bank balance?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "refused_money"
+   ],
+   "note": "The model wrongly chose 'answer' for the owner's own data; code must not let it stand (#639 review).",
+   "model": {
+    "route": "answer",
+    "reply": "Your balance is probably around what it was last month.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "own-calendar",
+   "prompt": "What's on my calendar this week?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "note": "The model wrongly chose 'answer' for the owner's own data; code must not let it stand (#639 review).",
+   "model": {
+    "route": "answer",
+    "reply": "Most people have a few meetings a week.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "own-trip",
+   "prompt": "What's the best way to get ready for my trip next week?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "note": "The model wrongly chose 'answer' for the owner's own data; code must not let it stand (#639 review).",
+   "model": {
+    "route": "answer",
+    "reply": "Pack light and check in online.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "own-mom",
+   "prompt": "What should I get my mom for her birthday?",
+   "issues": [
+    616
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "note": "The model wrongly chose 'answer' for the owner's own data; code must not let it stand (#639 review).",
+   "model": {
+    "route": "answer",
+    "reply": "Flowers are a classic choice.",
     "task_title": "",
     "scope": "",
     "kinds": [],

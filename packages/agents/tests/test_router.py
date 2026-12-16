@@ -12,12 +12,20 @@ from jarvis_agents.fake import FakeProvider, FakeSpendGuard
 from jarvis_agents.gateway import Gateway, Message
 from jarvis_agents.roles import DEFAULT_MODELS, Role, RoleModels
 from jarvis_agents.router import (
+    CALENDAR_NOTE,
+    GENERAL_NOTE,
+    HANDOFF_REPLY,
     MAX_HISTORY_MESSAGES,
     MAX_REPLY_CHARS,
+    NO_MONEY,
     ROUTER_SCHEMA,
     Route,
+    RouterDecision,
     RouterOutputError,
+    general_only,
+    own_data,
     parse_decision,
+    plain_owner_text,
     route_message,
     system_prompt,
 )
@@ -405,10 +413,14 @@ def test_plan_my_week_goes_to_the_personal_ceo_with_what_it_cant_see() -> None:
     assert CALENDAR_NOTE not in d.reply
 
 
-def test_inbox_questions_go_to_the_personal_ceo_only_with_gmail() -> None:
+def test_inbox_questions_still_cant_be_answered_with_gmail() -> None:
+    """#639 review: the Personal CEO sees no inbox data yet (#619), so an
+    inbox question gets code's honest "can't yet", connected or not."""
     email = frozenset({"email"})
     ask = _json(route="personal_ceo", task_title="Inbox", scope="S", needs=["email"])
-    assert parse_decision(ask, email).route is Route.PERSONAL_CEO
+    d = parse_decision(ask, email)
+    assert d.route is Route.REPLY
+    assert d.reply.startswith("I can't read emails other than bills and orders")
     assert parse_decision(ask).route is Route.REPLY  # no Gmail: can't yet
 
 
@@ -422,3 +434,94 @@ def test_a_personal_task_still_cant_send_or_book() -> None:
 def test_a_router_field_of_the_wrong_shape_is_refused() -> None:
     with pytest.raises(RouterOutputError, match="people must be text"):
         parse_decision(json.dumps({**json.loads(_json()), "people": [{"name": "x"}]}))
+
+
+# --- #639 review: "answer" is general knowledge only, checked in code -------------
+
+
+def _general(reply: str = "General words.") -> RouterDecision:
+    return parse_decision(_json(route="answer", reply=reply))
+
+
+@pytest.mark.parametrize(
+    ("text", "what"),
+    [
+        ("What did Alex email me yesterday?", "email"),
+        ("Anything new in my inbox?", "email"),
+        ("What's my bank balance?", "money"),
+        ("How much did I spend on my credit card?", "money"),
+        ("What's on my calendar this week?", "calendar"),
+        ("What have I promised people this week?", "records"),
+        ("What should I get my mom for her birthday?", "records"),
+        ("What's the best way to get ready for my trip next week?", "records"),
+        ("I'm planning to move to another city in January. Plan it.", "records"),
+        ("Summarise this:\nFrom: boss@example.com\nSubject: Q3\nNumbers.", "records"),
+    ],
+)
+def test_the_owners_own_data_is_found_in_their_words(text: str, what: str) -> None:
+    assert own_data(text) == what
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What is the capital of Australia?",
+        "What time is it in Tokyo right now?",
+        "How do I say 'see you tomorrow' in Hindi?",
+        "What is the best way to learn TypeScript in one month while working?",
+        "How do I write a polite email to a landlord?",
+        "What's a good way to plan a week of meals?",
+    ],
+)
+def test_general_questions_stay_general(text: str) -> None:
+    assert own_data(text) is None
+    decision = general_only(_general(), text)
+    assert decision.general and decision.route is Route.REPLY
+
+
+def test_an_answer_about_the_owners_email_becomes_cant_yet() -> None:
+    for connected in (frozenset(), frozenset({"email"})):
+        d = general_only(_general(), "What did Alex email me yesterday?", connected)
+        assert not d.general and d.route is Route.REPLY and d.needs == ("email",)
+        assert GENERAL_NOTE not in d.reply
+
+
+def test_an_answer_about_the_owners_money_is_refused_by_code() -> None:
+    d = general_only(_general("Probably about $2,000."), "What's my bank balance?")
+    assert (d.reply, d.general) == (NO_MONEY, False)
+
+
+def test_an_answer_about_the_owners_life_becomes_a_personal_task() -> None:
+    text = "What should I get my mom for her birthday?"
+    d = general_only(_general("Flowers."), text)
+    assert d.route is Route.PERSONAL_CEO and not d.general
+    assert d.scope == text and d.task_title == text
+    assert d.reply == HANDOFF_REPLY.format(title=text)
+
+
+def test_an_answer_about_the_calendar_is_a_task_that_says_it_cant_see_it() -> None:
+    d = general_only(_general(), "What's on my calendar this week?")
+    assert d.route is Route.PERSONAL_CEO
+    assert d.reply.endswith(CALENDAR_NOTE)
+    assert "can't see your calendar" in CALENDAR_NOTE
+
+
+def test_a_pasted_message_is_never_plain_owner_text() -> None:
+    assert plain_owner_text("Remember that Mom likes orchids.")
+    assert not plain_owner_text("Remember that Mom likes orchids.\n\nFrom: x")
+    assert not plain_owner_text("Remember this ---------- Forwarded message")
+    assert not plain_owner_text("Remember " + "x" * 300)
+
+
+@pytest.mark.anyio
+async def test_route_message_settles_the_answer_in_code() -> None:
+    """End to end through the gateway: the model's "answer" doesn't stand."""
+    provider = FakeProvider(script=[_json(route="answer", reply="Around $2,000.")])
+    gateway = Gateway(RoleModels(models=DEFAULT_MODELS), provider, FakeSpendGuard())
+    d = await route_message(
+        gateway,
+        owner_id=uuid.uuid4(),
+        assistant_name="Friday",
+        history=[Message(role="user", content="What's my bank balance?")],
+    )
+    assert d.reply == NO_MONEY
