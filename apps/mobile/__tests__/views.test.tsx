@@ -227,10 +227,10 @@ describe('Calendar', () => {
 
   it.each([
     [{ calendar_enabled: true }, 'Events you approve for the assistant’s calendar appear here.'],
-    [{}, 'Calendar access is off. To see its events here, turn on the assistant’s calendar in Settings, under Gmail.'],
-    [{ connected: false, status: null }, 'Google isn’t connected. Connect Gmail in Settings, under Gmail, then turn on the assistant’s calendar.'],
+    [{}, 'Calendar access is off. To see its events here, turn on the assistant’s calendar in Settings › Connections, under Gmail.'],
+    [{ connected: false, status: null }, 'Google isn’t connected. Connect Gmail in Settings › Connections, under Gmail, then turn on the assistant’s calendar.'],
     // The stored scope still says calendar, but Google no longer accepts it.
-    [{ status: 'needs_reconnect', calendar_enabled: true }, 'Google no longer accepts the connection. Disconnect and connect again in Settings, under Gmail.'],
+    [{ status: 'needs_reconnect', calendar_enabled: true }, 'Google no longer accepts the connection. Disconnect and connect again in Settings › Connections, under Gmail.'],
   ])('the empty state follows the calendar state (%o, #375)', async (over, body) => {
     await calendar(jest.fn(async () => status(over)));
     expect(await screen.findByText(body)).toBeTruthy();
@@ -249,7 +249,7 @@ describe('Calendar', () => {
 
   it('on native, points to the web app, where the switches are (#375)', () => {
     expect(emptyBody('off', false)).toBe(
-      'Calendar access is off. To see its events here, turn on the assistant’s calendar in the web app, under Settings › Gmail.',
+      'Calendar access is off. To see its events here, turn on the assistant’s calendar in the web app, under Settings › Connections › Gmail.',
     );
     expect(emptyBody('not_connected', false)).toMatch(/^Google isn’t connected. Connect Gmail in the web app/);
   });

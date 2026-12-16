@@ -33,9 +33,33 @@ export interface Paged<T> {
   replace(match: (item: T) => boolean, item: T): void;
 }
 
+/** Said for an item that no longer exists: retrying can't help (#628). */
+export const REMOVED = 'This was removed.';
+/** Said when an item changed before the action reached it (#628). */
+export const CHANGED = 'This was already changed. The list now shows it as it is.';
+
 export function errorText(err: unknown): string {
-  if (err instanceof ApiError) return `Couldn't load (${err.status}). Pull to retry.`;
+  if (err instanceof ApiError) {
+    if (err.status === 404) return REMOVED;
+    return `Couldn't load (${err.status}). Pull to retry.`;
+  }
   return "Couldn't reach the server. Pull to retry.";
+}
+
+/** An action that failed, in words: a removed or already-changed item is
+ * said plainly, with no status code (#628); the caller reloads then. */
+export function actionError(err: unknown, verb: string): string {
+  if (err instanceof ApiError) {
+    if (err.status === 404) return REMOVED;
+    if (err.status === 409) return CHANGED;
+    return `Couldn't ${verb} (${err.status}). Try again.`;
+  }
+  return `Couldn't reach the server, so nothing was changed. Try again.`;
+}
+
+/** Whether the list should be reloaded after ``err`` (the item moved on). */
+export function staleItem(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 404 || err.status === 409);
 }
 
 /**

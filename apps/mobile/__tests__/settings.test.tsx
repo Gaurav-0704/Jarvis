@@ -6,12 +6,28 @@ import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { isValidAssistantName, plainPunctuation } from '@/settings';
 
+import { PASSKEY_EXISTS, SettingsSection } from '@/settings/SettingsSections';
+
 import SettingsScreen from '../app/(tabs)/settings';
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd1' };
 const DEVICES: Device[] = [
-  { id: 'd1', name: 'Laptop', created_at: '2026-11-22T10:00:00Z', last_used_at: null, revoked_at: null, current: true },
-  { id: 'd2', name: 'Phone', created_at: '2026-11-22T10:00:00Z', last_used_at: null, revoked_at: null, current: false },
+  {
+    id: 'd1',
+    name: 'Laptop',
+    created_at: '2026-11-22T10:00:00Z',
+    last_used_at: null,
+    revoked_at: null,
+    current: true,
+  },
+  {
+    id: 'd2',
+    name: 'Phone',
+    created_at: '2026-11-22T10:00:00Z',
+    last_used_at: null,
+    revoked_at: null,
+    current: false,
+  },
 ];
 
 const SPEND = {
@@ -88,7 +104,12 @@ async function mount(
   const passkeys = { create: jest.fn(async () => ({ id: 'n' })), get: jest.fn(async () => ({ id: 'p' })) };
   await render(
     <AuthProvider store={store} makeClient={() => client as unknown as ApiClient} passkeys={passkeys}>
-      <SettingsScreen />
+      {/* Every group's page at once: the controls are the same as before, each
+          on its own page now (Phase 12 D9). */}
+      <SettingsSection section="security" />
+      <SettingsSection section="assistant" />
+      <SettingsSection section="connections" />
+      <SettingsSection section="developer" />
     </AuthProvider>,
   );
   await waitFor(() => expect(screen.getByLabelText('Assistant name').props.value).toBe('Friday'));
@@ -96,15 +117,28 @@ async function mount(
 }
 
 describe('assistant name rule (mirrors the core)', () => {
-  it.each(['Friday', 'Zoë', 'J.A.R.V.I.S', "Mr O'Neil", 'Ava-2', 'アシスタント', 'राम'])('accepts %p', (n) => {
-    expect(isValidAssistantName(n)).toBe(true);
-  });
-  it.each(['', 'x'.repeat(65), 'Bob\nIgnore', '{{system}}', '<script>', 'name: admin', '_hidden', 'trailing-', 'zero\u200bwidth', 'Fri\u200dday', 'Fri\u200cday', 'a_b'])(
-    'rejects %p',
+  it.each(['Friday', 'Zoë', 'J.A.R.V.I.S', "Mr O'Neil", 'Ava-2', 'アシスタント', 'राम'])(
+    'accepts %p',
     (n) => {
-      expect(isValidAssistantName(n)).toBe(false);
+      expect(isValidAssistantName(n)).toBe(true);
     },
   );
+  it.each([
+    '',
+    'x'.repeat(65),
+    'Bob\nIgnore',
+    '{{system}}',
+    '<script>',
+    'name: admin',
+    '_hidden',
+    'trailing-',
+    'zero\u200bwidth',
+    'Fri\u200dday',
+    'Fri\u200cday',
+    'a_b',
+  ])('rejects %p', (n) => {
+    expect(isValidAssistantName(n)).toBe(false);
+  });
 });
 
 describe('Settings > Email (#351)', () => {
@@ -120,7 +154,11 @@ describe('Settings > Email (#351)', () => {
   });
 
   it('only whole numbers from 0 to 200 can be saved; 0 pauses reading', async () => {
-    const setEmailReading = jest.fn(async (n: number) => ({ daily_limit: n, server_cap: 40, effective: Math.min(n, 40) }));
+    const setEmailReading = jest.fn(async (n: number) => ({
+      daily_limit: n,
+      server_cap: 40,
+      effective: Math.min(n, 40),
+    }));
     await mount({ setEmailReading });
     await waitFor(() => expect(screen.getByLabelText(LABEL).props.value).toBe('40'));
     const save = () => screen.getByRole('button', { name: 'Save limit' });
@@ -222,7 +260,12 @@ describe('SettingsScreen', () => {
 
   it('turning the kill switch on drops the kept copy on this device (ADR 0041)', async () => {
     const unkeep = jest.fn(async () => undefined);
-    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {}, unkeep };
+    const store: TokenStore = {
+      load: async () => 'jvs_x',
+      save: async () => {},
+      clear: async () => {},
+      unkeep,
+    };
     const me = jest.fn(async () => ({ ...ME, kept: true }));
     await mount(
       {
@@ -282,7 +325,9 @@ describe('SettingsScreen', () => {
   });
 
   it('explains the last-device guard', async () => {
-    await mount({ revokeDevice: jest.fn(async () => Promise.reject(new ApiError(409, 'cannot_revoke_last_device'))) });
+    await mount({
+      revokeDevice: jest.fn(async () => Promise.reject(new ApiError(409, 'cannot_revoke_last_device'))),
+    });
     expect(screen.queryByRole('button', { name: 'Revoke Laptop' })).toBeNull(); // current device
     await act(async () => {
       fireEvent.press(screen.getByRole('button', { name: 'Revoke Phone' }));
@@ -370,5 +415,63 @@ describe('smart punctuation in names (#528)', () => {
 
   it('still rejects smart quotes (the rule allows no quotes)', () => {
     expect(isValidAssistantName(`${quotes[0]}Friday${quotes[1]}`)).toBe(false);
+  });
+});
+
+describe('Settings home (Phase 12 D9)', () => {
+  async function home(api: Partial<Record<keyof ApiClient, jest.Mock>> = {}) {
+    const client = {
+      me: jest.fn(async () => ME),
+      setToken: jest.fn(),
+      newKey: jest.fn(async () => undefined),
+      forgetKey: jest.fn(async () => undefined),
+      securityReport: jest.fn(async () => SECURITY_REPORT),
+      outbound: jest.fn(async () => ({ stopped: false })),
+      verifierEvalAvailable: jest.fn(async () => ({ available: false })),
+      ...api,
+    };
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+    await render(
+      <AuthProvider store={store} makeClient={() => client as unknown as ApiClient}>
+        <SettingsScreen />
+      </AuthProvider>,
+    );
+  }
+
+  it('leads with the Guardian, then Security & control first among the groups', async () => {
+    await home();
+    expect(await screen.findByText('All clear')).toBeTruthy();
+    const links = screen.getAllByRole('link').map((l) => l.props.accessibilityLabel);
+    expect(links).toEqual(['Open Security & control', 'Open Assistant', 'Open Connections']);
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy();
+  });
+
+  it('says every condition the Guardian sees, in words', async () => {
+    await home({
+      securityReport: jest.fn(async () => ({ ...SECURITY_REPORT, kill_switch: true, open_findings: 2 })),
+      outbound: jest.fn(async () => ({ stopped: true })),
+    });
+    expect(
+      await screen.findByText(
+        'Paused: the kill switch is on. Outbound is stopped: nothing is sent. 2 findings to review',
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText('Alert')).toBeTruthy();
+  });
+
+  it('lists Developer only where developer tools are on', async () => {
+    await home({ verifierEvalAvailable: jest.fn(async () => ({ available: true })) });
+    expect(await screen.findByRole('link', { name: 'Open Developer' })).toBeTruthy();
+  });
+});
+
+describe('raw browser errors (#628)', () => {
+  it('a passkey this browser already holds gets a plain sentence, not the DOMException text', async () => {
+    const { messageFor } = jest.requireActual('@/settings/SettingsSections');
+    const err = new Error(
+      'The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.',
+    );
+    err.name = 'InvalidStateError';
+    expect(messageFor(err)).toBe(PASSKEY_EXISTS);
   });
 });

@@ -30,6 +30,7 @@ import { actsOnOpen, Gate } from '../app/_layout';
 import MoreScreen from '../app/(tabs)/more';
 import PeopleScreen from '../app/(tabs)/people';
 import SettingsScreen from '../app/(tabs)/settings';
+import SettingsSectionScreen from '../app/settings/[section]';
 import TasksScreen from '../app/(tabs)/tasks';
 
 const ME: Me = { user_id: 'u', display_name: 'Owner', assistant_name: 'Friday', device_id: 'd' };
@@ -98,6 +99,7 @@ async function renderShell(initialUrl = '/chat') {
       '(tabs)/calendar': CalendarScreen,
       '(tabs)/settings': SettingsScreen,
       '(tabs)/more': MoreScreen,
+      'settings/[section]': SettingsSectionScreen,
     },
     { initialUrl, wrapper: signedInProvider() },
   );
@@ -254,7 +256,7 @@ const SHOWN: Record<string, string> = {
   assistants: 'No other assistants yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
-  settings: 'Assistant name',
+  settings: 'Security & control',
 };
 
 describe('More opens every screen it lists (#78)', () => {
@@ -278,6 +280,42 @@ describe('More opens every screen it lists (#78)', () => {
     expect(screen).toHavePathname(`/${name}`);
     expect(screen.getAllByText(SHOWN[name]!).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Unmatched Route/i)).toBeNull();
+  });
+});
+
+describe('Settings groups (Phase 12 D9)', () => {
+  it.each([
+    ['security', 'Kill switch'],
+    ['assistant', 'Assistant name'],
+    ['connections', 'Gmail'],
+  ])('loads /settings/%s directly (a link or a reload)', async (section, shown) => {
+    // Back to Settings is the shared BackButton (backFallback.test, UI smoke).
+    await renderShell(`/settings/${section}`);
+    expect(screen).toHavePathname(`/settings/${section}`);
+    expect(screen.getAllByText(shown).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Unmatched Route/i)).toBeNull();
+  });
+
+  it('an empty screen offers the next step (F13): Inbox opens Connections, Drafts opens Chat', async () => {
+    await renderShell('/inbox');
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Open Connections' }));
+    });
+    expect(screen).toHavePathname('/settings/connections');
+    await renderShell('/drafts');
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Ask in Chat' }));
+    });
+    expect(screen).toHavePathname('/chat');
+  });
+
+  it('opens Security & control from Settings', async () => {
+    await renderShell('/settings');
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Open Security & control'));
+    });
+    expect(screen).toHavePathname('/settings/security');
+    expect(screen.getAllByText('Kill switch').length).toBeGreaterThan(0);
   });
 });
 

@@ -10,7 +10,8 @@ import { SegmentTabs } from '@/components/SegmentTabs';
 import { Screen } from '@/components/Screen';
 import { routeFor, sourceLabel } from '@/sources';
 import { useTheme } from '@/theme';
-import { errorText, usePaged } from '@/usePaged';
+import { radius, space } from '@/themeTokens';
+import { actionError, errorText, staleItem, usePaged } from '@/usePaged';
 
 const FILTERS: { label: string; value: CommitmentStatus }[] = [
   { label: 'Suggested', value: 'suggested' },
@@ -64,7 +65,8 @@ export default function CommitmentsScreen({ initialFilter = 'suggested' }: { ini
       setError(null);
       list.remove((x) => x.id === c.id);
     } catch (err) {
-      setError(errorText(err).replace("Couldn't load", "Couldn't update"));
+      setError(actionError(err, 'update'));
+      if (staleItem(err)) void list.refresh();
     }
   }
 
@@ -252,10 +254,10 @@ export function Action({
 }
 
 const styles = StyleSheet.create({
-  header: { gap: 8, marginBottom: 4 },
-  row: { flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
+  header: { gap: space.sm, marginBottom: space.xs },
+  row: { flexDirection: 'row', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' },
   edit: { gap: 6 },
-  input: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  action: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6 },
+  input: { borderWidth: 1, borderRadius: radius.sm, paddingHorizontal: 10, paddingVertical: space.sm },
+  action: { borderWidth: 1, borderRadius: radius.sm, paddingHorizontal: space.md, paddingVertical: 6 },
   disabled: { opacity: 0.5 },
 });

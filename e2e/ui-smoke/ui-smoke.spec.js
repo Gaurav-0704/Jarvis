@@ -355,16 +355,45 @@ async function run(browser) {
     });
   }
 
+  // Settings in groups (Phase 12 D9): the Guardian, then a page per group.
   await screen(phone, 'settings', async () => {
     await open(p, '/settings');
-    for (const h of ['Security', 'Kill switch', 'Stop all outbound', 'Devices', 'Gmail', 'Recovery codes', 'Emergency alerts', 'Notifications']) {
+    // Today stays mounted behind, with its own Guardian row: match the card's label.
+    await expect(p.getByLabel(/^Guardian: All clear\. Open Security & control$/)).toBeVisible({ timeout: 15_000 });
+    for (const g of ['Security & control', 'Assistant', 'Connections']) {
+      await expect(p.getByRole('link', { name: `Open ${g}` }), g).toBeVisible();
+    }
+    await expect(p.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  });
+
+  await screen(phone, 'settings-connections', async () => {
+    await p.getByRole('link', { name: 'Open Connections' }).click();
+    await expect(p).toHaveURL(/\/app\/settings\/connections$/);
+    for (const h of ['Gmail', 'Email reading', 'Notifications']) {
+      await expect(p.getByRole('heading', { name: h, exact: true }), h).toBeAttached();
+    }
+    await expect(p.getByRole('button', { name: 'Connect Gmail (read-only)' })).toBeVisible();
+  });
+
+  await screen(phone, 'settings-back', async () => {
+    await p.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(p).toHaveURL(/\/app\/settings$/);
+  });
+
+  await screen(phone, 'settings-assistant', async () => {
+    await p.getByRole('link', { name: 'Open Assistant' }).click();
+    await expect(p.getByLabel('Assistant name')).toBeVisible({ timeout: 15_000 });
+    for (const h of ['Time zone', 'Ask before spending', 'Model spend']) {
       await expect(p.getByRole('heading', { name: h, exact: true }), h).toBeAttached();
     }
   });
 
-  await screen(phone, 'settings-gmail', async () => {
-    await p.getByRole('heading', { name: 'Gmail', exact: true }).scrollIntoViewIfNeeded();
-    await expect(p.getByRole('button', { name: 'Connect Gmail (read-only)' })).toBeVisible();
+  await screen(phone, 'settings-security', async () => {
+    await open(p, '/settings/security');
+    for (const h of ['Guardian report', 'Kill switch', 'Stop all outbound', 'Devices', 'Recovery codes', 'Emergency alerts']) {
+      await expect(p.getByRole('heading', { name: h, exact: true }), h).toBeAttached();
+    }
+    await expect(p.getByRole('link', { name: 'Open Activity' })).toBeAttached();
   });
 
   await screen(phone, 'settings-devices', async () => {
@@ -474,7 +503,7 @@ async function run(browser) {
   }
 
   await screen(desk, 'settings', async () => {
-    await open(d, '/settings');
+    await open(d, '/settings/security');
     await expect(d.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible();
     await expect(d.getByText('Smoke desktop').first()).toBeVisible();
   });

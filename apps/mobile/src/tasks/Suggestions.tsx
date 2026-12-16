@@ -6,7 +6,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
-import { errorText } from '@/usePaged';
+import { actionError, errorText, staleItem } from '@/usePaged';
 
 export const SUGGESTIONS_HELP =
   'Nothing counts until you accept it. Accepted reminders and promises go to ' +
@@ -104,7 +104,8 @@ export function Suggestions({
       }
       await load();
     } catch (err) {
-      setError(errorText(err).replace("Couldn't load", "Couldn't update"));
+      setError(actionError(err, 'update'));
+      if (staleItem(err)) void load();
     }
   }
 

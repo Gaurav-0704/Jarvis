@@ -13,7 +13,7 @@ import { CLOCK_MESSAGE } from '@/api/client';
 import { Button } from '@/components/Button';
 import { ThemedText as Text } from '@/components/ThemedText';
 import { appBasePath, FALLBACK_ASSISTANT_NAME } from '@/config';
-import { EmailCheckingContext, useEmailCheckOnOpen } from '@/google/emailCheck';
+import { useEmailCheckOnOpen } from '@/google/emailCheck';
 import { OfflineBanner, offlineMessage } from '@/offline/OfflineBanner';
 import { registerShell } from '@/offline/registerShell';
 import { lastContact } from '@/offline/status';
@@ -93,7 +93,8 @@ export function Gate() {
   // Web: keep this device's notifications working (renewal).
   usePushRenewal(call, state.status === 'signedIn' ? state.me.user_id : null);
   // Check email now when the app opens or comes back (#349).
-  const checkingEmail = useEmailCheckOnOpen(call, state.status === 'signedIn' ? state.me.user_id : null);
+  // Checks email on open; the tab header says when it last finished (#628).
+  useEmailCheckOnOpen(call, state.status === 'signedIn' ? state.me.user_id : null);
   if (state.status === 'loading' && !(state.resuming && preload)) return <Spinner />;
   if (state.status === 'signedOut') return <SignInScreen />;
   if (state.status === 'clockWrong') {
@@ -130,9 +131,7 @@ export function Gate() {
         aria-hidden={checking}
         testID="app-screens"
       >
-        <EmailCheckingContext.Provider value={checkingEmail}>
-          <Stack screenOptions={{ headerShown: false }} />
-        </EmailCheckingContext.Provider>
+        <Stack screenOptions={{ headerShown: false }} />
       </View>
       {checking && <Spinner />}
     </View>

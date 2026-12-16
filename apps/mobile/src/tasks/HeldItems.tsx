@@ -6,7 +6,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
-import { errorText } from '@/usePaged';
+import { actionError, errorText, staleItem } from '@/usePaged';
 
 export const HELD_HELP =
   'Held back because it was outside what you asked for. Nothing here is saved ' +
@@ -46,7 +46,8 @@ export function HeldItems({ taskId }: { taskId: string }) {
       setError(null);
       await load();
     } catch (err) {
-      setError(errorText(err).replace("Couldn't load", "Couldn't update"));
+      setError(actionError(err, 'update'));
+      if (staleItem(err)) void load();
     }
   }
 
