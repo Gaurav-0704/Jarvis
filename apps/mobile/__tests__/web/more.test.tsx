@@ -163,7 +163,7 @@ const SHOWN: Record<string, string> = {
   assistants: 'No other assistants yet',
   activity: 'No activity yet',
   calendar: 'Nothing in the next two weeks',
-  settings: 'Assistant name',
+  settings: 'Security & control',
 };
 
 describe('web build, phone width', () => {
