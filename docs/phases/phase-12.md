@@ -289,3 +289,28 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 
 ## Results
 Not started. The owner chose B on 2026-12-09. The build waits for the coordinator's smoke test of Phases 0-11 and starts on the coordinator's word.
+
+### Final screens (slice 6)
+These come from the UI smoke's own run (`e2e/ui-smoke`) against a fresh core with the fake model. The names in them are test data.
+- **Phone:**
+  - [Today](phase-12-screens/phone-today.png)
+  - [Chat while a task works](phase-12-screens/phone-chat.png)
+  - [Approval card](phase-12-screens/phone-approval-card.png)
+  - [Tasks](phase-12-screens/phone-tasks.png)
+  - [More](phase-12-screens/phone-more.png)
+  - [Settings](phase-12-screens/phone-settings.png)
+  - [Security & control](phase-12-screens/phone-settings-security.png)
+- **Desktop:**
+  - [Chat](phase-12-screens/desktop-chat.png)
+  - [Approval card](phase-12-screens/desktop-approval-card.png)
+  - [Settings › Security & control](phase-12-screens/desktop-settings.png)
+
+**Motion and reduced motion (slice 6).** There are four animations, each using only `transform` and `opacity`, with durations taken from the `motion` tokens (350 ms at most):
+- the sheet: the scrim fades and the panel slides up;
+- cards rise in, 30 ms apart, with at most 8 steps;
+- the phone tab bar's pill slides to the open tab;
+- the orb breathes while a task works.
+
+Under the OS reduced-motion setting, or `prefers-reduced-motion` on the web, each one is simply in place. `__tests__/motion.test.tsx` checks every animation, and its audit fails if a new animation skips `useReducedMotion`. The UI smoke checks the web build with reduced motion emulated.
+
+**Still to do at the gate:** the owner checks frame rate and battery on the iPhone.
