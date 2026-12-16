@@ -868,6 +868,60 @@ def test_family_parties_appliances_and_codes_are_the_owners(text: str) -> None:
     assert not general_ok(text)
 
 
-def test_a_full_name_on_the_owners_cards_is_never_world_knowledge() -> None:
-    assert general_ok("who is Ravi Kumar")  # a full name, as for Elon Musk
-    assert not general_ok("who is Ravi Kumar", known_people=["Ravi Kumar"])
+def test_only_a_famous_full_name_is_world_knowledge() -> None:
+    """#654 review: a made-up answer about a private person is worse than a
+    hand-off, so an unknown full name is handed off."""
+    assert general_ok("who is Elon Musk")
+    assert general_ok("who is Sachin Tendulkar")
+    assert not general_ok("who is Ravi Kumar")
+    assert not general_ok("who is Sunita Rao")
+    assert not general_ok("who is Mukesh")  # a famous first name alone
+    assert not general_ok("who is Elon Musk", known_people=["Elon Musk"])
+
+
+REVIEW_GENERAL = [
+    # Creative writing about a role, not a person on the cards.
+    "write a poem about the boss",
+    "write a short story about the team",
+    # Household and family words about the world.
+    "who invented the car",
+    "difference between AC and DC",
+    "best car for families",
+    "how to bake bread in an oven",
+    "why do kids need sleep",
+    "how many teeth does a baby have",
+    "what is beta testing",
+    # Famous works.
+    "who wrote Anna Karenina",
+    "who wrote Uncle Tom's Cabin",
+    "who painted the Mona Lisa",
+    "who wrote The Lord of the Rings",
+]
+REVIEW_BLOCKED = [
+    "did the car get serviced",
+    "is the AC at home working",
+    "our car needs a wash, any tips",
+    "best car for my family",
+    "how is the baby",
+    "how are the kids",
+    "is beta home",
+    "is beti back",
+    "maid coming today?",
+    "is the maid coming",
+    "did the driver come",
+    "has the cook left",
+    "how is sister",
+    "is brother okay",
+    "is bhabhi okay",
+    "who wrote Ravi's email",
+]
+
+
+@pytest.mark.parametrize("text", REVIEW_GENERAL)
+def test_world_uses_of_home_words_and_famous_works_stay_general(text: str) -> None:
+    assert general_ok(text)
+
+
+@pytest.mark.parametrize("text", REVIEW_BLOCKED)
+def test_home_words_with_our_at_home_or_a_status_ask_are_the_owners(text: str) -> None:
+    assert not general_ok(text)
