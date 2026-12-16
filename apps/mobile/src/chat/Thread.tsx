@@ -32,6 +32,7 @@ import type { TextInputKeyPressEvent } from 'react-native';
 
 import type { ApiClient, Message, Page, Posted } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
+import { splitBudget } from '@/chat/budgetLine';
 import { Orb } from '@/chat/Orb';
 import { TaskCard } from '@/chat/TaskCard';
 import { VerificationBadge } from '@/chat/VerificationBadge';
@@ -359,19 +360,7 @@ export function Thread({
   );
 }
 
-/** The code-written budget line a plan reply ends with (core
- * ``plan_cost.BUDGET_PREFIX``). */
-export const BUDGET_PREFIX = 'Model budget:';
-
-/** An answer and its budget line apart: the line is shown as a small
- * footnote under the bubble, not as part of the answer (#628). */
-export function splitBudget(body: string): { text: string; budget: string | null } {
-  const at = body.lastIndexOf(`\n${BUDGET_PREFIX}`);
-  if (at < 0) return { text: body, budget: null };
-  const budget = body.slice(at + 1);
-  if (budget.includes('\n')) return { text: body, budget: null }; // only a last line
-  return { text: body.slice(0, at).trimEnd(), budget };
-}
+export { BUDGET_PREFIX, splitBudget } from './budgetLine';
 
 function Bubble({ message, showTaskLink }: { message: Message; showTaskLink: boolean }) {
   const t = useTheme();

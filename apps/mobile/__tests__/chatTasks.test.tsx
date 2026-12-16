@@ -8,6 +8,7 @@ import type { ApiClient, Me, Message, Task, TaskTurn, Verification } from '@/api
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { nextStep, readProgress, REPLY_NOT_VERIFIED } from '@/chat/taskProgress';
+import { NOT_CHECKED } from '@/chat/VerificationBadge';
 import { TASK_POLL_MS } from '@/chat/TaskCard';
 import { Thread } from '@/chat/Thread';
 import { previewLine, TODAY_TITLE, TodayRow } from '@/chat/TodayRow';
@@ -93,6 +94,39 @@ describe('reading a task thread', () => {
     expect(nextStep(p)).toBeNull();
   });
 
+  // #621: the CEO's hand-off ends with code's budget line. It's the plan,
+  // not an answer, and the line is a quiet detail.
+  const BUDGET = 'Model budget: up to $0.77 of $4.58 left today.';
+  it('reads the CEO hand-off as the plan note, not an answer', () => {
+    const p = readProgress(
+      [
+        plan,
+        msg('h1', 'assistant', `I've asked Life Admin to find the bill due dates.\n\n${REPLY_NOT_VERIFIED}\n${BUDGET}`),
+        msg('a1', 'assistant', 'Electricity is due Dec 20.', { verification: VERIFIED }),
+      ],
+      turn('done'),
+    );
+    expect(p.planNote).toEqual({ body: "I've asked Life Admin to find the bill due dates.", budget: BUDGET });
+    expect(p.answers.map((a) => a.body)).toEqual(['Electricity is due Dec 20.']);
+  });
+
+  it('keeps the hand-off as the plan while the department still works', () => {
+    const p = readProgress(
+      [plan, msg('h1', 'assistant', `I've asked Life Admin.\n\n${BUDGET}`)],
+      turn('working'),
+    );
+    expect(p.planNote?.body).toBe("I've asked Life Admin.");
+    expect(p.answers).toEqual([]);
+  });
+
+  it('a CEO that answered itself keeps its answer, with the budget line as a footnote', () => {
+    const line = 'Model budget: nothing more for this reply ($4.58 left today).';
+    const p = readProgress([plan, msg('a1', 'assistant', `Your next bill is Dec 20.\n\n${line}`)], turn('done'));
+    expect(p.planNote).toBeNull();
+    expect(p.answers.map((a) => [a.body, a.budget])).toEqual([['Your next bill is Dec 20.', line]]);
+    expect(nextStep(p)).toBeNull();
+  });
+
   it('only counts what came after the owner last wrote in the task', () => {
     const p = readProgress(
       [plan, msg('a1', 'assistant', 'Old answer'), msg('u1', 'user', 'Only nonstop'), msg('s3', 'system', 'Asking Travel.')],
@@ -158,6 +192,12 @@ describe('a task started from chat', () => {
     await waitFor(() => expect(screen.getByText('● Asking Travel.')).toBeTruthy());
 
     thread.push(
+      msg(
+        'h1',
+        'assistant',
+        `I've asked Travel to compare fares.\n\n${REPLY_NOT_VERIFIED}\nModel budget: up to $0.20 of $5.00 left today.`,
+        { task_id: 't1' },
+      ),
       msg('a1', 'assistant', `TAP direct, May 12, $240.\n\n${REPLY_NOT_VERIFIED}`, { task_id: 't1' }),
       msg('a2', 'assistant', 'Suggestions (none count until you accept them):\n- Book by Friday', {
         task_id: 't1',
@@ -168,7 +208,11 @@ describe('a task started from chat', () => {
     await act(async () => jest.advanceTimersByTime(TASK_POLL_MS));
     await waitFor(() => expect(screen.getByText('TAP direct, May 12, $240.')).toBeTruthy());
     expect(screen.getByText('Done')).toBeTruthy();
-    expect(screen.getByText('Not verified')).toBeTruthy();
+    // The hand-off is the plan, quiet, with its budget line; only the real
+    // answer carries a chip (#621).
+    expect(screen.getByText("I've asked Travel to compare fares.")).toBeTruthy();
+    expect(screen.getByText('Model budget: up to $0.20 of $5.00 left today.')).toBeTruthy();
+    expect(screen.getAllByText(NOT_CHECKED)).toHaveLength(1);
     expect(screen.getByText('Verified (L0), high confidence')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Show sources (1)' })).toBeTruthy();
     await act(async () => {

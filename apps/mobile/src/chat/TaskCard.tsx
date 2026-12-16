@@ -19,7 +19,6 @@ import { nextStep, readProgress } from '@/chat/taskProgress';
 import type { TaskProgress } from '@/chat/taskProgress';
 import { VerificationBadge } from '@/chat/VerificationBadge';
 import { Button } from '@/components/Button';
-import { Badge } from '@/components/Card';
 import { PlanConfirm } from '@/tasks/PlanConfirm';
 import { useTheme } from '@/theme';
 import { radius, space, tabularNumbers, type } from '@/themeTokens';
@@ -174,6 +173,15 @@ export function TaskCard({
         </Text>
       ) : null}
 
+      {/* The CEO's hand-off ("I've asked Life Admin…") is the plan, not the
+          answer: quiet text, its budget line as a caption, no chip (#621). */}
+      {progress?.planNote ? (
+        <View style={styles.planNote}>
+          <Text style={[type.callout, { color: t.muted }]}>{progress.planNote.body}</Text>
+          <Text style={[type.caption, { color: t.muted }]}>{progress.planNote.budget}</Text>
+        </View>
+      ) : null}
+
       {progress?.asked ? (
         <Text style={[type.callout, { color: t.muted }]}>
           <Text style={{ fontWeight: '600', color: t.text }}>You added: </Text>
@@ -212,8 +220,9 @@ export function TaskCard({
               {a.verification ? (
                 <VerificationBadge verification={a.verification} />
               ) : a.unverified ? (
-                <Badge label="Not verified" tone="neutral" />
+                <VerificationBadge verification={null} />
               ) : null}
+              {a.budget ? <Text style={[type.caption, { color: t.muted }]}>{a.budget}</Text> : null}
             </View>
           ) : null,
         )}
@@ -269,6 +278,7 @@ const styles = StyleSheet.create({
   steps: { gap: space.xxs },
   answer: { gap: space.xs },
   answers: { gap: space.sm },
+  planNote: { gap: space.xxs },
   next: { borderRadius: radius.control, padding: space.md },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
 });

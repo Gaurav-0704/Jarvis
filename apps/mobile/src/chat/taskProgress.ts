@@ -10,6 +10,8 @@
  */
 import type { Message, TaskTurn, Verification } from '@/api/client';
 
+import { splitBudget } from './budgetLine';
+
 /** The task's first note, written by code when the router hands off. */
 const PLAN_PREFIX = 'Task started. Scope: ';
 /** Code's marker on the CEO's free-text reply (personal.REPLY_NOT_VERIFIED). */
@@ -24,6 +26,15 @@ export interface Answer {
   verification: Verification | null;
   /** Code marked this reply as not verified (the CEO's own words). */
   unverified: boolean;
+  /** Code's "Model budget: …" line, shown as a quiet detail (#621). */
+  budget: string | null;
+}
+
+/** The CEO's plan for the turn ("I've asked Life Admin…"), with code's
+ * budget line: what will happen, not the answer (#621). */
+export interface PlanNote {
+  body: string;
+  budget: string;
 }
 
 export interface TaskProgress {
@@ -31,6 +42,8 @@ export interface TaskProgress {
   plan: string | null;
   /** Code's progress notes for the latest turn, first line each ("Asking Life Admin."). */
   steps: string[];
+  /** The CEO's plan reply for the latest turn, when it handed the work on. */
+  planNote: PlanNote | null;
   /** The replies of the latest turn, oldest first. */
   answers: Answer[];
   /** Suggestions the scope guard held back in the latest turn. */
@@ -80,16 +93,40 @@ export function readProgress(messages: readonly Message[], turn: TaskTurn): Task
       const line = m.body.split('\n')[0]!.trim();
       if (line) steps.push(line);
     } else if (m.role === 'assistant') {
-      const { body, unverified } = stripUnverified(m.body);
+      const { text, budget } = splitBudget(m.body);
+      const { body, unverified } = stripUnverified(text);
       answers.push({
         id: m.id,
         body,
         verification: m.verification ?? null,
         unverified,
+        budget,
       });
     }
   }
-  return { plan, steps, answers, heldBack, state, note, asked };
+  return { plan, steps, ...planApart(answers, state), heldBack, state, note, asked };
+}
+
+/**
+ * The reply that ends with code's budget line is the CEO's plan: it handed
+ * the work to a department, so it says what will happen, not the answer
+ * (#621). One exception: when it is the last reply of a finished turn, the
+ * CEO answered itself (no department), so it stays the answer and the line
+ * is its footnote.
+ */
+function planApart(
+  answers: Answer[],
+  state: TaskTurn['state'],
+): { planNote: PlanNote | null; answers: Answer[] } {
+  const at = answers.findIndex((a) => a.budget !== null);
+  const found = answers[at];
+  if (!found || found.budget === null || (state === 'done' && at === answers.length - 1)) {
+    return { planNote: null, answers };
+  }
+  return {
+    planNote: { body: found.body, budget: found.budget },
+    answers: answers.filter((_, i) => i !== at),
+  };
 }
 
 /**
