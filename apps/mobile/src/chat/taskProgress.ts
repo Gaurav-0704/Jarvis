@@ -10,6 +10,8 @@
  */
 import type { Message, TaskTurn, Verification } from '@/api/client';
 
+import { NOTHING_MORE, splitBudget } from './budgetLine';
+
 /** The task's first note, written by code when the router hands off. */
 const PLAN_PREFIX = 'Task started. Scope: ';
 /** Code's marker on the CEO's free-text reply (personal.REPLY_NOT_VERIFIED). */
@@ -24,6 +26,15 @@ export interface Answer {
   verification: Verification | null;
   /** Code marked this reply as not verified (the CEO's own words). */
   unverified: boolean;
+  /** Code's "Model budget: …" line, shown as a quiet detail (#621). */
+  budget: string | null;
+}
+
+/** The CEO's plan for the turn ("I've asked Life Admin…"), with code's
+ * budget line: what will happen, not the answer (#621). */
+export interface PlanNote {
+  body: string;
+  budget: string;
 }
 
 export interface TaskProgress {
@@ -31,6 +42,8 @@ export interface TaskProgress {
   plan: string | null;
   /** Code's progress notes for the latest turn, first line each ("Asking Life Admin."). */
   steps: string[];
+  /** The CEO's plan reply for the latest turn, when it handed the work on. */
+  planNote: PlanNote | null;
   /** The replies of the latest turn, oldest first. */
   answers: Answer[];
   /** Suggestions the scope guard held back in the latest turn. */
@@ -80,16 +93,39 @@ export function readProgress(messages: readonly Message[], turn: TaskTurn): Task
       const line = m.body.split('\n')[0]!.trim();
       if (line) steps.push(line);
     } else if (m.role === 'assistant') {
-      const { body, unverified } = stripUnverified(m.body);
+      // A checked message (suggestions, items) is never split: a budget-like
+      // last line in it stays part of what was checked (#651 review).
+      const { text, budget } = m.verification ? { text: m.body, budget: null } : splitBudget(m.body);
+      const { body, unverified } = stripUnverified(text);
       answers.push({
         id: m.id,
         body,
         verification: m.verification ?? null,
         unverified,
+        budget,
       });
     }
   }
-  return { plan, steps, answers, heldBack, state, note, asked };
+  return { plan, steps, ...planApart(answers), heldBack, state, note, asked };
+}
+
+/**
+ * The CEO's plan (#621): the turn's first reply, unchecked, ending with
+ * code's budget line for a department ("Model budget: up to $X …"). It
+ * says what will happen, not the answer. When no department was asked the
+ * line says "nothing more for this reply": the CEO answered itself, so the
+ * reply stays the answer (with the line as its footnote), from the first
+ * poll on, with no flip when the turn ends.
+ *
+ * This reads code-written wording; a server-side message kind would be
+ * sturdier (see the issue linked from #651).
+ */
+function planApart(answers: Answer[]): { planNote: PlanNote | null; answers: Answer[] } {
+  const first = answers[0];
+  if (!first || first.verification || first.budget === null || first.budget.startsWith(NOTHING_MORE)) {
+    return { planNote: null, answers };
+  }
+  return { planNote: { body: first.body, budget: first.budget }, answers: answers.slice(1) };
 }
 
 /**

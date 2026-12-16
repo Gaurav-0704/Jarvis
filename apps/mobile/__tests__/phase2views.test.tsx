@@ -17,7 +17,7 @@ import type {
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
 import { splitBudget, Thread } from '@/chat/Thread';
-import { verificationLabel } from '@/chat/VerificationBadge';
+import { DID_NOT_PASS, NOT_CHECKED, verificationLabel, verificationTone } from '@/chat/VerificationBadge';
 import { notifyRemoved } from '@/removed';
 import { actionError, CHANGED, errorText, PASSKEY_CANCELLED, REMOVED } from '@/usePaged';
 import InboxScreen from '../app/(tabs)/inbox';
@@ -125,7 +125,14 @@ describe('sources and verification', () => {
 
   it('labels a result by its levels and confidence', () => {
     expect(verificationLabel(VERIFIED)).toBe('Verified (L0, L1, L2, L3), high confidence');
-    expect(verificationLabel({ ...VERIFIED, passed: false })).toBe('Not verified');
+    expect(verificationLabel({ ...VERIFIED, passed: false })).toBe(DID_NOT_PASS);
+    // #621: a reply the verifier never ran on is "Not checked", neutral, not red.
+    expect(verificationLabel(null)).toBe(NOT_CHECKED);
+    expect(verificationLabel({ ...VERIFIED, passed: false, levels: [] })).toBe(NOT_CHECKED);
+    expect(verificationTone(null)).toBe('neutral');
+    expect(verificationTone({ ...VERIFIED, passed: false, levels: [] })).toBe('neutral');
+    expect(verificationTone({ ...VERIFIED, passed: false })).toBe('danger');
+    expect(verificationTone(VERIFIED)).toBe('ok');
   });
 
   it('shows the badge, the sources and the task a message started', async () => {

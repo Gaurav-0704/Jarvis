@@ -10,9 +10,21 @@ import { routeFor, sourceLabel } from '@/sources';
 import { useTheme } from '@/theme';
 import { MIN_TARGET, radius, space, type } from '@/themeTokens';
 
-/** The label shown on a checked result (#56). */
-export function verificationLabel(v: Verification): string {
-  if (!v.passed) return 'Not verified';
+/** Said for a result the verifier never ran on (the CEO's own words, #621):
+ * honest, but not a failure. */
+export const NOT_CHECKED = 'Not checked';
+/** Said for a result the verifier ran on and failed. */
+export const DID_NOT_PASS = 'Didn’t pass verification';
+
+/** Whether the verifier actually ran: a result with no levels wasn't checked. */
+export function wasChecked(v: Verification | null): v is Verification {
+  return v !== null && v.levels.length > 0;
+}
+
+/** The label shown on a result (#56, #621). */
+export function verificationLabel(v: Verification | null): string {
+  if (!wasChecked(v)) return NOT_CHECKED;
+  if (!v.passed) return DID_NOT_PASS;
   const levels = v.levels.map((l) => l.level).join(', ');
   return `Verified (${levels}), ${v.confidence} confidence`;
 }
@@ -22,14 +34,21 @@ export function verificationLabel(v: Verification): string {
  * 12 slice 4). The chip says the result in words; "Sources" opens a sheet
  * where each source opens where it came from, or says it's unavailable.
  */
-export function VerificationBadge({ verification }: { verification: Verification }) {
-  const tone = !verification.passed ? 'danger' : verification.confidence === 'low' ? 'warn' : 'ok';
+export function VerificationBadge({ verification }: { verification: Verification | null }) {
   return (
     <View style={styles.box}>
-      <Badge label={verificationLabel(verification)} tone={tone} />
-      <VerificationSources verification={verification} />
+      <Badge label={verificationLabel(verification)} tone={verificationTone(verification)} />
+      {verification ? <VerificationSources verification={verification} /> : null}
     </View>
   );
+}
+
+/** Neutral for "Not checked" (nothing ran), red only for "Didn't pass"
+ * (#621): an unchecked reply is not a failed one. */
+export function verificationTone(v: Verification | null): 'neutral' | 'danger' | 'warn' | 'ok' {
+  if (!wasChecked(v)) return 'neutral';
+  if (!v.passed) return 'danger';
+  return v.confidence === 'low' ? 'warn' : 'ok';
 }
 
 /** "Sources (n)", which opens a sheet of the sources the result cites; also
