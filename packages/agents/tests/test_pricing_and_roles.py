@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 import pytest
 
@@ -31,6 +31,7 @@ def test_owner_decided_defaults() -> None:
         Role.VERIFIER: "claude-sonnet-5-5",
         Role.VERIFIER_HIGH_STAKES: "claude-opus-5-5",
         Role.BOARD: "claude-sonnet-5-5",  # owner decision 2026-12-05
+        Role.MEMORY: "claude-haiku-5-5",  # owner decision D5 (Phase 13)
     }
 
 
@@ -54,6 +55,39 @@ def test_one_million_tokens_cost_the_listed_price(
     model: str, field: str, dollars: str
 ) -> None:
     assert cost_of(model, Usage(**{field: 1_000_000})) == Decimal(dollars)
+
+
+@pytest.mark.parametrize(
+    ("field", "small", "large"),
+    [
+        # Haiku 5.5, pricing page 2026-12-16: prompts up to 100K input
+        # tokens, and over 100K (the whole request at the higher price).
+        ("input_tokens", "0.10", "0.50"),
+        ("cache_write_5m_tokens", "0.125", "0.625"),
+        ("cache_write_1h_tokens", "0.20", "1.00"),
+        ("cache_read_tokens", "0.01", "0.05"),
+    ],
+)
+def test_haiku_prices_by_prompt_size(field: str, small: str, large: str) -> None:
+    model = "claude-haiku-5-5"
+    # 100K tokens is still the small tier: 0.1M x the per-million price.
+    assert cost_of(model, Usage(**{field: 100_000})) == Decimal(small) / 10
+    # One more token and every token is billed at the large tier.
+    over = cost_of(model, Usage(**{field: 100_001}))
+    expected = Decimal(large) * 100_001 / 1_000_000
+    assert over == expected.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+
+
+def test_haiku_output_and_the_tier_counts_every_input_kind() -> None:
+    model = "claude-haiku-5-5"
+    small = Usage(input_tokens=10, output_tokens=1_000_000)
+    assert cost_of(model, small) == Decimal("0.500001")
+    # 60K uncached + 60K cache reads = 120K prompt: the large tier.
+    mixed = Usage(input_tokens=60_000, cache_read_tokens=60_000)
+    assert cost_of(model, mixed) == Decimal("0.033")
+    # The worst case for a large prompt uses the large tier too.
+    assert worst_case_cost(model, 200_000, 0) == Decimal("0.2")
+    assert worst_case_cost(model, 50_000, 0) == Decimal("0.01")
 
 
 def test_cost_matches_phase_brief_estimate() -> None:
@@ -139,6 +173,7 @@ def test_default_output_caps() -> None:
         Role.VERIFIER: 1536,
         Role.VERIFIER_HIGH_STAKES: 2048,
         Role.BOARD: 1536,  # owner decision 2026-12-05
+        Role.MEMORY: 2048,  # Phase 13.2a (#662)
     }
 
 

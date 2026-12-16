@@ -154,12 +154,14 @@ class Settings(BaseSettings):
     model_verifier: str | None = None
     model_verifier_high_stakes: str | None = None
     model_board: str | None = None
+    model_memory: str | None = None
     # Per-role output caps; unset means DEFAULT_MAX_TOKENS (jarvis_agents.roles).
     max_tokens_router: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_ceo: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_department: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_verifier: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_board: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
+    max_tokens_memory: int | None = Field(default=None, ge=1, le=MAX_OUTPUT_TOKENS)
     max_tokens_verifier_high_stakes: int | None = Field(
         default=None, ge=1, le=MAX_OUTPUT_TOKENS
     )
@@ -167,6 +169,12 @@ class Settings(BaseSettings):
     # Days and months are counted in the owner's time zone (ADR 0010).
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
+    # Memory extraction's own monthly cap (Phase 13.2, #662; owner decision
+    # D9). Unset means no extraction at all: it fails closed, so no model
+    # money is spent on memory until the owner sets a number. Extraction
+    # also stops when the memory role's spend this month reaches it; the
+    # two caps above still apply to every call.
+    memory_monthly_budget_usd: Decimal | None = Field(default=None, ge=0, le=10_000)
 
     # Fetched web pages' text and readings are dropped this many days after
     # the fetch; the row (sealed URL, status, size) stays as the record
@@ -293,6 +301,8 @@ class Settings(BaseSettings):
         "model_verifier",
         "model_verifier_high_stakes",
         "model_board",
+        "model_memory",
+        "memory_monthly_budget_usd",
         mode="before",
     )
     @classmethod
@@ -561,6 +571,7 @@ class Settings(BaseSettings):
                 Role.VERIFIER: self.model_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.model_verifier_high_stakes,
                 Role.BOARD: self.model_board,
+                Role.MEMORY: self.model_memory,
             },
             {
                 Role.ROUTER: self.max_tokens_router,
@@ -569,6 +580,7 @@ class Settings(BaseSettings):
                 Role.VERIFIER: self.max_tokens_verifier,
                 Role.VERIFIER_HIGH_STAKES: self.max_tokens_verifier_high_stakes,
                 Role.BOARD: self.max_tokens_board,
+                Role.MEMORY: self.max_tokens_memory,
             },
         )
 

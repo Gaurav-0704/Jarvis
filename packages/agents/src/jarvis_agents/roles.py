@@ -21,6 +21,8 @@ class Role(StrEnum):
     VERIFIER_HIGH_STAKES = "verifier_high_stakes"
     # A Board member (Phase 5, #141; owner decision 2026-12-05).
     BOARD = "board"
+    # The memory extractor (Phase 13.2, #662): no tools, typed ops only.
+    MEMORY = "memory"
 
 
 # Owner decision 2026-11-23 (docs/phases/phase-02.md, "Model per role").
@@ -31,6 +33,8 @@ DEFAULT_MODELS: Mapping[Role, str] = {
     Role.VERIFIER: "claude-sonnet-5-5",
     Role.VERIFIER_HIGH_STAKES: "claude-opus-5-5",
     Role.BOARD: "claude-sonnet-5-5",
+    # Owner decision D5 (Phase 13): Haiku first, measured on the eval.
+    Role.MEMORY: "claude-haiku-5-5",
 }
 
 # Hard ceiling on any single call's output, whatever the config says.
@@ -51,6 +55,9 @@ DEFAULT_MAX_TOKENS: Mapping[Role, int] = {
     Role.VERIFIER: 1536,
     Role.VERIFIER_HIGH_STAKES: 2048,
     Role.BOARD: 1536,
+    # A batch of up to 15 owner messages gives a few short ops; 2,048 leaves
+    # room for thinking. Worst-case hold at Haiku: about $0.002.
+    Role.MEMORY: 2048,
 }
 
 
