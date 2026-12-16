@@ -3,7 +3,9 @@
 Implements :class:`jarvis_core.memory.vectors.Embedder` over
 ``POST <JARVIS_EMBEDDER_URL>/embed`` with the shared token. Any failure
 (refused, timed out, malformed, wrong count or size) raises
-:class:`~jarvis_core.memory.vectors.EmbedderError`; memory then keeps the
+:class:`~jarvis_core.memory.vectors.EmbedderError`
+(:class:`~jarvis_core.memory.vectors.EmbedderUnavailableError` when the sidecar
+can't be reached or is busy); memory then keeps the
 memory as pending and searches by keyword (nothing is lost, and unlike the
 redactor there is no privacy reason to fail closed).
 
@@ -24,12 +26,13 @@ from urllib.parse import urlsplit
 import httpx2
 import numpy as np
 
-from jarvis_core.memory.vectors import EmbedderError, Matrix
+from jarvis_core.memory.vectors import EmbedderError, EmbedderUnavailableError, Matrix
 
-# A question waits at most this long before search falls back to keywords;
-# a batch of memories (the job, not a person) may take longer.
+# A question waits at most this long before search falls back to keywords.
+# A batch of 32 memories takes well under a second on the laptop (about 570
+# texts a second); the cap keeps a hung sidecar from holding the job tick.
 QUERY_TIMEOUT = 5.0
-BATCH_TIMEOUT = 60.0
+BATCH_TIMEOUT = 15.0
 # Inside the sidecar's limits (MAX_TEXTS, MAX_CHARS).
 MAX_TEXTS = 32
 MAX_CHARS = 8000
@@ -81,6 +84,11 @@ class EmbedderClient:
         """The sidecar's vector size."""
         return self._dims if self._dims is not None else self._health()[1]
 
+    def refresh(self) -> None:
+        """Ask the sidecar which model it runs now (the job does, once per
+        tick), so a model switch there starts a re-embed here."""
+        self._health()
+
     def embed(self, texts: Sequence[str], *, query: bool = False) -> Matrix:
         """One unit-length vector per text, in order; raise on any failure.
         Texts longer than the sidecar takes are cut (the model reads only
@@ -107,7 +115,7 @@ class EmbedderClient:
             try:
                 response = client.get("/health", headers=self._headers)
             except httpx2.HTTPError as exc:
-                raise EmbedderError(type(exc).__name__) from None
+                raise EmbedderUnavailableError(type(exc).__name__) from None
         body = self._json(response)
         return self._remember(body.get("model"), body.get("dims"))
 
@@ -123,7 +131,7 @@ class EmbedderClient:
                     headers={**self._headers, "Content-Type": "application/json"},
                 )
             except httpx2.HTTPError as exc:
-                raise EmbedderError(type(exc).__name__) from None
+                raise EmbedderUnavailableError(type(exc).__name__) from None
         body = self._json(response)
         model, dims, rows = body.get("model"), body.get("dims"), body.get("vectors")
         dims = self._remember(model, dims)[1]
@@ -146,6 +154,8 @@ class EmbedderClient:
 
     @staticmethod
     def _json(response: httpx2.Response) -> dict[str, object]:
+        if response.status_code == 503:
+            raise EmbedderUnavailableError("status 503")
         if response.status_code != 200:
             raise EmbedderError(f"status {response.status_code}")
         try:

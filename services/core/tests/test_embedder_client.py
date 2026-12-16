@@ -201,3 +201,34 @@ def test_the_token_is_a_secret_the_logs_mask() -> None:
     settings = Settings(embedder_url=URL, embedder_token=SecretStr(TOKEN))
     assert TOKEN in settings.secret_values()
     assert TOKEN not in repr(settings)
+
+
+def test_down_or_busy_is_unavailable_and_a_bad_answer_is_not() -> None:
+    def down(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("slow", request=request)
+
+    with pytest.raises(vectors.EmbedderUnavailableError):
+        EmbedderClient(URL, TOKEN, transport=httpx2.MockTransport(down)).embed(["a"])
+    busy = _sidecar([], lambda _b: httpx2.Response(503, json={"error": "busy"}))
+    with pytest.raises(vectors.EmbedderUnavailableError):
+        EmbedderClient(URL, TOKEN, transport=busy).embed(["a"])
+    broken = _sidecar([], lambda _b: httpx2.Response(500, json={"error": "x"}))
+    with pytest.raises(vectors.EmbedderError) as caught:
+        EmbedderClient(URL, TOKEN, transport=broken).embed(["a"])
+    assert not isinstance(caught.value, vectors.EmbedderUnavailableError)
+
+
+def test_refresh_picks_up_a_model_switch() -> None:
+    current = {"model": MODEL}
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200, json={"ok": True, "model": current["model"], "dims": DIMS}
+        )
+
+    client = EmbedderClient(URL, TOKEN, transport=httpx2.MockTransport(handle))
+    assert client.model == MODEL
+    current["model"] = "other@ba9876543210"
+    assert client.model == MODEL  # cached until asked
+    client.refresh()
+    assert client.model == "other@ba9876543210"
