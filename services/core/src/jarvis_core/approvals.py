@@ -168,12 +168,15 @@ def propose(
     mode: str = "once",
     ttl: timedelta = DEFAULT_TTL,
     recheck: bool = False,
+    verification_id: uuid.UUID | None = None,
 ) -> Approval:
     """Make a pending proposal. The payload is validated, DLP-redacted (the
     owner sees and approves the redacted version), and stored sealed.
     ``recheck=True`` only when ``payload`` is a stored proposal's payload,
     already redacted (:func:`propose_again`): a first pass over redacted
-    text would mangle it (#483 review)."""
+    text would mangle it (#483 review). ``verification_id``: the desk run
+    that checked the proposal, when a verified run made it (Phase 12 D4);
+    shown on the card, never part of what is signed."""
     kind = KINDS.get(action)
     if kind is None:
         raise ApprovalError("unknown_action")
@@ -208,6 +211,7 @@ def propose(
         nonce=secrets.token_hex(16),
         mode=mode,
         source_ref=source_ref,
+        verification_id=verification_id,
     )
     db.add(row)
     db.flush()
@@ -568,6 +572,7 @@ def propose_again(
         task_id=row.task_id,
         now=at,
         recheck=True,  # the stored payload is already redacted (#483 review)
+        verification_id=row.verification_id,  # the same proposal, re-offered
     )
     fresh.proposed_from = row.id
     db.flush()

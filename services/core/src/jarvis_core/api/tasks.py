@@ -22,7 +22,7 @@ from jarvis_core.api.common import (
 )
 from jarvis_core.api.sources import SourceOut, links
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
-from jarvis_core.db.models import Message, Task, TaskRun, UserSettings
+from jarvis_core.db.models import Message, Task, TaskRun, UserSettings, Verification
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(
@@ -118,20 +118,25 @@ def message_page(
     for item in page.items:
         row = found.get(item.id)
         if row is not None:
-            out = VerificationOut.model_validate(
-                {
-                    "stakes": row.stakes,
-                    "passed": row.passed,
-                    "confidence": row.confidence,
-                    "levels": row.levels,
-                    "claims": [
-                        ClaimOut(ref=c["ref"], sources=[cited[s] for s in c["sources"]])
-                        for c in row.claims
-                    ],
-                }
-            )
-            item.verification = out
+            item.verification = verification_out(row, cited)
     return page
+
+
+def verification_out(row: Verification, cited: dict[str, SourceOut]) -> VerificationOut:
+    """A desk run as the app shows it, its claims' sources as links
+    (``cited``: from :func:`links` over the run's sources)."""
+    return VerificationOut.model_validate(
+        {
+            "stakes": row.stakes,
+            "passed": row.passed,
+            "confidence": row.confidence,
+            "levels": row.levels,
+            "claims": [
+                ClaimOut(ref=c["ref"], sources=[cited[s] for s in c["sources"]])
+                for c in row.claims
+            ],
+        }
+    )
 
 
 def owned_task(db: DbSession, principal: CurrentPrincipal, task_id: uuid.UUID) -> Task:

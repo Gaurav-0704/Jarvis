@@ -52,7 +52,7 @@ describe('Approvals', () => {
     expect(screen.getByText('Reply to Alex about Friday')).toBeTruthy();
     expect(screen.getByText('Action: email.draft')).toBeTruthy();
     expect(screen.getByText('Target: to:alex@example.com')).toBeTruthy();
-    expect(screen.getByText('medium risk')).toBeTruthy();
+    expect(screen.getByText('Medium risk')).toBeTruthy(); // a word, never colour alone
     // Each button names the request it acts on (#376), not just "Approve".
     for (const name of ['Approve: Reply to Alex about Friday', 'Reject: Reply to Alex about Friday']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();

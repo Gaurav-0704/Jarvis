@@ -23,15 +23,26 @@ export function verificationLabel(v: Verification): string {
  * where each source opens where it came from, or says it's unavailable.
  */
 export function VerificationBadge({ verification }: { verification: Verification }) {
+  const tone = !verification.passed ? 'danger' : verification.confidence === 'low' ? 'warn' : 'ok';
+  return (
+    <View style={styles.box}>
+      <Badge label={verificationLabel(verification)} tone={tone} />
+      <VerificationSources verification={verification} />
+    </View>
+  );
+}
+
+/** "Sources (n)", which opens a sheet of the sources the result cites; also
+ * used on the approval card (Phase 12 D4). Nothing when there are none. */
+export function VerificationSources({ verification }: { verification: Verification }) {
   const t = useTheme();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const sources = uniqueSources(verification);
-  const tone = !verification.passed ? 'danger' : verification.confidence === 'low' ? 'warn' : 'ok';
+  if (sources.length === 0) return null;
 
   return (
-    <View style={styles.box}>
-      <Badge label={verificationLabel(verification)} tone={tone} />
+    <>
       {sources.length > 0 && (
         <Pressable
           accessibilityRole="button"
@@ -68,7 +79,7 @@ export function VerificationBadge({ verification }: { verification: Verification
           })}
         </View>
       </Sheet>
-    </View>
+    </>
   );
 }
 

@@ -693,6 +693,7 @@ class Verification(Base):
         CheckConstraint(_in("stakes", VERIFICATION_STAKES), name="stakes_valid"),
         CheckConstraint(_in("confidence", CONFIDENCES), name="confidence_valid"),
         Index("ix_verifications_owner_subject", "owner_id", "subject", "created_at"),
+        UniqueConstraint("owner_id", "id", name="uq_verifications_owner_id_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -956,6 +957,14 @@ class Approval(Base):
             name="fk_approvals_proposed_from_same_owner",
         ),
         Index("ix_approvals_owner_id_proposed_from", "owner_id", "proposed_from"),
+        ForeignKeyConstraint(
+            ["owner_id", "verification_id"],
+            ["verifications.owner_id", "verifications.id"],
+            name="fk_approvals_verification_same_owner",
+            # Only the link is cleared (owner_id stays): the card then says
+            # "Not verified" (PostgreSQL 15+ column list).
+            ondelete="SET NULL (verification_id)",
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -1003,6 +1012,9 @@ class Approval(Base):
     exec_error: Mapped[str | None] = mapped_column(String(64))
     # The refused approval this one was proposed again from (#370, #401).
     proposed_from: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    # The verification desk run of the proposal that made this approval
+    # (Phase 12 D4), shown on the card; the same owner's (composite key).
+    verification_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class OutboundEvent(Base):
