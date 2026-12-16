@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 
+import pytest
 from signing_client import SigningTestClient as TestClient
 from softauthn import BOOTSTRAP_TOKEN, SoftAuthenticator
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
-from jarvis_core import gate
+from jarvis_core import audit, gate
 from jarvis_core.app import create_app
 from jarvis_core.db.models import User, UserSettings
 from jarvis_core.settings import Settings
+from jarvis_guardian.dlp import Ref
 from jarvis_guardian.policy import Decision
 
 ACTIONS = [
@@ -136,3 +140,63 @@ def test_get_settings_without_row_reads_kill_switch_on(
         ).scalar()
     assert rows == 0
     assert _decisions(migrated_engine, owner) == {Decision.DENY}
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/settings/kill-switch", {"enabled": True}),
+        ("/settings/outbound", {"stopped": True}),
+    ],
+)
+def test_stopping_locks_the_settings_row_before_the_activity_log(
+    client: TestClient, migrated_engine: Engine, path: str, body: dict[str, bool]
+) -> None:
+    """#658: the Daily job locks the settings row, then appends to the
+    activity log. Turning the kill switch on (or stopping outbound) ended
+    kept sessions first, which appended and kept the owner's audit lock, and
+    then waited on the row: a deadlock. Now the route waits on the row
+    before it appends, so the job's append goes through."""
+    token, owner = _owner_session(client)
+    auth = {"Authorization": f"Bearer {token}"}
+    with Session(migrated_engine) as db, db.begin():
+        if (
+            db.scalar(select(UserSettings).where(UserSettings.owner_id == owner))
+            is None
+        ):
+            db.add(UserSettings(owner_id=owner, kill_switch=False))
+    result: list[object] = []
+
+    def stop() -> None:
+        try:
+            result.append(client.put(path, json=body, headers=auth).status_code)
+        except Exception as exc:  # a deadlock surfaces here as the route's error
+            result.append(repr(exc)[:200])
+
+    with Session(migrated_engine) as holder:
+        holder.begin()
+        # What daily.daily_task does: lock the owner's settings row.
+        holder.scalar(
+            select(UserSettings).where(UserSettings.owner_id == owner).with_for_update()
+        )
+        thread = threading.Thread(target=stop)
+        thread.start()
+        deadline = time.monotonic() + 10
+        with migrated_engine.connect() as probe:
+            while not probe.scalar(
+                text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+            ):
+                assert time.monotonic() < deadline, "the route never waited on the row"
+                time.sleep(0.05)
+        # The job's append: before #658 the route held this lock, and
+        # Postgres broke the deadlock by failing one side.
+        audit.append(
+            holder,
+            owner_id=owner,
+            actor="system",
+            action="daily.posted",
+            target=Ref.of("user", owner),
+        )
+        holder.commit()
+    thread.join(timeout=15)
+    assert result == [200]
