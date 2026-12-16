@@ -87,6 +87,7 @@ export default function TaskScreen() {
         emptyTitle="No messages on this task yet"
         onCount={setMessages}
         quick={task?.ceo === 'business' ? BUSINESS_QUICK : []}
+        taskThread
       />
     </Screen>
   );
