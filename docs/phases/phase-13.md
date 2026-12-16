@@ -368,3 +368,16 @@ The owner's words, relayed by the coordinator: "yes accept, and i usually speak/
 Slice 13.1 is split in three PRs: 13.1a (store, write gate, keyword index, Memory API), 13.1b (vectors, embedding sidecar, D2 benchmark), 13.1c (`jarvis-memory-v1` set and harness).
 
 - **13.1a** (#632, ADR 0046): migration 0053 with the six memory tables, `messages.pasted` and `tasks.off_the_record`; the write gate; the blind keyword index (any script); supersede with history; forget with receipt; Markdown export; Memory API with session, DPoP and step-up for forget and export. Memory stays off by default in code. Owner's account switched on in 13.2 (D14).
+
+Slice 13.2 is split in two PRs: 13.2a (extraction) and 13.2b (the evening digest with Undo, and the recorded-answer extraction gate). The security eval cases follow in their own PR.
+
+- **13.2a** (#662, ADR 0046 decision 12):
+  - the `memory` role (Haiku 5.5) and Haiku's price, with its over-100K prompt tier;
+  - the pinned extractor prompt with strict typed ops (`add`, `supersede`, `conflict`) and L0/L1 code checks;
+  - a debounced job per chat thread, and "remember that" in English, Hindi and Telugu;
+  - off-the-record and topics-off;
+  - `JARVIS_MEMORY_MONTHLY_BUDGET_USD`, unset by default, which means no extraction (D9);
+  - memory on for the install's owner (D14);
+  - migration 0056.
+
+  Tested against the fake model only; no real-model run yet.

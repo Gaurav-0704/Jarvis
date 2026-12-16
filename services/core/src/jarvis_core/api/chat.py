@@ -26,6 +26,7 @@ from jarvis_core.api.tasks import MessageOut, message_page, owned_task
 from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import Message, Task
+from jarvis_core.memory import extract as memory_extract
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_principal)])
@@ -110,6 +111,9 @@ def _post(
     )
     db.add(mine)
     db.flush()
+    # "Remember that ...": the memory extractor reads this thread at once
+    # (Phase 13.2a); otherwise it waits for the debounce (#662).
+    memory_extract.on_owner_message(db, mine)
     audit.append(
         db,
         owner_id=principal.user_id,
