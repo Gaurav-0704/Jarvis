@@ -65,6 +65,7 @@ Rewrap doesn't touch name hashes, and doesn't need `JARVIS_NAME_HASH_KEYS` to be
    - New cards get `n2` hashes.
 2. **Rehash.** Run `python -m jarvis_core.db.sealed rehash-names`. It decrypts each name, which needs the encryption keys, and recomputes its hash with the primary key. It prints `rehashed N names, C conflicts`.
    - **If C isn't 0, stop.** Two cards hash to the same name under the new key. Merge or rename them in the app, then run it again.
+   - It also rewrites the memory keyword index and memory entity name hashes, whose key is derived from the name-hash key (ADR 0046). It prints `reindexed N memories, rehashed E memory entities`. Until it has run, memory search still finds old entries, because it tries every key.
 3. **Remove the old key.** Once `C` is 0, remove `n1` and deploy.
    - **Don't skip step 2.** Cards still hashed with a removed key are never found again: the owner would get a second card for the same person. The test `test_name_hash_key_rotation` shows this.
 
