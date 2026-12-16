@@ -101,14 +101,21 @@ function useRun() {
   return { notice, setNotice, busy, run };
 }
 
-/** Settings and devices, loaded once for a page. */
-function useSettingsData(setNotice: (n: { text: string; error: boolean }) => void) {
+type SetNotice = (n: { text: string; error: boolean }) => void;
+
+/** Settings (and, for Security, devices), loaded once by the pages that
+ * show them; Connections and Developer load neither (#645 review). */
+function useSettingsData(setNotice: SetNotice, withDevices: boolean) {
   const { call } = useAuth();
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const fetchAll = useCallback(
-    () => Promise.all([call((api) => api.settings()), call((api) => api.devices())]),
-    [call],
+    (): Promise<[UserSettings, Device[]]> =>
+      Promise.all([
+        call((api) => api.settings()),
+        withDevices ? call((api) => api.devices()) : Promise.resolve([] as Device[]),
+      ]),
+    [call, withDevices],
   );
   const apply = useCallback(([s, d]: [UserSettings, Device[]]) => {
     setSettings(s);
@@ -131,7 +138,6 @@ function useSettingsData(setNotice: (n: { text: string; error: boolean }) => voi
 export function SettingsSection({ section }: { section: SectionName }) {
   const t = useTheme();
   const { notice, setNotice, busy, run } = useRun();
-  const data = useSettingsData(setNotice);
   return (
     <ScrollView contentContainerStyle={styles.content}>
       {notice && (
@@ -142,22 +148,21 @@ export function SettingsSection({ section }: { section: SectionName }) {
           {notice.text}
         </Text>
       )}
-      {section === 'security' && <SecurityPage data={data} busy={busy} run={run} />}
-      {section === 'assistant' && <AssistantPage data={data} busy={busy} run={run} />}
+      {section === 'security' && <SecurityPage setNotice={setNotice} busy={busy} run={run} />}
+      {section === 'assistant' && <AssistantPage setNotice={setNotice} busy={busy} run={run} />}
       {section === 'connections' && <ConnectionsPage />}
       {section === 'developer' && <DeveloperPage />}
     </ScrollView>
   );
 }
 
-type Data = ReturnType<typeof useSettingsData>;
 type Run = (action: () => Promise<string>) => Promise<void>;
 
-function SecurityPage({ data, busy, run }: { data: Data; busy: boolean; run: Run }) {
+function SecurityPage({ setNotice, busy, run }: { setNotice: SetNotice; busy: boolean; run: Run }) {
   const t = useTheme();
   const router = useRouter();
   const { call, refresh, addPasskey } = useAuth();
-  const { settings, setSettings, devices, load } = data;
+  const { settings, setSettings, devices, load } = useSettingsData(setNotice, true);
   const [newDevice, setNewDevice] = useState('');
   const [securityVersion, setSecurityVersion] = useState(0);
   return (
@@ -301,11 +306,11 @@ function SecurityPage({ data, busy, run }: { data: Data; busy: boolean; run: Run
   );
 }
 
-function AssistantPage({ data, busy, run }: { data: Data; busy: boolean; run: Run }) {
+function AssistantPage({ setNotice, busy, run }: { setNotice: SetNotice; busy: boolean; run: Run }) {
   const t = useTheme();
   const assistantName = useAssistantName();
   const { call, refresh } = useAuth();
-  const { settings, setSettings } = data;
+  const { settings, setSettings } = useSettingsData(setNotice, false);
   // The field starts from the saved name once it loads; after that it's the owner's.
   const [edited, setEdited] = useState<string | null>(null);
   const name = edited ?? settings?.assistant_name ?? '';

@@ -36,6 +36,8 @@ export interface Paged<T> {
 /** Said for an item that no longer exists: retrying can't help (#628). */
 export const REMOVED = 'This was removed.';
 /** Said when an item changed before the action reached it (#628). */
+/** Said when the owner cancels (or lets time out) a passkey check. */
+export const PASSKEY_CANCELLED = 'The passkey check was cancelled, so nothing was changed.';
 export const CHANGED = 'This was already changed. The list now shows it as it is.';
 
 export function errorText(err: unknown): string {
@@ -54,6 +56,9 @@ export function actionError(err: unknown, verb: string): string {
     if (err.status === 409) return CHANGED;
     return `Couldn't ${verb} (${err.status}). Try again.`;
   }
+  // The passkey prompt of a step-up was cancelled or timed out: the server
+  // was never asked, so don't blame the connection (#645 review).
+  if (err instanceof Error && err.name === 'NotAllowedError') return PASSKEY_CANCELLED;
   return `Couldn't reach the server, so nothing was changed. Try again.`;
 }
 

@@ -13,6 +13,7 @@ import { ApiError, RequestTimeoutError } from '@/api/client';
 import { onSignedOut, useAuth } from '@/auth/AuthContext';
 import { Button } from '@/components/Button';
 import { Screen } from '@/components/Screen';
+import { appHref } from '@/navigation';
 import { accessTag, isActive } from '@/google/access';
 import { useTheme } from '@/theme';
 
@@ -183,7 +184,7 @@ export default function GoogleCallbackScreen() {
         <Text accessibilityRole={failed ? 'alert' : 'text'} style={{ color: failed ? t.danger : t.text }}>
           {message}
         </Text>
-        <Button label="Back to Settings" onPress={() => router.replace('/settings')} />
+        <Button label="Back to Settings" onPress={() => router.replace(appHref('/settings/connections') as never)} />
       </View>
     </Screen>
   );
