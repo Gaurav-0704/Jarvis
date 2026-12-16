@@ -16,7 +16,8 @@ import type {
 } from '@/api/client';
 import { AuthProvider } from '@/auth/AuthContext';
 import type { TokenStore } from '@/auth/tokenStore';
-import { splitBudget, Thread } from '@/chat/Thread';
+import { readBubble, splitBudget, Thread } from '@/chat/Thread';
+import { REPLY_NOT_VERIFIED } from '@/chat/taskProgress';
 import { DID_NOT_PASS, NOT_CHECKED, verificationLabel, verificationTone } from '@/chat/VerificationBadge';
 import { notifyRemoved } from '@/removed';
 import { actionError, CHANGED, errorText, PASSKEY_CANCELLED, REMOVED } from '@/usePaged';
@@ -557,6 +558,57 @@ describe('the budget line (#628)', () => {
     // Only a last line counts: the same words mid-answer stay in the answer.
     const mid = 'Model budget: quoted\nmore text';
     expect(splitBudget(`a\n${mid}`)).toEqual({ text: `a\n${mid}`, budget: null });
+  });
+});
+
+describe('the task thread shows CEO replies without code\u2019s raw markers (#621)', () => {
+  const BUDGET = 'Model budget: up to $0.77 of $4.58 left today.';
+  const at = (id: string, body: string, over: Partial<Message> = {}): Message => ({
+    id,
+    task_id: 't1',
+    role: 'assistant',
+    body,
+    created_at: `2026-12-16T10:0${id.length}:00Z`,
+    ...over,
+  });
+
+  it('takes the budget line off first, then the not-verified marker', () => {
+    expect(readBubble(at('b', `Two invoices are overdue.\n\n${REPLY_NOT_VERIFIED}\n${BUDGET}`))).toEqual({
+      text: 'Two invoices are overdue.',
+      budget: BUDGET,
+      unchecked: true,
+    });
+    expect(readBubble(at('p', `I've asked Life Admin.\n\n${BUDGET}`))).toEqual({
+      text: "I've asked Life Admin.",
+      budget: BUDGET,
+      unchecked: true,
+    });
+    // A checked message and a router reply are left as they are.
+    const checked = at('c', `Suggestions:\n- Pay it\n${BUDGET}`, { verification: VERIFIED });
+    expect(readBubble(checked)).toEqual({ text: checked.body, budget: null, unchecked: false });
+    expect(readBubble(at('r', 'On it.'))).toEqual({ text: 'On it.', budget: null, unchecked: false });
+    expect(readBubble({ ...at('u', `Hi\n${BUDGET}`), role: 'user' }).budget).toBeNull();
+  });
+
+  it('renders both CEOs\u2019 replies with a neutral Not checked chip and a budget caption', async () => {
+    const messages: Message[] = [
+      at('bb', `Two invoices are overdue.\n\n${REPLY_NOT_VERIFIED}\n${BUDGET}`),
+      at('p', `I've asked Life Admin.\n\n${BUDGET}`),
+    ];
+    await mount(
+      <Thread
+        threadKey="task:t1"
+        load={async () => ({ items: messages, next_cursor: null })}
+        send={async () => ({ messages: [] })}
+        emptyTitle="Empty"
+      />,
+      {},
+    );
+    await waitFor(() => expect(screen.getByText('Two invoices are overdue.')).toBeTruthy());
+    expect(screen.getByText("I've asked Life Admin.")).toBeTruthy();
+    expect(screen.queryByText(new RegExp(REPLY_NOT_VERIFIED.replace(/[().]/g, '\\$&')))).toBeNull();
+    expect(screen.getAllByText(NOT_CHECKED)).toHaveLength(2);
+    expect(screen.getAllByText(BUDGET)).toHaveLength(2);
   });
 });
 
