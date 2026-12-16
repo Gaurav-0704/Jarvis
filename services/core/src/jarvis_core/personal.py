@@ -33,6 +33,7 @@ until the owner accepts it (#52, #59).
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import uuid
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
@@ -51,7 +52,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import departments, life_admin, personal_ceo
-from jarvis_agents.abilities import BY_NAME, claimed, owner_gave
+from jarvis_agents.abilities import BY_NAME, claimed, fold, owner_gave
 from jarvis_agents.departments import PERSONAL_CEO_ACTOR, Ceo, Department
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
 from jarvis_agents.life_admin import DepartmentResult, ItemKind
@@ -581,6 +582,129 @@ def answers_only_from_records(
     )
 
 
+# A note answering from the owner's records says what those records say
+# (#640 review): the guard checks what a note says, not only what it cites,
+# so pasted thread text can't ride on a settled line.
+NOTE_MAX_CHARS = 240
+RECORD_NOTE_REASONS = frozenset({"record_not_accepted", "note_not_in_records"})
+_EXACT = re.compile(
+    r"https?://\S+|www\.\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|io|in|co|ai|app|dev|me|info|example)\b"
+    r"|\d+(?:[.,:/-]\d+)*"
+)
+_WORD = re.compile(r"[^\W\d_][\w'-]*")
+_PLAIN = frozenset(
+    [
+        "about",
+        "after",
+        "also",
+        "been",
+        "before",
+        "being",
+        "could",
+        "does",
+        "from",
+        "have",
+        "here",
+        "into",
+        "just",
+        "like",
+        "more",
+        "most",
+        "must",
+        "only",
+        "over",
+        "said",
+        "says",
+        "should",
+        "some",
+        "such",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "very",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+        "your",
+        "yours",
+        "you're",
+        "you've",
+        "person",
+        "people",
+        "record",
+        "records",
+        "list",
+        "listed",
+        "saved",
+        "shows",
+        "someone",
+        "something",
+        "open",
+        "task",
+        "tasks",
+    ]
+)
+
+
+def note_grounded(text: str, cited: Sequence[str]) -> bool:
+    """Whether a note says only what its cited record lines say: short;
+    every number, address, link and capitalised name in it appears in them;
+    and most of its other words do too."""
+    if len(text) > NOTE_MAX_CHARS:
+        return False
+    hay = fold(" ".join(cited))
+    if any(fold(t).rstrip(".,;:") not in hay for t in _EXACT.findall(text)):
+        return False
+    for sentence in re.split(r"[.!?:;]\s+|\n", text):
+        names = [w for w in _WORD.findall(sentence)[1:] if w[0].isupper()]
+        if any(fold(w).removesuffix("'s") not in hay for w in names):
+            return False
+    words = [
+        w
+        for w in (fold(w).removesuffix("'s") for w in _WORD.findall(text))
+        if len(w) > 3 and w not in _PLAIN
+    ]
+    return not words or sum(w in hay for w in words) * 2 >= len(words)
+
+
+def record_notes_held(
+    result: DepartmentResult,
+    records: Collection[str],
+    settled: Collection[str],
+    lines: Mapping[str, str],
+) -> list[scope_guard.Blocked]:
+    """Life Admin notes that cite the owner's records but may not answer
+    from them, whatever the task's kinds: a record not yet accepted (a
+    suggested promise, a proposed event), or text the cited lines don't
+    hold."""
+    held: list[scope_guard.Blocked] = []
+    for index, item in enumerate(result.items, start=1):
+        cited = set(item.sources) & set(records)
+        if item.kind is not ItemKind.NOTE or not cited:
+            continue
+        if not cited <= set(settled):
+            held.append(scope_guard.Blocked(index, "note", "record_not_accepted"))
+        elif set(item.sources) <= set(records) and not note_grounded(
+            item.text, [lines[s] for s in sorted(cited)]
+        ):
+            held.append(scope_guard.Blocked(index, "note", "note_not_in_records"))
+    return held
+
+
 def budget_line(run: _Run, estimate: Decimal | None) -> str:
     """The plan message's last line: what the rest of the turn may spend."""
     left = plan_cost.left_today_usd(run.db, run.gateway, run.owner_id, run.clock.next())
@@ -716,6 +840,7 @@ def _rounds(
     # A Life Admin note may answer only from settled records: never from a
     # suggested promise or a proposed event, which injected text can make.
     records = given_facts.settled
+    lines = dict(facts)
     allowed = ALLOWED_KINDS.get(plan.department)
     if from_email:
         # A code-written marker: this task saw inbox-derived facts, so a
@@ -768,6 +893,20 @@ def _rounds(
         ):
             round_fence = replace(fence, kinds=fence.kinds | {ItemKind.NOTE.value})
         kept, blocked = scope_guard.check_items(round_fence, result.items)
+        if plan.department is Department.LIFE_ADMIN:
+            extra = [
+                b
+                for b in record_notes_held(result, lines, records, lines)
+                if b.item not in {x.item for x in blocked}
+            ]
+            if extra:
+                out = {b.item for b in extra}
+                kept = [
+                    i
+                    for n, i in enumerate(result.items, 1)
+                    if n not in out and n not in {x.item for x in blocked}
+                ]
+                blocked = sorted([*blocked, *extra], key=lambda b: b.item)
         held = len(blocked)
         if blocked:
             scope_guard.hold(
@@ -776,7 +915,15 @@ def _rounds(
                 task_id=run.task_id,
                 round_no=round_no,
                 items=result.items,
-                blocked=blocked,
+                # A record note held for what it says is stored under the
+                # existing reason (no schema change); the audit entry below
+                # keeps the exact one. Follow-up: its own held reasons.
+                blocked=[
+                    replace(b, reason="kind_not_in_scope")
+                    if b.reason in RECORD_NOTE_REASONS
+                    else b
+                    for b in blocked
+                ],
             )
             run.record(
                 SYSTEM_ACTOR,
