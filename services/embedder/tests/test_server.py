@@ -218,17 +218,26 @@ def test_a_short_token_is_refused() -> None:
 def test_verify_refuses_a_missing_or_changed_file(tmp_path: Path) -> None:
     (tmp_path / "m.onnx").write_bytes(b"weights")
     good = hashlib.sha256(b"weights").hexdigest()
-    verify(tmp_path, {"m.onnx": good})
+    # The checked bytes are returned: the model is loaded from them, never
+    # by reopening the file.
+    assert verify(tmp_path, {"m.onnx": good}) == {"m.onnx": b"weights"}
     with pytest.raises(SystemExit, match="does not match"):
         verify(tmp_path, {"m.onnx": "0" * 64})
     with pytest.raises(SystemExit, match="missing"):
         verify(tmp_path, {"other.onnx": good})
 
 
-def test_read_token_drops_one_trailing_newline(tmp_path: Path) -> None:
+def test_read_token_reads_like_the_core(tmp_path: Path) -> None:
+    """One trailing newline removed, nothing else (jarvis_core.secret_files)."""
     path = tmp_path / "token"
-    path.write_text("abc\n", encoding="utf-8")
-    assert read_token(str(path)) == "abc"
+    for raw, token in (
+        ("abc\n", "abc"),
+        ("abc\r\n", "abc"),
+        ("abc\r", "abc\r"),
+        (" abc", " abc"),
+    ):
+        path.write_bytes(raw.encode())
+        assert read_token(str(path)) == token
 
 
 def test_every_model_is_pinned_and_named_with_its_weights() -> None:
@@ -265,3 +274,21 @@ def test_pool_averages_unmasked_tokens_to_unit_length() -> None:
     out = pool(hidden, mask)
     assert np.allclose(out[0], [0.6, 0.8])  # mean (1.5, 2) scaled; pad ignored
     assert np.allclose(out[1], [0.0, 0.0])  # no tokens: zero, not NaN
+
+
+def test_deeply_nested_json_is_a_400_not_a_crash(port: int) -> None:
+    raw = b"[" * 100_000 + b"]" * 100_000
+    assert _call(port, "POST", "/embed", raw=raw)[0] == 400
+
+
+def test_the_model_is_loaded_from_the_checked_bytes_not_the_files() -> None:
+    """OnnxEmbedder takes bytes by name and has no path to reopen."""
+    import inspect
+
+    from jarvis_embedder.onnx_model import OnnxEmbedder
+
+    params = inspect.signature(OnnxEmbedder.__init__).parameters
+    assert "files" in params and "model_dir" not in params
+    source = inspect.getsource(OnnxEmbedder)
+    for reopen in ("from_file(", "open(", "read_text(", "read_bytes("):
+        assert reopen not in source

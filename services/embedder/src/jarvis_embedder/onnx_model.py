@@ -10,8 +10,7 @@ needs only onnxruntime, tokenizers and numpy, all hash-pinned from PyPI.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from pathlib import Path
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import onnxruntime as ort
@@ -30,10 +29,13 @@ class OnnxEmbedder:
     """One model, loaded once. :meth:`embed` is safe to call from several
     threads (onnxruntime sessions are)."""
 
-    def __init__(self, model_dir: Path, spec: Spec, threads: int = 2) -> None:
-        pooling = json.loads(
-            (model_dir / "1_Pooling" / "config.json").read_text(encoding="utf-8")
-        )
+    def __init__(
+        self, files: Mapping[str, bytes], spec: Spec, threads: int = 2
+    ) -> None:
+        """``files``: the model's pinned files, by name, as the bytes whose
+        SHA-256 was checked (``__main__.verify``). Nothing is read from disk
+        here, so a file swapped after the check is never loaded."""
+        pooling = json.loads(files["1_Pooling/config.json"].decode("utf-8"))
         if not pooling.get("pooling_mode_mean_tokens") or (
             pooling.get("word_embedding_dimension") != spec.dims
         ):
@@ -42,7 +44,7 @@ class OnnxEmbedder:
         self.spec = spec
         self.model = spec.model_id
         self.dims = spec.dims
-        self._tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
+        self._tokenizer = Tokenizer.from_str(files["tokenizer.json"].decode("utf-8"))
         self._tokenizer.enable_truncation(max_length=spec.max_tokens)
         pad = self._tokenizer.token_to_id("<pad>")
         self._tokenizer.enable_padding(pad_id=pad or 0, pad_token="<pad>")  # noqa: S106
@@ -53,7 +55,7 @@ class OnnxEmbedder:
         options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
         self._session = ort.InferenceSession(
-            str(model_dir / spec.onnx), options, providers=["CPUExecutionProvider"]
+            files[spec.onnx], options, providers=["CPUExecutionProvider"]
         )
         self._inputs = {i.name for i in self._session.get_inputs()}
 

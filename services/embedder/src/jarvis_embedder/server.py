@@ -11,8 +11,8 @@
 Every route needs ``Authorization: Bearer <token>`` (CLAUDE.md rule 13), the
 token compared in constant time. The container sits on an internal Docker
 network shared only with the core, with no route out and no published
-port. Bodies and texts are capped; text is never logged (only method, path
-and status). Standard library only, so the image holds nothing but the
+port. Bodies and texts are capped; nothing about a request is logged (only
+failures, by error type). Standard library only, so the image holds nothing but the
 model's runtime.
 """
 
@@ -75,14 +75,6 @@ def make_handler(
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
-            logger.info(
-                "request",
-                extra={
-                    "method": self.command,
-                    "path": self.path,
-                    "status": int(status),
-                },
-            )
 
         def _authorised(self) -> bool:
             given = (self.headers.get("Authorization") or "").encode()
@@ -125,7 +117,7 @@ def make_handler(
                     or not isinstance(query, bool)
                 ):
                     raise ValueError
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
                 return
             if not slots.acquire(timeout=BUSY_WAIT):

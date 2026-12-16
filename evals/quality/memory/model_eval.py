@@ -318,10 +318,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.only and spec.name != args.only:
             continue
         folder = args.models / spec.folder
-        verify(folder, spec.pinned)  # the pinned files, or stop
 
         def load(folder: Path = folder, spec: Any = spec) -> Embedder:
-            return OnnxEmbedder(folder, spec, threads=args.threads)
+            # The pinned files' checked bytes, or stop.
+            return OnnxEmbedder(verify(folder, spec.pinned), spec, threads=args.threads)
 
         print(json.dumps(evaluate(spec.name, load, data, sentences)), flush=True)
 
