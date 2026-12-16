@@ -830,3 +830,44 @@ def test_a_person_on_the_owners_cards_blocks_a_general_answer(text: str) -> None
 )
 def test_an_unknown_capitalised_name_blocks_a_general_answer(text: str) -> None:
     assert not general_ok(text)
+
+
+# --- #650: the leftovers from the #639 spot check ------------------------------------
+
+LEFTOVER_GENERAL = [
+    "who is Elon Musk",
+    "Who was Mahatma Gandhi?",
+    "what is the capital of Kenya",
+    "what is the population of Japan",
+    "what rhymes with orange",
+    "write a haiku about rain",
+]
+LEFTOVER_BLOCKED = [
+    "how is grandma",
+    "is mom feeling better",
+    "who is coming to the party",
+    "how many guests said yes",
+    "is the AC fixed",
+    "is the car fixed",
+    "what is the OTP",
+    "what's the login code",
+    "who is Niha married to",
+    "who is Ravi",
+    "write a poem for my wife",
+    "write a haiku about Ravi",
+]
+
+
+@pytest.mark.parametrize("text", LEFTOVER_GENERAL)
+def test_world_knowledge_and_short_creative_asks_stay_general(text: str) -> None:
+    assert general_ok(text)
+
+
+@pytest.mark.parametrize("text", LEFTOVER_BLOCKED)
+def test_family_parties_appliances_and_codes_are_the_owners(text: str) -> None:
+    assert not general_ok(text)
+
+
+def test_a_full_name_on_the_owners_cards_is_never_world_knowledge() -> None:
+    assert general_ok("who is Ravi Kumar")  # a full name, as for Elon Musk
+    assert not general_ok("who is Ravi Kumar", known_people=["Ravi Kumar"])

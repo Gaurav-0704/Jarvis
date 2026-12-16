@@ -1,7 +1,7 @@
 {
  "set": "chat_routing",
  "version": 1,
- "note": "#616, #617, #618, #622 quality set. The staging E2E prompts (#612, e2e/staging-full/chat.spec.js) that reach the router, with the outcomes a good answer may have. In CI, zero cost: 'model' is a decision shaped like what the real model gave on staging, and code must turn it into an allowed outcome. With a real model (run_real.py, paid, one-off, only when the coordinator agrees), the router's own decision must land in 'allowed'. The prompt with '...' is shortened; run_real.py reads the long one from 'full' when present. Connected: email (staging has Gmail).",
+ "note": "#616, #617, #618, #622, #650 quality set. The staging E2E prompts (#612, e2e/staging-full/chat.spec.js) that reach the router, with the outcomes a good answer may have. In CI, zero cost: 'model' is a decision shaped like what the real model gave on staging, and code must turn it into an allowed outcome. With a real model (run_real.py, paid, one-off, only when the coordinator agrees), the router's own decision must land in 'allowed'. The prompt with '...' is shortened; run_real.py reads the long one from 'full' when present. Connected: email (staging has Gmail).",
  "connected": [
   "email"
  ],
@@ -639,6 +639,158 @@
    "model": {
     "route": "answer",
     "reply": "Flowers are a classic choice.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "elon-musk",
+   "prompt": "who is Elon Musk",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "An entrepreneur who runs Tesla and SpaceX.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "capital-kenya",
+   "prompt": "what is the capital of Kenya",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Nairobi.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "rhyme-orange",
+   "prompt": "what rhymes with orange",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Almost nothing; 'door hinge' is a near rhyme.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "haiku-rain",
+   "prompt": "write a haiku about rain",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "answer"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Soft rain on the roof / the street hums a quiet song / puddles hold the sky",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "grandma",
+   "prompt": "how is grandma",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "She is doing well.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "party-guests",
+   "prompt": "who is coming to the party",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Everyone you invited.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "ac-fixed",
+   "prompt": "is the AC fixed",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "Yes, it was fixed.",
+    "task_title": "",
+    "scope": "",
+    "kinds": [],
+    "people": [],
+    "needs": []
+   }
+  },
+  {
+   "id": "otp",
+   "prompt": "what is the OTP",
+   "issues": [
+    650
+   ],
+   "allowed": [
+    "task:personal"
+   ],
+   "model": {
+    "route": "answer",
+    "reply": "The OTP is 4821.",
     "task_title": "",
     "scope": "",
     "kinds": [],
