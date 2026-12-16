@@ -32,7 +32,7 @@ import type { TextInputKeyPressEvent } from 'react-native';
 
 import type { ApiClient, Message, Page, Posted } from '@/api/client';
 import { useAuth } from '@/auth/AuthContext';
-import { splitBudget } from '@/chat/budgetLine';
+import { NOTHING_MORE, splitBudget } from '@/chat/budgetLine';
 import { stripUnverified } from '@/chat/taskProgress';
 import { Orb } from '@/chat/Orb';
 import { TaskCard } from '@/chat/TaskCard';
@@ -67,6 +67,9 @@ export interface ThreadProps {
   followTasks?: boolean;
   /** Shown above the thread, always in view (the main chat's Today card). */
   header?: ReactNode;
+  /** A task's own thread: every unchecked CEO reply says "Not checked", as
+   * the task card does; the main chat marks only replies code marked. */
+  taskThread?: boolean;
 }
 
 export function Thread({
@@ -79,6 +82,7 @@ export function Thread({
   quick = [],
   followTasks = false,
   header,
+  taskThread = false,
 }: ThreadProps) {
   const t = useTheme();
   const { call } = useAuth();
@@ -108,7 +112,7 @@ export function Thread({
   const newest = list.items[0];
   const heard =
     newest && newest.role !== 'user'
-      ? `${newest.role === 'system' ? 'Note' : assistantName}: ${readBubble(newest).text}`
+      ? `${newest.role === 'system' ? 'Note' : assistantName}: ${readBubble(newest, taskThread).text}`
       : '';
   useEffect(() => {
     if (heard && Platform.OS !== 'web') AccessibilityInfo.announceForAccessibility(heard);
@@ -264,7 +268,7 @@ export function Thread({
             const task = cards.under.get(item.id);
             return (
               <View style={styles.entry}>
-                <Bubble message={item} showTaskLink={!cards.shown.has(item.id)} />
+                <Bubble message={item} showTaskLink={!cards.shown.has(item.id)} taskThread={taskThread} />
                 {task ? (
                   <View style={styles.card}>
                     <TaskCard
@@ -364,28 +368,45 @@ export function Thread({
 export { BUDGET_PREFIX, splitBudget } from './budgetLine';
 
 /**
- * A message's text, its budget line and whether it is a CEO reply nobody
- * checked (#621). The budget line comes off first, then code's not-verified
- * marker, as on the task card. A checked message is never split, and only
- * an assistant reply that carried the marker or a budget line is marked
- * "Not checked" (router replies carry neither).
+ * A message's text, its budget line and whether it shows the "Not checked"
+ * chip (#621). The budget line comes off first, then code's not-verified
+ * marker, as on the task card. A checked message is never split.
+ *
+ * The chip follows the task card: a plan hand-off (a budget line for a
+ * department, "Model budget: up to $X …") is the plan, not an answer, so
+ * it has none. In a task's thread every other unchecked assistant reply
+ * has one; in the main chat only a reply code marked (the marker or a
+ * budget line), so router acknowledgements stay plain (#655 review).
  */
-export function readBubble(message: Message): { text: string; budget: string | null; unchecked: boolean } {
+export function readBubble(
+  message: Message,
+  taskThread = false,
+): { text: string; budget: string | null; unchecked: boolean } {
   if (message.role !== 'assistant' || message.verification) {
     return { text: message.body, budget: null, unchecked: false };
   }
   const split = splitBudget(message.body);
   const { body, unverified } = stripUnverified(split.text);
-  return { text: body, budget: split.budget, unchecked: unverified || split.budget !== null };
+  const plan = split.budget !== null && !split.budget.startsWith(NOTHING_MORE);
+  const marked = unverified || split.budget !== null;
+  return { text: body, budget: split.budget, unchecked: !plan && (taskThread || marked) };
 }
 
-function Bubble({ message, showTaskLink }: { message: Message; showTaskLink: boolean }) {
+function Bubble({
+  message,
+  showTaskLink,
+  taskThread,
+}: {
+  message: Message;
+  showTaskLink: boolean;
+  taskThread: boolean;
+}) {
   const t = useTheme();
   const router = useRouter();
   const mine = message.role === 'user';
   const system = message.role === 'system';
   const who = mine ? 'You' : system ? 'System' : 'Assistant';
-  const { text, budget, unchecked } = readBubble(message);
+  const { text, budget, unchecked } = readBubble(message, taskThread);
   return (
     <View style={[styles.item, mine ? styles.mine : styles.theirs]}>
       <View style={styles.row}>

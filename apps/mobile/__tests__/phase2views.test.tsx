@@ -572,43 +572,73 @@ describe('the task thread shows CEO replies without code\u2019s raw markers (#62
     ...over,
   });
 
+  // What both CEOs now post (personal.py, business.py): the reply, code's
+  // marker, then the budget line last.
+  const SELF = 'Model budget: nothing more for this reply ($4.58 left today).';
+  const handOff = at('h', `I've asked Life Admin.\n\n${REPLY_NOT_VERIFIED}\n${BUDGET}`);
+  const selfAnswer = at('s', `Your next bill is Dec 20.\n\n${REPLY_NOT_VERIFIED}\n${SELF}`);
+  const deptAnswer = at('d', 'Electricity is due Dec 20.');
+
   it('takes the budget line off first, then the not-verified marker', () => {
-    expect(readBubble(at('b', `Two invoices are overdue.\n\n${REPLY_NOT_VERIFIED}\n${BUDGET}`))).toEqual({
-      text: 'Two invoices are overdue.',
-      budget: BUDGET,
+    expect(readBubble(handOff)).toEqual({ text: "I've asked Life Admin.", budget: BUDGET, unchecked: false });
+    expect(readBubble(selfAnswer)).toEqual({
+      text: 'Your next bill is Dec 20.',
+      budget: SELF,
       unchecked: true,
     });
-    expect(readBubble(at('p', `I've asked Life Admin.\n\n${BUDGET}`))).toEqual({
-      text: "I've asked Life Admin.",
-      budget: BUDGET,
-      unchecked: true,
-    });
-    // A checked message and a router reply are left as they are.
+    // A checked message and a user message are left as they are.
     const checked = at('c', `Suggestions:\n- Pay it\n${BUDGET}`, { verification: VERIFIED });
-    expect(readBubble(checked)).toEqual({ text: checked.body, budget: null, unchecked: false });
-    expect(readBubble(at('r', 'On it.'))).toEqual({ text: 'On it.', budget: null, unchecked: false });
-    expect(readBubble({ ...at('u', `Hi\n${BUDGET}`), role: 'user' }).budget).toBeNull();
+    expect(readBubble(checked, true)).toEqual({ text: checked.body, budget: null, unchecked: false });
+    expect(readBubble({ ...at('u', `Hi\n${BUDGET}`), role: 'user' }, true).budget).toBeNull();
   });
 
-  it('renders both CEOs\u2019 replies with a neutral Not checked chip and a budget caption', async () => {
-    const messages: Message[] = [
-      at('bb', `Two invoices are overdue.\n\n${REPLY_NOT_VERIFIED}\n${BUDGET}`),
-      at('p', `I've asked Life Admin.\n\n${BUDGET}`),
-    ];
+  it('matches the task card: a plan hand-off has no chip, every other unchecked reply in a task has one', () => {
+    expect(readBubble(handOff, true).unchecked).toBe(false);
+    expect(readBubble(selfAnswer, true).unchecked).toBe(true);
+    expect(readBubble(deptAnswer, true).unchecked).toBe(true);
+    // The main chat marks only what code marked: router acknowledgements stay plain.
+    expect(readBubble(at('r', 'On it.')).unchecked).toBe(false);
+    expect(readBubble(selfAnswer).unchecked).toBe(true);
+  });
+
+  it('renders a task thread without raw markers, with a chip on each answer and a clean label', async () => {
     await mount(
       <Thread
         threadKey="task:t1"
-        load={async () => ({ items: messages, next_cursor: null })}
+        load={async () => ({ items: [deptAnswer, selfAnswer, handOff], next_cursor: null })}
+        send={async () => ({ messages: [] })}
+        emptyTitle="Empty"
+        taskThread
+      />,
+      {},
+    );
+    await waitFor(() => expect(screen.getByText('Your next bill is Dec 20.')).toBeTruthy());
+    expect(screen.getByText("I've asked Life Admin.")).toBeTruthy();
+    expect(screen.queryByText(new RegExp(REPLY_NOT_VERIFIED.replace(/[().]/g, '\\$&')))).toBeNull();
+    // The two answers have a chip; the hand-off (the plan) has none.
+    expect(screen.getAllByText(NOT_CHECKED)).toHaveLength(2);
+    expect(screen.getByText(BUDGET)).toBeTruthy();
+    expect(screen.getByText(SELF)).toBeTruthy();
+    // Screen readers hear the cleaned text, not the marker or the budget line.
+    expect(screen.getByLabelText('Assistant: Your next bill is Dec 20.')).toBeTruthy();
+    expect(screen.getByLabelText("Assistant: I've asked Life Admin.")).toBeTruthy();
+  });
+
+  it('in the main chat a router reply gets no chip', async () => {
+    await mount(
+      <Thread
+        threadKey="main"
+        load={async () => ({
+          items: [at('r', 'On it: I started a task.', { task_id: null })],
+          next_cursor: null,
+        })}
         send={async () => ({ messages: [] })}
         emptyTitle="Empty"
       />,
       {},
     );
-    await waitFor(() => expect(screen.getByText('Two invoices are overdue.')).toBeTruthy());
-    expect(screen.getByText("I've asked Life Admin.")).toBeTruthy();
-    expect(screen.queryByText(new RegExp(REPLY_NOT_VERIFIED.replace(/[().]/g, '\\$&')))).toBeNull();
-    expect(screen.getAllByText(NOT_CHECKED)).toHaveLength(2);
-    expect(screen.getAllByText(BUDGET)).toHaveLength(2);
+    await waitFor(() => expect(screen.getByText('On it: I started a task.')).toBeTruthy());
+    expect(screen.queryByText(NOT_CHECKED)).toBeNull();
   });
 });
 
