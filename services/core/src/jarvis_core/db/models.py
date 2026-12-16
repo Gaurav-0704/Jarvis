@@ -2487,9 +2487,38 @@ class MemoryTerm(Base):
     term_hash: Mapped[str] = mapped_column(String(80), nullable=False)
 
 
+class MemoryVector(Base):
+    """A memory's embedding under one model (Phase 13 slice 13.1b, ADR 0046,
+    D2 option (a)). The vector is float32, little-endian, base64, *sealed*
+    like any memory text: a database dump holds no vectors (which can be
+    turned back into close approximations of the text). Search decrypts
+    one owner's vectors into a per-process cache
+    (:mod:`jarvis_core.memory.vectors`). Goes with its memory when that is
+    forgotten. One row per memory and model; a new model means re-embedding."""
+
+    __tablename__ = "memory_vectors"
+    __table_args__ = (
+        _same_owner("memory_vectors", "item_id", "memory_items"),
+        UniqueConstraint("item_id", "model", name="uq_memory_vectors_item_model"),
+        Index("ix_memory_vectors_owner_model", "owner_id", "model"),
+        CheckConstraint("dims BETWEEN 8 AND 4096", name="dims_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = _owner_fk()
+    item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    model: Mapped[str] = mapped_column(String(96), nullable=False)
+    dims: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector: Mapped[str] = mapped_column(Text, nullable=False)  # sealed
+    created_at: Mapped[datetime] = _created_at()
+
+
 class MemorySettings(Base):
     """The owner's memory switches (Phase 13). ``enabled`` is off by
-    default: Jarvis learns nothing until the owner switches memory on."""
+    default: Jarvis learns nothing until the owner switches memory on.
+    ``generation`` counts every change to the owner's memories and vectors
+    and ``vector_token`` is replaced by a random one with it; a vector cache
+    whose pair differs reloads before it answers."""
 
     __tablename__ = "memory_settings"
     __table_args__ = (
@@ -2512,6 +2541,12 @@ class MemorySettings(Base):
     )
     digest: Mapped[str] = mapped_column(
         String(8), nullable=False, default="evening", server_default="evening"
+    )
+    generation: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
+    vector_token: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -2576,6 +2611,7 @@ sealed.register(Person, "name")
 sealed.register(PersonFact, "text")
 sealed.register(MemoryItem, "text", "why")
 sealed.register(MemoryEntity, "name", "aliases")
+sealed.register(MemoryVector, "vector")
 sealed.register(GoogleConnection, "account_email", "refresh_token", "access_token")
 sealed.register(OAuthState, "verifier")
 sealed.register(

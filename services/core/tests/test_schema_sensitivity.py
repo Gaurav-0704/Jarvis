@@ -198,6 +198,8 @@ NOT_SENSITIVE: dict[str, str] = {
     "memory_links.source_ref": REF,
     "memory_terms.term_hash": "a keyed HMAC of owner id + one normalised word "
     "(ADR 0046 blind index); without the key it reveals no word",
+    "memory_vectors.model": "an embedding model id and weights tag set by code "
+    "(e.g. e5-small/384), never user input",
     "memory_settings.topics_off": "a list of topic codes (checked by the API)",
     "memory_settings.digest": CODE,
     "memory_events.event": CODE,

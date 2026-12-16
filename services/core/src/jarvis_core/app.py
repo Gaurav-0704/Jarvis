@@ -77,6 +77,7 @@ from jarvis_core.google.client import GoogleClient
 from jarvis_core.llm import routes as llm_routes
 from jarvis_core.llm.spend import build_gateway, push_notifier, settle_orphaned_holds
 from jarvis_core.logging import configure_logging
+from jarvis_core.memory import vectors as memory_vectors
 from jarvis_core.migrate import require_schema_at_head
 from jarvis_core.push import routes as push_routes
 from jarvis_core.push import service as push_service
@@ -470,6 +471,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Field-level encryption (ADR 0009). Without both keyrings, sealed
         # reads and writes fail closed; deployed apps refuse to start.
         sealed.configure(settings.keyring(), settings.name_hash_keyring())
+    memory_vectors.CACHE.configure(
+        settings.memory_vector_owner_mb * memory_vectors.MB,
+        settings.memory_vector_process_mb * memory_vectors.MB,
+    )
     _register_error_handlers(app)
     _add_cors(app, settings)
     add_security_headers(app)
