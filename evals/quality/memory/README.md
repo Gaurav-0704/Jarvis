@@ -45,3 +45,19 @@ Recall@10, a random-turn probe for comparison: about 0.03 overall.
 - **13.3 retrieval:** recall@10 ≥ 85% on facts and ≥ 75% temporal, with no trap turn returned.
 
 Answer accuracy with an LLM judge, and the full-history baseline, are paid runs. They happen on request only, with the coordinator's go-ahead.
+
+## D4: choosing the embedding model (13.1b part 2)
+
+`model_eval.py` runs each candidate model the embedding sidecar ships, through the sidecar's own code, on the laptop's CPU. It needs no network and calls no model API.
+
+It scores three things:
+- recall@10 on this set from vectors alone, with the fact questions split by language;
+- a cross-lingual probe: the set's ten remembered facts, in all five forms the owner writes, each to be found from every other form;
+- speed and memory.
+
+Run each model in its own process:
+```bash
+python evals/quality/memory/model_eval.py --models ~/.jarvis/models/embedder --only multilingual-e5-small --baseline
+python evals/quality/memory/model_eval.py --models ~/.jarvis/models/embedder --only paraphrase-multilingual-minilm-l12
+```
+Results and the choice (multilingual-e5-small) are in ADR 0046. `test_model_eval.py` checks the eval's own logic in CI with the stand-in embedder, so CI needs no model.
