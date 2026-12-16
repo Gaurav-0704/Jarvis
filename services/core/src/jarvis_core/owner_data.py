@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from jarvis_agents.abilities import fold
@@ -371,6 +371,20 @@ def owner_facts(
                 if len(out) - before < PER_PERSON and add_commitment(c):
                     shown += 1
         report(person_ref, shown, total, "promises and reminders about them")
+        unlinked = (
+            db.scalar(
+                select(func.count()).where(
+                    Commitment.owner_id == owner_id,
+                    Commitment.status.in_(("open", "suggested")),
+                    Commitment.person_id.is_(None),
+                )
+            )
+            or 0
+        )
+        if unlinked > SCAN:
+            out[person_ref] += (
+                f" (unlinked promises searched: the soonest {SCAN} of {unlinked})"
+            )
         # Open tasks naming them: titles are sealed, so the newest are read
         # and matched in code; a cut says so.
         open_tasks = (Task.owner_id == owner_id, Task.status == "open")
@@ -439,15 +453,32 @@ def owner_facts(
             ):
                 shown, last = shown + 1, f"event:{event.id}"
         report(last, shown, total, "events, soonest first")
+        # Dates in the window, read soonest first and counted, so a cut is
+        # never silent: each day of the window (29 Feb falls on 28 Feb in a
+        # year without it), for every year or for that day's own year.
+        days = [today + timedelta(days=n) for n in range(AHEAD_DAYS + 1)]
+        on_day = [
+            and_(
+                PersonFact.month == d.month,
+                PersonFact.day.in_(
+                    [d.day, 29] if (d.month, d.day) == (2, 28) else [d.day]
+                ),
+                or_(PersonFact.year.is_(None), PersonFact.year == d.year),
+            )
+            for d in days
+        ]
+        in_window = (
+            PersonFact.owner_id == owner_id,
+            PersonFact.kind == "date",
+            PersonFact.status == "accepted",
+            or_(*on_day),
+        )
+        dates_total = db.scalar(select(func.count()).where(*in_window)) or 0
         dated = []
         for fact in db.scalars(
             select(PersonFact)
-            .where(
-                PersonFact.owner_id == owner_id,
-                PersonFact.kind == "date",
-                PersonFact.status == "accepted",
-                PersonFact.month.is_not(None),
-            )
+            .where(*in_window)
+            .order_by((PersonFact.month - today.month + 12) % 12, PersonFact.day)
             .limit(SCAN)
         ).all():
             when = _next(fact, today)
@@ -473,7 +504,7 @@ def owner_facts(
                 task=fact.task_id,
             ):
                 n, last = n + 1, f"fact:{fact.id}"
-        report(last, n, len(dated), "dates, soonest first")
+        report(last, n, max(dates_total, len(dated)), "dates, soonest first")
 
     # 4. What the inbox reader pulled out, open and in the window.
     if "inbox" in wanted:

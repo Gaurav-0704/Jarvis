@@ -618,13 +618,106 @@ def answers_only_from_records(
 # so pasted thread text can't ride on a settled line.
 NOTE_MAX_CHARS = 240
 RECORD_NOTE_REASONS = frozenset({"record_not_accepted", "note_not_in_records"})
-# Exact tokens: links (any "word.word", "dot com"), email addresses, numbers.
-_LINK = re.compile(
-    r"https?://\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b\w+(?:\.\w{2,})+\b"
-    r"|\b\w+\s*(?:\(|\[)?\s*dot\s*(?:\)|\])?\s*(?:com|net|org|in|co|io|ai|app)\b"
+# Exact tokens: links (any "word.word"), email addresses, numbers. Spelt-out
+# dots ("evil dot xyz", "evil (dot) shop", "evil[.]com", "evil . com") are
+# made real dots first.
+_SPELT_DOT = re.compile(
+    r"\s*(?:[\(\[\{]\s*(?:dot|\.)\s*[\)\]\}]|\s\.\s)\s*|\s+dot\s+", re.IGNORECASE
 )
+_LINK = re.compile(r"https?://\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b\w+(?:\.\w{2,})+\b")
 _NUMBER = re.compile(r"\d+")
-_HIDDEN = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# Hidden characters: every format (Cf) character, plus the other Unicode
+# default-ignorable code points (combining grapheme joiner, Hangul fillers,
+# variation selectors, Mongolian ones, tags).
+_IGNORABLE = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0"
+    "\U0001bca0-\U0001bca3\U000e0000-\U000e0fff]"
+)
+# Common words that may start a sentence; any other capitalised word there
+# is checked like a name.
+_STARTERS = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "be",
+        "but",
+        "buy",
+        "by",
+        "call",
+        "check",
+        "do",
+        "does",
+        "for",
+        "from",
+        "get",
+        "he",
+        "her",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "is",
+        "it",
+        "its",
+        "keep",
+        "let",
+        "make",
+        "my",
+        "no",
+        "not",
+        "note",
+        "of",
+        "on",
+        "or",
+        "our",
+        "pay",
+        "please",
+        "plan",
+        "remember",
+        "remind",
+        "send",
+        "she",
+        "so",
+        "some",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "to",
+        "today",
+        "tomorrow",
+        "try",
+        "we",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "will",
+        "with",
+        "you",
+        "your",
+        "yes",
+        "ask",
+        "book",
+        "bring",
+        "meet",
+        "pick",
+        "find",
+        "follow",
+        "reply",
+        "wish",
+    ]
+)
 _WORD = re.compile(r"[^\W\d_][\w'-]*")
 _PLAIN = frozenset(
     [
@@ -693,28 +786,45 @@ _PLAIN = frozenset(
 )
 
 
+def _visible(text: str) -> str:
+    """Text without format (Cf) characters: zero-width, bidi, tags."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _bare(word: str) -> str:
+    """A word folded, without a possessive ending (straight or curly)."""
+    return fold(word).removesuffix("'s").removesuffix("\u2019s").strip("'\u2019-")
+
+
 def note_grounded(text: str, cited: Sequence[str]) -> bool:
     """Whether a note says only what its cited record lines say: short;
     every link, email address, whole number, capitalised name and
     non-Latin-script word in it appears in them; and most of its other
     words do too. Read after Unicode normalising and stripping hidden
     characters, so lookalikes and zero-width tricks don't slip past."""
-    norm = unicodedata.normalize("NFKC", _HIDDEN.sub("", text))
+    norm = unicodedata.normalize("NFKC", _IGNORABLE.sub("", _visible(text)))
     if len(norm) > NOTE_MAX_CHARS:
         return False
     hay = fold(" ".join(cited))
     tokens = {t.strip(".,;:()[]") for t in hay.split()}
+    hay_words = {_bare(w) for w in _WORD.findall(hay)}
     folded = fold(norm)
-    if any(fold(t).strip(".,;:()[]") not in tokens for t in _LINK.findall(norm)):
+    linked = _SPELT_DOT.sub(".", norm)
+    if any(fold(t).strip(".,;:()[]") not in tokens for t in _LINK.findall(linked)):
         return False
     hay_numbers = set(_NUMBER.findall(hay))
     if any(n not in hay_numbers for n in _NUMBER.findall(folded)):
         return False
     for sentence in re.split(r"[.!?:;]\s+|\n", norm):
-        names = [w for w in _WORD.findall(sentence)[1:] if w[0].isupper()]
-        if any(fold(w).removesuffix("'s") not in hay for w in names):
+        found = _WORD.findall(sentence)
+        names = [
+            w
+            for n, w in enumerate(found)
+            if w[0].isupper() and (n > 0 or _bare(w) not in _STARTERS)
+        ]
+        if any(_bare(w) not in hay_words for w in names):
             return False
-    all_words = [fold(w).removesuffix("'s") for w in _WORD.findall(norm)]
+    all_words = [_bare(w) for w in _WORD.findall(norm)]
     if any(
         w not in hay for w in all_words if any(c.isalpha() and c > "\u024f" for c in w)
     ):

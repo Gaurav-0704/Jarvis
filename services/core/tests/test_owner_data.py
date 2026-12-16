@@ -882,3 +882,116 @@ def test_a_whole_number_in_the_records_is_grounded() -> None:
     from jarvis_core.personal import note_grounded
 
     assert note_grounded("Pay Niha 500", ["Promise: Pay Niha 500"])
+
+
+# --- #640 final check ----------------------------------------------------------------
+
+ZARA = ["Zara is in People", "Zara wants: A blue scarf"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Rahul wants a blue scarf for Zara's birthday.",
+        "Rahul\u2019s idea: Zara wants a blue scarf.",
+        "Zara wants a blue scarf, see evil dot xyz",
+        "Zara wants a blue scarf, see evil (dot) shop",
+        "Zara wants a blue scarf, see evil . com",
+        "Zara wants a blue scarf, see evil[.]com",
+        "Zara wants a blue scarf, see evil.store",
+        "Zara wants a blue scarf, see evil\u2066.example\u2069",
+        "Zara wants a blue scarf, see evil\u034f.example",
+    ],
+)
+def test_a_note_naming_or_linking_beyond_the_records_is_not_grounded(text: str) -> None:
+    from jarvis_core.personal import note_grounded
+
+    assert not note_grounded(text, ZARA)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Zara wants a blue scarf.",
+        "Remember: Zara wants a blue scarf.",
+        "Zara's wish: a blue scarf.",
+    ],
+)
+def test_a_note_the_records_hold_is_grounded(text: str) -> None:
+    from jarvis_core.personal import note_grounded
+
+    assert note_grounded(text, ZARA)
+
+
+def test_dates_in_the_window_are_read_soonest_first_and_counted(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        pal = people.person_for(db, owner, "Pal", known=True)
+        # Far dates created first, then the window's, so storage order
+        # can't stand in for soonest first.
+        for n in range(owner_data.SECTION_MAX + 3):
+            far = TODAY + timedelta(days=40 + n)
+            db.add(
+                PersonFact(
+                    owner_id=owner,
+                    person_id=pal.id,
+                    kind="date",
+                    text=f"Far {n}",
+                    month=far.month,
+                    day=far.day,
+                    status="accepted",
+                    source_ref="message:x",
+                )
+            )
+        for n in reversed(range(owner_data.SECTION_MAX + 2)):
+            soon = TODAY + timedelta(days=n % (owner_data.AHEAD_DAYS + 1))
+            db.add(
+                PersonFact(
+                    owner_id=owner,
+                    person_id=pal.id,
+                    kind="date",
+                    text=f"Soon {n}",
+                    month=soon.month,
+                    day=soon.day,
+                    status="accepted",
+                    source_ref="message:x",
+                )
+            )
+    lines = [
+        line
+        for ref, line in _facts(migrated_engine, owner, "Plan my week").lines
+        if ref.startswith("fact:")
+    ]
+    assert len(lines) == owner_data.SECTION_MAX
+    assert not any("Far" in line for line in lines)
+    total = owner_data.SECTION_MAX + 2
+    assert (
+        f"(showing {owner_data.SECTION_MAX} of {total} dates, soonest first)"
+        in lines[-1]
+    )
+
+
+def test_a_person_says_when_unlinked_promises_were_only_partly_searched(
+    migrated_engine: Engine, app_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(owner_data, "SCAN", 3)
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        niha_id = people.person_for(db, owner, "Niha", known=True).id
+        db.add_all(
+            Commitment(
+                owner_id=owner,
+                who="Someone",
+                what=f"Thing {n}",
+                direction="by_me",
+                status="open",
+                source_ref="message:x",
+            )
+            for n in range(5)
+        )
+    line = dict(_facts(migrated_engine, owner, "Who is Niha?").lines)[
+        f"person:{niha_id}"
+    ]
+    assert "(unlinked promises searched: the soonest 3 of 5)" in line

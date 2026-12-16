@@ -130,11 +130,10 @@ SEND_WHAT = {
 # The label on a general-knowledge answer (#616, rule 6): the source is the
 # model's general knowledge, not the owner's data or a page.
 GENERAL_NOTE = "(General knowledge, not checked against a source.)"
-# Said on a hand-off that was asked about the owner's calendar (#618). The
-# Personal CEO doesn't see any calendar yet (#619 brings the app's own data),
-# so code says what is true (#639 review, #81/#94): it plans from the thread.
-# What the plan is made from since #619/#640: the assistant's own calendar
-# and the owner's saved items, never their Google Calendar.
+# Said on a hand-off that was asked about the owner's calendar (#618). Code
+# says what is true (#639 review, #81/#94): the plan is made from the
+# assistant's own calendar, the owner's saved items (#619/#640) and what they
+# say, never their Google Calendar.
 CALENDAR_NOTE = (
     " I can see the assistant's own calendar and what you've saved here, not your"
     " Google Calendar, so I'll plan from those and what you tell me."
