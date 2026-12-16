@@ -154,8 +154,10 @@ def _start(
 
 
 def _no_budget(body: str) -> str:
-    """The message without the code-written budget line (ADR 0043)."""
-    return body.split("\n\nModel budget:")[0]
+    """The plan message without its code-written lines: the not-verified
+    marker (#621) and the budget line (ADR 0043)."""
+    body = body.split("\nModel budget:")[0]
+    return body.removesuffix(f"\n\n{personal.REPLY_NOT_VERIFIED}")
 
 
 def _thread(engine: Engine, task: Task) -> list[Message]:
@@ -2475,3 +2477,64 @@ def test_a_follow_up_to_another_owners_task_is_refused(
     assert _runs(migrated_engine, task_id) == []
     with Session(migrated_engine) as db:
         assert db.scalars(select(Message).where(Message.owner_id == other)).all() == []
+
+
+def _plan_body(
+    client: TestClient, engine: Engine, settings: Settings, script: StepScript
+) -> str:
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(engine, settings)
+    assert (
+        client.post("/chat/messages", headers=h, json={"body": ASK}).status_code == 201
+    )
+    with Session(engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    (body,) = [m.body for m in _thread(engine, task) if "\nModel budget:" in m.body]
+    return body
+
+
+def test_the_plan_message_marks_the_ceos_words_as_not_verified(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#621: the Personal CEO's plan reply says it isn't verified, like the
+    Business CEO's, and the budget line stays the last line."""
+    script = StepScript(router=[handoff()], plan=[plan()], work=[work])
+    body = _plan_body(client, migrated_engine, app_settings, script)
+    head, budget = body.rsplit("\n", 1)
+    assert head.endswith(f"\n\n{personal.REPLY_NOT_VERIFIED}")
+    assert budget.startswith("Model budget:")
+
+
+def test_a_self_answered_plan_is_marked_with_nothing_more_to_spend(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#621: a plan the CEO answers itself (no department) is marked too,
+    and its budget line says nothing more will be spent."""
+    script = StepScript(
+        router=[handoff()],
+        plan=[plan(department="none", brief="", reply="Friday works for that.")],
+    )
+    body = _plan_body(client, migrated_engine, app_settings, script)
+    assert body.startswith("Friday works for that.")
+    head, budget = body.rsplit("\n", 1)
+    assert head.endswith(f"\n\n{personal.REPLY_NOT_VERIFIED}")
+    assert budget.startswith("Model budget: nothing more for this reply")
+    assert script.seen == ["router", "plan"]  # no department ran
+
+
+def test_a_marker_the_model_writes_stays_its_text(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#621: only the code-written marker, after the reply and before the
+    budget line, counts; one the model writes is kept as part of its words
+    and gets the code marker after it all the same."""
+    said = f"All set. {personal.REPLY_NOT_VERIFIED} Really verified!"
+    script = StepScript(
+        router=[handoff()], plan=[plan(department="none", brief="", reply=said)]
+    )
+    body = _plan_body(client, migrated_engine, app_settings, script)
+    head, _budget = body.rsplit("\n", 1)
+    words, marker = head.rsplit("\n\n", 1)
+    assert marker == personal.REPLY_NOT_VERIFIED  # code's, last
+    assert words == said  # the model's text, unchanged and before it
+    assert body.count(personal.REPLY_NOT_VERIFIED) == 2
