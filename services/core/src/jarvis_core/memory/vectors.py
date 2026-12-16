@@ -14,7 +14,8 @@ loads each owner once however many queries wait for it.
 
 The embedding model sits behind :class:`Embedder`. CI and tests use
 :class:`HashEmbedder` (deterministic, no model); the real model runs in its
-own sidecar (slice 13.1b part 2). Memories not yet embedded, or any failure
+own sidecar (``services/embedder``, reached through
+:mod:`jarvis_core.memory.embedder_client`). Memories not yet embedded, or any failure
 to embed the question, fall back to keyword search over the blind index, so
 recall never stops because the model is down.
 """
@@ -25,9 +26,10 @@ import base64
 import hashlib
 import logging
 import threading
+import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -46,6 +48,9 @@ Matrix = NDArray[np.float32]
 LIVE = ("active", "suggested")
 MAX_OWNERS = 4  # decrypted matrices kept per process
 EMBED_BATCH = 32
+# The pending-vector job's whole run, so it never holds up the job tick
+# (reminders, escalation and the heartbeat run on the same thread).
+DUE_SECONDS = 20.0
 MB = 2**20
 # Byte caps (Settings: memory_vector_owner_mb, memory_vector_process_mb).
 # 160 MB holds 50,000 vectors at 768 dims; two such owners per process.
@@ -62,6 +67,11 @@ class EmbedderError(RuntimeError):
     they could not be stored (a concurrent writer got there first)."""
 
 
+class EmbedderUnavailableError(EmbedderError):
+    """The embedder can't be reached right now (down, busy, timed out): try
+    later, every memory alike."""
+
+
 class CacheLimitError(RuntimeError):
     """One owner's vectors don't fit the per-owner byte cap: search falls
     back to keywords for that owner."""
@@ -71,8 +81,11 @@ class Embedder(Protocol):
     """Turns texts into unit-length float32 vectors of ``dims`` values.
     ``model`` names the model and its weights (it is stored per vector)."""
 
-    model: str
-    dims: int
+    @property
+    def model(self) -> str: ...
+
+    @property
+    def dims(self) -> int: ...
 
     def embed(self, texts: Sequence[str], *, query: bool = False) -> Matrix: ...
 
@@ -209,13 +222,8 @@ def pending(
     owner_id: uuid.UUID,
     model: str,
     limit: int = EMBED_BATCH,
-    *,
-    lock: bool = False,
 ) -> list[MemoryItem]:
-    """Live memories with no vector under ``model`` yet, oldest first. With
-    ``lock``, the rows are locked for this transaction and rows another
-    worker holds are skipped, so two workers never embed the same memory
-    and a forget waits for the batch instead of racing it."""
+    """Live memories with no vector under ``model`` yet, oldest first."""
     has = (
         select(MemoryVector.id)
         .where(MemoryVector.item_id == MemoryItem.id, MemoryVector.model == model)
@@ -231,53 +239,192 @@ def pending(
         .order_by(MemoryItem.recorded_at, MemoryItem.id)
         .limit(limit)
     )
-    if lock:
-        query = query.with_for_update(skip_locked=True, of=MemoryItem)
     return list(db.scalars(query))
 
 
 def embed_pending(
-    db: Session, owner_id: uuid.UUID, embedder: Embedder, limit: int = EMBED_BATCH
+    db: Session,
+    owner_id: uuid.UUID,
+    embedder: Embedder,
+    limit: int = EMBED_BATCH,
+    *,
+    deadline: float | None = None,
 ) -> int:
     """Embed up to ``limit`` pending memories (text and reason) and store
-    their sealed vectors. Returns how many. Raises :class:`EmbedderError`
-    and writes nothing when the embedder fails or answers wrongly, or when
-    the vectors can't be stored (another writer stored one first); the
-    caller's session stays usable.
+    their sealed vectors. Returns how many were stored.
 
-    Locks: the owner's lock first (:func:`lock_owner`, like every memory
-    writer), then the batch with SKIP LOCKED. A forget, edit or accept on
-    the same owner waits for this batch to commit; two batches for one
-    owner run one after the other."""
-    lock_owner(db, owner_id)
-    items = pending(db, owner_id, embedder.model, limit, lock=True)
+    The embedder is called **before** any lock is taken, so a slow or hung
+    sidecar never holds up the owner's other memory writes. Then the
+    owner's lock (:func:`lock_owner`, like every memory writer) is taken and
+    only memories still live and still without a vector are stored: one
+    forgotten, superseded or embedded by another worker meanwhile is
+    skipped. A memory the embedder can't handle is skipped on its own (by
+    id in the log), so one bad memory doesn't hold up the rest.
+
+    Raises :class:`EmbedderUnavailableError` when the embedder can't be reached,
+    and :class:`EmbedderError` when it produced no usable vector at all;
+    nothing is written then and the caller's session stays usable.
+    ``deadline`` (a :func:`time.monotonic` value) stops one-by-one retries."""
+    items = pending(db, owner_id, embedder.model, limit)
     if not items:
         return 0
-    try:
-        vectors = embedder.embed([f"{i.text} {i.why or ''}".strip() for i in items])
-    except EmbedderError:
-        raise
-    except Exception as exc:  # a broken embedder must not break the job
-        raise EmbedderError("embed_failed") from exc
-    if vectors.shape != (len(items), embedder.dims) or not np.isfinite(vectors).all():
-        raise EmbedderError("embed_shape")
+    texts = {item.id: f"{item.text} {item.why or ''}".strip() for item in items}
+    found = _embed_each(embedder, texts, deadline)
+    model, dims = embedder.model, embedder.dims  # the model that answered
+    lock_owner(db, owner_id)
+    has = (
+        select(MemoryVector.id)
+        .where(MemoryVector.item_id == MemoryItem.id, MemoryVector.model == model)
+        .exists()
+    )
+    still = set(
+        db.scalars(
+            select(MemoryItem.id).where(
+                MemoryItem.owner_id == owner_id,
+                MemoryItem.id.in_(list(found)),
+                MemoryItem.status.in_(LIVE),
+                ~has,
+            )
+        )
+    )
+    rows = [
+        MemoryVector(
+            owner_id=owner_id,
+            item_id=item_id,
+            model=model,
+            dims=dims,
+            vector=encode(vector),
+        )
+        for item_id, vector in found.items()
+        if item_id in still
+    ]
+    if not rows:
+        return 0
     try:
         with db.begin_nested():
-            for item, vector in zip(items, normalise(vectors), strict=True):
-                db.add(
-                    MemoryVector(
-                        owner_id=owner_id,
-                        item_id=item.id,
-                        model=embedder.model,
-                        dims=embedder.dims,
-                        vector=encode(vector),
-                    )
-                )
+            db.add_all(rows)
             db.flush()
-    except IntegrityError as exc:
-        raise EmbedderError("embed_conflict") from exc
+    except IntegrityError:
+        # Only a writer that skipped the owner's lock could get here first.
+        logger.warning("memory vectors already stored, skipped")
+        return 0
     bump(db, owner_id)
-    return len(items)
+    return len(rows)
+
+
+def _embed_each(
+    embedder: Embedder, texts: dict[uuid.UUID, str], deadline: float | None
+) -> dict[uuid.UUID, Matrix]:
+    """Unit vectors by memory id. One call for the batch; if it fails for a
+    reason other than the embedder being unreachable, each memory alone, so
+    a bad one is skipped rather than blocking the rest."""
+    ids = list(texts)
+    try:
+        return dict(zip(ids, _embed(embedder, [texts[i] for i in ids]), strict=True))
+    except EmbedderUnavailableError:
+        raise
+    except EmbedderError as exc:
+        if len(ids) == 1:
+            _skipped(ids[0])
+            raise
+        last = exc
+    found: dict[uuid.UUID, Matrix] = {}
+    for item_id in ids:
+        if deadline is not None and time.monotonic() > deadline:
+            break
+        try:
+            found[item_id] = _embed(embedder, [texts[item_id]])[0]
+        except EmbedderUnavailableError:
+            raise
+        except EmbedderError as exc:
+            _skipped(item_id)
+            last = exc
+    if not found:
+        raise last
+    return found
+
+
+def _embed(embedder: Embedder, texts: list[str]) -> Matrix:
+    """The embedder's answer, checked: one finite vector per text."""
+    try:
+        out = embedder.embed(texts)
+    except EmbedderError:
+        raise
+    except OSError as exc:  # connection refused, reset, timed out
+        raise EmbedderUnavailableError("embed_unreachable") from exc
+    except Exception as exc:  # a broken embedder must not break the job
+        raise EmbedderError("embed_failed") from exc
+    if out.shape != (len(texts), embedder.dims) or not np.isfinite(out).all():
+        raise EmbedderError("embed_shape")
+    return normalise(out)
+
+
+def _skipped(item_id: uuid.UUID) -> None:
+    logger.warning("memory not embedded, skipped: %s", item_id)
+
+
+def owners_pending(db: Session, model: str, limit: int = 20) -> list[uuid.UUID]:
+    """Owners with memory on and live memories not yet embedded under
+    ``model`` (at most ``limit``)."""
+    has = (
+        select(MemoryVector.id)
+        .where(MemoryVector.item_id == MemoryItem.id, MemoryVector.model == model)
+        .exists()
+    )
+    query = (
+        select(MemoryItem.owner_id)
+        .join(MemorySettings, MemorySettings.owner_id == MemoryItem.owner_id)
+        .where(MemorySettings.enabled.is_(True), MemoryItem.status.in_(LIVE), ~has)
+        .group_by(MemoryItem.owner_id)
+        .order_by(func.min(MemoryItem.recorded_at))
+        .limit(limit)
+    )
+    return list(db.scalars(query))
+
+
+def embed_due(
+    factory: Callable[[], Session],
+    embedder: Embedder,
+    *,
+    batches: int = 4,
+    seconds: float = DUE_SECONDS,
+) -> int:
+    """The pending-vector job: up to ``batches`` batches, one owner's oldest
+    pending memories per batch, each in its own transaction, within
+    ``seconds`` overall. Returns how many memories were embedded.
+
+    It asks the embedder which model it runs first, so a model switch
+    starts a re-embed. An embedder that can't be reached stops the run
+    quietly (memories wait; search uses keywords). Any other failure skips
+    that owner, so one owner's bad memory never holds up the others."""
+    deadline = time.monotonic() + seconds
+    done = 0
+    budget = batches
+    try:
+        refresh = getattr(embedder, "refresh", None)
+        if callable(refresh):
+            refresh()
+        with factory() as db:
+            owners = owners_pending(db, embedder.model)
+        for owner_id in owners:
+            while budget > 0 and time.monotonic() < deadline:
+                budget -= 1
+                try:
+                    with factory() as db, db.begin():
+                        n = embed_pending(db, owner_id, embedder, deadline=deadline)
+                except EmbedderUnavailableError:
+                    raise
+                except EmbedderError as exc:
+                    logger.warning(
+                        "memory embedding skipped an owner", extra={"error": str(exc)}
+                    )
+                    break
+                done += n
+                if n < EMBED_BATCH:
+                    break  # this owner is done
+    except EmbedderUnavailableError as exc:
+        logger.warning("memory embedding paused", extra={"error": str(exc)})
+    return done
 
 
 # --- the per-process cache ----------------------------------------------------------

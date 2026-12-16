@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jarvis-embedder"
+version = "0.0.1"
+description = "Local embedding model sidecar for memory search: no egress, bearer token (Phase 13.1b, ADR 0046)."
+requires-python = ">=3.13"
+license = "MIT"
+# Direct dependencies, pinned. The lock is services/embedder/requirements.txt.
+dependencies = [
+  "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+  "tokenizers==0.23.3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_embedder"]

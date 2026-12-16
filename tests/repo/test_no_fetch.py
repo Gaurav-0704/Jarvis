@@ -36,6 +36,9 @@ ALLOWED = {
     # The redactor sidecar on the internal network: one configured http://
     # name:port, no redirects, no proxy (#155, ADR 0033).
     "services/core/src/jarvis_core/llm/redactor_client.py",
+    # The embedding sidecar on its internal network, the same way (Phase
+    # 13.1b, ADR 0046).
+    "services/core/src/jarvis_core/memory/embedder_client.py",
     # The relay connector, a separate process from the core: it dials only the
     # relay named in its config file and the core's loopback listener, never
     # an address taken from content (#538, ADR 0030 Design A).

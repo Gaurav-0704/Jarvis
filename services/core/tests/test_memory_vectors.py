@@ -662,7 +662,7 @@ def test_a_forget_during_a_batch_waits_then_wins(
         )
 
 
-def test_a_store_conflict_is_an_embedder_error(
+def test_a_memory_embedded_meanwhile_is_skipped(
     db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = _user(db)
@@ -671,9 +671,88 @@ def test_a_store_conflict_is_an_embedder_error(
     vectors.embed_pending(db, owner, e)
     # A second worker that saw the memory as pending before the first stored.
     monkeypatch.setattr(vectors, "pending", lambda *a, **kw: [item])
-    with pytest.raises(vectors.EmbedderError, match="embed_conflict"):
-        vectors.embed_pending(db, owner, e)
-    assert db.scalar(select(func.count()).select_from(MemoryVector)) is not None
+    assert vectors.embed_pending(db, owner, e) == 0
+    count = select(func.count()).select_from(MemoryVector)
+    assert db.scalar(count.where(MemoryVector.owner_id == owner)) == 1
+
+
+def test_the_embedder_runs_before_the_owner_lock(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    """A slow embedder never holds up the owner's other writes: while it
+    works, a forget goes through; the vector for the forgotten memory is
+    then not stored."""
+    factory = committed[0]
+    owner, _ = _owner(committed, [], vectors.HashEmbedder(16))
+    with factory() as db, db.begin():
+        tea = _say(db, owner, "I like tea").id
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(vectors.HashEmbedder):
+        def embed(self, texts: Sequence[str], *, query: bool = False) -> vectors.Matrix:
+            started.set()
+            release.wait(10)
+            return super().embed(texts, query=query)
+
+    done: list[int] = []
+
+    def batch() -> None:
+        with factory() as db, db.begin():
+            done.append(vectors.embed_pending(db, owner, Slow(16)))
+
+    worker = threading.Thread(target=batch)
+    worker.start()
+    assert started.wait(10)
+    begun = time.monotonic()
+    with factory() as db, db.begin():
+        store.forget(db, owner, tea, who="user")
+    assert time.monotonic() - begun < 2  # not blocked by the embedder
+    release.set()
+    worker.join(10)
+    assert done == [0]
+    with factory() as db:
+        count = select(func.count()).select_from(MemoryVector)
+        assert db.scalar(count.where(MemoryVector.owner_id == owner)) == 0
+
+
+class _Poison(vectors.HashEmbedder):
+    """Fails any batch holding the word "poison"."""
+
+    def embed(self, texts: Sequence[str], *, query: bool = False) -> vectors.Matrix:
+        if any("poison" in t for t in texts):
+            raise vectors.EmbedderError("status 500")
+        return super().embed(texts, query=query)
+
+
+def test_one_bad_memory_is_skipped_and_the_rest_stored(
+    db: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    owner = _user(db)
+    good = _say(db, owner, "I like tea").id
+    bad = _say(db, owner, "poison pill").id
+    later = _say(db, owner, "calls after 4 pm").id
+    e = _Poison(16)
+    with caplog.at_level(logging.WARNING):
+        assert vectors.embed_pending(db, owner, e) == 2
+    assert str(bad) in caplog.text and "poison" not in caplog.text.replace(str(bad), "")
+    assert [i.id for i in vectors.pending(db, owner, e.model)] == [bad]
+    assert good != later
+
+
+def test_an_unreachable_embedder_is_not_retried_item_by_item(db: Session) -> None:
+    owner = _user(db)
+    _say(db, owner, "I like tea")
+    _say(db, owner, "calls after 4 pm")
+    calls: list[int] = []
+
+    class Down(vectors.HashEmbedder):
+        def embed(self, texts: Sequence[str], *, query: bool = False) -> vectors.Matrix:
+            calls.append(len(texts))
+            raise vectors.EmbedderUnavailableError("ConnectError")
+
+    with pytest.raises(vectors.EmbedderUnavailableError):
+        vectors.embed_pending(db, owner, Down(16))
+    assert calls == [2]
 
 
 def test_benchmark_refuses_anything_but_a_local_test_database() -> None:
@@ -871,3 +950,93 @@ def test_an_accept_racing_a_forget_on_one_chain_never_deadlocks(
                 .where(MemoryItem.owner_id == owner)
             )
         assert left == 0
+
+
+# --- the pending-vector job (13.1b part 2) ---------------------------------------
+
+
+class _Unique(vectors.HashEmbedder):
+    """A hash embedder under a model name no other test uses, so the job
+    only sees this test's owners."""
+
+    def __init__(self, dims: int = 16) -> None:
+        super().__init__(dims)
+        self.model = f"test-{uuid.uuid4().hex[:8]}/{dims}"
+        self.calls = 0
+
+    def embed(self, texts: Sequence[str], *, query: bool = False) -> vectors.Matrix:
+        self.calls += 1
+        return super().embed(texts, query=query)
+
+
+def test_the_job_embeds_owners_with_memory_on_within_its_budget(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory, owners = committed
+    e = _Unique()
+    with factory() as db, db.begin():
+        on, off = _user(db), _user(db)
+        for n in range(vectors.EMBED_BATCH + 5):
+            _say(db, on, f"memory number {n}")
+        _say(db, off, "kept, then memory turned off")
+        settings = db.get(MemorySettings, off)
+        assert settings is not None
+        settings.enabled = False
+    owners += [on, off]
+    assert vectors.embed_due(factory, e, batches=1) == vectors.EMBED_BATCH
+    assert vectors.embed_due(factory, e, batches=4) == 5
+    assert vectors.embed_due(factory, e) == 0
+    with factory() as db:
+        assert vectors.pending(db, on, e.model) == []
+        assert len(vectors.pending(db, off, e.model)) == 1  # memory off: left alone
+
+
+def test_the_job_stops_quietly_when_the_embedder_is_down(
+    committed: tuple[Factory, list[uuid.UUID]], caplog: pytest.LogCaptureFixture
+) -> None:
+    factory, owners = committed
+    with factory() as db, db.begin():
+        owner = _user(db)
+        _say(db, owner, "calls after 4 pm")
+    owners.append(owner)
+    broken = _Broken()
+    broken.model = f"broken-{uuid.uuid4().hex[:8]}/8"
+    with caplog.at_level(logging.WARNING):
+        assert vectors.embed_due(factory, broken) == 0
+    assert "memory embedding paused" in caplog.text
+    assert "calls after" not in caplog.text  # never the text
+    with factory() as db:
+        assert len(vectors.pending(db, owner, broken.model)) == 1  # still waiting
+
+
+def test_the_job_skips_an_owner_whose_memories_all_fail(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory, owners = committed
+    e = _Poison(16)
+    e.model = f"poison-{uuid.uuid4().hex[:8]}/16"
+    with factory() as db, db.begin():
+        stuck, fine = _user(db), _user(db)
+        _say(db, stuck, "poison pill")
+        _say(db, fine, "I like tea")
+    owners += [stuck, fine]
+    assert vectors.embed_due(factory, e) == 1
+    with factory() as db:
+        assert vectors.pending(db, fine, e.model) == []
+        assert len(vectors.pending(db, stuck, e.model)) == 1
+
+
+def test_the_job_asks_the_model_first_and_keeps_to_its_deadline(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory, owners = committed
+    e = _Unique()
+    asked: list[bool] = []
+    e.refresh = lambda: asked.append(True)  # type: ignore[attr-defined]
+    with factory() as db, db.begin():
+        owner = _user(db)
+        _say(db, owner, "I like tea")
+    owners.append(owner)
+    assert vectors.embed_due(factory, e, seconds=0) == 0  # out of time at once
+    assert asked == [True]
+    assert vectors.embed_due(factory, e) == 1

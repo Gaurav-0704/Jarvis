@@ -22,8 +22,11 @@ ADAPTER = ROOT / "packages/agents/src/jarvis_agents/anthropic_provider.py"
 # internal Docker network (a private address the egress rules also refuse):
 # one configured http://name:port, the token, no redirects, no proxy, and
 # that network has no route out (#155, ADR 0033).
+# The embedder client likewise talks only to the local embedding sidecar on
+# its own internal network (Phase 13.1b, ADR 0046).
 EXCEPTIONS = {
     ROOT / "services/core/src/jarvis_core/llm/redactor_client.py",
+    ROOT / "services/core/src/jarvis_core/memory/embedder_client.py",
 }
 CONSTRUCTS_CLIENT = re.compile(
     r"\b(?:httpx2?|httpcore2?)\.(?:Client|AsyncClient|HTTPTransport|AsyncHTTPTransport"

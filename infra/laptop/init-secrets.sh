@@ -108,6 +108,8 @@ put google_client_secret "" '^$'
 
 # The token the core and the redaction sidecar share (#155, ADR 0033).
 put redactor_token "$(password)" "$PW"
+# The token the core and the embedding sidecar share (Phase 13.1b, ADR 0046).
+put embedder_token "$(password)" "$PW"
 # Twilio API key secret (Phase 8, emergency calls): empty means no calls.
 # Fill it later with: bash infra/laptop/set-secret.sh twilio_api_key_secret
 put twilio_api_key_secret "" '^$'
