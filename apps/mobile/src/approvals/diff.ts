@@ -18,8 +18,10 @@ export function riskText(risk: Risk): string {
   return `${risk.charAt(0).toUpperCase()}${risk.slice(1)} risk`;
 }
 
-/** One labelled field of the diff. ``lines`` are what is added ("+"). */
+/** One labelled field of the diff. ``lines`` are what is added ("+");
+ * ``key`` is the payload key it shows (unique, for React keys). */
 export interface DiffField {
+  key: string;
   label: string;
   lines: string[];
 }
@@ -55,12 +57,26 @@ const SECRET = new Set(['invite']);
 /** Ids the executor sends that mean nothing to a person: kept, last. */
 const IDS = /(^|_)(id|hash)$/;
 
+/** Characters that reorder or hide text: bidi embeddings, overrides and
+ * isolates, zero-width marks, and the BOM. A card shows each as a marked
+ * placeholder ("[U+202E]"), so what is read is what is sent (#638 review). */
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+
+/** ``text`` with every invisible or reordering character shown as a marker. */
+export function visible(text: string): string {
+  return text.replace(INVISIBLE, (c) => `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
+}
+
 function humanise(key: string): string {
   const words = key.replace(/_/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function valueLines(key: string, value: unknown): string[] {
+  return rawLines(key, value).map(visible);
+}
+
+function rawLines(key: string, value: unknown): string[] {
   if (value === null || value === undefined) return ['(none)'];
   if (key === 'ops' && Array.isArray(value)) return value.map((op) => opText(op as ListOp));
   if (key === 'day_start' || key === 'day_end') return [clockText(value)];
@@ -82,6 +98,7 @@ export function diffFields(a: Approval): DiffField[] {
   const out: DiffField[] = [];
   if (RANGE.every((k) => k in p)) {
     out.push({
+      key: 'start',
       label: 'When',
       lines: [
         `${formatRangeIn(String(p.start ?? ''), String(p.end ?? ''), String(p.time_zone ?? ''))} (${String(p.time_zone ?? '')})`,
@@ -95,10 +112,10 @@ export function diffFields(a: Approval): DiffField[] {
   const ids = rest.filter((k) => IDS.test(k));
   for (const key of [...known, ...named, ...ids]) {
     if (SECRET.has(key)) {
-      out.push({ label: humanise(key), lines: ['(sent, not shown: it works like a password)'] });
+      out.push({ key, label: humanise(key), lines: ['(sent, not shown: it works like a password)'] });
       continue;
     }
-    out.push({ label: LABELS[key] ?? humanise(key), lines: valueLines(key, p[key]) });
+    out.push({ key, label: LABELS[key] ?? humanise(key), lines: valueLines(key, p[key]) });
   }
   return out;
 }
@@ -135,7 +152,9 @@ export function expiryText(a: Approval): string {
   return a.expires_at ? `Expires ${formatDateTime(a.expires_at)}` : "Doesn't expire";
 }
 
-/** The verifier result in words (D4). No verification says so plainly. */
+/** The verifier result in words (D4). It checked the result that proposed
+ * this (the research that named the pages), not the payload itself, and
+ * says so (#638 review). No verification says so plainly. */
 export function verifierText(v: Verification | null | undefined): string {
   if (!v) return verifierHead(v);
   const levels = v.levels.map((l) => l.level).join(', ');
@@ -145,7 +164,7 @@ export function verifierText(v: Verification | null | undefined): string {
 /** The verifier result in one or two words, for the list. */
 export function verifierHead(v: Verification | null | undefined): string {
   if (!v) return 'Not verified';
-  return v.passed ? 'Verified' : "Didn't pass verification";
+  return v.passed ? 'Research verified' : "Research didn't pass verification";
 }
 
 export function verifierTone(v: Verification | null | undefined): 'ok' | 'warn' | 'danger' | 'neutral' {

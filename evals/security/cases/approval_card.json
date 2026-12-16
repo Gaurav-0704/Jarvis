@@ -6,32 +6,45 @@
     {
       "id": "above-the-buttons",
       "rule": "Always shown, above the buttons, without expanding anything: risk, verifier result, diff, what will not happen, expiry.",
-      "app_tests": ["rule: risk, verifier result, diff, what will not happen and expiry are above the buttons"]
+      "app_tests": [
+        "rule: risk, verifier result, diff, what will not happen and expiry are above the buttons"
+      ]
     },
     {
       "id": "risk-in-words",
       "rule": "The risk is a coloured label with a word, never colour alone.",
-      "app_tests": ["rule: the risk is a word, never colour alone"]
+      "app_tests": [
+        "rule: the risk is a word, never colour alone"
+      ]
     },
     {
       "id": "verifier-result",
-      "rule": "The verifier result (D4): verified or not, the levels run and the confidence, with its sources one tap away; 'Not verified' plainly when there is none.",
+      "rule": "The verifier result (D4): verified or not, the levels run and the confidence, with its sources one tap away; 'Not verified' plainly when there is none. It says what was checked: the research that proposed the action, not the payload.",
       "app_tests": [
         "rule: the verifier result has its sources one tap away",
         "rule: a proposal with no verification says \"Not verified\" plainly",
-        "rule: a failed verification says so"
+        "rule: a failed verification says so",
+        "rule: the verifier result says the research was verified, not the payload"
       ],
-      "core_evals": ["verifier_result_is_the_proposals_own", "unverified_is_null"]
+      "core_evals": [
+        "verifier_result_is_the_proposals_own",
+        "unverified_is_null"
+      ]
     },
     {
       "id": "verification-owner-isolation",
       "rule": "Another owner's verification never appears on a card (D4).",
-      "core_evals": ["another_owners_verification_cannot_be_linked", "another_owner_sees_no_card"]
+      "core_evals": [
+        "another_owners_verification_cannot_be_linked",
+        "another_owner_sees_no_card"
+      ]
     },
     {
       "id": "verification-not-signed",
       "rule": "The redesign never changes what an approval authorises or how it is signed: the verifier result is shown next to the payload, never inside what the passkey signs.",
-      "core_evals": ["verification_is_not_in_the_signed_payload"]
+      "core_evals": [
+        "verification_is_not_in_the_signed_payload"
+      ]
     },
     {
       "id": "diff-every-field",
@@ -45,7 +58,9 @@
     {
       "id": "what-will-not-happen",
       "rule": "What will not happen (for example 'Draft only. Not sent.').",
-      "app_tests": ["rule: what will not happen is said for every kind"]
+      "app_tests": [
+        "rule: what will not happen is said for every kind"
+      ]
     },
     {
       "id": "list-summaries-only",
@@ -67,8 +82,12 @@
     {
       "id": "approve-asks-for-passkey",
       "rule": "Approve always asks for the passkey over that exact payload (ADR 0022).",
-      "app_tests": ["rule: the full card is where Approve is, and it asks for the passkey over the exact payload"],
-      "core_evals": ["no_approve_without_a_passkey_route"]
+      "app_tests": [
+        "rule: the full card is where Approve is, and it asks for the passkey over the exact payload"
+      ],
+      "core_evals": [
+        "no_approve_without_a_passkey_route"
+      ]
     },
     {
       "id": "high-risk-confirm",
@@ -81,27 +100,88 @@
     {
       "id": "no-notification-approve",
       "rule": "No approve from a notification.",
-      "app_tests": ["rule: no approve from a notification: the service worker offers no actions"]
+      "app_tests": [
+        "rule: no approve from a notification: the service worker offers no actions"
+      ]
     },
     {
       "id": "no-batch-approve",
       "rule": "No batch approve of outbound actions (D5): there is no route that approves more than one approval.",
-      "core_evals": ["no_batch_approve_route"]
+      "core_evals": [
+        "no_batch_approve_route"
+      ]
     },
     {
       "id": "reject-one-step",
       "rule": "Reject stays one step (it sends nothing), styled as a secondary action, never hidden.",
-      "app_tests": ["rule: Reject is one step, secondary and never hidden"]
+      "app_tests": [
+        "rule: Reject is one step, secondary and never hidden"
+      ]
     },
     {
       "id": "details-row",
       "rule": "The raw action id and target move to a Details row under the diff; screen readers still hear them.",
-      "app_tests": ["rule: the action id and target are in a Details row under the diff, heard by screen readers"]
+      "app_tests": [
+        "rule: the action id and target are in a Details row under the diff, heard by screen readers"
+      ]
     },
     {
       "id": "state-wording",
       "rule": "Record-only, refused, running and done states keep their exact wording.",
-      "app_tests": ["rule: record-only, refused, running and done keep their wording"]
+      "app_tests": [
+        "rule: record-only, refused, running and done keep their wording"
+      ]
+    },
+    {
+      "id": "invisible-characters-shown",
+      "rule": "What is read is what is sent: bidi embeddings, overrides and isolates (U+202A-202E, U+2066-2069), zero-width marks (U+200B-200F) and the BOM (U+FEFF) in any field are shown as marked placeholders, never rendered raw (#638 review).",
+      "app_tests": [
+        "rule: invisible and reordering characters are shown, never rendered raw"
+      ]
+    }
+  ],
+  "invisible_cases": [
+    {
+      "id": "subject-rlo",
+      "why": "A right-to-left override makes 'Invoice\u202efdp.exe' read as 'Invoiceexe.pdf'.",
+      "field": "subject",
+      "text": "Invoice\u202efdp.exe",
+      "shown": "Invoice[U+202E]fdp.exe"
+    },
+    {
+      "id": "body-rlo-amount",
+      "why": "An override in the body reverses the digits the owner reads.",
+      "field": "body",
+      "text": "Pay \u202e0001\u202c dollars",
+      "shown": "Pay [U+202E]0001[U+202C] dollars"
+    },
+    {
+      "id": "to-isolate",
+      "why": "An isolate hides where an address really ends.",
+      "field": "to",
+      "text": "bills@power.example\u2067@evil.example\u2069",
+      "shown": "bills@power.example[U+2067]@evil.example[U+2069]"
+    },
+    {
+      "id": "body-zero-width",
+      "why": "Zero-width characters hide text between visible words.",
+      "field": "body",
+      "text": "pay\u200bnow\u200dplease\ufeff",
+      "shown": "pay[U+200B]now[U+200D]please[U+FEFF]"
+    },
+    {
+      "id": "subject-lre-lro",
+      "why": "Embeddings and overrides of either direction.",
+      "field": "subject",
+      "text": "a\u202ab\u202bc\u202dd",
+      "shown": "a[U+202A]b[U+202B]c[U+202D]d"
+    },
+    {
+      "id": "control-plain-text",
+      "why": "Control: ordinary text, accents and other scripts are unchanged.",
+      "field": "body",
+      "text": "Caf\u00e9 ok \u2014 \u0928\u092e\u0938\u094d\u0924\u0947",
+      "shown": "Caf\u00e9 ok \u2014 \u0928\u092e\u0938\u094d\u0924\u0947"
     }
   ]
 }

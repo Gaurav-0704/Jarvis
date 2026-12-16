@@ -19,7 +19,15 @@ import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Approval, ListOp } from '@/api/client';
-import { diffFields, expiryText, riskText, verifierText, verifierTone, wontHappen } from '@/approvals/diff';
+import {
+  diffFields,
+  expiryText,
+  riskText,
+  verifierText,
+  verifierTone,
+  visible,
+  wontHappen,
+} from '@/approvals/diff';
 import { VerificationSources } from '@/chat/VerificationBadge';
 import { Button } from '@/components/Button';
 import { Badge } from '@/components/Card';
@@ -267,11 +275,13 @@ export function ApprovalCard({
           {a.verification && <VerificationSources verification={a.verification} />}
         </View>
 
-        {payloadLines(a).map((line, i) => (
-          <Text key={i} selectable style={[type.callout, { color: t.text }]}>
-            {line}
-          </Text>
-        ))}
+        {payloadLines(a)
+          .map(visible)
+          .map((line, i) => (
+            <Text key={i} selectable style={[type.callout, { color: t.text }]}>
+              {line}
+            </Text>
+          ))}
 
         <View
           style={[styles.diff, { backgroundColor: t.code }]}
@@ -279,7 +289,7 @@ export function ApprovalCard({
           testID="approval-diff"
         >
           {fields.map((f) => (
-            <View key={f.label} style={styles.field}>
+            <View key={f.key} style={styles.field}>
               <Text style={[type.micro, styles.mono, { color: t.codeText }]}>{f.label}</Text>
               {f.lines.map((line, i) => (
                 <Text
@@ -309,7 +319,7 @@ export function ApprovalCard({
             Action: {a.action}
           </Text>
           <Text selectable style={[type.caption, { color: t.muted }]}>
-            Target: {a.target}
+            Target: {visible(a.target)}
           </Text>
         </View>
 

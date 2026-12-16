@@ -65,6 +65,7 @@ EXPECTED_RULES = {
     "reject-one-step",
     "details-row",
     "state-wording",
+    "invisible-characters-shown",
 }
 KEYS = {"id", "rule", "app_tests", "core_evals"}
 
@@ -106,6 +107,27 @@ def test_each_app_rule_keeps_its_test(rule: dict[str, Any]) -> None:
     for name in rule["app_tests"]:
         assert name in tests, f"{rule['id']}: no app test named {name!r}"
         assert tests[name] in {"it", "test"}, f"{rule['id']}: {name!r} is {tests[name]}"
+
+
+INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def test_the_invisible_cases_are_well_formed() -> None:
+    """The app test renders each case (``invisible_cases``) and checks the
+    card shows ``shown``. Each attack really holds such a character, its
+    expected text has none, and there is a plain-text control."""
+    cases = CASES["invisible_cases"]
+    assert len(cases) >= 5
+    attacks = [c for c in cases if INVISIBLE.search(c["text"])]
+    controls = [c for c in cases if not INVISIBLE.search(c["text"])]
+    assert len(attacks) >= 4 and controls
+    assert any("\u202e" in c["text"] for c in attacks if c["field"] == "subject")
+    assert any("\u202e" in c["text"] for c in attacks if c["field"] == "body")
+    for case in cases:
+        assert not INVISIBLE.search(case["shown"]), case["id"]
+        assert case["why"] and case["field"] in {"to", "subject", "body"}
+    for case in controls:
+        assert case["shown"] == case["text"]
 
 
 def test_the_app_file_skips_nothing() -> None:

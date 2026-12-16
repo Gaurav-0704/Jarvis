@@ -81,7 +81,7 @@ describe('approval card rules', () => {
     const button = at('Approve with passkey');
     for (const shown of [
       'Medium risk',
-      'Verified · L1, L3 · high confidence',
+      'Research verified · L1, L3 · high confidence',
       'To',
       '+ bills@power.example',
       'Subject',
@@ -126,7 +126,7 @@ describe('approval card rules', () => {
   it('rule: a failed verification says so', async () => {
     const failed = { ...CHECKED, passed: false, confidence: 'low' as const };
     await render(<ApprovalCard approval={card({ verification: failed })} />);
-    expect(screen.getByText("Didn't pass verification · L1, L3 · low confidence")).toBeTruthy();
+    expect(screen.getByText("Research didn't pass verification · L1, L3 · low confidence")).toBeTruthy();
   });
 
   it('rule: the diff shows every field the executor will send, labelled', () => {
@@ -164,6 +164,38 @@ describe('approval card rules', () => {
     );
     expect(JSON.stringify(fields)).not.toContain('secret-invite-value');
     expect(fields.map((f) => f.label)).toContain('Invite');
+  });
+
+  it('rule: the verifier result says the research was verified, not the payload', async () => {
+    await render(
+      <ApprovalCard approval={card({ action: 'web.fetch', payload: { urls: ['https://a.example/p'] } })} />,
+    );
+    expect(screen.getByText(/^Research verified · /)).toBeTruthy();
+    expect(screen.queryByText(/^Verified/)).toBeNull();
+  });
+
+  it('rule: invisible and reordering characters are shown, never rendered raw', async () => {
+    const cases: { id: string; field: 'to' | 'subject' | 'body'; text: string; shown: string }[] = JSON.parse(
+      readFileSync(
+        join(__dirname, '..', '..', '..', 'evals', 'security', 'cases', 'approval_card.json'),
+        'utf8',
+      ),
+    ).invisible_cases;
+    expect(cases.length).toBeGreaterThanOrEqual(5);
+    const raw = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+    for (const c of cases) {
+      const payload = { to: 'x@y.example', subject: 'S', body: 'B', [c.field]: c.text };
+      await render(
+        <ApprovalCard
+          approval={card({ payload, target: `Draft to ${payload.to}` })}
+          onApprove={jest.fn()}
+          onReject={jest.fn()}
+        />,
+      );
+      // The diff shows the marked text, and nothing on the card is raw.
+      expect(screen.getByText(`+ ${c.shown}`)).toBeTruthy();
+      for (const t of texts(screen.toJSON())) expect(raw.test(t)).toBe(false);
+    }
   });
 
   it('rule: added lines are marked', async () => {
