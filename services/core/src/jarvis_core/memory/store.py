@@ -146,6 +146,7 @@ def add(
     """Write a new memory (in the caller's transaction). ``who`` is the
     audit actor (``user:<id>`` or ``agent:memory``). Raises
     :class:`gate.Refused`."""
+    vectors.lock_owner(db, owner_id)  # the owner's lock first, always
     ok = gate.admit(db, owner_id, proposed, actor)
     item = _row(owner_id, ok)
     db.add(item)
@@ -170,6 +171,7 @@ def supersede(
     history: ``superseded``, retired now, and true until the new one's
     ``valid_from`` (or today). An owner edit (``actor="owner"``) is trusted
     ``owner_edited``; anything else can't replace an owner edit."""
+    vectors.lock_owner(db, owner_id)  # before any memory row
     old = _get(db, owner_id, old_id)
     if old.status not in LIVE:
         raise StateError(f"not_allowed_when_{old.status}")
@@ -200,6 +202,7 @@ def accept(
     """The owner accepts a suggested memory: it becomes active. One from a
     quoted or untrusted source becomes ``owner_confirmed``, keeping its
     original source refs."""
+    vectors.lock_owner(db, owner_id)  # before any memory row
     item = _get(db, owner_id, item_id)
     if item.status != "suggested":
         raise StateError(f"not_allowed_when_{item.status}")
@@ -341,7 +344,9 @@ def forget(
     thread: they are the conversation, not the memory), except a message
     another memory still cites: that one stays, and the receipt counts it
     as ``messages_kept_cited``. Returns the
-    receipt, whose counts say what went."""
+    receipt, whose counts say what went. Takes the owner's lock first, so
+    the chain it reads can't grow while it deletes."""
+    vectors.lock_owner(db, owner_id)
     versions = chain(db, owner_id, item_id)
     refs = {r for v in versions for r in v.source_refs}
     links = db.scalar(
@@ -369,6 +374,7 @@ def forget(
 
 def forget_all(db: Session, owner_id: uuid.UUID, *, who: str) -> DeletionReceipt:
     """Forget every memory and entity of this owner. Chat messages stay."""
+    vectors.lock_owner(db, owner_id)
     ids = list(db.scalars(select(MemoryItem.id).where(MemoryItem.owner_id == owner_id)))
     links = db.scalar(
         select(func.count())
@@ -376,7 +382,7 @@ def forget_all(db: Session, owner_id: uuid.UUID, *, who: str) -> DeletionReceipt
         .where(MemoryLink.owner_id == owner_id)
     )
     words, vecs = _delete_items(db, owner_id, ids)
-    vectors.CACHE.drop(owner_id)  # free this process's matrix now
+    vectors.drop_after(db, owner_id)  # free this process's matrix once committed
     entities = len(
         db.execute(
             delete(MemoryEntity)

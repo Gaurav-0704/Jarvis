@@ -19,7 +19,8 @@ Needs the core's database settings and sealing keys (as ``migrate``). It
 writes one synthetic owner (random vectors, made-up text), measures, and
 deletes the owner again. Nothing real is read. Because it writes, it runs
 only with ``--local-test-db`` against a database whose name says test or
-bench, on a local or test host, and never in a deployed environment. Exit
+bench, on a local host (exact names, ``*.test``, ``*.localhost``, or one
+named with ``--allow-host``), and never in a deployed environment. Exit
 code 0 on pass, 1 on fail, 2 when refused.
 """
 
@@ -31,7 +32,7 @@ import statistics
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from functools import partial
 
@@ -108,10 +109,14 @@ def _reset_peak() -> bool:
     return True
 
 
-def check_target(url: str, *, deployed: bool) -> str | None:
+def check_target(
+    url: str, *, deployed: bool, allow_hosts: Iterable[str] = ()
+) -> str | None:
     """Why the benchmark must not write to this database, or None if it
-    may: never deployed, the database named for tests, the host local or a
-    test host."""
+    may: never deployed; the database named for tests; the host exactly
+    local (``localhost``, ``127.0.0.1``, ``::1``), under the reserved
+    ``.test`` or ``.localhost`` names, or named exactly in ``allow_hosts``
+    (``--allow-host``, e.g. a dev container's database)."""
     if deployed:
         return "refusing: this is a deployed environment"
     target = make_url(url)
@@ -119,8 +124,11 @@ def check_target(url: str, *, deployed: bool) -> str | None:
     host = (target.host or "localhost").lower()
     if "test" not in name and "bench" not in name:
         return f"refusing: database {name!r} is not named for tests"
-    if host not in LOCAL_HOSTS and "test" not in host:
-        return f"refusing: host {host!r} is not local or a test host"
+    allowed = {h.lower() for h in allow_hosts}
+    if not (
+        host in LOCAL_HOSTS or host in allowed or host.endswith((".test", ".localhost"))
+    ):
+        return f"refusing: host {host!r} is not local (see --allow-host)"
     return None
 
 
@@ -271,10 +279,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="confirm the target is a local test database (the run writes to it)",
     )
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        help="a database host to accept by its exact name (repeatable)",
+    )
     args = parser.parse_args(argv)
     settings = Settings()
     url = settings.migration_sqlalchemy_url()
-    refusal = check_target(url, deployed=settings.is_deployed())
+    refusal = check_target(
+        url, deployed=settings.is_deployed(), allow_hosts=args.allow_host
+    )
     if not args.local_test_db:
         refusal = refusal or "refusing: pass --local-test-db (the run writes)"
     if refusal:

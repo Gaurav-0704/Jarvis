@@ -33,10 +33,10 @@ from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
-from sqlalchemy import event, func, select
+from sqlalchemy import ColumnElement, event, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 from jarvis_core.db import sealed
 from jarvis_core.db.models import MemoryItem, MemorySettings, MemoryVector
@@ -52,6 +52,7 @@ MB = 2**20
 OWNER_BYTES = 160 * MB
 PROCESS_BYTES = 320 * MB
 _DIRTY = "jarvis_memory_dirty_owners"  # Session.info: owners written, uncommitted
+_DROP = "jarvis_memory_drop_owners"  # Session.info: drop from the cache at the end
 
 logger = logging.getLogger(__name__)
 
@@ -157,12 +158,43 @@ def generation(db: Session, owner_id: uuid.UUID) -> int:
     return state(db, owner_id)[0]
 
 
-def _clean(session: Session, *_: object) -> None:
+def lock_owner(db: Session, owner_id: uuid.UUID) -> None:
+    """Take the owner's memory lock: their ``memory_settings`` row, FOR
+    UPDATE, created (memory still off) if missing. Every memory writer
+    (add, supersede, accept, forget, forget-all, embedding) takes it FIRST,
+    before any memory row, so writers on one owner queue in one order and
+    can't deadlock over a version chain. Held until the transaction ends."""
+    db.execute(
+        pg_insert(MemorySettings)
+        .values(owner_id=owner_id)
+        .on_conflict_do_nothing(index_elements=[MemorySettings.owner_id])
+    )
+    db.execute(
+        select(MemorySettings.owner_id)
+        .where(MemorySettings.owner_id == owner_id)
+        .with_for_update()
+    )
+
+
+def drop_after(db: Session, owner_id: uuid.UUID) -> None:
+    """Drop the owner's matrices in this process once the session's
+    transaction has ended (forget-all): never before the commit, so no
+    reader refills the cache from rows about to go. After a rollback the
+    drop is harmless (the next query reloads)."""
+    db.info.setdefault(_DROP, set()).add(owner_id)
+
+
+def _ended(session: Session, transaction: SessionTransaction) -> None:
+    # Savepoints (begin_nested) end inside the transaction: only the
+    # outermost one clears the marks and runs the drops.
+    if transaction.parent is not None:
+        return
     session.info.pop(_DIRTY, None)
+    for owner_id in session.info.pop(_DROP, ()):
+        CACHE.drop(owner_id)
 
 
-event.listen(Session, "after_commit", _clean)
-event.listen(Session, "after_rollback", _clean)
+event.listen(Session, "after_transaction_end", _ended)
 
 
 def _dirty(db: Session, owner_id: uuid.UUID) -> bool:
@@ -213,15 +245,11 @@ def embed_pending(
     the vectors can't be stored (another writer stored one first); the
     caller's session stays usable.
 
-    Locks: the owner's settings row first, then the batch with SKIP LOCKED.
-    A forget locks its memory and then the settings row, so it waits for
-    this batch to commit; this never waits while holding a memory, so the
-    two can't deadlock. Two batches for one owner run one after the other."""
-    db.execute(
-        select(MemorySettings.owner_id)
-        .where(MemorySettings.owner_id == owner_id)
-        .with_for_update()
-    )
+    Locks: the owner's lock first (:func:`lock_owner`, like every memory
+    writer), then the batch with SKIP LOCKED. A forget, edit or accept on
+    the same owner waits for this batch to commit; two batches for one
+    owner run one after the other."""
+    lock_owner(db, owner_id)
     items = pending(db, owner_id, embedder.model, limit, lock=True)
     if not items:
         return 0
@@ -294,7 +322,10 @@ class VectorCache:
         self._max = max_owners
         self._lock = threading.Lock()
         self._owners: OrderedDict[tuple[uuid.UUID, str], _Loaded] = OrderedDict()
+        # One lock per (owner, model) ever loaded here: never removed, so a
+        # waiting query and a new one can't end up on different locks.
         self._flights: dict[tuple[uuid.UUID, str], threading.Lock] = {}
+        self._reserved = 0  # bytes of loads in progress (private ones too)
         self.loads = 0
         self.configure(owner_bytes, process_bytes)
 
@@ -322,8 +353,42 @@ class VectorCache:
             empty = np.empty((0, 1), dtype=np.float32)
             return _Loaded(st, [], np.array([], dtype=np.str_), empty, 0)
         need = count * int(dims) * 4
-        if need > self.owner_bytes:
-            raise CacheLimitError("owner_bytes")
+        self._reserve(need)  # before allocating; released by the caller
+        try:
+            return self._fill(db, owner_id, mine, st, count, int(dims), need)
+        except BaseException:
+            self._release(need)
+            raise
+
+    def _reserve(self, need: int) -> None:
+        """Book ``need`` bytes of the process budget before allocating,
+        dropping least recently used owners to make room. Raises
+        :class:`CacheLimitError` if it can't fit."""
+        with self._lock:
+            if need > self.owner_bytes:
+                raise CacheLimitError("owner_bytes")
+            total = sum(e.nbytes for e in self._owners.values()) + self._reserved
+            while total + need > self.process_bytes and self._owners:
+                _, gone = self._owners.popitem(last=False)
+                total -= gone.nbytes
+            if total + need > self.process_bytes:
+                raise CacheLimitError("process_bytes")
+            self._reserved += need
+
+    def _release(self, need: int) -> None:
+        with self._lock:
+            self._reserved -= need
+
+    def _fill(
+        self,
+        db: Session,
+        owner_id: uuid.UUID,
+        mine: tuple[ColumnElement[bool], ...],
+        st: State,
+        count: int,
+        dims: int,
+        need: int,
+    ) -> _Loaded:
         status = {
             item_id: s
             for item_id, s in db.execute(
@@ -333,7 +398,7 @@ class VectorCache:
             )
         }
         # Preallocated from the count and filled in place: one copy at most.
-        matrix: Matrix = np.empty((count, int(dims)), dtype=np.float32)
+        matrix: Matrix = np.empty((count, dims), dtype=np.float32)
         ids: list[uuid.UUID] = []
         statuses: list[str] = []
         complete = True
@@ -370,7 +435,9 @@ class VectorCache:
         )
 
     def _store(self, key: tuple[uuid.UUID, str], entry: _Loaded) -> None:
+        """Keep a finished load; its reservation becomes the entry."""
         with self._lock:
+            self._reserved -= entry.nbytes
             self._owners[key] = entry
             self._owners.move_to_end(key)
             total = sum(e.nbytes for e in self._owners.values())
@@ -390,6 +457,7 @@ class VectorCache:
         st = state(db, owner_id)
         if _dirty(db, owner_id):
             own = self._load(db, owner_id, model, st)  # uncommitted: not shared
+            self._release(own.nbytes)  # the caller holds it for one query
             return own.ids, own.statuses, own.matrix
         key = (owner_id, model)
         with self._lock:
@@ -407,8 +475,10 @@ class VectorCache:
                 self._owners.pop(key, None)  # never two copies during a reload
             hit = None  # nor a local reference to the stale one
             fresh = self._load(db, owner_id, model, st)
-            if st[1] is not None:  # no settings row: nothing worth keeping
+            if st[1] is not None:  # no change recorded yet: nothing to keep
                 self._store(key, fresh)
+            else:
+                self._release(fresh.nbytes)
         return fresh.ids, fresh.statuses, fresh.matrix
 
     def nearest(
@@ -434,12 +504,10 @@ class VectorCache:
     def drop(self, owner_id: uuid.UUID) -> None:
         """Forget an owner's matrices in this process (forget-all, account
         removal). Other processes reload on their next query: the change
-        moved the owner's state."""
+        moved the owner's state. Loads in flight keep their locks."""
         with self._lock:
             for key in [k for k in self._owners if k[0] == owner_id]:
                 del self._owners[key]
-            for key in [k for k in self._flights if k[0] == owner_id]:
-                del self._flights[key]
 
 
 CACHE = VectorCache()

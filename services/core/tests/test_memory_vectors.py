@@ -18,7 +18,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_core.db import sealed
-from jarvis_core.db.models import MemoryItem, MemorySettings, MemoryVector, User
+from jarvis_core.db.models import (
+    MemoryItem,
+    MemorySettings,
+    MemoryVector,
+    Message,
+    User,
+)
 from jarvis_core.memory import benchmark, gate, store, vectors
 
 
@@ -573,7 +579,7 @@ def test_a_corrupt_vector_is_skipped_and_logged_by_id(
     assert logged == [f"memory vector unreadable, skipped: {bad}"]
 
 
-def test_forget_all_drops_the_matrix_here(
+def test_forget_all_drops_the_matrix_after_the_commit(
     committed: tuple[Factory, list[uuid.UUID]],
 ) -> None:
     factory = committed[0]
@@ -581,10 +587,15 @@ def test_forget_all_drops_the_matrix_here(
     owner, _ = _owner(committed, ["I like tea"], e)
     with factory() as db:
         vectors.CACHE.loaded(db, owner, e.model)
-    assert any(k[0] == owner for k in vectors.CACHE._owners)
+
+    def held() -> bool:
+        return any(k[0] == owner for k in vectors.CACHE._owners)
+
     with factory() as db, db.begin():
         store.forget_all(db, owner, who="user")
-    assert not any(k[0] == owner for k in vectors.CACHE._owners)
+        assert held()  # not before the commit
+    assert not held()
+    assert (owner, e.model) in vectors.CACHE._flights  # in-flight locks stay
 
 
 def test_embed_pending_batches_for_one_owner_take_turns(
@@ -666,21 +677,19 @@ def test_a_store_conflict_is_an_embedder_error(
 
 
 def test_benchmark_refuses_anything_but_a_local_test_database() -> None:
-    ok = "postgresql+psycopg://u@localhost:5432/jarvis_test"
-    assert benchmark.check_target(ok, deployed=False) is None
-    assert (
-        benchmark.check_target(
-            "postgresql+psycopg://u@jarvis-testdb-f/jarvis_test", deployed=False
-        )
-        is None
-    )
-    assert benchmark.check_target(ok, deployed=True)
-    assert benchmark.check_target(
-        "postgresql+psycopg://u@localhost/jarvis", deployed=False
-    )
-    assert benchmark.check_target(
-        "postgresql+psycopg://u@db.railway.internal/jarvis_test", deployed=False
-    )
+    def check(host: str, db: str = "jarvis_test", **kw: object) -> str | None:
+        url = f"postgresql+psycopg://u@{host}:5432/{db}"
+        return benchmark.check_target(url, deployed=False, **kw)  # type: ignore[arg-type]
+
+    for ok in ("localhost", "127.0.0.1", "[::1]", "db.test", "pg.localhost"):
+        assert check(ok) is None, ok
+    assert check("jarvis-testdb-f")  # a substring "test" is not enough...
+    assert check("jarvis-testdb-f", allow_hosts=["jarvis-testdb-f"]) is None  # ...named
+    for bad in ("db.railway.internal", "test.example.com", "localhost.evil.com"):
+        assert check(bad), bad
+    assert check("localhost", db="jarvis")  # not named for tests
+    url = "postgresql+psycopg://u@localhost/jarvis_test"
+    assert benchmark.check_target(url, deployed=True)
 
 
 def test_a_reload_never_holds_the_old_matrix(
@@ -709,3 +718,156 @@ def test_a_reload_never_holds_the_old_matrix(
     with factory() as db:
         cache.loaded(db, owner, e.model)
     assert alive == [False]
+
+
+def test_savepoints_dont_clear_the_uncommitted_mark(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)
+    owner, _ = _owner(committed, ["I like tea"], e)
+    with factory() as db:
+        vectors.bump(db, owner)
+        with db.begin_nested():
+            pass  # a savepoint released
+        try:
+            with db.begin_nested():
+                raise RuntimeError
+        except RuntimeError:
+            pass  # a savepoint rolled back
+        assert vectors._dirty(db, owner)  # still uncommitted
+        db.commit()
+        assert not vectors._dirty(db, owner)
+
+
+def test_the_process_budget_is_reserved_before_allocating(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(32)  # 128 bytes a vector
+    a, _ = _owner(committed, ["green tea"], e)
+    b, _ = _owner(committed, ["green tea"], e)
+    cache = vectors.VectorCache(owner_bytes=256, process_bytes=256)
+    with factory() as db:
+        cache.loaded(db, a, e.model)
+        cache._reserve(200)  # a load in flight elsewhere
+        assert cache.nbytes == 0  # a was dropped to make room
+        with pytest.raises(vectors.CacheLimitError, match="process_bytes"):
+            cache.loaded(db, b, e.model)  # 200 + 128 > 256
+        _say(db, b, "I like coffee")  # a private load counts too
+        with pytest.raises(vectors.CacheLimitError, match="process_bytes"):
+            cache.loaded(db, b, e.model)
+        db.rollback()
+        cache._release(200)
+        cache.loaded(db, b, e.model)
+        assert cache._reserved == 0 and cache.nbytes == 128
+
+
+def _race(factory: Factory, *jobs: object) -> list[BaseException]:
+    """Run the jobs at once, each in its own committed session."""
+    errors: list[BaseException] = []
+    start = threading.Barrier(len(jobs))
+
+    def run(job: object) -> None:
+        try:
+            with factory() as db, db.begin():
+                start.wait()
+                job(db)  # type: ignore[operator]
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(j,)) for j in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    return errors
+
+
+def test_an_edit_racing_a_forget_on_one_chain_never_deadlocks(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(16)
+    owner, _ = _owner(committed, [], e)
+    for n in range(8):
+        with factory() as db, db.begin():
+            v1 = _say(db, owner, f"meetings in the morning {n}").id
+            v2 = store.supersede(
+                db,
+                owner,
+                v1,
+                gate.Proposed(kind="preference", text=f"noon {n}"),
+                "owner",
+                who="user",
+            ).id
+
+        def edit(db: Session, v2: uuid.UUID = v2, n: int = n) -> None:
+            store.supersede(
+                db,
+                owner,
+                v2,
+                gate.Proposed(kind="preference", text=f"evening {n}"),
+                "owner",
+                who="user",
+            )
+
+        def forget(db: Session, v1: uuid.UUID = v1) -> None:
+            store.forget(db, owner, v1, who="user")
+
+        errors = _race(factory, edit, forget)
+        # Either order is fine: the edit and then the forget of the whole
+        # chain, or the forget first and the edit finds nothing. Never a
+        # deadlock, and never a version left behind.
+        assert all(isinstance(x, store.NotFoundError) for x in errors), errors
+        with factory() as db:
+            left = db.scalar(
+                select(func.count())
+                .select_from(MemoryItem)
+                .where(MemoryItem.owner_id == owner)
+            )
+        assert left == 0
+
+
+def test_an_accept_racing_a_forget_on_one_chain_never_deadlocks(
+    committed: tuple[Factory, list[uuid.UUID]],
+) -> None:
+    factory = committed[0]
+    e = vectors.HashEmbedder(16)
+    owner, _ = _owner(committed, [], e)
+    for n in range(8):
+        with factory() as db, db.begin():
+            v1 = _say(db, owner, f"I agreed to review the deck {n}").id
+            msg = Message(owner_id=owner, role="user", body=f"pasted {n}", pasted=True)
+            db.add(msg)
+            db.flush()
+            new = store.supersede(
+                db,
+                owner,
+                v1,
+                gate.Proposed(
+                    kind="preference",
+                    text=f"review it Friday {n}",
+                    sources=(f"message:{msg.id}",),
+                ),
+                "extractor",
+                who="agent:memory",
+            )
+            assert new.status == "suggested"
+            v2 = new.id
+
+        def accept(db: Session, v2: uuid.UUID = v2) -> None:
+            store.accept(db, owner, v2, who="user")
+
+        def forget(db: Session, v1: uuid.UUID = v1) -> None:
+            store.forget(db, owner, v1, who="user")
+
+        errors = _race(factory, accept, forget)
+        assert all(isinstance(x, store.NotFoundError) for x in errors), errors
+        with factory() as db:
+            left = db.scalar(
+                select(func.count())
+                .select_from(MemoryItem)
+                .where(MemoryItem.owner_id == owner)
+            )
+        assert left == 0
