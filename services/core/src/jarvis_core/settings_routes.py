@@ -68,6 +68,13 @@ class KillSwitchIn(BaseModel):
     enabled: bool
 
 
+# LOCK_ORDER: a transaction that locks the owner's settings row and writes
+# the activity log locks the row first. The audit append takes a per-owner
+# advisory lock held to commit; the Daily thread's job (daily.daily_task)
+# locks the row and then appends, so a route that appended first and then
+# locked the row deadlocked with it (#658).
+
+
 def _settings_row(db: DbSession, principal: CurrentPrincipal) -> UserSettings:
     """The owner's row, created on first write. A newly created row starts
     with the kill switch ON, matching the gate's fail-closed reading of a
@@ -111,11 +118,13 @@ def set_kill_switch(
     """
     if not body.enabled:
         require_recent_auth(settings, principal)
-    else:
+    # The settings row first, then anything that writes the activity log:
+    # the same order as every other writer of this row (LOCK_ORDER).
+    row = _settings_row(db, principal)
+    if body.enabled:
         # Kept sessions end with the kill switch (ADR 0041): a lost phone
         # signed in for days is what it is for.
         end_kept_sessions(db, principal, reason="kill_switch")
-    row = _settings_row(db, principal)
     previous = row.kill_switch
     row.kill_switch = body.enabled
     db.flush()
@@ -293,11 +302,11 @@ def set_outbound(
     executor refuses every action, owner-alarm kinds included. Audited."""
     if not body.stopped:
         require_recent_auth(settings, principal)
-    else:
+    row = _settings_row(db, principal)  # before the activity log (LOCK_ORDER)
+    if body.stopped:
         # Stopping everything also ends kept sessions (ADR 0041), as the kill
         # switch does: both are what the owner presses when something is wrong.
         end_kept_sessions(db, principal, reason="outbound_stopped")
-    row = _settings_row(db, principal)
     previous = row.outbound_stopped
     row.outbound_stopped = body.stopped
     db.flush()
