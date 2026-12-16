@@ -6,6 +6,8 @@ import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import type { Paged } from '@/usePaged';
 
+import { RiseIn } from '@/motion/RiseIn';
+
 import { EmptyState } from './EmptyState';
 import type { EmptyAction } from './EmptyState';
 
@@ -50,7 +52,8 @@ export function PagedList<T>({
         {...pull.props}
         data={list.items}
         keyExtractor={keyOf}
-        renderItem={({ item }) => render(item)}
+        // Cards rise in, 30 ms apart (slice 6); still under reduced motion.
+        renderItem={({ item, index }) => <RiseIn index={index}>{render(item)}</RiseIn>}
         contentContainerStyle={[styles.content, list.items.length === 0 && styles.flex]}
         onEndReached={() => void list.loadMore()}
         onEndReachedThreshold={0.4}

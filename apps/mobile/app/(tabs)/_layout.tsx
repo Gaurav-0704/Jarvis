@@ -1,5 +1,5 @@
 import { Tabs } from 'expo-router';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -7,6 +7,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { approvalsLabel, useApprovalsWaiting } from '@/badges';
 import { BackButton } from '@/components/BackFallback';
 import { EmailCheckStatus } from '@/google/emailCheck';
+import { TabPill } from '@/motion/TabPill';
 import { backTo, inBar, MORE, TABS } from '@/navigation';
 import { pageTitle, setDocumentTitle } from '@/pageTitle';
 import { TabIcon } from '@/TabIcon';
@@ -17,6 +18,19 @@ import { useAssistantName } from '@/useAssistantName';
 /** Glass is web-only here (Direction B): a blur behind the bar, at most
  * two glass layers on screen (the bar and an open sheet). */
 const GLASS = Platform.OS === 'web' ? ({ backdropFilter: 'blur(20px)' } as object) : {};
+
+/** The phone bar's tabs, in order. */
+const BAR_TABS = [...TABS, MORE].filter((tab) => inBar(tab, false));
+
+/** Where the phone bar's pill sits for the open tab: on it, or on the bar
+ * tab it was opened from (More, or Tasks for Commitments); null for none. */
+export function pillIndex(open: string): number | null {
+  const at = BAR_TABS.findIndex((tab) => tab.name === open);
+  if (at >= 0) return at;
+  const parent = backTo(open);
+  const via = parent ? BAR_TABS.findIndex((tab) => tab.name === parent) : -1;
+  return via >= 0 ? via : null;
+}
 
 /** The phone bar's height above the home indicator. */
 export const BAR_HEIGHT = 60;
@@ -38,6 +52,8 @@ export default function TabsLayout() {
   const approvals = useApprovalsWaiting(call, state.status === 'signedIn' ? state.me.user_id : null);
   // The open tab names the browser tab (#382); Chat is the assistant itself.
   const open = useRef<string>('index');
+  // The same, as state, for the bar's sliding pill.
+  const [focused, setFocused] = useState('index');
   const titleOf = useCallback(
     (name: string) =>
       pageTitle(
@@ -58,6 +74,7 @@ export default function TabsLayout() {
       screenListeners={({ route }) => ({
         focus: () => {
           open.current = route.name;
+          setFocused(route.name);
           setDocumentTitle(titleOf(route.name));
           approvals.reload();
         },
@@ -72,6 +89,10 @@ export default function TabsLayout() {
         // 11 pt at least (F3), the type scale's smallest step.
         tabBarLabelStyle: wide ? undefined : { ...type.micro, lineHeight: 13 },
         tabBarItemStyle: wide ? undefined : { paddingHorizontal: 0, paddingVertical: space.xs },
+        // The pill slides behind the open tab (slice 6); the rail keeps its row highlight.
+        tabBarBackground: wide
+          ? undefined
+          : () => <TabPill index={pillIndex(focused)} count={BAR_TABS.length} />,
         tabBarStyle: wide
           ? { backgroundColor: t.surface, borderColor: t.border }
           : {
