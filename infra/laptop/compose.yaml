@@ -228,7 +228,7 @@ services:
         - CMD
         - python
         - -c
-        - "import http.client,pathlib;t=pathlib.Path('/run/secrets/embedder_token').read_text().strip();c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3);c.request('GET','/health',headers={'Authorization':'Bearer '+t});assert c.getresponse().status==200"
+        - "import http.client,pathlib;t=pathlib.Path('/run/secrets/embedder_token').read_text().removesuffix(chr(10)).removesuffix(chr(13));c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3);c.request('GET','/health',headers={'Authorization':'Bearer '+t});assert c.getresponse().status==200"
       interval: 10s
       timeout: 5s
       retries: 30

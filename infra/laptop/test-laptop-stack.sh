@@ -218,6 +218,38 @@ else
   echo "skip - redactor checks: model not fetched (bash infra/redactor/fetch-model.sh)"
 fi
 
+# 3d. the embedding sidecar (Phase 13.1b, ADR 0046), when the model was
+# fetched: the core embeds through it with the token (its own client); without
+# it, 401; no port is published; the sidecar can't reach the internet; it
+# listens only on loopback and 8080.
+if [ -f "$MODELS/embedder/e5-small/onnx/model_qint8_avx512_vnni.onnx" ]; then
+  export JARVIS_MODELS_DIR=$MODELS
+  "${COMPOSE[@]}" up -d --wait --wait-timeout 180 embedder >/dev/null 2>&1 || fail "embedder did not become healthy"
+  probe_embed='
+import http.client, json
+from jarvis_core.settings import get_settings
+from jarvis_core.memory.embedder_client import EmbedderClient
+c = http.client.HTTPConnection("embedder", 8080, timeout=10)
+c.request("POST", "/embed", body=json.dumps({"texts": ["hello"]}), headers={"Content-Type": "application/json"})
+print(c.getresponse().status)
+s = get_settings()  # the compose settings: URL and the token file
+client = EmbedderClient(s.embedder_url, s.embedder_token.get_secret_value())
+v = client.embed(["I live in Jaipur these days."])
+print(v.shape[0], v.shape[1], client.model.startswith("multilingual-e5-small@"), round(float((v[0] ** 2).sum()), 3))
+'
+eout=$("${COMPOSE[@]}" exec -T core python -c "$probe_embed")
+[ "$(echo "$eout" | head -n 1)" = 401 ] || fail "embedder answered without the token: $eout"
+[ "$(echo "$eout" | tail -n 1)" = "1 384 True 1.0" ] || fail "the core couldn't embed through the sidecar: $eout"
+[ -z "$(docker port "$PROJECT-embedder-1")" ] || fail "embedder has a published port"
+if "${COMPOSE[@]}" exec -T embedder python -c 'import socket; socket.create_connection(("1.1.1.1", 443), timeout=3)' >/dev/null 2>&1; then
+  fail "the embedder reached the internet"
+fi
+inside "$PROJECT-embedder-1" 8080
+ok "embedder: embeds for the core with the token, 401 without, no port, no route out, listens only on loopback and 8080"
+else
+  echo "skip - embedder checks: model not fetched (bash infra/embedder/fetch-models.sh)"
+fi
+
 # 3b. per-device rate limits through the tailnet sidecar (#201). The sidecar
 # isn't started here (it would contact Tailscale); a stand-in container takes
 # its fixed address and sends what `tailscale serve` sends: X-Forwarded-For
