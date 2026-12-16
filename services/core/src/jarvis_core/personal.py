@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import replace
@@ -550,7 +551,8 @@ def _facts_for(
         lines = finance.email_facts(run.db, run.owner_id, today)
         return owner_data.OwnerFacts(tuple(lines), from_email=bool(lines))
     if department is Department.LIFE_ADMIN:
-        words = "\n".join([scope, *(m.text for m in thread if m.role == "user")])
+        mine = [m.text for m in thread if m.role == "user"]
+        words = "\n".join([scope, *mine])
         return owner_data.owner_facts(
             run.db,
             run.owner_id,
@@ -558,6 +560,9 @@ def _facts_for(
             zone=_zone(time_zone),
             words=words,
             task_id=run.task_id,
+            # Names from the current message first, then the thread newest
+            # first, then the scope (#640 review).
+            names_from=[*reversed(mine), scope],
         )
     return owner_data.OwnerFacts((), from_email=False)
 
@@ -587,11 +592,13 @@ def answers_only_from_records(
 # so pasted thread text can't ride on a settled line.
 NOTE_MAX_CHARS = 240
 RECORD_NOTE_REASONS = frozenset({"record_not_accepted", "note_not_in_records"})
-_EXACT = re.compile(
-    r"https?://\S+|www\.\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
-    r"|\b[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|io|in|co|ai|app|dev|me|info|example)\b"
-    r"|\d+(?:[.,:/-]\d+)*"
+# Exact tokens: links (any "word.word", "dot com"), email addresses, numbers.
+_LINK = re.compile(
+    r"https?://\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b\w+(?:\.\w{2,})+\b"
+    r"|\b\w+\s*(?:\(|\[)?\s*dot\s*(?:\)|\])?\s*(?:com|net|org|in|co|io|ai|app)\b"
 )
+_NUMBER = re.compile(r"\d+")
+_HIDDEN = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
 _WORD = re.compile(r"[^\W\d_][\w'-]*")
 _PLAIN = frozenset(
     [
@@ -662,22 +669,31 @@ _PLAIN = frozenset(
 
 def note_grounded(text: str, cited: Sequence[str]) -> bool:
     """Whether a note says only what its cited record lines say: short;
-    every number, address, link and capitalised name in it appears in them;
-    and most of its other words do too."""
-    if len(text) > NOTE_MAX_CHARS:
+    every link, email address, whole number, capitalised name and
+    non-Latin-script word in it appears in them; and most of its other
+    words do too. Read after Unicode normalising and stripping hidden
+    characters, so lookalikes and zero-width tricks don't slip past."""
+    norm = unicodedata.normalize("NFKC", _HIDDEN.sub("", text))
+    if len(norm) > NOTE_MAX_CHARS:
         return False
     hay = fold(" ".join(cited))
-    if any(fold(t).rstrip(".,;:") not in hay for t in _EXACT.findall(text)):
+    tokens = {t.strip(".,;:()[]") for t in hay.split()}
+    folded = fold(norm)
+    if any(fold(t).strip(".,;:()[]") not in tokens for t in _LINK.findall(norm)):
         return False
-    for sentence in re.split(r"[.!?:;]\s+|\n", text):
+    hay_numbers = set(_NUMBER.findall(hay))
+    if any(n not in hay_numbers for n in _NUMBER.findall(folded)):
+        return False
+    for sentence in re.split(r"[.!?:;]\s+|\n", norm):
         names = [w for w in _WORD.findall(sentence)[1:] if w[0].isupper()]
         if any(fold(w).removesuffix("'s") not in hay for w in names):
             return False
-    words = [
-        w
-        for w in (fold(w).removesuffix("'s") for w in _WORD.findall(text))
-        if len(w) > 3 and w not in _PLAIN
-    ]
+    all_words = [fold(w).removesuffix("'s") for w in _WORD.findall(norm)]
+    if any(
+        w not in hay for w in all_words if any(c.isalpha() and c > "\u024f" for c in w)
+    ):
+        return False  # a non-Latin-script word the records don't hold
+    words = [w for w in all_words if len(w) > 3 and w not in _PLAIN]
     return not words or sum(w in hay for w in words) * 2 >= len(words)
 
 
@@ -917,7 +933,7 @@ def _rounds(
                 items=result.items,
                 # A record note held for what it says is stored under the
                 # existing reason (no schema change); the audit entry below
-                # keeps the exact one. Follow-up: its own held reasons.
+                # keeps the exact one. Own held reasons: #649.
                 blocked=[
                     replace(b, reason="kind_not_in_scope")
                     if b.reason in RECORD_NOTE_REASONS

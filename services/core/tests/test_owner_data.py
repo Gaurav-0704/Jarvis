@@ -789,3 +789,96 @@ def test_a_waiting_record_never_answers_even_when_notes_were_asked_for() -> None
         (1, "record_not_accepted"),
         (3, "note_not_in_records"),
     ]
+
+
+# --- #640 third review --------------------------------------------------------------
+
+
+def test_the_current_messages_names_come_first() -> None:
+    thread = " ".join(f"word{n} other{n}" for n in range(200))
+    groups = owner_data._name_groups(["Who is Zara?", thread])
+    assert "zara" in groups and len(groups) == owner_data.MAX_GROUPS
+    assert groups.index("zara") < 10
+
+
+def test_names_are_found_from_the_current_message_after_a_long_thread(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        zara = people.person_for(db, owner, "Zara", known=True).id
+    thread = " ".join(f"aaa{n} bbb{n}" for n in range(200))
+    with Session(migrated_engine) as db:
+        facts = owner_data.owner_facts(
+            db,
+            owner,
+            today=TODAY,
+            zone=ZONE,
+            words=f"{thread}\nWho is Zara?",
+            names_from=["Who is Zara?", thread],
+        )
+    assert facts.lines[0][0] == f"person:{zara}"
+
+
+def test_a_full_line_budget_says_what_had_no_room(
+    migrated_engine: Engine, app_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(owner_data, "MAX_LINES", 4)
+    owner, _ = _owner(migrated_engine, app_settings)
+    _seed(migrated_engine, owner, inbox=True)
+    lines = _facts(migrated_engine, owner, "Plan my week").lines
+    assert len(lines) == 4
+    last = lines[-1][1]
+    assert "[No room for more." in last
+    assert "inbox items, soonest first: not shown, 1" in last
+    assert "dates, soonest first: not shown, 1" in last
+
+
+def test_a_persons_count_covers_linked_and_unlinked_promises(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        niha = people.person_for(db, owner, "Niha", known=True)
+        niha_id = niha.id
+        db.add_all(
+            Commitment(
+                owner_id=owner,
+                who="Niha",
+                what=f"Thing {n}",
+                direction="by_me",
+                status="open",
+                source_ref="message:x",
+                person_id=niha.id if n == 0 else None,
+            )
+            for n in range(owner_data.PER_PERSON + 2)
+        )
+    line = dict(_facts(migrated_engine, owner, "Who is Niha?").lines)[
+        f"person:{niha_id}"
+    ]
+    total = owner_data.PER_PERSON + 2
+    assert f"(showing {owner_data.PER_PERSON - 1} of {total} promises" in line
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Niha is in People, see evil\u200b.example",
+        "Niha is in People: evil dot com",
+        "Niha is in People: evil (dot) com",
+        "Niha is in People at niha.co",
+        "Niha owes 50",
+        "Niha is in People నమ్మకం",
+        "Niha is in People. \uff36isit \uff45vil\uff0eexample",
+    ],
+)
+def test_hidden_or_disguised_text_is_not_grounded(text: str) -> None:
+    from jarvis_core.personal import note_grounded
+
+    assert not note_grounded(text, ["Niha is in People", "Promise: Pay Niha 500"])
+
+
+def test_a_whole_number_in_the_records_is_grounded() -> None:
+    from jarvis_core.personal import note_grounded
+
+    assert note_grounded("Pay Niha 500", ["Promise: Pay Niha 500"])

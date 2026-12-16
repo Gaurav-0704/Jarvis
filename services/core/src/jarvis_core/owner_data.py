@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -200,18 +201,23 @@ def _email_source(source_ref: str | None) -> bool:
     return bool(source_ref and source_ref.startswith(("email_item:", "email:")))
 
 
-def _name_groups(text: str) -> list[str]:
-    """The question's word groups of one to three words ("zara", "zara
-    khan"), possessives trimmed: candidate names, looked up by hash."""
-    words = [re.sub(r"'s$", "", w) for w in re.findall(r"[^\W\d_][\w'-]*", text)]
-    groups = {
-        " ".join(words[i : i + n]) for n in (1, 2, 3) for i in range(len(words) - n + 1)
-    }
-    return sorted(groups)[:MAX_GROUPS]
-
-
-def _cut(shown: int, total: int, what: str) -> str:
-    return f" (showing {shown} of {total} {what})" if total > shown else ""
+def _name_groups(texts: Sequence[str]) -> list[str]:
+    """Word groups of one to three words ("zara", "zara khan"), possessives
+    trimmed: candidate names, looked up by hash. ``texts`` come most
+    relevant first (the current message, then the thread newest first), so
+    the cap drops the oldest words, never the question's own."""
+    out: dict[str, None] = {}
+    for text in texts:
+        words = [
+            re.sub(r"'s$", "", w) for w in re.findall(r"[^\W\d_][\w'-]*", fold(text))
+        ]
+        for i in range(len(words)):
+            for n in (1, 2, 3):
+                if i + n <= len(words):
+                    out.setdefault(" ".join(words[i : i + n]))
+                    if len(out) >= MAX_GROUPS:
+                        return list(out)
+    return list(out)
 
 
 def owner_facts(
@@ -222,11 +228,12 @@ def owner_facts(
     zone: ZoneInfo,
     words: str,
     task_id: uuid.UUID | None = None,
+    names_from: Sequence[str] = (),
 ) -> OwnerFacts:
     """The owner's records relevant to ``words`` (the scope and the owner's
     messages), at most ``MAX_LINES``. ``task_id`` is the asking task,
-    left out of the open tasks."""
-    text = fold(words)
+    left out of the open tasks. ``names_from``: the texts to find names
+    in, most relevant first (default: ``words``)."""
     wanted = needs(words)
     out: dict[str, str] = {}
     settled: set[str] = set()
@@ -261,31 +268,55 @@ def owner_facts(
             task=c.task_id,
         )
 
-    def mark_last(ref: str | None, suffix: str) -> None:
-        if ref is not None and suffix:
-            out[ref] += suffix
+    skipped: list[str] = []
+
+    def report(ref: str | None, shown: int, total: int, what: str) -> None:
+        """Say when a list was cut: on its last line shown, or (nothing of
+        it fit) in the closing note. Never a silent cut."""
+        if total <= shown:
+            return
+        if ref is not None and ref in out:
+            out[ref] += f" (showing {shown} of {total} {what})"
+        else:
+            skipped.append(f"{what}: not shown, {total}")
 
     # 1. The people the owner names, looked up by keyed name hash (an exact
     # hit however many people there are), with what their cards hold.
-    hashes = [h for g in _name_groups(text) for h in sealed.name_hashes(owner_id, g)]
+    groups = _name_groups(names_from or [words])
+    hashes = [h for g in groups for h in sealed.name_hashes(owner_id, g)]
+    named = (
+        Person.owner_id == owner_id,
+        Person.status == "known",
+        Person.name_hash.in_(hashes),
+    )
     people = (
         db.scalars(
-            select(Person)
-            .where(
-                Person.owner_id == owner_id,
-                Person.status == "known",
-                Person.name_hash.in_(hashes),
-            )
-            .order_by(Person.created_at)
-            .limit(MAX_PEOPLE)
+            select(Person).where(*named).order_by(Person.created_at).limit(MAX_PEOPLE)
         ).all()
         if hashes
         else []
     )
+    if len(people) == MAX_PEOPLE:
+        all_named = db.scalar(select(func.count()).where(*named)) or 0
+        if all_named > MAX_PEOPLE:
+            skipped.append(f"people named: showing {MAX_PEOPLE} of {all_named}")
     for person in people:
         before = len(out)
         person_ref = f"person:{person.id}"
-        add(person_ref, f"{person.name} is in People", ok=True)
+        if not add(person_ref, f"{person.name} is in People", ok=True):
+            skipped.append(f"{person.name}'s card: not shown")
+            continue
+        facts_total = (
+            db.scalar(
+                select(func.count()).where(
+                    PersonFact.owner_id == owner_id,
+                    PersonFact.person_id == person.id,
+                    PersonFact.status == "accepted",
+                )
+            )
+            or 0
+        )
+        facts_shown = 0
         for fact in db.scalars(
             select(PersonFact)
             .where(
@@ -296,13 +327,15 @@ def owner_facts(
             .order_by(PersonFact.created_at)
             .limit(PER_PERSON)
         ).all():
-            add(
+            if len(out) - before < PER_PERSON and add(
                 f"fact:{fact.id}",
                 fact_line(fact, person.name),
                 ok=True,
                 inbox=_email_source(fact.source_ref),
                 task=fact.task_id,
-            )
+            ):
+                facts_shown += 1
+        report(person_ref, facts_shown, facts_total, "wants and dates on their card")
         # Their promises: linked to the card (in SQL), due soonest first.
         linked = (
             Commitment.owner_id == owner_id,
@@ -319,6 +352,8 @@ def owner_facts(
         ).all():
             if len(out) - before < PER_PERSON and add_commitment(c):
                 shown += 1
+        # N and M count the same set: linked ones plus unlinked ones that
+        # name them (each promise is one or the other, so no double count).
         # Promises naming them but not linked to the card ("who" is sealed):
         # the soonest are read and matched in code.
         for c in db.scalars(
@@ -331,30 +366,30 @@ def owner_facts(
             .order_by(Commitment.due.nulls_last(), Commitment.created_at.desc())
             .limit(SCAN)
         ).all():
-            if (
-                len(out) - before < PER_PERSON
-                and _named(fold(c.who or ""), person.name)
-                and add_commitment(c)
-            ):
-                shown += 1
-        mark_last(person_ref, _cut(shown, total, "promises and reminders about them"))
+            if _named(fold(c.who or ""), person.name):
+                total += 1
+                if len(out) - before < PER_PERSON and add_commitment(c):
+                    shown += 1
+        report(person_ref, shown, total, "promises and reminders about them")
         # Open tasks naming them: titles are sealed, so the newest are read
         # and matched in code; a cut says so.
         open_tasks = (Task.owner_id == owner_id, Task.status == "open")
         searched = db.scalars(
             select(Task).where(*open_tasks).order_by(Task.created_at.desc()).limit(SCAN)
         ).all()
+        tasks_named = tasks_shown = 0
         for t in searched:
-            if (
-                len(out) - before < PER_PERSON
-                and t.id != task_id
-                and _named(fold(t.title), person.name)
-            ):
-                add(f"task:{t.id}", f"Open task: {t.title}", ok=True, task=t.id)
+            if t.id != task_id and _named(fold(t.title), person.name):
+                tasks_named += 1
+                if len(out) - before < PER_PERSON and add(
+                    f"task:{t.id}", f"Open task: {t.title}", ok=True, task=t.id
+                ):
+                    tasks_shown += 1
+        report(person_ref, tasks_shown, tasks_named, "open tasks naming them")
         all_tasks = db.scalar(select(func.count()).where(*open_tasks)) or 0
         if all_tasks > SCAN:
-            mark_last(
-                person_ref, f" (open tasks searched: the newest {SCAN} of {all_tasks})"
+            out[person_ref] += (
+                f" (open tasks searched: the newest {SCAN} of {all_tasks})"
             )
 
     start, end = today - timedelta(days=PAST_DAYS), today + timedelta(days=AHEAD_DAYS)
@@ -378,7 +413,7 @@ def owner_facts(
             ).all():
                 if shown < SECTION_MAX and add_commitment(c):
                     shown, last = shown + 1, f"commitment:{c.id}"
-        mark_last(last, _cut(shown, total, "promises and reminders, soonest first"))
+        report(last, shown, total, "promises and reminders, soonest first")
 
     # 3. The assistant's calendar and people's dates, over the next days.
     if "dates" in wanted:
@@ -403,7 +438,7 @@ def owner_facts(
                 inbox=_email_source(event.source_ref),
             ):
                 shown, last = shown + 1, f"event:{event.id}"
-        mark_last(last, _cut(shown, total, "events, soonest first"))
+        report(last, shown, total, "events, soonest first")
         dated = []
         for fact in db.scalars(
             select(PersonFact)
@@ -438,7 +473,7 @@ def owner_facts(
                 task=fact.task_id,
             ):
                 n, last = n + 1, f"fact:{fact.id}"
-        mark_last(last, _cut(n, len(dated), "dates, soonest first"))
+        report(last, n, len(dated), "dates, soonest first")
 
     # 4. What the inbox reader pulled out, open and in the window.
     if "inbox" in wanted:
@@ -474,8 +509,12 @@ def owner_facts(
                 inbox=True,
             ):
                 shown, last = shown + 1, f"email_item:{item.id}"
-        mark_last(last, _cut(shown, total, "inbox items, soonest first"))
+        report(last, shown, total, "inbox items, soonest first")
 
+    if skipped and out:
+        # The line budget ran out: the last line says what had no room.
+        last_ref = next(reversed(out))
+        out[last_ref] += f" [No room for more. {'; '.join(skipped)}.]"
     tainted = tainted or _inbox_tasks(db, owner_id, made_in)
     return OwnerFacts(
         lines=tuple(out.items()), from_email=tainted, settled=frozenset(settled)
