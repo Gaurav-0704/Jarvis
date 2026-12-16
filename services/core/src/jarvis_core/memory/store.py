@@ -6,8 +6,8 @@ the audit log, logs or traces. A memory is never changed in place: an edit
 or a change of mind is a new row that supersedes the old one, which keeps
 its dates (``valid_to``, ``retired_at``) so history still answers "what did
 I think before". Forgetting deletes the memory and every version in its
-chain, their keyword hashes, links and events, and issues a deletion
-receipt.
+chain, their keyword hashes, vectors, links and events, and issues a
+deletion receipt.
 
 Keyword search uses the blind index: keyed hashes of the words
 (:func:`jarvis_core.db.sealed.term_hash`), so no plain text is searched or
@@ -37,9 +37,10 @@ from jarvis_core.db.models import (
     MemoryItem,
     MemoryLink,
     MemoryTerm,
+    MemoryVector,
     Message,
 )
-from jarvis_core.memory import gate, terms
+from jarvis_core.memory import gate, terms, vectors
 from jarvis_guardian.dlp import Ref
 
 LIVE = ("active", "suggested")
@@ -152,6 +153,7 @@ def add(
     _index(db, item)
     _event(db, item, "created", actor)
     _audit(db, owner_id, who, "memory.created", item.id, _details(ok))
+    vectors.bump(db, owner_id)
     return item
 
 
@@ -188,6 +190,7 @@ def supersede(
     _event(db, new, "edited" if actor == "owner" else "created", actor)
     details = _details(ok) | {"replaces": Ref.of("memory", old.id)}
     _audit(db, owner_id, who, "memory.superseded", new.id, details)
+    vectors.bump(db, owner_id)
     return new
 
 
@@ -206,6 +209,7 @@ def accept(
     db.flush()
     _event(db, item, "accepted", "owner")
     _audit(db, owner_id, who, "memory.accepted", item.id, {"trust": item.trust})
+    vectors.bump(db, owner_id)
     return item
 
 
@@ -241,12 +245,22 @@ def chain(db: Session, owner_id: uuid.UUID, item_id: uuid.UUID) -> list[MemoryIt
     return [*reversed(older), item, *newer]
 
 
-def _delete_items(db: Session, owner_id: uuid.UUID, ids: Sequence[uuid.UUID]) -> int:
-    """Hard delete these memories; terms, links and events cascade."""
+def _delete_items(
+    db: Session, owner_id: uuid.UUID, ids: Sequence[uuid.UUID]
+) -> tuple[int, int]:
+    """Hard delete these memories; terms, vectors, links and events
+    cascade. Bumps the owner's generation, so no vector cache answers from
+    a matrix that still holds them. Returns (keyword hashes, vectors)."""
     if not ids:
-        return 0
+        return 0, 0
+    vectors.bump(db, owner_id)
     terms_gone = db.scalar(
         select(func.count()).select_from(MemoryTerm).where(MemoryTerm.item_id.in_(ids))
+    )
+    vectors_gone = db.scalar(
+        select(func.count())
+        .select_from(MemoryVector)
+        .where(MemoryVector.item_id.in_(ids))
     )
     # One statement, so the chain's own keys are checked only at its end.
     db.execute(
@@ -254,7 +268,7 @@ def _delete_items(db: Session, owner_id: uuid.UUID, ids: Sequence[uuid.UUID]) ->
             MemoryItem.owner_id == owner_id, MemoryItem.id.in_(ids)
         )
     )
-    return int(terms_gone or 0)
+    return int(terms_gone or 0), int(vectors_gone or 0)
 
 
 def _delete_messages(
@@ -339,11 +353,12 @@ def forget(
             | (MemoryLink.to_item_id.in_([v.id for v in versions])),
         )
     )
-    words = _delete_items(db, owner_id, [v.id for v in versions])
+    words, vecs = _delete_items(db, owner_id, [v.id for v in versions])
     messages, kept = _delete_messages(db, owner_id, refs) if delete_messages else (0, 0)
     counts = {
         "memories": len(versions),
         "keyword_hashes": words,
+        "vectors": vecs,
         "links": int(links or 0),
         "messages": messages,
     }
@@ -360,7 +375,7 @@ def forget_all(db: Session, owner_id: uuid.UUID, *, who: str) -> DeletionReceipt
         .select_from(MemoryLink)
         .where(MemoryLink.owner_id == owner_id)
     )
-    words = _delete_items(db, owner_id, ids)
+    words, vecs = _delete_items(db, owner_id, ids)
     entities = len(
         db.execute(
             delete(MemoryEntity)
@@ -371,6 +386,7 @@ def forget_all(db: Session, owner_id: uuid.UUID, *, who: str) -> DeletionReceipt
     counts = {
         "memories": len(ids),
         "keyword_hashes": words,
+        "vectors": vecs,
         "links": int(links or 0),
         "entities": entities,
         "messages": 0,

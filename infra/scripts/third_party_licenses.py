@@ -56,6 +56,9 @@ REVIEWED = {
     "psycopg": "LGPL-3.0: the Postgres driver, used unmodified as a separate "
     "library that can be replaced; no Jarvis code is derived from it",
     "psycopg-binary": "LGPL-3.0: the same driver's prebuilt binary, as psycopg",
+    "numpy": "BSD-3-Clause with bundled parts under 0BSD, MIT, CC0-1.0 and "
+    "Zlib; Zlib is a permissive licence like MIT (keep the notice, no "
+    "copyleft); used unmodified for the memory vector search (#644)",
 }
 # Data and code copied into Jarvis's own files (#453): source (with the
 # commit read), licence, copyright line, what was copied, and where it is.

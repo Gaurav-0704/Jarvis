@@ -1,6 +1,6 @@
 # ADR 0046: The memory store and its write gate (Phase 13)
 
-Status: **proposed** (Phase 13 slice 13.1a, #632). The design and owner decisions D1-D15 are in `docs/phases/phase-13.md` (decided 2026-12-15). Later slices amend this ADR for vectors (13.1b), extraction (13.2) and recall (13.3).
+Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, #644). The design and owner decisions D1-D15 are in `docs/phases/phase-13.md` (decided 2026-12-15). Later slices amend this ADR for vectors (13.1b), extraction (13.2) and recall (13.3).
 
 ## Context
 - Jarvis forgets everything outside a task thread. The owner asked it to remember what he says: facts, preferences, decisions and their reasons, people, projects and ideas.
@@ -34,16 +34,34 @@ Status: **proposed** (Phase 13 slice 13.1a, #632). The design and owner decision
 7. **Audit by code, ids and codes only** (rule 5): `memory.created`, `memory.superseded`, `memory.accepted`, `memory.forgotten`, `memory.exported`, `memory.settings`. Memory text never enters the audit log, logs or traces. `memory_events` is the memory's own history for the Memory screen and goes with it on forget.
 8. **Memory is off by default in code.** `memory_settings.enabled` defaults to false. Owner decision D14: slice 13.2 switches it on for the install owner's account.
 9. **Export** is a zip of Markdown files, one per kind, plus a links file.
+10. **Vectors, sealed and searched in process memory (D2 option (a), 13.1b, migration 0055).**
+    - `memory_vectors` holds one vector per memory and embedding model: float32, little-endian, base64, **sealed** like the text (ADR 0009 envelope bound to table, column, owner and row). Same-owner key to the memory; it goes with the memory on forget, and the deletion receipt counts it (`vectors`). `model` names the model and its weights; a new model means re-embedding, not converting.
+    - Search decrypts one owner's vectors into a `numpy` matrix per process (`jarvis_core.memory.vectors.VectorCache`, a few owners at most) and ranks by cosine, brute force. Before every query it reads `memory_settings.generation`; every memory write (add, supersede, accept, forget) and every new vector bumps it, so a process with an older matrix reloads first. After a forget or supersede no process answers from the old matrix. The generation is read before the rows, so a race only causes one extra reload.
+    - Plain vectors exist only in process memory, never in the database, logs or traces.
+    - **Pending queue:** a live memory with no vector under the current model is pending (`vectors.pending`); `embed_pending` embeds a batch and writes nothing if the embedder fails or answers with the wrong shape.
+    - **Keyword fallback:** search takes the nearest by meaning first, then keyword matches not already found (which covers memories not embedded yet). With no embedder, or one that fails, it is keyword only. Recall never stops because the model is down.
+    - The embedder sits behind a small interface. CI uses `HashEmbedder` (deterministic, no model); the real model runs in its own sidecar (13.1b part 2, like the redactor, ADR 0033).
+    - Benchmark: `python -m jarvis_core.memory.benchmark` (results under Consequences).
+    - Only memories are embedded so far. Vectors for message chunks, episodes, facts, commitments and decisions (phase plan) come with the slices that search them (13.3).
 
 ## Not decided here
-- Vectors, the embedding sidecar, the in-app search and its benchmark (D2, D4): slice 13.1b.
+- The embedding sidecar and the model choice (D4 eval on `jarvis-memory-v1`): slice 13.1b part 2.
 - The `jarvis-memory-v1` eval set and harness: slice 13.1c.
 - Extraction and its exception to the task scope guard (ADR 0011 decision 8): slice 13.2.
 - Raw message chunks, episodes and recall: slice 13.3. Their forget rules follow decision 6.
 - Triggers: slice 13.4.
 
 ## Consequences
-- Keyword search is exact-word: no stemming, no typo tolerance. Vectors (13.1b) cover meaning.
+- Keyword search is exact-word: no stemming, no typo tolerance. Vectors cover meaning once the sidecar ships.
+- Vectors cost RAM: owners × workers × matrix (about 73 MB per 50,000 memories at 384 dims, double at 768). The D2 benchmark passes (2026-12-16, dev container on the laptop, 50,000 sealed vectors for one owner, 200 queries, 50 forgets or supersedes seen by two caches):
+
+  | Dims | Cold load (≤ 2 s) | Warm p95 (≤ 50 ms) | RAM growth (≤ 100 / 200 MB) | Stale results after a change (0) |
+  |---|---|---|---|---|
+  | 384 | 1.24 s | 4.3 ms | 75 MB | 0 of 100 |
+  | 768 | 1.90 s | 8.3 ms | 151 MB | 0 of 100 |
+
+  The first run failed (cold load 2.2 s, RAM growth ~400 MB) because it loaded 50,000 ORM objects at once. The cache now streams the sealed column in batches of 1,000 through `sealed.open_column` (in the sealing module, the one place allowed to read sealed columns outside the ORM) into a preallocated matrix. Block sealing (the plan's fallback) was not needed. 768 dims is close to the cold-load limit, so the D4 eval must show a clear gain to choose it.
+- Every memory write makes each process reload its owner's whole matrix on the next query (about 1.2 s at 50,000 vectors and 384 dims). That is fine at chat speed; bulk imports should embed in batches, not one memory at a time.
 - A database dump shows how many memories an owner has, their kinds, dates and word-hash counts, but no text.
 - **Residual paste risk.** The detector needs a marker. These still reach the gate looking like the owner's own words and come out `owner_said`:
   - a pasted body with no headers, quote lines or forward marker;

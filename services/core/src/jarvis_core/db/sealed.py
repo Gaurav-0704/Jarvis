@@ -25,11 +25,11 @@ import hashlib
 import hmac
 import sys
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import ColumnElement, event, select
 from sqlalchemy.orm import Session, attributes, sessionmaker
 
 from jarvis_guardian import crypto
@@ -252,6 +252,36 @@ def register(model: type[Any], *columns: str) -> None:
     event.listen(model, "after_update", _after_write)
     event.listen(model, "load", _on_load)
     event.listen(model, "refresh", _on_refresh)
+
+
+def open_column(
+    db: Session,
+    model: type[Any],
+    column: str,
+    *where: ColumnElement[bool],
+    extra: Iterable[str] = (),
+    batch: int = 1000,
+) -> Iterator[tuple[Any, ...]]:
+    """Stream one sealed column of many rows, opened, without building ORM
+    objects: ``(id, *extra columns, plain value)`` per row, fetched in
+    batches. For bulk readers (the memory vector cache) where 50,000 ORM
+    objects would cost seconds and hundreds of MB. Same envelope check as
+    the mapper events; a bad token raises ``CryptoError``."""
+    if column not in SEALED.get(model, ()):
+        raise ValueError(f"{model.__name__}.{column} is not sealed")
+    table = model.__table__
+    names = list(extra)
+    cols = [table.c.id, table.c.owner_id, *(table.c[n] for n in names), table.c[column]]
+    result = db.execute(select(*cols).where(*where).execution_options(yield_per=batch))
+    for row in result:
+        plain = unseal(
+            row[-1],
+            table=table.name,
+            column=column,
+            owner_id=row[1],
+            row_id=row[0],
+        )
+        yield (row[0], *row[2:-1], plain)
 
 
 # --- rotation jobs ------------------------------------------------------------
