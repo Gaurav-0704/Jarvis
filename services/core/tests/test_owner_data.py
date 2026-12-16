@@ -251,7 +251,9 @@ def test_another_owners_records_are_never_read(
     assert _facts(migrated_engine, owner_b).lines == ()
 
 
-def test_the_lines_are_capped(migrated_engine: Engine, app_settings: Settings) -> None:
+def test_each_section_is_capped(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
     owner, _ = _owner(migrated_engine, app_settings)
     with Session(migrated_engine) as db, db.begin():
         db.add_all(
@@ -260,12 +262,119 @@ def test_the_lines_are_capped(migrated_engine: Engine, app_settings: Settings) -
                 who="",
                 what=f"Thing {n}",
                 direction="self",
-                status="open",
+                status=status,
                 source_ref="message:x",
             )
-            for n in range(owner_data.MAX_LINES + 10)
+            for n in range(owner_data.SECTION_MAX + 5)
+            for status in ("open", "suggested")
         )
-    assert len(_facts(migrated_engine, owner).lines) == owner_data.MAX_LINES
+    lines = _facts(migrated_engine, owner, "What's due this week?").lines
+    assert len(lines) == owner_data.SECTION_MAX
+    assert all("suggested" not in line for _, line in lines)  # open ones first
+
+
+@pytest.mark.parametrize(
+    ("words", "sections"),
+    [
+        ("Who is Niha?", set()),
+        ("What's the capital of Peru?", set()),
+        ("What have I promised Alex?", {"promises"}),
+        ("When is Sam's birthday?", {"dates"}),
+        ("Which bills are due?", {"promises", "inbox"}),
+        ("Plan my week", {"promises", "dates", "inbox"}),
+    ],
+)
+def test_only_the_sections_a_question_needs_are_read(
+    words: str, sections: set[str]
+) -> None:
+    """Minimisation (#640 review): code picks sections 2-4 by the words."""
+    assert owner_data.needs(words) == sections
+
+
+def test_a_question_about_someone_reads_only_their_card(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    owner, _ = _owner(migrated_engine, app_settings)
+    ids = _seed(migrated_engine, owner, inbox=True)
+    refs = {ref for ref, _ in _facts(migrated_engine, owner, "Who is Niha?").lines}
+    assert f"person:{ids['niha']}" in refs
+    for ref in (
+        "commitment:waiting",
+        "event:event",
+        "fact:birthday",
+        "email_item:email_item",
+    ):
+        kind, _, key = ref.partition(":")
+        assert f"{kind}:{ids[key]}" not in refs
+
+
+def test_waiting_records_are_shown_but_not_settled(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """A note may answer only from accepted or confirmed records."""
+    owner, _ = _owner(migrated_engine, app_settings)
+    ids = _seed(migrated_engine, owner)
+    with Session(migrated_engine) as db, db.begin():
+        db.get(CalendarEvent, ids["event"]).status = "proposed"  # type: ignore[union-attr]
+    facts = _facts(migrated_engine, owner, "What have I promised this week?")
+    refs = dict(facts.lines)
+    assert f"commitment:{ids['waiting']}" in refs
+    assert f"event:{ids['event']}" in refs
+    assert f"commitment:{ids['waiting']}" not in facts.settled
+    assert f"event:{ids['event']}" not in facts.settled
+    assert f"commitment:{ids['promise']}" in facts.settled
+
+
+@pytest.mark.parametrize("via", ["source", "task"])
+def test_a_record_from_the_inbox_marks_the_facts_as_from_email(
+    migrated_engine: Engine, app_settings: Settings, via: str
+) -> None:
+    """A reminder made from an email, or in a task that saw inbox facts, is
+    inbox-derived: a disconnect must redact the task that repeats it."""
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        earlier = Task(owner_id=owner, title="Bills")
+        db.add(earlier)
+        db.flush()
+        if via == "task":
+            from jarvis_core import audit
+
+            audit.append(
+                db,
+                owner_id=owner,
+                actor="agent:personal_finance",
+                action=FACTS_USED,
+                target=f"task:{earlier.id}",
+                details={"facts": 1},
+            )
+        db.add(
+            Commitment(
+                owner_id=owner,
+                who="",
+                what="Pay the power bill",
+                direction="self",
+                status="open",
+                source_ref=f"email_item:{uuid.uuid4()}" if via == "source" else "S1",
+                task_id=earlier.id,
+            )
+        )
+    facts = _facts(migrated_engine, owner, "What's due this week?")
+    assert [line for _, line in facts.lines] == ["Reminder: Pay the power bill"]
+    assert facts.from_email is True
+
+
+def test_another_owners_same_named_person_is_never_read(
+    migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """Rule 10: B also has a Niha, with her own card, promises and task."""
+    owner_a, _ = _owner(migrated_engine, app_settings)
+    owner_b, _ = _owner(migrated_engine, app_settings)
+    ids_a = _seed(migrated_engine, owner_a)
+    ids_b = _seed(migrated_engine, owner_b, inbox=True)
+    for words in (ASK, "Plan my week with Niha"):
+        refs = " ".join(ref for ref, _ in _facts(migrated_engine, owner_a, words).lines)
+        assert str(ids_a["niha"]) in refs
+        assert not any(str(v) in refs for v in ids_b.values())
 
 
 # --- Life Admin answers from them, end to end -------------------------------------
@@ -481,3 +590,85 @@ def test_a_staging_prompt_gets_the_records_it_needs(
         assert kinds[0] == case["first"]
     if "from_email" in case:
         assert facts.from_email is case["from_email"]
+
+
+def test_disconnect_redacts_a_note_repeating_an_inbox_reminder(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#640 review: a bill reminder from an email, a Life Admin note that
+    repeats it in another task, then disconnect: the note's text is gone."""
+    from jarvis_core.db.models import GoogleConnection
+    from jarvis_core.google.client import GoogleClient
+    from jarvis_core.google.disconnect import REMOVED_LINE, disconnect
+
+    bill = "Reminder: Pay the power bill, due"
+
+    def repeat(call: ProviderCall) -> str:
+        content = call.messages[0].content
+        (label,) = [
+            lab for lab, line in _FACT.findall(content) if line.startswith(bill)
+        ]
+        note = {
+            "kind": "note",
+            "text": "Pay the power bill",
+            "due": "",
+            "who": "",
+            "direction": "none",
+            "sources": [label],
+        }
+        return json.dumps({"summary": "Due.", "items": [note], "questions": []})
+
+    route = json.dumps(
+        {
+            "route": "personal_ceo",
+            "reply": "",
+            "task_title": "This week",
+            "scope": "What do I need to do this week?",
+            "kinds": ["reminder"],
+            "people": [],
+            "needs": [],
+        }
+    )
+    script = StepScript(router=[route], plan=[PLAN], work=[repeat], review=[REVIEW])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        db.add(
+            Commitment(
+                owner_id=owner,
+                who="",
+                what="Pay the power bill",
+                direction="self",
+                due=TODAY + timedelta(days=3),
+                status="open",
+                source_ref=f"email_item:{uuid.uuid4()}",
+            )
+        )
+        db.add(
+            GoogleConnection(
+                owner_id=owner,
+                account_email="o@example.com",
+                refresh_token="1//r",  # noqa: S106 - a test value
+                scope="https://www.googleapis.com/auth/gmail.readonly",
+            )
+        )
+    r = client.post(
+        "/chat/messages", headers=h, json={"body": "What do I need to do this week?"}
+    )
+    assert r.status_code == 201, r.text
+
+    def task_text() -> str:
+        with Session(migrated_engine) as db:
+            rows = db.scalars(
+                select(Message).where(
+                    Message.owner_id == owner,
+                    Message.task_id.is_not(None),
+                    Message.role == "assistant",
+                )
+            )
+            return "\n".join(m.body for m in rows)
+
+    assert "- Note: Pay the power bill" in task_text()  # control: shown
+    factory = client.app.state.session_factory  # type: ignore[attr-defined]
+    disconnect(factory, app_settings, GoogleClient(), owner_id=owner, actor="user:t")
+    assert "power bill" not in task_text() and REMOVED_LINE in task_text()

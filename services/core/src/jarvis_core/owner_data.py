@@ -15,6 +15,20 @@ the way Personal Finance gets its bill lines:
 - what the inbox reader pulled out (bills, orders, meetings, deadlines),
   open and dated in the same window.
 
+Sections 2-4 are read only when the question needs them (code decides by
+keywords, :func:`needs`), each query is limited in SQL, and each section
+holds at most ``SECTION_MAX`` lines (#640 review, minimisation).
+
+A line is *settled* when the owner accepted or confirmed it (a known
+person, an accepted fact, an open promise, a confirmed event, an open
+task, an inbox item). A note citing only settled lines may answer a Life
+Admin question; one citing a suggested promise or a proposed event is held
+back, since those can come from injected text (#640 review).
+
+Any line from the inbox, or from a record made in a task that saw inbox
+facts, marks the facts ``from_email``, so a Google disconnect redacts the
+asking task too.
+
 Every line is written by code from typed records: names, dates, statuses,
 and the owner's own record text, never email text (ADR 0014). Each has its
 source ref, so an item that uses it cites the record (rule 6). The owner's
@@ -36,6 +50,7 @@ from sqlalchemy.orm import Session
 from jarvis_agents.abilities import fold
 from jarvis_core.daily import email_item_line
 from jarvis_core.db.models import (
+    AuditLogEntry,
     CalendarEvent,
     Commitment,
     EmailItem,
@@ -44,6 +59,7 @@ from jarvis_core.db.models import (
     PersonFact,
     Task,
 )
+from jarvis_core.personal_marks import FACTS_USED
 
 PAST_DAYS = 30
 AHEAD_DAYS = 14
@@ -51,6 +67,8 @@ INBOX_PAST_DAYS = 7
 MAX_LINES = 30  # life_admin.MAX_FACTS
 MAX_PEOPLE = 5  # named people whose cards are read
 PER_PERSON = 8
+SECTION_MAX = 10  # lines per section 2-4
+SCAN = 200  # rows read where a sealed field must be matched in code
 WAITING = " (suggested, not accepted yet)"
 
 
@@ -62,6 +80,55 @@ class OwnerFacts:
 
     lines: tuple[tuple[str, str], ...]
     from_email: bool
+    settled: frozenset[str] = frozenset()
+
+
+_SOON = r"week|weekend|today|tomorrow|tonight|coming\s+up|upcoming|plan|next|soon|month"
+_DAYS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+# Which of sections 2-4 a question needs, by its words.
+_NEEDS = {
+    "promises": re.compile(
+        rf"\b(?:promis\w*|remind\w*|owe\w*|to-?dos?|to\s+do|commit\w*|due|"
+        rf"follow\s+up|pending|forg[eo]t\w*|said\s+i|would\s+do|will\s+do|"
+        rf"{_SOON}|{_DAYS})\b"
+    ),
+    "dates": re.compile(
+        rf"\b(?:calend[ae]rs?|schedule|agenda|events?|appointments?|meetings?|"
+        rf"birthdays?|anniversar\w*|dates?|when|free|busy|trips?|travel|"
+        rf"{_SOON}|{_DAYS})\b"
+    ),
+    "inbox": re.compile(
+        rf"\b(?:bills?|orders?|deliver\w*|parcels?|packages?|e-?mails?|inbox|"
+        rf"mails?|deadlines?|meetings?|pay\w*|flights?|trips?|travel|bookings?|"
+        rf"{_SOON}|{_DAYS})\b"
+    ),
+}
+
+
+def needs(words: str) -> frozenset[str]:
+    """The sections (promises, dates, inbox) a question needs."""
+    text = fold(words)
+    return frozenset(k for k, rx in _NEEDS.items() if rx.search(text))
+
+
+def _inbox_tasks(db: Session, owner_id: uuid.UUID) -> set[str]:
+    """Targets (``task:<id>``) of tasks that saw inbox facts."""
+    return set(
+        db.scalars(
+            select(AuditLogEntry.target).where(
+                AuditLogEntry.owner_id == owner_id,
+                AuditLogEntry.action == FACTS_USED,
+            )
+        ).all()
+    )
+
+
+def _from_inbox(
+    source_ref: str | None, task_id: uuid.UUID | None, seen: set[str]
+) -> bool:
+    return bool(source_ref and source_ref.startswith(("email_item:", "email:"))) or (
+        task_id is not None and f"task:{task_id}" in seen
+    )
 
 
 def _named(text: str, name: str) -> bool:
@@ -135,39 +202,62 @@ def owner_facts(
     messages), at most ``MAX_LINES``. ``task_id`` is the asking task,
     left out of the open tasks."""
     text = fold(words)
+    wanted = needs(words)
+    seen = _inbox_tasks(db, owner_id)
     out: dict[str, str] = {}
+    settled: set[str] = set()
+    tainted = False
 
-    def add(ref: str, line: str) -> None:
-        if len(out) < MAX_LINES:
-            out.setdefault(ref, line)
+    def add(ref: str, line: str, *, ok: bool, inbox: bool = False) -> bool:
+        nonlocal tainted
+        if len(out) >= MAX_LINES or ref in out:
+            return False
+        out[ref] = line
+        if ok:
+            settled.add(ref)
+        tainted = tainted or inbox
+        return True
 
-    commitments = db.scalars(
-        select(Commitment)
-        .where(
-            Commitment.owner_id == owner_id,
-            Commitment.status.in_(("open", "suggested")),
+    def add_commitment(c: Commitment) -> bool:
+        return add(
+            f"commitment:{c.id}",
+            commitment_line(c),
+            ok=c.status == "open",
+            inbox=_from_inbox(c.source_ref, c.task_id, seen),
         )
-        .order_by(Commitment.due.nulls_last(), Commitment.created_at)
-    ).all()
-    tasks = db.scalars(
-        select(Task)
-        .where(Task.owner_id == owner_id, Task.status == "open")
-        .order_by(Task.created_at)
-    ).all()
 
     # 1. The people the owner names, with what their cards and lists hold.
+    # Names, titles and promise text are sealed, so they're matched in code
+    # over a bounded read.
     people = [
         p
         for p in db.scalars(
             select(Person)
             .where(Person.owner_id == owner_id, Person.status == "known")
             .order_by(Person.created_at)
+            .limit(SCAN)
         ).all()
         if _named(text, p.name)
     ][:MAX_PEOPLE]
+    if people:
+        theirs = db.scalars(
+            select(Commitment)
+            .where(
+                Commitment.owner_id == owner_id,
+                Commitment.status.in_(("open", "suggested")),
+            )
+            .order_by(Commitment.due.nulls_last(), Commitment.created_at)
+            .limit(SCAN)
+        ).all()
+        tasks = db.scalars(
+            select(Task)
+            .where(Task.owner_id == owner_id, Task.status == "open")
+            .order_by(Task.created_at)
+            .limit(SCAN)
+        ).all()
     for person in people:
         before = len(out)
-        add(f"person:{person.id}", f"{person.name} is in People")
+        add(f"person:{person.id}", f"{person.name} is in People", ok=True)
         for fact in db.scalars(
             select(PersonFact)
             .where(
@@ -176,81 +266,129 @@ def owner_facts(
                 PersonFact.status == "accepted",
             )
             .order_by(PersonFact.created_at)
+            .limit(PER_PERSON)
         ).all():
             if len(out) - before < PER_PERSON:
-                add(f"fact:{fact.id}", fact_line(fact, person.name))
-        for c in commitments:
+                add(
+                    f"fact:{fact.id}",
+                    fact_line(fact, person.name),
+                    ok=True,
+                    inbox=_from_inbox(fact.source_ref, fact.task_id, seen),
+                )
+        for c in theirs:
             if len(out) - before < PER_PERSON and (
                 c.person_id == person.id or _named(fold(c.who or ""), person.name)
             ):
-                add(f"commitment:{c.id}", commitment_line(c))
+                add_commitment(c)
         for t in tasks:
             if (
                 len(out) - before < PER_PERSON
                 and t.id != task_id
                 and _named(fold(t.title), person.name)
             ):
-                add(f"task:{t.id}", f"Open task: {t.title}")
+                add(f"task:{t.id}", f"Open task: {t.title}", ok=True)
+
+    start, end = today - timedelta(days=PAST_DAYS), today + timedelta(days=AHEAD_DAYS)
+    first = datetime.combine(today, time.min, zone)
 
     # 2. Open promises and reminders in the window, then those waiting.
-    start, end = today - timedelta(days=PAST_DAYS), today + timedelta(days=AHEAD_DAYS)
-    for c in commitments:
-        if c.status == "open" and (c.due is None or start <= c.due <= end):
-            add(f"commitment:{c.id}", commitment_line(c))
-    for c in commitments:
-        if c.status == "suggested" and (c.due is None or start <= c.due <= end):
-            add(f"commitment:{c.id}", commitment_line(c))
+    if "promises" in wanted:
+        n = 0
+        for status in ("open", "suggested"):
+            for c in db.scalars(
+                select(Commitment)
+                .where(
+                    Commitment.owner_id == owner_id,
+                    Commitment.status == status,
+                    or_(Commitment.due.is_(None), Commitment.due.between(start, end)),
+                )
+                .order_by(Commitment.due.nulls_last(), Commitment.created_at)
+                .limit(SECTION_MAX)
+            ).all():
+                if n < SECTION_MAX and add_commitment(c):
+                    n += 1
 
     # 3. The assistant's calendar and people's dates, over the next days.
-    first = datetime.combine(today, time.min, zone)
-    for event in db.scalars(
-        select(CalendarEvent)
-        .where(
-            CalendarEvent.owner_id == owner_id,
-            CalendarEvent.status.in_(("proposed", "confirmed")),
-            CalendarEvent.starts_at >= first,
-            CalendarEvent.starts_at < first + timedelta(days=AHEAD_DAYS),
-        )
-        .order_by(CalendarEvent.starts_at)
-    ).all():
-        add(f"event:{event.id}", event_line(event, zone))
-    names = {
-        p.id: p.name
-        for p in db.scalars(select(Person).where(Person.owner_id == owner_id)).all()
-    }
-    dated = []
-    for fact in db.scalars(
-        select(PersonFact).where(
-            PersonFact.owner_id == owner_id,
-            PersonFact.kind == "date",
-            PersonFact.status == "accepted",
-        )
-    ).all():
-        when = _next(fact, today)
-        if when is not None and when <= end:
-            dated.append((when, fact))
-    for _, fact in sorted(dated, key=lambda d: d[0]):
-        add(f"fact:{fact.id}", fact_line(fact, names.get(fact.person_id, "Someone")))
+    if "dates" in wanted:
+        n = 0
+        for event in db.scalars(
+            select(CalendarEvent)
+            .where(
+                CalendarEvent.owner_id == owner_id,
+                CalendarEvent.status.in_(("proposed", "confirmed")),
+                CalendarEvent.starts_at >= first,
+                CalendarEvent.starts_at < first + timedelta(days=AHEAD_DAYS),
+            )
+            .order_by(CalendarEvent.starts_at)
+            .limit(SECTION_MAX)
+        ).all():
+            if add(
+                f"event:{event.id}",
+                event_line(event, zone),
+                ok=event.status == "confirmed",
+                inbox=_from_inbox(event.source_ref, None, seen),
+            ):
+                n += 1
+        dated = []
+        for fact in db.scalars(
+            select(PersonFact)
+            .where(
+                PersonFact.owner_id == owner_id,
+                PersonFact.kind == "date",
+                PersonFact.status == "accepted",
+                PersonFact.month.is_not(None),
+            )
+            .limit(SCAN)
+        ).all():
+            when = _next(fact, today)
+            if when is not None and when <= end:
+                dated.append((when, fact))
+        dated.sort(key=lambda d: d[0])
+        names = {
+            p.id: p.name
+            for p in db.scalars(
+                select(Person).where(
+                    Person.owner_id == owner_id,
+                    Person.id.in_([f.person_id for _, f in dated[:SECTION_MAX]]),
+                )
+            ).all()
+        }
+        for _, fact in dated:
+            if n < SECTION_MAX and add(
+                f"fact:{fact.id}",
+                fact_line(fact, names.get(fact.person_id, "Someone")),
+                ok=True,
+                inbox=_from_inbox(fact.source_ref, fact.task_id, seen),
+            ):
+                n += 1
 
     # 4. What the inbox reader pulled out, open and in the window.
-    from_email = False
-    for item, email in db.execute(
-        select(EmailItem, EmailMessage)
-        .join(EmailMessage, EmailMessage.id == EmailItem.email_id)
-        .where(
-            EmailItem.owner_id == owner_id,
-            EmailMessage.owner_id == owner_id,
-            EmailItem.status == "open",
-            or_(
-                EmailItem.on_date.between(today - timedelta(days=INBOX_PAST_DAYS), end),
-                (EmailItem.on_date.is_(None))
-                & (EmailItem.kind == "order")
-                & (EmailItem.created_at >= first - timedelta(days=INBOX_PAST_DAYS)),
-            ),
-        )
-        .order_by(EmailItem.on_date.nulls_last(), EmailItem.created_at)
-    ).all():
-        if len(out) < MAX_LINES:
-            add(f"email_item:{item.id}", f"Inbox: {email_item_line(item, email)}")
-            from_email = True
-    return OwnerFacts(lines=tuple(out.items()), from_email=from_email)
+    if "inbox" in wanted:
+        for item, email in db.execute(
+            select(EmailItem, EmailMessage)
+            .join(EmailMessage, EmailMessage.id == EmailItem.email_id)
+            .where(
+                EmailItem.owner_id == owner_id,
+                EmailMessage.owner_id == owner_id,
+                EmailItem.status == "open",
+                or_(
+                    EmailItem.on_date.between(
+                        today - timedelta(days=INBOX_PAST_DAYS), end
+                    ),
+                    (EmailItem.on_date.is_(None))
+                    & (EmailItem.kind == "order")
+                    & (EmailItem.created_at >= first - timedelta(days=INBOX_PAST_DAYS)),
+                ),
+            )
+            .order_by(EmailItem.on_date.nulls_last(), EmailItem.created_at)
+            .limit(SECTION_MAX)
+        ).all():
+            add(
+                f"email_item:{item.id}",
+                f"Inbox: {email_item_line(item, email)}",
+                ok=True,
+                inbox=True,
+            )
+    return OwnerFacts(
+        lines=tuple(out.items()), from_email=tainted, settled=frozenset(settled)
+    )

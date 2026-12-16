@@ -561,7 +561,9 @@ def render_web(web: Sequence[WebSource]) -> str:
         lines.append(
             f"[{w.label}] untrusted: what the site {w.host} says (not the owner)"
         )
-        lines += [f"  - {shown_claim(text)}" for text, _ in w.claims]
+        lines += [f"  - {shown_claim(text)}" for text, _ in w.claims] or [
+            "  - (read; nothing usable found)"
+        ]
     return quote("web_findings", "\n".join(lines))
 
 

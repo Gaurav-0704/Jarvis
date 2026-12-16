@@ -295,8 +295,9 @@ def _research_ready(
 def web_sources(
     db: Session, owner_id: uuid.UUID, task_id: uuid.UUID
 ) -> list[WebSource]:
-    """The task's read pages with at least one claim, oldest first, as the
-    department sees them (``W1``...)."""
+    """The task's read pages, oldest first, as the department sees them
+    (``W1``...). A page with no usable claim is listed too (#640 review), so
+    the plan and the department know it was read; it gives nothing to cite."""
     rows = db.scalars(
         select(WebPage)
         .where(
@@ -312,15 +313,14 @@ def web_sources(
             (c["text"], c["quote"])
             for c in json.loads(r.reading or "{}").get("claims", [])
         )
-        if claims:
-            out.append(
-                WebSource(
-                    label=f"W{len(out) + 1}",
-                    source_id=f"web:{r.id}",
-                    host=host_of(r.url),
-                    claims=claims,
-                )
+        out.append(
+            WebSource(
+                label=f"W{len(out) + 1}",
+                source_id=f"web:{r.id}",
+                host=host_of(r.url),
+                claims=claims,
             )
+        )
     return out
 
 

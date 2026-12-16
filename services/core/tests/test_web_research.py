@@ -776,3 +776,55 @@ def test_pages_older_than_the_retention_period_are_purged(
             text("SELECT url FROM web_pages WHERE id = :i"), {"i": page_id}
         ).scalar_one()
     assert raw  # the record (sealed address) stays
+
+
+def test_a_read_page_with_no_claims_is_in_the_web_sources(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#640 review: listed (W1) with no claims, so it gives nothing to cite."""
+    owner, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        task = Task(owner_id=owner, title="Prices", status="open", ceo="business")
+        db.add(task)
+        db.flush()
+        card = approvals.propose(
+            db,
+            owner_id=owner,
+            actor="user:o",
+            action="web.fetch",
+            payload={"urls": ["https://site0.example/"]},
+            summary="Prices",
+            target="site0.example",
+            source_ref=None,
+            task_id=task.id,
+        )
+        for n, reading in enumerate(
+            [
+                json.dumps({"claims": []}),
+                "{}",
+                json.dumps({"claims": [{"text": "t", "quote": "q"}]}),
+            ]
+        ):
+            db.add(
+                WebPage(
+                    owner_id=owner,
+                    approval_id=card.id,
+                    task_id=task.id,
+                    position=n,
+                    url=f"https://site{n}.example/",
+                    status="fetched",
+                    read_status="read",
+                    reading=reading,
+                    text="x",
+                    chars=1,
+                    flags=[],
+                )
+            )
+        task_id = task.id
+    with Session(migrated_engine) as db:
+        web = web_research.web_sources(db, owner, task_id)
+    assert [(w.label, w.host, w.claims) for w in web] == [
+        ("W1", "site0.example", ()),
+        ("W2", "site1.example", ()),
+        ("W3", "site2.example", (("t", "q"),)),
+    ]

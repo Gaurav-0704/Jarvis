@@ -20,3 +20,15 @@ def test_review_296_the_department_sees_claims_only_never_quotes() -> None:
     assert '"' not in block and "<b>" not in block
     assert block.count("</web_findings>") == 1  # can't close the block early
     assert len(shown_claim("x" * 500)) == 200
+
+
+def test_a_read_page_with_nothing_usable_is_still_listed() -> None:
+    """#640 review: the department knows the page was read, and gets
+    nothing from it to cite."""
+    from jarvis_agents.strategy_research import WebSource, render_web
+
+    block = render_web(
+        [WebSource(label="W1", source_id="web:1", host="empty.example", claims=())]
+    )
+    assert "[W1] untrusted: what the site empty.example says" in block
+    assert "  - (read; nothing usable found)" in block

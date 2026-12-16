@@ -571,8 +571,9 @@ def _zone(name: str) -> ZoneInfo:
 def answers_only_from_records(
     result: DepartmentResult, records: Collection[str]
 ) -> bool:
-    """Whether every note in ``result`` cites only the owner's records
-    (the facts block), never the thread. Such notes answer a question
+    """Whether every note in ``result`` cites only the owner's settled
+    records (accepted or confirmed, from the facts block), never the thread
+    or a record still waiting to be accepted. Such notes answer a question
     about what the app holds (#619) and aren't saved."""
     notes = [i for i in result.items if i.kind is ItemKind.NOTE]
     return bool(notes) and all(
@@ -712,7 +713,9 @@ def _rounds(
     given_facts = _facts_for(run, plan.department, today, time_zone, scope, thread)
     facts = list(given_facts.lines)
     from_email = given_facts.from_email
-    records = {source for source, _ in facts}
+    # A Life Admin note may answer only from settled records: never from a
+    # suggested promise or a proposed event, which injected text can make.
+    records = given_facts.settled
     allowed = ALLOWED_KINDS.get(plan.department)
     if from_email:
         # A code-written marker: this task saw inbox-derived facts, so a
