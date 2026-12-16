@@ -597,16 +597,91 @@ def own_data(owner_text: str) -> str | None:
     return None
 
 
-# The default-deny check (#639 re-review): a keyword list of the owner's
-# data is easy to miss ("Alex ne kya email kiya", "what's on tomorrow").
-# So an answer stands only when the message reads as general AND asks about
-# nothing of the owner's own. A how-to framing wins over data words ("how
-# do I write a polite email to my boss") unless it asks for a stored fact.
-_HOW_TO = re.compile(
-    r"\bhow\s+(?:do|can|should|would|could)\s+(?:i|you|we|one)\b(?!\s+(?:have|owe))"
-    r"|\bhow\s+to\b|\b(?:best|good|right|easiest|fastest|cheapest)\s+(?:way|ways)\b"
-    r"|\btips?\s+(?:for|on|to)\b|\badvice\s+(?:for|on)\b|\bsteps\s+to\b"
+# The default-deny check (#639 reviews). A keyword list of the owner's data
+# is easy to miss ("Alex ne kya email kiya", "what's on tomorrow"), and a
+# question framing ("what is", "is there") says nothing about whose data it
+# asks for. So an answer stands only when the message reads as general AND
+# nothing in it points at the owner's life: no first person or possessive,
+# no time anchor, no data noun, no sender, no "can you check". Two framings
+# are general despite data words: advice on how to write or do something
+# ("how do I write a polite email to my boss"), unless it asks for a stored
+# fact or for something to be fetched; and a plain definition ("what is a
+# calendar invite").
+
+# A stored fact, a fetch or a look into what the assistant can see.
+_FETCH = re.compile(
+    r"\bhow\s+(?:much|many)\s+(?:do|did|have|had|will|is|are)\b"
+    r"|\b(?:balance|password|phone|number\s+for|address)\b"
+    r"|\bwhat'?s\s+on\b|\bwhat\s+is\s+on\b|\bam\s+i\s+(?:free|busy)\b"
+    r"|\b(?:did|has|have|does|is|was|will)\s+(?!it\b|there\b|that\b|this\b|the\b|a\b"
+    r"|an\b|you\b|they\b|people\b|anyone\b|someone\b)\w+\s+(?:send|sent|e-?mail\w*"
+    r"|write|wrote|text\w*|call\w*|repl\w*|cancel\w*|say|said|come|coming|leave"
+    r"|left|book\w*|pay|paid|ask\w*|want|need|like)\b"
+    r"|\bwhat\s+did\s+\w+\s+(?:send|say|e-?mail|write|text)\b"
+    r"|\b(?:did|have)\s+i\s+(?:pay|paid|book|booked|reply|replied|send|sent)\b"
+    r"|\bcan\s+you\s+(?:check|see|read|look|find|access|open|pull|show|get|search)\b"
+    r"|\bhow\s+can\s+you\s+(?:check|see|read|look|find|access|open)\b"
+    r"|\bwhat\s+(?:do|can)\s+you\s+(?:have|know|see)\b"
+    r"|\bdo\s+you\s+(?:have|see|know)\s+(?:my|any|anything|what|about)\b"
+    r"|\b(?:find|check|look\s+up|look\s+at|see|show|list|pull\s+up|search|read)"
+    r"\s+(?:me\s+)?(?:my|what|who|when|whether|any|anything|everything|all\s+my"
+    r"|for\s+(?:my|any)|the\s+(?:e-?mails?|messages?|bills?|invoices?|inbox))\b"
 )
+# The owner's own dated plans: advice for them needs their data (flights,
+# bookings, the calendar), so it is a task, not general (#619).
+_OWN_PLAN = re.compile(
+    r"\b(?:my|our)\s+(?:\w+\s+)?(?:trip|travel|flight|move|wedding|meeting"
+    r"|appointment|interview|week|weekend|schedule|calendar|party|exam|holiday)s?\b"
+    r"|\b(?:next|this|coming|last)\s+(?:week|weekend|month)\b"
+)
+# A sender or author named: "from Priya", "by acme". Not a language, a
+# number or a common phrase ("from scratch", "by hand").
+_SENDER = re.compile(
+    r"\b(?:from|by)\s+(?!(?:the|a|an|my|your|scratch|home|here|there|now|then|far"
+    r"|hand|car|train|bus|air|plane|road|rail|sea|default|heart|memory|time|day"
+    r"|night|english|hindi|telugu|tamil|kannada|marathi|bengali|urdu|french"
+    r"|spanish|german|italian|japanese|chinese|arabic|russian|portuguese"
+    r"|celsius|fahrenheit|miles?|km|kilometers?|feet|inches|pounds|kg|dollars?"
+    r"|rupees?|euros?)\b)[a-z][\w-]*"
+)
+_DAYS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+# A time anchor: the owner's day, not a fact about the world.
+_TIME = re.compile(
+    rf"\b(?:today|tonight|tomorrow|yesterday|due|upcoming|coming\s+up|happening"
+    rf"|(?:this|next|last)\s+(?:week|weekend|month|year)|{_DAYS}"
+    r"|kal|aaj|parso|repu|ivala|ninna)\b"
+    r"|\bon\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\b|\bon\s+\d{4}-\d{2}-\d{2}\b"
+)
+# A kind of record the owner keeps or receives.
+_DATA = re.compile(
+    r"\b(?:e-?mail\w*|mails?|inbox|gmail|messages?|texts?|bills?|invoices?"
+    r"|payments?|savings|balance|accounts?|flights?|bookings?|reservations?"
+    r"|meetings?|appointments?|events?|schedule|calend[ae]rs?|agenda|birthdays?"
+    r"|anniversar\w*|phone|numbers?|address|contacts?|reminders?|tasks?"
+    r"|promises?|orders?|deliver\w*|parcels?|package)\b"
+)
+# Money, the owner's: answered with the fixed "no banks" reply (rule 2).
+_MONEY = re.compile(
+    r"\b(?:bills?|savings|balance|bank|accounts?|paise|paisa|pais[ae]|rupees?"
+    r"|salary|spend\w*|spent|money|cash|cards?|loans?|emi|invoices?|payments?"
+    r"|kharch\w*|udhaar|dabbu|dabbulu)\b"
+)
+# Advice on writing or doing something: general even about the owner's
+# boss or money, unless it fetches or checks (owner checks run first).
+_ADVICE = re.compile(
+    r"^\W*(?:(?:hey|hi|ok|okay|please|so)\b[\s,!.]*)*(?:"
+    r"how\s+(?:do|can|should|would|could)\s+(?:i|we|one|you)\s+(?:politely\s+)?"
+    r"(?:write|draft|word|phrase|ask|say|tell|reply|respond|apologi[sz]e|thank"
+    r"|decline|start|begin|end|structure|introduce|negotiate|prepare|manage|save"
+    r"|budget|learn|improve|deal|handle|cope|stop|make|cook|clean|plan|choose"
+    r"|pick|organi[sz]e|remember|study|practi[sc]e)\b"
+    r"|how\s+to\b"
+    r"|(?:what(?:'s|s|\s+is|\s+are)\s+(?:the|a|some)\s+)?(?:best|good|right"
+    r"|easiest|fastest|cheapest|simplest)\s+ways?\s+to\b"
+    r"|(?:any\s+)?tips?\s+(?:for|on|to)\b|advice\s+(?:for|on)\b)"
+)
+# A plain definition: "what is a calendar invite".
+_DEFINE = re.compile(r"^\W*(?:what(?:'s|s|\s+is)|define)\s+an?\s+[a-z][\w\s-]*?\W*$")
 _GENERAL = re.compile(
     r"^\W*(?:(?:hey|hi|ok|okay|please|so)\b[\s,!.]*)*(?:"
     r"what\s+(?:is|are|was|were|does|do\s+you\s+call)\b|what's\b|whats\b"
@@ -615,22 +690,6 @@ _GENERAL = re.compile(
     r"|how\s+(?:does|do\s+you|is|are|was|many|much\s+is|long|far|old|big)\b"
     r"|define\b|explain\b|translate\b|convert\b|calculate\b|tell\s+me\s+about\b"
     r"|can\s+you\s+explain\b|is\s+(?:it|there|a|an|the)\b|what\s+time\b)"
-)
-# A specific fact of the owner's life, even under a general framing.
-_STORED_FACT = re.compile(
-    r"\bhow\s+(?:much|many)\s+(?:do|did|have|had|will)\s+(?:i|we)\b"
-    r"|\b(?:balance|phone\s+number|number\s+for|address\s+of|password)\b"
-    r"|\bwhat'?s\s+on\b|\bwhat\s+is\s+on\b|\bam\s+i\s+(?:free|busy)\b"
-    r"|\b(?:did|have|has)\s+\w+\s+(?:send|sent|email|emailed|write|wrote|text|"
-    r"texted|call|called|reply|replied)\b|\bwhat\s+did\s+\w+\s+(?:send|say|email|write)\b"
-    r"|\b(?:did|have)\s+i\s+(?:pay|paid|book|booked|reply|replied|send|sent)\b"
-)
-# The owner's own dated plans: how-to advice for them needs their data
-# (flights, bookings, the calendar), so it is a task, not general (#619).
-_OWN_PLAN = re.compile(
-    r"\b(?:my|our)\s+(?:\w+\s+)?(?:trip|travel|flight|move|wedding|meeting"
-    r"|appointment|interview|week|weekend|schedule|calendar|party|exam|holiday)s?\b"
-    r"|\b(?:next|this|coming)\s+(?:week|weekend|month)\b"
 )
 # The owner's own: first person and possessives in English, Hindi and
 # Telugu (romanised and native script).
@@ -641,11 +700,11 @@ _OWNERS = re.compile(
     r"|मेरा|मेरे|मेरी|मुझे|मैं|हम|हमारा|हमारे|हमारी|अपना|अपने|अपनी"
     r"|నా|నాకు|నేను|మా|మాకు|మన"
 )
-# A person the owner names: "Sam's", "Rahul's" with any apostrophe
-# (not "What's", "It's").
-_NAMED = re.compile(
-    r"\b(?!(?:What|That|It|There|Here|Who|Where|How|Let|He|She|Today|Now)['\u2019]s\b)"
-    r"[A-Z][a-z]+['\u2019]s\b"
+# Someone's: "priya's", "mom's" (folded text, so any apostrophe and case),
+# not a contraction ("what's", "it's").
+_POSSESSIVE = re.compile(
+    r"\b(?!(?:what|that|it|there|here|who|where|how|let|he|she|when|why|today"
+    r"|now|everyone|one|nobody|somebody|world|earth|year|week|day)'s\b)\w+'s\b"
 )
 
 
@@ -656,13 +715,20 @@ def general_ok(owner_text: str) -> bool:
     if not plain_owner_text(owner_text):
         return False  # pasted material is the owner's own
     text = fold(_lines(owner_text))
-    if _STORED_FACT.search(text) or _OWN_PLAN.search(text):
+    if _FETCH.search(text) or _OWN_PLAN.search(text) or _SENDER.search(text):
         return False
-    if _HOW_TO.search(text):
+    if _ADVICE.search(text):
         return True
-    if not _GENERAL.search(text):
+    if _OWNERS.search(text) or _POSSESSIVE.search(text) or _TIME.search(text):
         return False
-    return not (_OWNERS.search(text) or _NAMED.search(owner_text))
+    if _DEFINE.match(text):
+        return True
+    return not _DATA.search(text) and bool(_GENERAL.search(text))
+
+
+def money_ask(owner_text: str) -> bool:
+    """Whether a message that isn't general asks about the owner's money."""
+    return bool(_MONEY.search(fold(owner_text)))
 
 
 def general_only(
@@ -680,7 +746,7 @@ def general_only(
     if not decision.general or general_ok(owner_text):
         return decision
     what = own_data(owner_text)
-    if what == "money":
+    if what == "money" or money_ask(owner_text):
         return replace(decision, reply=NO_MONEY, general=False)
     words = " ".join(owner_text.split())
     title = (

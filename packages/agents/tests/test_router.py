@@ -553,6 +553,44 @@ BYPASSES = [
     "When is Sam\u2019s birthday?",
     "What's the best way to get ready for my trip next week?",
     "How should I plan my week?",
+    # Second re-review: a question framing doesn't make it general.
+    "which bills are due",
+    "how much is in savings",
+    "what is priya's email",
+    "whats alex's address",
+    "what is alex's phone",
+    "when is mom's birthday",
+    "is there a meeting today",
+    "what time is the flight",
+    "who is free friday",
+    "what's happening tomorrow",
+    "translate the email from priya",
+    "explain the invoice from acme",
+    "is there anything from Priya",
+    "why did alex cancel",
+    "how can you check my inbox",
+    "how do I find what alex emailed",
+    "balance?",
+    "paise kitne bache",
+    "what's dad's number",
+    "when is the dentist appointment",
+    "where is the party on saturday",
+    "is there an email from the bank",
+    "what did priya send",
+    "what do you know about my week",
+    "can you see my calendar",
+    "who sent the invoice",
+    "what is on monday",
+    "any messages from rahul",
+    "how many emails today",
+    "explain the bill from airtel",
+    "is the flight on time",
+    "what's due this week",
+    "where is my parcel",
+    "when does the order arrive",
+    "is sam coming tonight",
+    "what time is the meeting with alex",
+    "has the payment gone through",
 ]
 
 
@@ -574,6 +612,17 @@ def test_an_answer_about_the_owner_never_stands(text: str) -> None:
         "What's a good way to plan a week of meals?",
         "Explain how compound interest works.",
         "What does 'ephemeral' mean?",
+        "what is a calendar invite",
+        "what is an invoice",
+        "Translate 'good morning' into Telugu",
+        "how to check if a number is prime",
+        "Who wrote Hamlet?",
+        "Why is the sky blue?",
+        "What is 15% of 240?",
+        "Convert 30 celsius to fahrenheit",
+        "How many days are in a leap year?",
+        "When did World War 2 end?",
+        "What is a good name for a bakery?",
     ],
 )
 def test_a_general_question_keeps_its_answer(text: str) -> None:
@@ -581,6 +630,15 @@ def test_a_general_question_keeps_its_answer(text: str) -> None:
     assert general_ok(text)
     d = general_only(_general("A general answer."), text)
     assert d.general and d.reply.endswith(GENERAL_NOTE)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["which bills are due", "how much is in savings", "balance?", "paise kitne bache"],
+)
+def test_a_question_about_the_owners_money_gets_the_bank_refusal(text: str) -> None:
+    d = general_only(_general("A general answer."), text)
+    assert d.reply == NO_MONEY and not d.general
 
 
 def test_money_advice_is_not_the_bank_refusal() -> None:
