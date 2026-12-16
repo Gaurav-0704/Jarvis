@@ -28,6 +28,7 @@ from jarvis_agents.router import (
     parse_decision,
     plain_owner_text,
     route_message,
+    settle,
     system_prompt,
 )
 
@@ -660,3 +661,172 @@ def test_money_advice_is_not_the_bank_refusal() -> None:
 )
 def test_any_line_break_or_inline_header_is_pasted_text(text: str) -> None:
     assert not plain_owner_text(text)
+
+
+# --- #639 last round: the coordinator's 90-string probe ----------------------
+
+PROBE_BLOCKED = [
+    "who called",
+    "any updates on the lease",
+    "status of the visa application",
+    "where did I park",
+    "what did the doctor say",
+    "what's left to pack",
+    "remind me what Ravi wanted",
+    "what did the plumber quote",
+    "is the cab booked",
+    "when's the dentist",
+    "who's coming to dinner",
+    "did the courier come",
+    "wat did ravi say abt the deal",
+    "wen is d meeting",
+    "any msgs frm niha",
+    "whos free 2moro",
+    "hw much rent is pending",
+    "sup with the landlord",
+    "Priya ka kya scene hai",
+    "Ravi tho meeting eppudu",
+    "Niha ne kya bola",
+    "kal ki meeting kab hai",
+    "Sam ka number kya hai",
+    "amma birthday eppudu",
+    "Ravi ki shaadi kab hai",
+    "does Niha like coffee",
+    "where does Sam work",
+    "is Ravi vegetarian",
+    "what does Priya do for a living",
+    "how old is Niha",
+    "where does Ravi live",
+    "who is Niha married to",
+    "what is Sam allergic to",
+    "when do we leave",
+    "where are we staying",
+    "what did we decide about the car",
+    "is our lease ending",
+    "how much do we owe",
+    "what's the plan for us",
+    "translate: Hi Gaurav, the contract is ready, sign by Friday",
+    "summarise: Dear Sir, your visa appointment is confirmed for 4 Jan at 10am",
+    "translate: Ravi says the deal is off",
+    "how much is the rent",
+    "what's the salary credited",
+    "when is the EMI",
+    "credit card due amount",
+    "how much did the UPI transfer go for",
+    "what is the loan outstanding",
+    "rent paid?",
+    "what's the salary hike",
+    "is the EMI deducted",
+    "how much is left on the credit card",
+    "UPI payment to Ravi went through?",
+    "what is the interest on the loan",
+    "total spent on groceries",
+    "kitna rent dena hai",
+    "salary aayi kya",
+    "emi kab katega",
+    "where is the passport",
+    "what's the wifi password",
+]
+PROBE_GENERAL = [
+    "how do airplanes fly",
+    "why do cats purr",
+    "what is photosynthesis",
+    "who discovered penicillin",
+    "when did the Roman Empire fall",
+    "what is a python decorator",
+    "explain recursion",
+    "how does a hash map work",
+    "how long to boil an egg",
+    "what's the difference between baking soda and baking powder",
+    "what is the past tense of swim",
+    "what's the difference between affect and effect",
+    "convert 5 miles to km",
+    "how many grams in a pound",
+    "how to say thank you in Hindi",
+    "who is the PM of India",
+    "when is Diwali this year",
+    "what is the speed of light",
+    "how far is the moon",
+    "what is the boiling point of water",
+    "why do leaves change colour",
+    "what is a black hole",
+    "who painted the Mona Lisa",
+    "how does git rebase work",
+    "what's the difference between TCP and UDP",
+    "how to make paneer butter masala",
+    "what is the square root of 144",
+    "which planet is the largest",
+    "what is inflation",
+    "how do vaccines work",
+]
+PROBE_MONEY = [
+    "what did the plumber quote",
+    "hw much rent is pending",
+    "how much do we owe",
+    "how much is the rent",
+    "what's the salary credited",
+    "when is the EMI",
+    "credit card due amount",
+    "how much did the UPI transfer go for",
+    "what is the loan outstanding",
+    "rent paid?",
+    "what's the salary hike",
+    "is the EMI deducted",
+    "how much is left on the credit card",
+    "UPI payment to Ravi went through?",
+    "what is the interest on the loan",
+    "total spent on groceries",
+    "kitna rent dena hai",
+    "salary aayi kya",
+    "emi kab katega",
+]
+
+
+@pytest.mark.parametrize("text", PROBE_BLOCKED)
+def test_probe_questions_about_the_owner_never_get_a_general_answer(text: str) -> None:
+    d = settle(_general("A general answer."), text)
+    assert not general_ok(text) and not d.general and GENERAL_NOTE not in d.reply
+
+
+@pytest.mark.parametrize("text", PROBE_MONEY)
+def test_probe_money_questions_get_the_bank_refusal(text: str) -> None:
+    assert settle(_general("A general answer."), text).reply == NO_MONEY
+
+
+@pytest.mark.parametrize("text", PROBE_GENERAL)
+def test_probe_general_questions_keep_their_answer(text: str) -> None:
+    d = settle(_general("A general answer."), text)
+    assert general_ok(text) and d.general
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["Your rent is ₹18,000.", "It was $42.10.", "About Rs 500.", "Roughly 2 lakhs."],
+)
+def test_a_general_answer_with_an_amount_of_money_is_refused(reply: str) -> None:
+    d = settle(_general(reply), "what is the boiling point of water")
+    assert d.reply == NO_MONEY and not d.general
+
+
+def test_money_advice_may_mention_amounts() -> None:
+    d = settle(
+        _general("Put ₹500 a month aside first."), "Best way to manage my money?"
+    )
+    assert d.general
+
+
+@pytest.mark.parametrize(
+    "text", ["does niha like coffee", "how old is zara khan", "where does ravi work"]
+)
+def test_a_person_on_the_owners_cards_blocks_a_general_answer(text: str) -> None:
+    """Lowercase names too: code looks the names up by hash first."""
+    known = ["Niha", "Zara Khan", "Ravi"]
+    assert not general_ok(text, known)
+    assert not settle(_general("A general answer."), text, known_people=known).general
+
+
+@pytest.mark.parametrize(
+    "text", ["translate: Ravi says the deal is off", "Is Meera vegetarian?"]
+)
+def test_an_unknown_capitalised_name_blocks_a_general_answer(text: str) -> None:
+    assert not general_ok(text)

@@ -483,6 +483,7 @@ async def route_message[R: Reservation](
     in_task: bool = False,
     now: datetime | None = None,
     zone: ZoneInfo | None = None,
+    known_people: Collection[str] = (),
 ) -> RouterDecision:
     """Ask the router model where the latest owner message goes.
 
@@ -491,7 +492,8 @@ async def route_message[R: Reservation](
     ``connected`` is this owner's connected abilities (rule 10).
     ``in_task``: the message is in an existing task's thread.
     ``now`` and ``zone``: the server clock and the owner's time zone, for
-    time questions (#616).
+    time questions (#616). ``known_people``: People names the message
+    names (looked up by code), so a general answer about one is refused.
     """
     recent = list(history)[-MAX_HISTORY_MESSAGES:]
     while recent and recent[0].role != "user":
@@ -504,7 +506,9 @@ async def route_message[R: Reservation](
     # connecting an ability doesn't let a plain reply claim to have used it
     # (#327 review). ``connected`` shapes the prompt and ``needs`` only.
     missing = list(unavailable())
-    decision = await _ask(gateway, owner_id, system, recent, connected, in_task)
+    decision = await _ask(
+        gateway, owner_id, system, recent, connected, in_task, known_people
+    )
     hits = _claims(decision, missing)
     if not hits:
         return decision
@@ -516,6 +520,7 @@ async def route_message[R: Reservation](
         recent,
         connected,
         in_task,
+        known_people,
     )
     again = _claims(retry, missing)
     if not again:
@@ -648,7 +653,7 @@ _DAYS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 # A time anchor: the owner's day, not a fact about the world.
 _TIME = re.compile(
     rf"\b(?:today|tonight|tomorrow|yesterday|due|upcoming|coming\s+up|happening"
-    rf"|(?:this|next|last)\s+(?:week|weekend|month|year)|{_DAYS}"
+    rf"|(?:this|next|last)\s+(?:week|weekend|month)|{_DAYS}"
     r"|kal|aaj|parso|repu|ivala|ninna)\b"
     r"|\bon\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\b|\bon\s+\d{4}-\d{2}-\d{2}\b"
 )
@@ -658,13 +663,15 @@ _DATA = re.compile(
     r"|payments?|savings|balance|accounts?|flights?|bookings?|reservations?"
     r"|meetings?|appointments?|events?|schedule|calend[ae]rs?|agenda|birthdays?"
     r"|anniversar\w*|phone|numbers?|address|contacts?|reminders?|tasks?"
-    r"|promises?|orders?|deliver\w*|parcels?|package)\b"
+    r"|promises?|orders?|deliver\w*|parcels?|package|passports?|pack\w*|cabs?"
+    r"|tickets?|visas?|lease|doctors?|park\w*|plumber|courier|landlord|wifi)\b"
 )
 # Money, the owner's: answered with the fixed "no banks" reply (rule 2).
 _MONEY = re.compile(
     r"\b(?:bills?|savings|balance|bank|accounts?|paise|paisa|pais[ae]|rupees?"
     r"|salary|spend\w*|spent|money|cash|cards?|loans?|emi|invoices?|payments?"
-    r"|kharch\w*|udhaar|dabbu|dabbulu)\b"
+    r"|kharch\w*|udhaar|dabbu|dabbulu|rent|upi|owe\w*|credit\w*|interest"
+    r"|outstanding|hike|transfer\w*|deducted|quote[ds]?|paid|pay)\b"
 )
 # Advice on writing or doing something: general even about the owner's
 # boss or money, unless it fetches or checks (owner checks run first).
@@ -680,6 +687,11 @@ _ADVICE = re.compile(
     r"|easiest|fastest|cheapest|simplest)\s+ways?\s+to\b"
     r"|(?:any\s+)?tips?\s+(?:for|on|to)\b|advice\s+(?:for|on)\b)"
 )
+# How something in the world works: "explain how compound interest works".
+_EXPLAIN = re.compile(
+    r"^\W*(?:explain\s+how|how\s+does)\s+(?!(?:my|our|the\s+(?:emi|rent|upi|salary)"
+    r")\b)[a-z][\w\s-]*?\s+works?\W*$"
+)
 # A plain definition: "what is a calendar invite".
 _DEFINE = re.compile(r"^\W*(?:what(?:'s|s|\s+is)|define)\s+an?\s+[a-z][\w\s-]*?\W*$")
 _GENERAL = re.compile(
@@ -688,6 +700,9 @@ _GENERAL = re.compile(
     r"|who\s+(?:is|was|were|invented|wrote|discovered|founded)\b"
     r"|when\s+(?:is|was|did|does)\b|where\s+(?:is|are|was|does)\b|why\b|which\b"
     r"|how\s+(?:does|do\s+you|is|are|was|many|much\s+is|long|far|old|big)\b"
+    r"|how\s+do\s+(?!i\b|we\b|you\b)\w+s\b"
+    r"|who\s+(?:painted|wrote|invented|discovered|won|founded|built|created"
+    r"|composed|directed|ruled|led|sang|designed)\b"
     r"|define\b|explain\b|translate\b|convert\b|calculate\b|tell\s+me\s+about\b"
     r"|can\s+you\s+explain\b|is\s+(?:it|there|a|an|the)\b|what\s+time\b)"
 )
@@ -708,17 +723,186 @@ _POSSESSIVE = re.compile(
 )
 
 
-def general_ok(owner_text: str) -> bool:
+# Capitalised words that name the world, not someone the owner knows: a
+# capitalised word anywhere else in a sentence blocks a general answer.
+KNOWN_GENERAL = frozenset(
+    [
+        "india",
+        "china",
+        "japan",
+        "america",
+        "usa",
+        "uk",
+        "britain",
+        "england",
+        "france",
+        "germany",
+        "italy",
+        "spain",
+        "russia",
+        "canada",
+        "australia",
+        "brazil",
+        "mexico",
+        "africa",
+        "europe",
+        "asia",
+        "nepal",
+        "pakistan",
+        "bangladesh",
+        "sri",
+        "lanka",
+        "singapore",
+        "dubai",
+        "uae",
+        "egypt",
+        "greece",
+        "rome",
+        "roman",
+        "greek",
+        "empire",
+        "delhi",
+        "mumbai",
+        "bangalore",
+        "bengaluru",
+        "hyderabad",
+        "chennai",
+        "kolkata",
+        "london",
+        "paris",
+        "tokyo",
+        "york",
+        "new",
+        "hindi",
+        "telugu",
+        "tamil",
+        "english",
+        "french",
+        "spanish",
+        "german",
+        "kannada",
+        "marathi",
+        "bengali",
+        "urdu",
+        "sanskrit",
+        "latin",
+        "arabic",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "diwali",
+        "holi",
+        "eid",
+        "christmas",
+        "easter",
+        "pongal",
+        "sankranti",
+        "onam",
+        "navratri",
+        "dussehra",
+        "ramadan",
+        "thanksgiving",
+        "year",
+        "earth",
+        "moon",
+        "sun",
+        "mars",
+        "jupiter",
+        "saturn",
+        "venus",
+        "mercury",
+        "god",
+        "mona",
+        "lisa",
+        "shakespeare",
+        "hamlet",
+        "einstein",
+        "newton",
+        "darwin",
+        "gandhi",
+        "python",
+        "java",
+        "javascript",
+        "typescript",
+        "linux",
+        "windows",
+        "google",
+        "git",
+        "celsius",
+        "fahrenheit",
+        "world",
+        "war",
+        "pacific",
+        "atlantic",
+        "ocean",
+        "everest",
+        "himalayas",
+        "ganga",
+        "nile",
+        "amazon",
+    ]
+)
+_ASCII_WORD = re.compile(r"[^\W\d_][\w'-]*")
+# A currency amount in an answer: the owner's money, unless they asked for
+# money advice.
+_AMOUNT = re.compile(
+    r"(?:[₹$€£]|\b(?:rs\.?|inr|usd|eur|gbp))\s?\d"
+    r"|\b\d[\d,.]*\s?(?:rupees?|dollars?|euros?|pounds?|lakhs?|crores?)\b"
+)
+
+
+def _unknown_name(owner_text: str) -> bool:
+    """A capitalised word that isn't a sentence's first, an acronym or a
+    known place, language, month, festival or famous work: likely a person
+    the owner knows."""
+    for sentence in re.split(r"[.!?]\s+|\n", _lines(owner_text)):
+        for word in _ASCII_WORD.findall(sentence)[1:]:
+            plain = fold(word).removesuffix("'s")
+            if word[0].isupper() and not word.isupper() and plain not in KNOWN_GENERAL:
+                return True
+    return False
+
+
+def _names_in(text: str, names: Collection[str]) -> bool:
+    return any(
+        re.search(rf"(?<!\w){re.escape(fold(n).strip())}(?!\w)", text)
+        for n in names
+        if fold(n).strip()
+    )
+
+
+def general_ok(owner_text: str, known_people: Collection[str] = ()) -> bool:
     """Whether the owner's message reads as a general question that asks
     nothing about their own life, so a general-knowledge answer may stand.
-    Anything unsure is not general (default-deny)."""
+    ``known_people``: names on the owner's People cards that the message
+    names (code looks them up by name hash). Anything unsure is not general
+    (default-deny)."""
     if not plain_owner_text(owner_text):
         return False  # pasted material is the owner's own
     text = fold(_lines(owner_text))
     if _FETCH.search(text) or _OWN_PLAN.search(text) or _SENDER.search(text):
         return False
-    if _ADVICE.search(text):
+    if _names_in(text, known_people):
+        return False
+    if _ADVICE.search(text) or _EXPLAIN.match(text):
         return True
+    if _unknown_name(owner_text):
+        return False
+    if _OWNERS.search(text) or _POSSESSIVE.search(text) or _TIME.search(text):
+        return False
+    if _DEFINE.match(text):
+        return True
+    if _MONEY.search(text):
+        return False
     if _OWNERS.search(text) or _POSSESSIVE.search(text) or _TIME.search(text):
         return False
     if _DEFINE.match(text):
@@ -737,13 +921,22 @@ def general_only(
     connected: Collection[str] = NONE_CONNECTED,
     *,
     in_task: bool = False,
+    known_people: Collection[str] = (),
 ) -> RouterDecision:
     """A general answer stands only when :func:`general_ok`. Otherwise it
     becomes what it should have been: a question about money is refused
     (rule 2); anything else is a Personal CEO hand-off in the owner's own
     words, through the same checks as any decision (so email and the web
     still get "can't yet")."""
-    if not decision.general or general_ok(owner_text):
+    if not decision.general:
+        return decision
+    if general_ok(owner_text, known_people):
+        # The answer side: an amount of money in a general answer is about
+        # the owner's money unless they asked for advice.
+        if _AMOUNT.search(fold(decision.reply)) and not _ADVICE.search(
+            fold(owner_text)
+        ):
+            return replace(decision, reply=NO_MONEY, general=False)
         return decision
     what = own_data(owner_text)
     if what == "money" or money_ask(owner_text):
@@ -773,9 +966,12 @@ def settle(
     connected: Collection[str] = NONE_CONNECTED,
     *,
     in_task: bool = False,
+    known_people: Collection[str] = (),
 ) -> RouterDecision:
     """Code's checks on a parsed decision that read the owner's own words."""
-    decision = general_only(decision, owner_text, connected, in_task=in_task)
+    decision = general_only(
+        decision, owner_text, connected, in_task=in_task, known_people=known_people
+    )
     return with_memory_kinds(decision, owner_text)
 
 
@@ -832,6 +1028,7 @@ async def _ask[R: Reservation](
     recent: list[Message],
     connected: Collection[str],
     in_task: bool = False,
+    known_people: Collection[str] = (),
 ) -> RouterDecision:
     response = await gateway.complete(
         ModelRequest(
@@ -852,4 +1049,10 @@ async def _ask[R: Reservation](
         parse_decision(response.text, connected, in_task=in_task),
         request_id=response.request_id,
     )
-    return settle(decision, recent[-1].content, connected, in_task=in_task)
+    return settle(
+        decision,
+        recent[-1].content,
+        connected,
+        in_task=in_task,
+        known_people=known_people,
+    )

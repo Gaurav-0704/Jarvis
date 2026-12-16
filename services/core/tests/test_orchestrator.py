@@ -501,6 +501,33 @@ def test_a_general_question_is_answered_and_labelled(
     assert (entry.details["route"], entry.details["general"]) == ("reply", True)
 
 
+def test_a_general_answer_about_someone_on_the_owners_cards_is_refused(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#639: code looks the owner's People names up by hash in the question
+    (lowercase too) and won't let a general answer about one of them stand.
+    Another owner's same-named card doesn't count (rule 10)."""
+    from jarvis_agents.router import GENERAL_NOTE
+    from jarvis_core import orchestrator, people
+
+    _install(
+        client,
+        FakeProvider(
+            script=[_decision(route="answer", reply="Yes, she loves coffee.")] * 2
+        ),
+    )
+    owner, h = _owner(migrated_engine, app_settings)
+    other, _ = _owner(migrated_engine, app_settings)
+    with Session(migrated_engine) as db, db.begin():
+        people.person_for(db, owner, "Niha", known=True)
+        people.person_for(db, other, "Zara", known=True)
+        assert orchestrator.people_named(db, owner, "does niha like coffee") == ["Niha"]
+        assert orchestrator.people_named(db, owner, "does zara like coffee") == []
+    _, reply = _post(client, h, "does niha like coffee")
+    assert GENERAL_NOTE not in reply["body"]
+    assert "Yes, she loves coffee" not in reply["body"]
+
+
 def test_hand_off_replies_are_written_by_code(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:

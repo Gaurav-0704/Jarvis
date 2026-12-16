@@ -24,7 +24,9 @@ message saved and adds a plain system note. Message text is never logged.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -34,7 +36,7 @@ import anyio.from_thread
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from jarvis_agents.abilities import NONE_CONNECTED
+from jarvis_agents.abilities import NONE_CONNECTED, fold
 from jarvis_agents.board import is_board_request
 from jarvis_agents.departments import Ceo
 from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
@@ -50,10 +52,12 @@ from jarvis_agents.router import (
 from jarvis_core import audit, gate
 from jarvis_core.audit import ref
 from jarvis_core.auth.service import Principal
+from jarvis_core.db import sealed
 from jarvis_core.db.models import (
     DEFAULT_ASSISTANT_NAME,
     GoogleConnection,
     Message,
+    Person,
     Task,
     UserSettings,
 )
@@ -123,6 +127,34 @@ def _history(
     return [
         ModelMessage(role="user" if m.role == "user" else "assistant", content=m.body)
         for m in reversed(rows)
+    ]
+
+
+MAX_NAME_GROUPS = 300
+
+
+def people_named(db: Session, owner_id: uuid.UUID, text: str) -> list[str]:
+    """The owner's People names that ``text`` names, by keyed name hash on
+    its word groups of one to three words (exact, owner-scoped, rule 10).
+    The router then refuses a general answer about one of them (#639)."""
+    words = [re.sub(r"'s$", "", w) for w in re.findall(r"[^\W\d_][\w'-]*", fold(text))]
+    groups = sorted(
+        {
+            " ".join(words[i : i + n])
+            for n in (1, 2, 3)
+            for i in range(len(words) - n + 1)
+        }
+    )[:MAX_NAME_GROUPS]
+    hashes = [h for g in groups for h in sealed.name_hashes(owner_id, g)]
+    if not hashes:
+        return []
+    return [
+        p.name
+        for p in db.scalars(
+            select(Person)
+            .where(Person.owner_id == owner_id, Person.name_hash.in_(hashes))
+            .limit(20)
+        ).all()
     ]
 
 
@@ -240,6 +272,7 @@ def respond(
     history = _history(db, owner_id, task_id)
     connected = connected_abilities(db, owner_id)
     zone = owner_zone(db, owner_id)
+    known = people_named(db, owner_id, user_message.body)
     db.commit()  # hold no transaction open during the model call
     try:
         decision: RouterDecision = anyio.from_thread.run(
@@ -252,6 +285,7 @@ def respond(
             task_id is not None,
             now,
             zone,
+            known,
         )
     except BudgetExceededError:
         return Turn([add("system", BUDGET_REACHED)])
@@ -320,6 +354,7 @@ async def _route(
     in_task: bool = False,
     now: datetime | None = None,
     zone: ZoneInfo | None = None,
+    known_people: Sequence[str] = (),
 ) -> RouterDecision:
     return await route_message(
         gateway,
@@ -330,6 +365,7 @@ async def _route(
         in_task=in_task,
         now=now,
         zone=zone,
+        known_people=known_people,
     )
 
 
