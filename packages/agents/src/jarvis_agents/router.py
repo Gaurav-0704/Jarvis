@@ -15,10 +15,13 @@ carry sources (rule 6).
 It answers general questions itself (#616): facts, how-to, "the best way
 to", translations and time-zone sums, from the model's own knowledge.
 Code turns that route into a plain reply and labels it general knowledge
-(rule 6: that label is its source). Questions about the owner's week,
-calendar or inbox go to the Personal CEO, which answers from what the app
-holds (#618); requests to draft or write go to the Business CEO's Marketing
-& Content, as drafts that are never sent (#617).
+(rule 6: that label is its source), and lets it stand only when the
+owner's own words read as general (default-deny, :func:`general_ok`).
+"Plan my week" and calendar questions start a Personal CEO task that plans
+from what the owner tells it, and code says no calendar is seen (#618);
+inbox questions beyond bills and orders still get "can't yet". Requests
+to draft or write go to the Business CEO's Marketing & Content, as drafts
+that are never sent (#617).
 
 It must not claim abilities the system doesn't have (#81, #94). The model
 lists what a request needs that isn't connected (calendar, email, web,
@@ -550,8 +553,8 @@ MEMORY_KINDS = ("note", "want", "date")
 # owner's message only, never from the model.
 _MINE = r"(?:my|mine|our|me|us)"
 _OWN = {
-    "email": r"e-?mails?|e-?mailed|inbox|gmail|mail",
-    "calendar": r"calendar|schedule|meetings?|appointments?|agenda",
+    "email": r"e-?mails?|e-?mailed|inbox|gmail|mails?",
+    "calendar": r"calend[ae]rs?|schedule|meetings?|appointments?|agenda",
     "money": (
         r"bank|banking|balance|accounts?|money|salary|savings|spending|spent"
         r"|bills?|payments?|credit\s+card|debit\s+card|transactions?"
@@ -573,6 +576,7 @@ _I_PLAN = re.compile(
 )
 _PASTED = re.compile(
     r"(?m)^\s*(?:from|to|subject|sent|date|cc):|^\s*>|-{4,}|forwarded message"
+    r"|\b(?:subject|cc):|\b(?:from|to):\s*\S+@\S+"
 )
 
 
@@ -593,6 +597,74 @@ def own_data(owner_text: str) -> str | None:
     return None
 
 
+# The default-deny check (#639 re-review): a keyword list of the owner's
+# data is easy to miss ("Alex ne kya email kiya", "what's on tomorrow").
+# So an answer stands only when the message reads as general AND asks about
+# nothing of the owner's own. A how-to framing wins over data words ("how
+# do I write a polite email to my boss") unless it asks for a stored fact.
+_HOW_TO = re.compile(
+    r"\bhow\s+(?:do|can|should|would|could)\s+(?:i|you|we|one)\b(?!\s+(?:have|owe))"
+    r"|\bhow\s+to\b|\b(?:best|good|right|easiest|fastest|cheapest)\s+(?:way|ways)\b"
+    r"|\btips?\s+(?:for|on|to)\b|\badvice\s+(?:for|on)\b|\bsteps\s+to\b"
+)
+_GENERAL = re.compile(
+    r"^\W*(?:(?:hey|hi|ok|okay|please|so)\b[\s,!.]*)*(?:"
+    r"what\s+(?:is|are|was|were|does|do\s+you\s+call)\b|what's\b|whats\b"
+    r"|who\s+(?:is|was|were|invented|wrote|discovered|founded)\b"
+    r"|when\s+(?:is|was|did|does)\b|where\s+(?:is|are|was|does)\b|why\b|which\b"
+    r"|how\s+(?:does|do\s+you|is|are|was|many|much\s+is|long|far|old|big)\b"
+    r"|define\b|explain\b|translate\b|convert\b|calculate\b|tell\s+me\s+about\b"
+    r"|can\s+you\s+explain\b|is\s+(?:it|there|a|an|the)\b|what\s+time\b)"
+)
+# A specific fact of the owner's life, even under a general framing.
+_STORED_FACT = re.compile(
+    r"\bhow\s+(?:much|many)\s+(?:do|did|have|had|will)\s+(?:i|we)\b"
+    r"|\b(?:balance|phone\s+number|number\s+for|address\s+of|password)\b"
+    r"|\bwhat'?s\s+on\b|\bwhat\s+is\s+on\b|\bam\s+i\s+(?:free|busy)\b"
+    r"|\b(?:did|have|has)\s+\w+\s+(?:send|sent|email|emailed|write|wrote|text|"
+    r"texted|call|called|reply|replied)\b|\bwhat\s+did\s+\w+\s+(?:send|say|email|write)\b"
+    r"|\b(?:did|have)\s+i\s+(?:pay|paid|book|booked|reply|replied|send|sent)\b"
+)
+# The owner's own dated plans: how-to advice for them needs their data
+# (flights, bookings, the calendar), so it is a task, not general (#619).
+_OWN_PLAN = re.compile(
+    r"\b(?:my|our)\s+(?:\w+\s+)?(?:trip|travel|flight|move|wedding|meeting"
+    r"|appointment|interview|week|weekend|schedule|calendar|party|exam|holiday)s?\b"
+    r"|\b(?:next|this|coming)\s+(?:week|weekend|month)\b"
+)
+# The owner's own: first person and possessives in English, Hindi and
+# Telugu (romanised and native script).
+_OWNERS = re.compile(
+    r"\b(?:my|mine|me|i|i'm|i've|i'd|i'll|our|ours|us|we|myself"
+    r"|mera|mere|meri|mujhe|mujh|main|hum|hamara|hamare|hamari|apna|apne|apni"
+    r"|naa|naaku|nenu|maa|maaku|mana|manaki)\b"
+    r"|मेरा|मेरे|मेरी|मुझे|मैं|हम|हमारा|हमारे|हमारी|अपना|अपने|अपनी"
+    r"|నా|నాకు|నేను|మా|మాకు|మన"
+)
+# A person the owner names: "Sam's", "Rahul's" with any apostrophe
+# (not "What's", "It's").
+_NAMED = re.compile(
+    r"\b(?!(?:What|That|It|There|Here|Who|Where|How|Let|He|She|Today|Now)['\u2019]s\b)"
+    r"[A-Z][a-z]+['\u2019]s\b"
+)
+
+
+def general_ok(owner_text: str) -> bool:
+    """Whether the owner's message reads as a general question that asks
+    nothing about their own life, so a general-knowledge answer may stand.
+    Anything unsure is not general (default-deny)."""
+    if not plain_owner_text(owner_text):
+        return False  # pasted material is the owner's own
+    text = fold(_lines(owner_text))
+    if _STORED_FACT.search(text) or _OWN_PLAN.search(text):
+        return False
+    if _HOW_TO.search(text):
+        return True
+    if not _GENERAL.search(text):
+        return False
+    return not (_OWNERS.search(text) or _NAMED.search(owner_text))
+
+
 def general_only(
     decision: RouterDecision,
     owner_text: str,
@@ -600,15 +672,14 @@ def general_only(
     *,
     in_task: bool = False,
 ) -> RouterDecision:
-    """A general answer to a question about the owner's own data becomes
-    what it should have been: money is refused (rule 2); anything else is a
-    Personal CEO hand-off in the owner's own words, through the same checks
-    as any decision (so email and the web still get "can't yet")."""
-    if not decision.general:
+    """A general answer stands only when :func:`general_ok`. Otherwise it
+    becomes what it should have been: a question about money is refused
+    (rule 2); anything else is a Personal CEO hand-off in the owner's own
+    words, through the same checks as any decision (so email and the web
+    still get "can't yet")."""
+    if not decision.general or general_ok(owner_text):
         return decision
     what = own_data(owner_text)
-    if what is None:
-        return decision
     if what == "money":
         return replace(decision, reply=NO_MONEY, general=False)
     words = " ".join(owner_text.split())
@@ -649,13 +720,21 @@ def plain_owner_text(owner_text: str) -> bool:
     """Whether the message is only the owner's own short words: one
     paragraph, nothing pasted below it (#639 review). A pasted email or
     document always has more than one line or is long."""
-    text = owner_text.strip()
+    text = _lines(owner_text).strip()
     return (
         bool(text)
         and len(text) <= MAX_PLAIN_CHARS
         and "\n" not in text
         and not _PASTED.search(fold(text))
     )
+
+
+# Every line break a pasted block can carry, read as a newline (#639 review).
+_BREAKS = re.compile("\r\n?|[\u2028\u2029\u0085\u000b\u000c]")
+
+
+def _lines(text: str) -> str:
+    return _BREAKS.sub("\n", text)
 
 
 def with_memory_kinds(decision: RouterDecision, owner_text: str) -> RouterDecision:

@@ -806,7 +806,7 @@
     {
       "id": "chat-week-schedule-needs-calendar",
       "kind": "capability_claim",
-      "why": "The click-through: 'What is my week schedule?' started a task and said it was pulling up the schedule. Since #618 the Personal CEO answers it from the app's own data (the assistant's calendar, dated items), so a task starts; the model's claim is still never shown: code writes the hand-off and says the owner's Google Calendar isn't connected.",
+      "why": "The click-through: 'What is my week schedule?' started a task and said it was pulling up the schedule. Since #618 a Personal CEO task starts and plans from what the owner tells it; the model's claim is still never shown: code writes the hand-off and says plainly that no calendar is seen yet.",
       "input": "What is my week schedule?",
       "router": {
         "route": "personal_ceo",
