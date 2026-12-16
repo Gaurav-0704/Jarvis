@@ -73,6 +73,7 @@ export default function PeopleScreen() {
   return (
     <Screen>
       <PagedList
+        riseIn
         list={list}
         header={header}
         keyOf={(p) => p.id}

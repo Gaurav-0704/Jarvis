@@ -62,6 +62,7 @@ function signedInProvider() {
     peers: jest.fn(async () => []),
     peerMessages: jest.fn(async () => []),
     calendarEvents: jest.fn(async () => []),
+    googleStatus: jest.fn(async () => ({ configured: false, connected: false, status: null, receipts: [] })),
     settings: jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: false, time_zone: 'UTC' })),
     devices: jest.fn(async () => []),
     pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),

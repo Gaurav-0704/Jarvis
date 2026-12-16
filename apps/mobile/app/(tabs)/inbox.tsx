@@ -5,14 +5,17 @@
  * row opens the email screen (with Draft a reply).
  */
 import { useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 
 import type { InboxEmail } from '@/api/client';
+import { useAuth } from '@/auth/AuthContext';
 import { Badge, Card, CardMeta, CardTitle } from '@/components/Card';
 import { useEmptyActions } from '@/components/emptyActions';
 import { PagedList } from '@/components/PagedList';
 import { Screen } from '@/components/Screen';
 import { closedLabel, itemLine } from '@/emailItems';
+import { isActive } from '@/google/access';
 import { formatDateTime } from '@/format';
 import { useTheme } from '@/theme';
 import { usePaged } from '@/usePaged';
@@ -44,7 +47,21 @@ export function subjectText(subject: string): string {
 
 export default function InboxScreen() {
   const router = useRouter();
+  const { call } = useAuth();
   const { openConnections } = useEmptyActions();
+  // Offer Connections only when Gmail isn't working (#645 review): with it
+  // connected, an empty Inbox just waits for the next check.
+  const [connected, setConnected] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    call((api) => api.googleStatus())
+      .then((s) => live && setConnected(isActive(s)))
+      // Status unknown: offer Connections, the way to check it.
+      .catch(() => live && setConnected(false));
+    return () => {
+      live = false;
+    };
+  }, [call]);
   const list = usePaged<InboxEmail, string>(
     'emails',
     async (api, cursor) => {
@@ -56,11 +73,16 @@ export default function InboxScreen() {
   return (
     <Screen>
       <PagedList
+        riseIn
         list={list}
         keyOf={(e) => e.id}
         emptyTitle="No emails yet"
-        emptyBody="Connect Gmail in Settings › Connections. Recent emails show up here after the next check."
-        emptyAction={openConnections}
+        emptyBody={
+          connected
+            ? 'Recent emails show up here after the next check.'
+            : 'Connect Gmail in Settings › Connections. Recent emails show up here after the next check.'
+        }
+        emptyAction={connected === false ? openConnections : undefined}
         render={(e) => (
           <EmailRow email={e} onOpen={() => router.push({ pathname: '/email/[id]', params: { id: e.id } })} />
         )}

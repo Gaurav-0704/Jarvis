@@ -333,6 +333,13 @@ describe('approvals list rules', () => {
     ).toBeTruthy();
   });
 
+  it('rule: approval rows never move or fade in, so a tap lands where the owner sees it (#648 review)', async () => {
+    const items = [card(), card({ id: 'a2', summary: 'Read 2 web pages' })];
+    await mount(<ApprovalsScreen />, { approvals: jest.fn(async () => ({ items, next_cursor: null })) });
+    await waitFor(() => expect(screen.getByText('Read 2 web pages')).toBeTruthy());
+    expect(screen.queryAllByTestId('rise-in', { includeHiddenElements: true })).toHaveLength(0);
+  });
+
   it('rule: a row opens the full card, and nothing else', async () => {
     const items = [card()];
     await mount(<ApprovalsScreen />, { approvals: jest.fn(async () => ({ items, next_cursor: null })) });

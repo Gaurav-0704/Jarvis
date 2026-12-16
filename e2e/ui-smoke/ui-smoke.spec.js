@@ -77,6 +77,9 @@ async function screen(view, name, body) {
     try {
       await body();
       await settle(page);
+      // Let cards finish rising in (slice 6: 8 x 30 ms stagger + 250 ms) so
+      // screenshots show the settled screen.
+      await page.waitForTimeout(MOTION_MS);
     } catch (e) {
       // The first line, and which locator failed (Playwright puts it below).
       const lines = String(e.message ?? e).split('\n');
@@ -131,6 +134,9 @@ function contrast(a, b) {
   const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m);
   return (x + 0.05) / (y + 0.05);
 }
+
+/** The longest entrance animation, with a margin (Phase 12 slice 6). */
+const MOTION_MS = 600;
 
 async function settle(page) {
   await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => undefined);
@@ -354,6 +360,27 @@ async function run(browser) {
       await expect(p.getByText(text).first()).toBeVisible();
     });
   }
+
+  // Motion (slice 6): the bar's pill sits on the open tab; under the
+  // browser's reduced-motion setting, cards are in place at once.
+  await screen(phone, 'motion', async () => {
+    await open(p, '/');
+    await expect(p.getByTestId('tab-pill')).toBeAttached();
+    await p.waitForTimeout(MOTION_MS);
+    const settled = await p.getByTestId('rise-in').first().evaluate((el) => getComputedStyle(el).opacity);
+    expect(settled).toBe('1');
+  });
+
+  await screen(phone, 'reduced-motion', async () => {
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    try {
+      await open(p, '/');
+      const now = await p.getByTestId('rise-in').first().evaluate((el) => getComputedStyle(el).opacity);
+      expect(now).toBe('1');
+    } finally {
+      await p.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+  });
 
   // Settings in groups (Phase 12 D9): the Guardian, then a page per group.
   await screen(phone, 'settings', async () => {

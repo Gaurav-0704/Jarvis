@@ -6,6 +6,8 @@ import { useRefreshOnFocus } from '@/refresh/useRefreshOnFocus';
 import { useTheme } from '@/theme';
 import type { Paged } from '@/usePaged';
 
+import { RiseIn } from '@/motion/RiseIn';
+
 import { EmptyState } from './EmptyState';
 import type { EmptyAction } from './EmptyState';
 
@@ -20,6 +22,13 @@ export interface PagedListProps<T> {
   header?: ReactElement;
   /** Reload when an email check finishes (#371): only lists showing what a check writes. */
   afterEmailCheck?: boolean;
+  /**
+   * Let the cards rise in on load (slice 6). Off by default: only for rows
+   * that open or show something. A row with an action (approve, reject,
+   * accept, discard, file) must not move under a finger or take a tap while
+   * still faint (#648 review).
+   */
+  riseIn?: boolean;
 }
 
 /**
@@ -36,6 +45,7 @@ export function PagedList<T>({
   emptyAction,
   header,
   afterEmailCheck = false,
+  riseIn = false,
 }: PagedListProps<T>) {
   const t = useTheme();
   const pull = usePullToRefresh(list.refresh, list.refreshing);
@@ -50,7 +60,10 @@ export function PagedList<T>({
         {...pull.props}
         data={list.items}
         keyExtractor={keyOf}
-        renderItem={({ item }) => render(item)}
+        // Cards rise in, 30 ms apart (slice 6), only where asked: see `riseIn`.
+        renderItem={({ item, index }) =>
+          riseIn ? <RiseIn index={index}>{render(item)}</RiseIn> : render(item)
+        }
         contentContainerStyle={[styles.content, list.items.length === 0 && styles.flex]}
         onEndReached={() => void list.loadMore()}
         onEndReachedThreshold={0.4}

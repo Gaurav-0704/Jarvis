@@ -475,3 +475,32 @@ describe('raw browser errors (#628)', () => {
     expect(messageFor(err)).toBe(PASSKEY_EXISTS);
   });
 });
+
+describe('Settings pages load only what they show (#645 review)', () => {
+  it('Connections and Developer read neither settings nor devices', async () => {
+    const settings = jest.fn(async () => ({ assistant_name: 'Friday', kill_switch: false }));
+    const devices = jest.fn(async () => DEVICES);
+    const client = {
+      me: jest.fn(async () => ME),
+      setToken: jest.fn(),
+      newKey: jest.fn(async () => undefined),
+      forgetKey: jest.fn(async () => undefined),
+      settings,
+      devices,
+      pushConfig: jest.fn(async () => ({ public_key: null, subscribed: false })),
+      emailReading: jest.fn(async () => ({ daily_limit: 40, server_cap: 40, effective: 40 })),
+      verifierEvalAvailable: jest.fn(async () => ({ available: false })),
+      googleStatus: jest.fn(async () => ({ configured: false, connected: false, status: null, receipts: [] })),
+    };
+    const store: TokenStore = { load: async () => 'jvs_x', save: async () => {}, clear: async () => {} };
+    await render(
+      <AuthProvider store={store} makeClient={() => client as unknown as ApiClient}>
+        <SettingsSection section="connections" />
+        <SettingsSection section="developer" />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText(/Developer tools are off/)).toBeTruthy();
+    expect(settings).not.toHaveBeenCalled();
+    expect(devices).not.toHaveBeenCalled();
+  });
+});

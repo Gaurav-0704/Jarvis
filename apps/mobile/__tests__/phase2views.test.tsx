@@ -19,7 +19,8 @@ import type { TokenStore } from '@/auth/tokenStore';
 import { splitBudget, Thread } from '@/chat/Thread';
 import { verificationLabel } from '@/chat/VerificationBadge';
 import { notifyRemoved } from '@/removed';
-import { actionError, CHANGED, errorText, REMOVED } from '@/usePaged';
+import { actionError, CHANGED, errorText, PASSKEY_CANCELLED, REMOVED } from '@/usePaged';
+import InboxScreen from '../app/(tabs)/inbox';
 import { routeFor, sourceLabel } from '@/sources';
 import { money, TimeZoneSetting } from '@/spend/SpendAndZone';
 import { HeldItems } from '@/tasks/HeldItems';
@@ -558,5 +559,51 @@ describe('action errors say what happened, not a status code (#628)', () => {
     expect(actionError(new ApiError(409, 'x'), 'update')).toBe(CHANGED);
     expect(actionError(new ApiError(500, 'x'), 'update')).toBe("Couldn't update (500). Try again.");
     expect(errorText(new ApiError(404, 'x'))).toBe(REMOVED);
+  });
+});
+
+describe('#645 review follow-ups', () => {
+  it('a cancelled passkey check is said as such, not as a connection problem', () => {
+    const cancelled = new Error('The operation either timed out or was not allowed.');
+    cancelled.name = 'NotAllowedError';
+    expect(actionError(cancelled, 'update')).toBe(PASSKEY_CANCELLED);
+    expect(actionError(new TypeError('Failed to fetch'), 'update')).toMatch(/^Couldn't reach the server/);
+  });
+
+  it('a 409 on an action says so and reloads the list', async () => {
+    let round = 0;
+    const commitments = jest.fn(async () => ({
+      items: round++ === 0 ? [commitment()] : [commitment({ what: 'Return the drill (edited elsewhere)' })],
+      next_cursor: null,
+    }));
+    const moveCommitment = jest.fn(async () => Promise.reject(new ApiError(409, 'already_moved')));
+    await mount(<CommitmentsScreen />, { commitments, moveCommitment });
+    await waitFor(() => expect(screen.getByText('Return the drill')).toBeTruthy());
+    const before = commitments.mock.calls.length;
+    await act(async () => {
+      fireEvent.press(screen.getAllByLabelText('Accept')[0]!);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(CHANGED);
+    await waitFor(() => expect(commitments.mock.calls.length).toBeGreaterThan(before));
+    expect(await screen.findByText('Return the drill (edited elsewhere)')).toBeTruthy();
+  });
+
+  it("an empty Inbox offers Connections only when Gmail isn't connected", async () => {
+    const emails = jest.fn(async () => ({ items: [], next_cursor: null }));
+    await mount(<InboxScreen />, {
+      emails,
+      googleStatus: jest.fn(async () => ({ connected: true, status: 'active' })),
+    });
+    expect(await screen.findByText('No emails yet')).toBeTruthy();
+    expect(screen.getByText('Recent emails show up here after the next check.')).toBeTruthy();
+    expect(screen.queryByLabelText('Open Connections')).toBeNull();
+  });
+
+  it("an empty Inbox still offers Connections when the Gmail status can't be read (#648 review)", async () => {
+    await mount(<InboxScreen />, {
+      emails: jest.fn(async () => ({ items: [], next_cursor: null })),
+      googleStatus: jest.fn(async () => Promise.reject(new ApiError(500, 'down'))),
+    });
+    expect(await screen.findByLabelText('Open Connections')).toBeTruthy();
   });
 });

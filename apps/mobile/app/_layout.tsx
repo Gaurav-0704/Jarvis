@@ -20,7 +20,12 @@ import { lastContact } from '@/offline/status';
 import { usePushRenewal } from '@/push/usePushRenewal';
 import { ThemeProvider, useTheme } from '@/theme';
 import { useInertWhile } from '@/useInertWhile';
+import { primeReducedMotion } from '@/useReducedMotion';
 import { watchForNewVersion } from '@/refresh/appVersion';
+
+// The OS reduce-motion setting is read once at start, so screens mount
+// knowing it (#648 review). The web reads its media query synchronously.
+if (Platform.OS !== 'web') void primeReducedMotion();
 
 /** A link code (#45) in the address bar, if a signed-in browser opened a
  * link QR code: the sign-in screen never reads it, so drop it here. */
