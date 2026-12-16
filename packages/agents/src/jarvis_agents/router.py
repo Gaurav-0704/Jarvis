@@ -621,7 +621,8 @@ def own_data(owner_text: str) -> str | None:
 # A stored fact, a fetch or a look into what the assistant can see.
 _FETCH = re.compile(
     r"\bhow\s+(?:much|many)\s+(?:do|did|have|had|will|is|are)\b"
-    r"|\b(?:balance|password|phone|number\s+for|address)\b"
+    r"|\b(?:balance|password|phone|number\s+for|address|otp|pin"
+    r"|(?:verification|login|security|access)\s+code)\b"
     r"|\bwhat'?s\s+on\b|\bwhat\s+is\s+on\b|\bam\s+i\s+(?:free|busy)\b"
     r"|\b(?:did|has|have|does|is|was|will)\s+(?!it\b|there\b|that\b|this\b|the\b|a\b"
     r"|an\b|you\b|they\b|people\b|anyone\b|someone\b)\w+\s+(?:send|sent|e-?mail\w*"
@@ -669,7 +670,8 @@ _DATA = re.compile(
     r"|meetings?|appointments?|events?|schedule|calend[ae]rs?|agenda|birthdays?"
     r"|anniversar\w*|phone|numbers?|address|contacts?|reminders?|tasks?"
     r"|promises?|orders?|deliver\w*|parcels?|package|passports?|pack\w*|cabs?"
-    r"|tickets?|visas?|lease|doctors?|park\w*|plumber|courier|landlord|wifi)\b"
+    r"|tickets?|visas?|lease|doctors?|park\w*|plumber|courier|landlord|wifi"
+    r"|part(?:y|ies)|guests?|invit\w*|rsvp|repairs?|mechanic|electrician)\b"
 )
 # Money, the owner's: answered with the fixed "no banks" reply (rule 2).
 _MONEY = re.compile(
@@ -697,6 +699,124 @@ _EXPLAIN = re.compile(
     r"^\W*(?:explain\s+how|how\s+does)\s+(?!(?:my|our|the\s+(?:emi|rent|upi|salary)"
     r")\b)[a-z][\w\s-]*?\s+works?\W*$"
 )
+# A pure world-knowledge frame, which may name a famous person or a place
+# (#650): "who is Elon Musk" (a full name, two words or more), "what is the
+# capital of Kenya". Names on the owner's People cards are refused before
+# this is read.
+_WORLD = re.compile(
+    r"^\W*(?:(?:what|which|who)(?:'s|s|\s+is|\s+was|\s+are)\s+the\s+(?:capital|population"
+    r"|currency|national\s+\w+|official\s+language|languages?|president"
+    r"|prime\s+minister|king|queen|ruler|area|flag|time\s+zone|highest\s+\w+"
+    r"|longest\s+\w+|largest\s+\w+|biggest\s+\w+)\s+(?:of|in)\s+[a-z][\w\s.'-]*)"
+    r"\W*$"
+)
+# Famous people, whole names: "who is Elon Musk" is general knowledge; an
+# unknown full name ("who is Ravi Kumar") may be someone the owner knows,
+# and a made-up answer about a private person is worse than a hand-off
+# (#650). A first name alone ("Mukesh") is never taken as famous.
+FAMOUS_PEOPLE = frozenset(
+    [
+        "elon musk",
+        "bill gates",
+        "steve jobs",
+        "mark zuckerberg",
+        "jeff bezos",
+        "sundar pichai",
+        "satya nadella",
+        "warren buffett",
+        "barack obama",
+        "joe biden",
+        "donald trump",
+        "abraham lincoln",
+        "george washington",
+        "winston churchill",
+        "nelson mandela",
+        "martin luther king",
+        "queen elizabeth",
+        "king charles",
+        "vladimir putin",
+        "xi jinping",
+        "albert einstein",
+        "isaac newton",
+        "charles darwin",
+        "marie curie",
+        "nikola tesla",
+        "stephen hawking",
+        "galileo galilei",
+        "thomas edison",
+        "alan turing",
+        "ada lovelace",
+        "william shakespeare",
+        "leo tolstoy",
+        "jane austen",
+        "charles dickens",
+        "mark twain",
+        "j k rowling",
+        "jk rowling",
+        "george orwell",
+        "ernest hemingway",
+        "agatha christie",
+        "leonardo da vinci",
+        "pablo picasso",
+        "vincent van gogh",
+        "lionel messi",
+        "cristiano ronaldo",
+        "roger federer",
+        "serena williams",
+        "usain bolt",
+        "michael jordan",
+        "mahatma gandhi",
+        "jawaharlal nehru",
+        "indira gandhi",
+        "narendra modi",
+        "manmohan singh",
+        "droupadi murmu",
+        "b r ambedkar",
+        "br ambedkar",
+        "subhas chandra bose",
+        "bhagat singh",
+        "sardar patel",
+        "swami vivekananda",
+        "rabindranath tagore",
+        "apj abdul kalam",
+        "abdul kalam",
+        "kalpana chawla",
+        "c v raman",
+        "cv raman",
+        "srinivasa ramanujan",
+        "homi bhabha",
+        "vikram sarabhai",
+        "ratan tata",
+        "mukesh ambani",
+        "gautam adani",
+        "narayana murthy",
+        "sachin tendulkar",
+        "virat kohli",
+        "ms dhoni",
+        "kapil dev",
+        "sunil gavaskar",
+        "pv sindhu",
+        "neeraj chopra",
+        "mary kom",
+        "viswanathan anand",
+        "amitabh bachchan",
+        "shah rukh khan",
+        "lata mangeshkar",
+        "ar rahman",
+        "a r rahman",
+        "satyajit ray",
+    ]
+)
+# "Who wrote Anna Karenina", "who painted the Mona Lisa": a title in title
+# case (small words lowercase) after who wrote/painted/composed, read on the
+# owner's own text. A possessive or family word inside a title ("Uncle
+# Tom's Cabin") is part of it, not the owner's.
+_SMALL = r"(?:of|the|a|an|and|in|on|to|for|at|by|with)"
+_WORK = re.compile(
+    r"^\W*(?i:who)\s+(?i:wrote|painted|composed|directed|sang|sculpted|designed)"
+    rf"\s+(?:{_SMALL}\s+)?[A-Z][\w'\u2019.-]*(?:\s+(?:[A-Z][\w'\u2019.-]*|{_SMALL}))*"
+    r"[?.!\s]*$"
+)
 # A plain definition: "what is a calendar invite".
 _DEFINE = re.compile(r"^\W*(?:what(?:'s|s|\s+is)|define)\s+an?\s+[a-z][\w\s-]*?\W*$")
 _GENERAL = re.compile(
@@ -709,7 +829,13 @@ _GENERAL = re.compile(
     r"|who\s+(?:painted|wrote|invented|discovered|won|founded|built|created"
     r"|composed|directed|ruled|led|sang|designed)\b"
     r"|define\b|explain\b|translate\b|convert\b|calculate\b|tell\s+me\s+about\b"
-    r"|can\s+you\s+explain\b|is\s+(?:it|there|a|an|the)\b|what\s+time\b)"
+    r"|can\s+you\s+explain\b|is\s+(?:it|there|a|an|the)\b|what\s+time\b"
+    r"|(?:what(?:'s|s|\s+is)\s+the\s+)?difference\s+between\b"
+    r"|(?:(?:what|which)(?:'s|s|\s+is)\s+(?:the\s+)?)?best\s+[a-z]+(?:\s+[a-z]+)?\s+for\b"
+    r"|what\s+(?:rhymes|goes)\s+with\b|(?:synonyms?|antonyms?|rhymes?)\s+(?:for|of)\b"
+    r"|how\s+do\s+you\s+spell\b|(?:write|compose|make\s+up)\s+(?:me\s+)?(?:a|an|some)"
+    r"\s+(?:short\s+|funny\s+|little\s+)?(?:haiku|poem|limerick|joke|riddle|sonnet"
+    r"|rhyme|story|song|tongue\s+twister)s?\b)"
 )
 # The owner's own: first person and possessives in English, Hindi and
 # Telugu (romanised and native script).
@@ -719,6 +845,35 @@ _OWNERS = re.compile(
     r"|naa|naaku|nenu|maa|maaku|mana|manaki)\b"
     r"|मेरा|मेरे|मेरी|मुझे|मैं|हम|हमारा|हमारे|हमारी|अपना|अपने|अपनी"
     r"|నా|నాకు|నేను|మా|మాకు|మన"
+)
+# The owner's family, said without "my" ("how is grandma"), in English,
+# Hindi and Telugu (romanised): always the owner's people.
+_FAMILY = re.compile(
+    r"\b(?:grand(?:ma|pa|mother|father|son|daughter|kids?|parents?)|granny|nani|nana"
+    r"|dadi|dada|mom|mum|mummy|mommy|mother-in-law|father-in-law|in-laws|dad|daddy"
+    r"|papa|amma|appa|nanna|ammamma|thatha|wife|husband|hubby|bhai|bhaiya|didi"
+    r"|akka|anna|chacha|chachi|mausi|mama|mami|bua|aunty|auntie|uncle|cousins?"
+    r"|girlfriend|boyfriend|fianc[eé]e?)\b"
+)
+# Words that are about the world as often as about the owner's home ("who
+# invented the car", "why do kids need sleep"): the owner's only with "our",
+# at home ("the AC at home"), or in a status ask ("is the AC fixed", "how is
+# the baby", "is beta home", "did the car get serviced", "maid coming?").
+_HOME_WORDS = (
+    r"(?:ac|fridge|refrigerator|geyser|heater|cooler|inverter|washing\s+machine"
+    r"|dishwasher|microwave|oven|tv|car|bike|scooter|kids?|baby|babies|sister"
+    r"|brother|bhabhi|beta|beti|maid|driver|cook)"
+)
+_HOME = re.compile(
+    rf"\bour\s+{_HOME_WORDS}\b"
+    rf"|\bthe\s+{_HOME_WORDS}\s+(?:at|in)\s+(?:home|the\s+(?:house|flat|kitchen|garage))\b"
+    rf"|\b(?:how|is|are|was|were|did|has|have|will|does)\s+(?:is\s+|are\s+)?(?:the\s+)?"
+    rf"{_HOME_WORDS}\b(?!\s+(?:testing|tests?|versions?|releases?|programs?|of|and"
+    r"|or|vs)\b)"
+    rf"|\b{_HOME_WORDS}\s+(?:is\s+|are\s+|was\s+|has\s+|got\s+|get\s+)?(?:fixed"
+    r"|repaired|serviced|working|broken|done|ready|coming|came|home|back|here"
+    r"|asleep|awake|sleeping|eating|ate|left|gone|arrived|reached|called|sick|ill"
+    r"|ok|okay|fine|better)\b"
 )
 # Someone's: "priya's", "mom's" (folded text, so any apostrophe and case),
 # not a contraction ("what's", "it's").
@@ -870,6 +1025,8 @@ def _unknown_name(owner_text: str) -> bool:
     known place, language, month, festival or famous work: likely a person
     the owner knows."""
     for sentence in re.split(r"[.!?]\s+|\n", _lines(owner_text)):
+        for name in FAMOUS_PEOPLE:
+            sentence = re.sub(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", " ", sentence)
         for word in _ASCII_WORD.findall(sentence)[1:]:
             plain = fold(word).removesuffix("'s")
             if word[0].isupper() and not word.isupper() and plain not in KNOWN_GENERAL:
@@ -883,6 +1040,12 @@ def _names_in(text: str, names: Collection[str]) -> bool:
         for n in names
         if fold(n).strip()
     )
+
+
+def _owners(text: str) -> bool:
+    """First person, a possessive, a family word, a home word with "the"
+    or a status ask, or a time anchor."""
+    return any(r.search(text) for r in (_OWNERS, _POSSESSIVE, _FAMILY, _HOME, _TIME))
 
 
 def general_ok(owner_text: str, known_people: Collection[str] = ()) -> bool:
@@ -900,18 +1063,16 @@ def general_ok(owner_text: str, known_people: Collection[str] = ()) -> bool:
         return False
     if _ADVICE.search(text) or _EXPLAIN.match(text):
         return True
-    if _unknown_name(owner_text):
+    if _WORK.match(_lines(owner_text).strip()):
+        return True
+    if _unknown_name(owner_text) and not _WORLD.match(text):
         return False
-    if _OWNERS.search(text) or _POSSESSIVE.search(text) or _TIME.search(text):
+    if _owners(text):
         return False
     if _DEFINE.match(text):
         return True
     if _MONEY.search(text):
         return False
-    if _OWNERS.search(text) or _POSSESSIVE.search(text) or _TIME.search(text):
-        return False
-    if _DEFINE.match(text):
-        return True
     return not _DATA.search(text) and bool(_GENERAL.search(text))
 
 
