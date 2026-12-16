@@ -311,7 +311,11 @@ Fetch the model once (about 135 MB, checked against pinned SHA-256 values; the c
 ```bash
 bash infra/embedder/fetch-models.sh
 ```
-It lands in `~/.jarvis/models/embedder/e5-small`, read-only. Then build and start as usual (`docker compose ... up -d --build`). The container uses about 0.5 GB of RAM.
+It lands in `~/.jarvis/models/embedder/e5-small`, read-only. Then build and start the container (the update script builds only the core, so do this once, and again after an update that changes `services/embedder`):
+```bash
+docker compose -f infra/laptop/compose.yaml --env-file ~/.jarvis/laptop.env up -d --build embedder
+```
+It uses about 0.5 GB of RAM. Autostart restarts it with the rest after a reboot.
 
 ## Federation: talking to a friend's assistant (Phase 10, ADR 0034)
 

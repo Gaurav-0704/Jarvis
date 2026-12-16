@@ -83,7 +83,7 @@ modes=$(docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE
   'for f in /s/*; do stat -c "%n %a %u" "$f"; done')
 echo "$modes" | grep -v " 400 " && fail "a secret file isn't 0400"
 echo "$modes" | grep -q "/s/postgres_password 400 999" || fail "postgres_password owner"
-[ "$(echo "$modes" | grep -c " 400 10001")" = 12 ] || fail "core secret owners"
+[ "$(echo "$modes" | grep -c " 400 10001")" = 13 ] || fail "core secret owners"
 ok "13 secret files, 0400, owned by 10001 (postgres_password by 999)"
 sums() { docker run --rm --user 0 -v "$TMP/secrets:/s:ro" --entrypoint sh "$IMAGE" -c 'sha256sum /s/*'; }
 first=$(sums)
