@@ -18,7 +18,8 @@ Code turns that route into a plain reply and labels it general knowledge
 (rule 6: that label is its source), and lets it stand only when the
 owner's own words read as general (default-deny, :func:`general_ok`).
 "Plan my week" and calendar questions start a Personal CEO task that plans
-from what the owner tells it, and code says no calendar is seen (#618);
+from the assistant's calendar, the owner's saved items and what they say,
+and code says their Google Calendar isn't seen (#618);
 inbox questions beyond bills and orders still get "can't yet". Requests
 to draft or write go to the Business CEO's Marketing & Content, as drafts
 that are never sent (#617).
@@ -132,7 +133,12 @@ GENERAL_NOTE = "(General knowledge, not checked against a source.)"
 # Said on a hand-off that was asked about the owner's calendar (#618). The
 # Personal CEO doesn't see any calendar yet (#619 brings the app's own data),
 # so code says what is true (#639 review, #81/#94): it plans from the thread.
-CALENDAR_NOTE = " I can't see your calendar yet, so I'll plan from what you tell me."
+# What the plan is made from since #619/#640: the assistant's own calendar
+# and the owner's saved items, never their Google Calendar.
+CALENDAR_NOTE = (
+    " I can see the assistant's own calendar and what you've saved here, not your"
+    " Google Calendar, so I'll plan from those and what you tell me."
+)
 # Rule 2: no banks or payments. A question about the owner's money is never
 # answered from general knowledge (#639 review).
 NO_MONEY = (
@@ -426,7 +432,7 @@ def _parse(text: str, connected: Collection[str], in_task: bool) -> RouterDecisi
     calendar_asked = False
     if route is Route.PERSONAL_CEO:
         # "Plan my week" starts a task (#618) that plans from the thread;
-        # its hand-off says plainly that no calendar is seen. Email beyond
+        # its hand-off says the owner's Google Calendar isn't seen. Email beyond
         # bills and orders, sending, booking and the web still can't be
         # done (#639 review: no access claimed before #619 brings the data).
         calendar_asked = "calendar" in needs
