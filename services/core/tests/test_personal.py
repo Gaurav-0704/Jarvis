@@ -154,8 +154,10 @@ def _start(
 
 
 def _no_budget(body: str) -> str:
-    """The message without the code-written budget line (ADR 0043)."""
-    return body.split("\n\nModel budget:")[0]
+    """The plan message without its code-written lines: the not-verified
+    marker (#621) and the budget line (ADR 0043)."""
+    body = body.split("\nModel budget:")[0]
+    return body.removesuffix(f"\n\n{personal.REPLY_NOT_VERIFIED}")
 
 
 def _thread(engine: Engine, task: Task) -> list[Message]:
@@ -2475,3 +2477,25 @@ def test_a_follow_up_to_another_owners_task_is_refused(
     assert _runs(migrated_engine, task_id) == []
     with Session(migrated_engine) as db:
         assert db.scalars(select(Message).where(Message.owner_id == other)).all() == []
+
+
+def test_the_plan_message_marks_the_ceos_words_as_not_verified(
+    client: TestClient, migrated_engine: Engine, app_settings: Settings
+) -> None:
+    """#621: the Personal CEO's plan reply says it isn't verified, like the
+    Business CEO's, and the budget line stays the last line."""
+    script = StepScript(router=[handoff()], plan=[plan()], work=[work])
+    _install(client, FakeProvider(responder=script))
+    owner, h = _owner(migrated_engine, app_settings)
+    assert (
+        client.post("/chat/messages", headers=h, json={"body": ASK}).status_code == 201
+    )
+    with Session(migrated_engine) as db:
+        (task,) = db.scalars(select(Task).where(Task.owner_id == owner)).all()
+    planned = [
+        m.body for m in _thread(migrated_engine, task) if "\nModel budget:" in m.body
+    ]
+    assert len(planned) == 1
+    head, budget = planned[0].rsplit("\n", 1)
+    assert head.endswith(f"\n\n{personal.REPLY_NOT_VERIFIED}")
+    assert budget.startswith("Model budget:")

@@ -23,7 +23,7 @@ from jarvis_agents.fake import FakeProvider, FakeSpendGuard, StepScript
 from jarvis_agents.gateway import Gateway, ProviderCall
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_agents.thread import ThreadMessage
-from jarvis_core import orchestrator, plan_cost
+from jarvis_core import orchestrator, personal, plan_cost
 from jarvis_core.db.models import (
     AuditLogEntry,
     AuthSession,
@@ -198,8 +198,10 @@ def test_every_plan_message_ends_with_its_budget_line(
     _owner_id, _, task = _start(client, migrated_engine, app_settings, script, "100")
     assert script.seen == ["router", "plan", "work", "verify", "review"]
     plan_message = next(b for b in _bodies(migrated_engine, task) if "Life Admin" in b)
-    reply, line = plan_message.split("\n\n")
+    reply, marked = plan_message.split("\n\n")
     assert reply == "I've asked Life Admin for a reminder."
+    marker, line = marked.split("\n")  # #621: the CEO's words, marked
+    assert marker == personal.REPLY_NOT_VERIFIED
     found = LINE.fullmatch(line)
     assert found is not None, line
     estimate, left = (Decimal(g) for g in found.groups())

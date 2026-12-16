@@ -1090,9 +1090,13 @@ def test_a_task_follow_up_cant_make_the_ceo_claim_it_sent_or_booked(
     )
     assert r.status_code == 201, r.text
     bodies = _bodies(migrated_engine, owner)
-    # The reply as the CEO wrote it, without the budget line code adds
-    # after every plan reply (ADR 0043 D1).
-    replies = [b.split(f"\n\n{plan_cost.BUDGET_PREFIX}")[0] for b in bodies]
+    # The reply as the CEO wrote it, without the lines code adds after
+    # every plan reply: the not-verified marker (#621) and the budget line
+    # (ADR 0043 D1).
+    marked = f"\n\n{personal.REPLY_NOT_VERIFIED}"
+    replies = [
+        b.split(f"\n{plan_cost.BUDGET_PREFIX}")[0].removesuffix(marked) for b in bodies
+    ]
     assert "Noted." in replies  # control: a plain CEO reply is shown as written
     assert not any("emailed Alex" in b or "booked a table" in b for b in bodies)
     assert (

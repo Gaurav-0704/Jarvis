@@ -539,7 +539,12 @@ def _work(run: _Run, task: Task, today: date, time_zone: str) -> None:
     # Written before any facts are read: nothing from email was seen. The
     # budget line is code's, never the model's (ADR 0043 D1).
     reply = run.checked(PERSONAL_CEO_ACTOR, plan.reply, PERSONAL_CHECKED, given=given)
-    run.add("assistant", f"{reply}\n\n{budget_line(run, estimate)}")
+    # The CEO's own words are marked as not verified, as Business does
+    # (#621); the budget line stays last, where the client reads it.
+    run.add(
+        "assistant",
+        f"{reply}\n\n{REPLY_NOT_VERIFIED}\n{budget_line(run, estimate)}",
+    )
     run.record(
         PERSONAL_CEO_ACTOR,
         "agent.plan",
