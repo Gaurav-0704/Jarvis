@@ -64,3 +64,4 @@ You need Docker Desktop, Node.js 22 or newer, and Microsoft Edge or Google Chrom
 - Approving a web-page fetch ends in "It didn't go through" locally: the executor's fetch can't reach the internet from the dev container. That's expected; the test checks that the executor ran and the card shows its result.
 - `serve.py` is `smoke_core.py` with a host argument: inside the container it listens on `0.0.0.0`, and the container publishes the port on `127.0.0.1` only. It refuses to run unless `JARVIS_ENVIRONMENT=local`.
 - Playwright is pinned in this folder's own `package.json` and lockfile. It is not an app dependency.
+- `portfolio.pw.js` (with `portfolio.config.js`) takes the portfolio screenshots in `docs/portfolio/screenshots/`, at 1280x800 with made-up names. It needs a fresh core because it does first-owner setup. Run it with `npx playwright test -c portfolio.config.js`. CI doesn't run it: the default config only matches `*.spec.js`.
