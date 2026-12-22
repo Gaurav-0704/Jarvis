@@ -14,14 +14,16 @@ A self-hosted personal chief of staff. Each owner gets an assistant (the name is
 
 | | |
 |---|---|
-| ![Chat: a question, and its answer in the same thread](docs/portfolio/screenshots/01-chat.png) | ![A task card: the plan, live progress and the verified answer](docs/portfolio/screenshots/02-task-card.png) |
-| **Chat.** Ask in plain language; the answer comes back in the same thread. | **Task card.** The plan, live progress, and the answer with its verification chip and sources. |
-| ![An approval card with the risk, the verifier result and the exact diff](docs/portfolio/screenshots/03-approval.png) | ![The hash-chained activity log](docs/portfolio/screenshots/04-activity-log.png) |
-| **Approval.** The risk in words, the verifier result and the exact change, signed with a passkey. | **Activity log.** Written by code, append-only and hash-chained. |
-| ![Guardian: security status and the safety switches](docs/portfolio/screenshots/05-guardian.png) | ![The Business CEO and its departments](docs/portfolio/screenshots/06-business-ceo.png) |
-| **Guardian.** Security status, alerts, the kill switch and "stop all outbound". | **Business CEO.** Departments research and draft; the Board reviews big calls. |
-| ![Settings in groups](docs/portfolio/screenshots/07-settings.png) | ![Memory](docs/portfolio/screenshots/08-memory.png) |
-| **Settings.** Assistant, security, connections and budget caps. | **Memory.** What the assistant remembers, written through a gated path. |
+| ![Chat: a question to the Business CEO and its verified answer](docs/portfolio/screenshots/01-chat.png) | ![A personal task: suggestions to accept, then the thread](docs/portfolio/screenshots/02-task-card.png) |
+| **Chat.** A question and its answer in the same thread: the plan, progress, the answer with its verification chip and sources. | **Task.** Suggestions to accept or dismiss; the plan reply is marked "Not checked", the suggestions "Verified". |
+| ![An approval card with the risk, the diff and the target](docs/portfolio/screenshots/03-approval.png) | ![The activity log, written by code](docs/portfolio/screenshots/04-activity-log.png) |
+| **Approval.** The risk in words, the exact diff and target, the expiry, and "Approve with passkey". | **Activity log.** Written by code, append-only and hash-chained: proposed, approved, executed. |
+| ![Security and control: the Guardian report](docs/portfolio/screenshots/05-guardian.png) | ![A Business CEO task with findings and options](docs/portfolio/screenshots/06-business-ceo.png) |
+| **Guardian.** The log check, devices, recovery codes, spend, the kill switch and "stop all outbound". | **Business CEO.** Findings and options with their sources, web pages to propose, and "Ask the board". |
+| ![Settings with both safety switches on](docs/portfolio/screenshots/07-settings.png) | ![A person's card with accepted facts](docs/portfolio/screenshots/08-memory.png) |
+| **Settings.** The kill switch and "stop all outbound", here both on, then devices. | **Memory.** What the assistant remembers about a person: accepted facts and an open commitment. |
+
+All names in the screenshots are made up; they come from a fresh install with a scripted fake model ([how they were made](docs/portfolio/smoke-test-v1.md)).
 
 ## Security by design
 Security is enforced in code, not in prompts.
