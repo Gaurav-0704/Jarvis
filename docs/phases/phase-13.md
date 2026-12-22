@@ -381,3 +381,79 @@ Slice 13.2 is split in two PRs: 13.2a (extraction) and 13.2b (the evening digest
   - migration 0056.
 
   Tested against the fake model only; no real-model run yet.
+
+The rest of 13.1, merged:
+- **13.1b part 1** (#646, ADR 0046 decision 10, migration 0055):
+  - sealed memory vectors (ADR 0009 envelope, cascading on forget);
+  - a per-process vector cache that reloads when the owner's generation and token change;
+  - nearest-by-meaning search with keyword fallback;
+  - the D2 benchmark.
+- **13.1b part 2** (#657, ADR 0046 decision 11, ADR 0033 pattern):
+  - the local embedding sidecar (`services/embedder`): pinned SHA-256 model files checked at every start, a bearer token, an internal network with no route out, no published port, text never logged;
+  - the core client, falling back to keywords when the sidecar is down;
+  - the pending-vector job;
+  - the D4 eval that chose multilingual-e5-small.
+- **13.1c** (#636): the `jarvis-memory-v1` set (6 synthetic owners, about 2,300 turns each, 284 questions in 9 categories, Hindi and Telugu in both scripts) and its scoring harness, free in CI.
+- **D15** (#643): the memory write gate joins the protected paths.
+- **#659** (issue #658): the kill switch and "Stop all outbound" lock the settings row before the activity log, which removed a deadlock.
+
+## Close-out (2026-12-22): Jarvis is frozen at v1.0
+
+The owner decided to freeze Jarvis at v1.0 as a completed portfolio project. Phase 13 stops after 13.2a. Everything planned and not built is tracked in **#668**.
+
+### What Phase 13 built
+- **The memory store** (13.1a):
+  - six owner-scoped tables;
+  - a write gate (protected path) that admits only the owner's own words, with memory on, topics off and DLP;
+  - a blind keyword index for any script;
+  - supersede with history;
+  - forget with a deletion receipt;
+  - Markdown export;
+  - the Memory API, with step-up for forget and export.
+- **Meaning search** (13.1b): sealed vectors, an in-process cache, and a local embedding sidecar on the laptop. Nothing about meaning leaves the machine.
+- **The eval set** (13.1c): `jarvis-memory-v1`, with a free CI harness.
+- **Extraction** (13.2a): a Haiku-backed extractor that only proposes typed ops. The code checks are:
+  - every op cites the owner's own messages;
+  - invented names are dropped (a capital in any script);
+  - dates are judged in the owner's time zone;
+  - text that isn't mostly the owner's words is only a suggestion;
+  - the Guardian check and the kill switch run before the model call and again before writing;
+  - a forget during a run wins.
+  
+  It runs as a debounced per-thread job with a per-owner monthly cap. The cap is unset by default, which means no extraction.
+
+### Test and eval results
+- **D2 benchmark** (#646, 50,000 sealed vectors): cold load 1.24 s, warm p95 4.9 ms and peak RAM growth 85 MB at 384 dims. 0 stale results after 100 changes. All within the limits (ADR 0046, Consequences).
+- **D4 model eval** (#657, recall@10 from vectors alone, the laptop's CPU):
+
+  | | Keyword baseline | multilingual-e5-small (chosen) | MiniLM-L12 multilingual |
+  |---|---|---|---|
+  | jarvis-memory-v1 facts | 0.19 | 0.30 | 0.39 |
+  | Cross-lingual probe (top-1 of 10) | | 0.95 | 0.75 |
+  | Texts per second | | 570 | 300 |
+
+  e5 was chosen for Hindi and Telugu (D4): MiniLM misses the same fact across languages a quarter of the time.
+- **VNNI check** (#663): the shipped int8 file against fp32 from the same pinned commit:
+
+  | | int8 | fp32 |
+  |---|---|---|
+  | Facts recall@10 | 0.300 | 0.292 |
+  | Cross-lingual probe | 0.945 | 0.955 |
+  | Texts per second | 564 | 236 |
+  | Memory (peak) | 573 MB | 1,240 MB |
+
+  The vectors agree closely (mean cosine 0.997). The int8 file stays the default.
+- **Extraction** (#663): 66 job tests and 28 extractor tests, against the fake model only. No real-model extraction run was made, so the 13.2 extraction gate (≥ 85% found, ≤ 5% invented) is not measured.
+- **The whole repo at close-out** (main `b24dfa9d`): 5,514 Python tests collected, 1,164 of them security eval tests over 715 cases.
+
+### Known gaps (all in #668)
+- **Recall isn't wired in:** `vectors.search` has no callers yet (13.3). Recall from vectors alone with the chosen model is 0.30 on facts, far below the 13.3 gate (0.85).
+- **The extraction gate isn't measured:** the recorded-answer gate needs one paid Haiku pass (13.2b).
+- **No digest:** the evening memory digest with Undo (13.2b) isn't built.
+- **No app screens:** there are no Memory screens (13.5, 13.6), so the owner sees memories only through the API.
+- **Missing protections** (both protected paths, for owner review):
+  - a dedicated `memory.write` Guardian rule;
+  - security eval cases for extraction.
+- **Business:** the Growth & Revenue department isn't built.
+- **Sidecar hardening** (#660): dropped capabilities, no-new-privileges, memory and pid limits, and redactor telemetry off.
+- **Release:** no signing key is pinned in `infra/release/allowed_signers`; dependency bumps were closed at wind-down.
