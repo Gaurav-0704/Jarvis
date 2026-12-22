@@ -45,6 +45,8 @@ OWNER_REF = re.compile(r"\[(S\d+)\] owner:")
 CHECKLIST_REF = re.compile(r"\[(C\d+)\]")
 CLAIM_REF = re.compile(r"^\[(I\d+)\]", re.M)
 ZONE = ZoneInfo("America/New_York")  # the owner default
+# The portfolio script's note (e2e/ui-smoke/portfolio.pw.js): facts for a card.
+NIHA_NOTES = "Niha prefers calls after 6 pm"
 
 
 def answer(call: ProviderCall) -> str:
@@ -88,6 +90,17 @@ def answer(call: ProviderCall) -> str:
                     "people": [],
                 }
             )
+        if NIHA_NOTES in text:  # facts on a person's card (portfolio, #669)
+            return json.dumps(
+                {
+                    "route": "personal_ceo",
+                    "reply": "I'll note those.",
+                    "task_title": "Notes about Niha",
+                    "scope": "Note what the owner said about Niha.",
+                    "kinds": ["want", "date"],
+                    "people": ["Niha"],
+                }
+            )
         if "promised" in text:
             return json.dumps(
                 {
@@ -116,6 +129,29 @@ def answer(call: ProviderCall) -> str:
                 "department": "life_admin",
                 "brief": "Record the promise as a commitment, due today.",
                 "reply": "Asking Life Admin.",
+            }
+        )
+    if step == "work" and NIHA_NOTES in call.messages[0].content:
+        cited = OWNER_REF.findall(call.messages[0].content)[:1]
+        return json.dumps(
+            {
+                "summary": "Three things about Niha.",
+                "items": [
+                    {
+                        "kind": kind,
+                        "text": text_,
+                        "due": due,
+                        "who": "Niha",
+                        "direction": "none",
+                        "sources": cited,
+                    }
+                    for kind, text_, due in (
+                        ("want", "Calls after 6 pm", ""),
+                        ("want", "An early look at the Q1 launch plan", ""),
+                        ("date", "Birthday", "03-14"),
+                    )
+                ],
+                "questions": [],
             }
         )
     if step == "work":

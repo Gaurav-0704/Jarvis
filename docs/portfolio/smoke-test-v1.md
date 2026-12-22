@@ -47,7 +47,7 @@ Every UI smoke screen is a soft check. Each screen gets a screenshot and must ha
 
 ## Portfolio screenshots
 
-These are 1280x800 PNGs in `screenshots/`. They come from a fresh core with the fake model, and every name in them is made up: owner "Alex Morgan" on a device called "Laptop", plus "Sam" and "Niha". To reproduce them, start a fresh core with `e2e/ui-smoke/run-core.sh <port>`, build the web app as the UI smoke README describes, then run:
+These are 1280x800 PNGs in `screenshots/`, except `01-chat.png`, which is 1280x880 so the whole answer fits without cropping. They come from a fresh core with the fake model, and every name in them is made up: owner "Alex Morgan" on a device called "Laptop", plus "Sam" and "Niha". To reproduce them, start a fresh core with `e2e/ui-smoke/run-core.sh <port>`, build the web app as the UI smoke README describes, then run:
 
 ```
 cd e2e/ui-smoke
@@ -56,14 +56,18 @@ UI_SMOKE_URL=http://localhost:<port> npx playwright test -c portfolio.config.js
 
 | File | Shows |
 |---|---|
-| `01-chat.png` | Chat with the Business CEO's reply: plan, "Asking Strategy & Research", the model budget line, findings and options, a verification chip ("Verified (L0, L1, L2, L3), high confidence") and Sources |
-| `02-task-card.png` | The personal task "A promise to keep": suggestions to accept or dismiss, the plan reply, the budget line and the verification chip |
+| `01-chat.png` | One question to the Business CEO and its answer: plan, "Asking Strategy & Research", the model budget line, findings and options, the verification chip ("Verified (L0, L1, L2, L3), high confidence"), Sources and Review suggestions |
+| `02-task-card.png` | The personal task "A promise to keep": suggestions to accept or dismiss, then the thread. The plan reply is marked "Not checked" and the suggestions "Verified" |
 | `03-approval.png` | An approval card: medium risk, reading one web page, the diff and target, its expiry, and "Approve with passkey" or Reject |
 | `04-activity-log.png` | The activity log, written by code: proposed, approved, execute started, execute failed (no network in the sandbox) and the job entries |
-| `05-guardian.png` | Security & control: the Guardian report (log verified, devices, spend, kill switch), then the kill switch and stop all outbound |
+| `05-guardian.png` | Security & control: the Guardian report (log verified, devices, a full set of recovery codes, spend, kill switch), then the kill switch and stop all outbound |
 | `06-business-ceo.png` | The Business CEO task "Pricing options": web pages to propose, findings and options with input references, and "Ask the board" |
 | `07-settings.png` | Settings: the kill switch and stop all outbound, both turned **on**, then Devices |
-| `08-memory.png` | Memory about people: Niha's card, with facts and the accepted reminder as an open commitment. It also shows "Forget this person". |
+| `08-memory.png` | Memory about people: Niha's card. It shows three accepted facts (two wants and a birthday) and the accepted reminder as an open commitment, plus "Forget this person". |
+
+About the two chips on a CEO answer: every CEO answer has a short plan reply marked "Not checked" ("This reply isn't verified. Only suggestions are.", #653), and its findings or suggestions carry the verification desk's chip. That is intended: only claims with sources are checked. `02-task-card.png` shows both chips in context.
+
+The facts in `08-memory.png` come from the real flow. A chat note about Niha goes to the Personal CEO, which suggests the facts, and the owner accepts them on the task. The scripted fake model answers that note (`NIHA_NOTES` in `infra/scripts/smoke_core.py`, used only by this script). The recovery codes are created in Settings with a passkey check before `05-guardian.png` is taken.
 
 There is no separate memory screen. What the assistant remembers is shown on People cards, in Commitments and in Decisions, so `08-memory.png` shows a People card.
 
