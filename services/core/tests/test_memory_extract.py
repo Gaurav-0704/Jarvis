@@ -620,6 +620,7 @@ def _prep(said: str, at: datetime = NOW, context: str = "") -> extract.Prepared:
         name="Jarvis",
         zone=zone,
         forgot=0,
+        enabled_at=ON,
     )
 
 
@@ -661,6 +662,22 @@ def _op(text: str, **overrides: Any) -> mx.Op:
         ("मेरे मैनेजर मुश्किल हैं", "राहुल मालिक के मैनेजर हैं", "derived"),
         ("రాహుల్ నా మేనేజర్", "రాహుల్ నా మేనేజర్", "ok"),
         ("నా మేనేజర్ కష్టం", "రాహుల్ నా మేనేజర్", "derived"),
+        # Capitals in any script, first in the sentence or not.
+        (
+            "my new boss manages the whole design team at work",
+            "Émile manages the owner's design team at work",
+            "drop",
+        ),
+        ("I met my new boss today", "Met ÉMILE, the new boss", "drop"),
+        ("I met my new boss today", "Met the new boss Łukasz", "drop"),
+        ("I met my new boss today", "Met the new boss Жанна", "drop"),
+        ("I met Émile, my new boss", "Met Émile, the new boss", "ok"),
+        # The whole word, apostrophe and all: "I'd" is not "D'Souza".
+        ("I'd like calls after 4pm", "D'Souza prefers calls after 4 PM", "drop"),
+        ("calls with Priya's team", "Prefers calls with Priya", "ok"),
+        # A modal verb is no common opener; a stem must be the owner's own.
+        ("I can call after 4", "Will calls after 4", "drop"),
+        ("the gate calls after 4 changed", "Gates calls after 4", "ok"),
     ],
 )
 def test_names_are_checked_in_every_position_and_script(
@@ -669,6 +686,14 @@ def test_names_are_checked_in_every_position_and_script(
     derived, drop = extract._check(_op(text), _prep(said))
     found = "drop" if drop == "unknown_name" else "derived" if derived else "ok"
     assert found == result
+
+
+def test_an_openers_stem_must_be_the_owners_own_word() -> None:
+    text = "Gates prefers calls after 4 pm"
+    said = "I prefer calls after 4 pm"
+    drop = extract._check(_op(text), _prep(said, context="the gate is shut"))[1]
+    assert drop == "unknown_name"
+    assert extract._check(_op(text), _prep(f"{said} at the gate"))[1] is None
 
 
 def test_one_shared_word_is_not_the_owners_words() -> None:
@@ -812,6 +837,50 @@ def test_a_forget_during_the_call_writes_nothing(
     assert _memories(factory, owner) == []
     cursor = _cursor(factory, owner)  # passed over: what was forgotten stays so
     assert cursor is not None and cursor.last_message_id == said
+
+
+def test_a_single_forget_during_the_call_skips_the_batch(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "I prefer calls in the morning", NOW - timedelta(hours=1))
+    _run(
+        factory,
+        owner,
+        FakeProvider(script=[answer(op(text="Prefers calls in the morning"))]),
+        budget,
+    )
+    (kept,) = _memories(factory, owner)
+    said = _say(factory, owner, "I prefer calls after 4 pm", NOW)
+
+    def respond(call: ProviderCall) -> str:
+        with factory() as db, db.begin():
+            store.forget(db, owner, kept.id, who="user:owner")
+        return answer(op())
+
+    job = _run(factory, owner, FakeProvider(responder=respond), budget)
+    assert job.outcome == "forgotten"
+    assert _memories(factory, owner) == []
+    cursor = _cursor(factory, owner)
+    assert cursor is not None and cursor.last_message_id == said
+
+
+def test_memory_switched_off_and_on_during_the_call_writes_nothing(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "I prefer calls after 4 pm", NOW)
+
+    def respond(call: ProviderCall) -> str:
+        with factory() as db, db.begin():
+            row = db.get(MemorySettings, owner)
+            assert row is not None
+            row.enabled_at = datetime.now(UTC)  # off, then on again
+        return answer(op())
+
+    job = _run(factory, owner, FakeProvider(responder=respond), budget)
+    assert job.outcome == "memory_off"
+    assert _memories(factory, owner) == []
 
 
 def test_no_reply_from_before_switch_on_is_sent(

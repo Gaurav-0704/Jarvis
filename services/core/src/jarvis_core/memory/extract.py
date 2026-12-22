@@ -35,7 +35,8 @@ that cap. The spend guard's day and month caps still apply to the call.
 
 The Guardian policy gate (and so the kill switch) is asked before the model
 call and again before writing, and nothing is written when the owner
-forgot a memory while the model was reading.
+forgot any memory, or switched memory off, while the model was reading: the
+whole batch is then skipped (passed over, so what was forgotten stays so).
 
 Nothing here logs or audits memory text; the store audits ids and codes.
 """
@@ -113,9 +114,10 @@ _ACK_WORD = (
     r"no|nope|got it|done|fine|alright|hmm+|haan|ha|accha|theek hai|sari|avunu)"
 )
 _ACK = re.compile(rf"{_ACK_WORD}(?:[\s,.!?]+{_ACK_WORD})*[\s,.!?]*", re.IGNORECASE)
-# Every capitalised Latin word; the check below skips only a common word
-# opening a sentence ("Prefers ...", "The ...").
-_NAME = re.compile(r"(?<![\w'\u2019])([A-Z]\w*)")
+# Whole words, apostrophes kept ("D'Souza"); the check keeps those whose
+# first letter is a capital in any script (É, Ł, Ж, Ω) and skips only a
+# common word opening a sentence ("Prefers ...", "The ...").
+_TOKEN = re.compile(r"(?<![\w'\u2019])([^\W\d_][\w'\u2019]*)")
 _SENTENCE = re.compile(r"(?:^|[.!?:;]\s+)$")
 # Letter runs (so "4pm" holds "pm"); Latin names are checked with these.
 _WORD = re.compile(r"[^\W\d_]+")
@@ -226,11 +228,6 @@ _OPENERS = frozenset(
         "not",
         "does",
         "doesn't",
-        "will",
-        "would",
-        "should",
-        "can",
-        "cannot",
         "today",
         "tomorrow",
         "yesterday",
@@ -404,14 +401,17 @@ class Outcome:
     superseded: int = 0
     held: int = 0
     dropped: list[str] = field(default_factory=list)
-    forgotten: bool = False  # the owner forgot a memory meanwhile: no writes
+    # Why nothing was written: "denied" (policy gate or kill switch),
+    # "forgotten" (a forget since the batch was read) or "memory_off"
+    # (memory switched off, or off and on again, since then).
+    skipped: str | None = None
 
     def code(self) -> str:
         """``add1 sug0 sup0 held0 drop0`` for the job row (at most 32
         characters: each count is at most 20, the extractor's op cap), or
-        ``forgotten``."""
-        if self.forgotten:
-            return "forgotten"
+        why nothing was written."""
+        if self.skipped is not None:
+            return self.skipped
         return (
             f"add{self.saved} sug{self.suggested} sup{self.superseded} "
             f"held{self.held} drop{len(self.dropped)}"
@@ -431,6 +431,7 @@ class Prepared:
     name: str
     zone: ZoneInfo
     forgot: int  # the owner's newest "memory.forgotten" audit id when read
+    enabled_at: datetime  # when memory was switched on, as read
 
 
 def memory_spend(db: Session, owner_id: uuid.UUID, now: datetime) -> Decimal:
@@ -625,6 +626,7 @@ def _prepare(
         name=assistant_name(db, owner_id),
         zone=zone,
         forgot=_last_forget(db, owner_id),
+        enabled_at=settings.enabled_at,
     )
 
 
@@ -635,7 +637,7 @@ def _check(op: mx.Op, prep: Prepared) -> tuple[bool, str | None]:
     if op.valid_from is not None and op.valid_from > newest:
         return False, "valid_from_future"
     said = " ".join(m.body for m in cited)
-    if _invented_name(op.text, f"{said} {prep.context_text} {prep.name}"):
+    if _invented_name(op.text, f"{said} {prep.context_text} {prep.name}", said):
         return False, "unknown_name"
     words = set(terms.words(op.text))
     owner = set(terms.words(said))
@@ -648,22 +650,32 @@ def _check(op: mx.Op, prep: Prepared) -> tuple[bool, str | None]:
     return not mostly_owner or indic_unseen, None
 
 
-def _invented_name(text: str, shown: str) -> bool:
-    """True when a capitalised word in ``text`` is found, as a whole word,
-    nowhere in ``shown``. Skipped: month and day names, and a word opening a
-    sentence that is a common word or whose stem was shown ("Runs" when the
-    owner wrote "run"): the extractor writes third-person sentences. Any
-    other capitalised word, first in its sentence or not, must be found."""
-    seen = {w.casefold() for w in _WORD.findall(shown)}
-    for match in _NAME.finditer(text):
+def _norm(token: str) -> str:
+    """A token as compared: casefolded, one apostrophe, no possessive."""
+    word = token.casefold().replace("\u2019", "'")
+    return word.removesuffix("'s").strip("'")
+
+
+def _invented_name(text: str, shown: str, said: str) -> bool:
+    """True when a capitalised word in ``text`` (a capital in any script) is
+    found, as a whole word, nowhere in ``shown``. Skipped: month and day
+    names, and a word opening a sentence that is a common word or whose
+    stem the owner used in the cited messages ("Runs" when they wrote
+    "run"): the extractor writes third-person sentences. Any other
+    capitalised word, first in its sentence or not, must be found whole, so
+    "D'Souza" doesn't pass on "I'd"."""
+    seen = {_norm(t) for t in _TOKEN.findall(shown)}
+    seen |= {w.casefold() for w in _WORD.findall(shown)}  # "pm" in "4pm"
+    owner = {w.casefold() for w in _WORD.findall(said)}
+    for match in _TOKEN.finditer(text):
         name = match.group(1)
-        if name in _CALENDAR or name.removesuffix("s") in _CALENDAR:
+        if not name[0].isupper():
             continue
-        if all(part.casefold() in seen for part in _WORD.findall(name)):
+        word = _norm(name)
+        if word in seen or name in _CALENDAR or name.removesuffix("s") in _CALENDAR:
             continue
-        word = name.casefold()
         opens = _SENTENCE.search(text[: match.start()]) is not None
-        if opens and (word in _OPENERS or _stems(word) & seen):
+        if opens and (word in _OPENERS or _stems(word) & owner):
             continue
         return True
     return False
@@ -686,13 +698,22 @@ def _apply(
     ops: tuple[mx.Op, ...],
 ) -> Outcome:
     """Write what passes, through the gate and store (owner lock first,
-    then the cursor). Writes nothing when the owner forgot a memory since
-    the batch was read: what they forgot must not come back."""
+    then the cursor, then the checks, so none can change before the writes
+    commit). Writes nothing at all, the whole batch skipped, when since the
+    batch was read the policy gate or kill switch says no, memory was
+    switched off (or off and on again), or the owner forgot any memory or
+    all of them: what they forgot must not come back."""
     vectors.lock_owner(db, owner_id)
     _cursor(db, owner_id, thread)
     outcome = Outcome()
-    if _last_forget(db, owner_id) != prep.forgot:
-        outcome.forgotten = True
+    settings = gate.settings_for(db, owner_id)
+    if not _allowed(db, owner_id, thread):
+        outcome.skipped = "denied"
+    elif not settings.enabled or settings.enabled_at != prep.enabled_at:
+        outcome.skipped = "memory_off"
+    elif _last_forget(db, owner_id) != prep.forgot:
+        outcome.skipped = "forgotten"
+    if outcome.skipped is not None:
         return outcome
     for op in ops:
         if op.op == "conflict":
@@ -798,14 +819,12 @@ def run(
             _move(db, job.owner_id, thread, None)
         raise  # retried with backoff
     with factory() as db, db.begin():
-        if not _allowed(db, job.owner_id, thread):
-            # The kill switch went on during the call: write nothing.
-            _move(db, job.owner_id, thread, None)
-            jobs.mark_done(db, job, "denied")
-            return
         outcome = _apply(db, job.owner_id, thread, prep, result.ops)
         outcome.dropped.extend(result.dropped)
-        _move(db, job.owner_id, thread, prep.last)
+        # Denied (the kill switch went on during the call): the batch waits
+        # and is tried again. Otherwise it is passed over.
+        last = None if outcome.skipped == "denied" else prep.last
+        _move(db, job.owner_id, thread, last)
         jobs.mark_done(db, job, outcome.code())
     logger.info(
         "memory extracted",
