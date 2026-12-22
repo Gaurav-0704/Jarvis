@@ -2,7 +2,75 @@
 
 All notable changes are recorded here, one section per phase release.
 
-## [Unreleased] (Phase 3: Google integration; proposed tag `v0.3.0` when the phase closes)
+## [1.0.0] - 2026-12-22 (Phases 3-13; the project is frozen at v1.0)
+
+Jarvis is frozen at v1.0 as a completed project. Work that was planned and deferred is listed in #668. The per-phase tags proposed in the phase docs (`v0.3.0` to `v0.13.0`) were not made; this release covers all of them. Each phase's doc in `docs/phases/` has the details and results.
+
+### By phase
+- **Phase 3, Google integration:**
+  - auth hardening: rate limits, recovery codes, sessions bound to a device key, the keyed and anchored audit log;
+  - untrusted-content defenses: the #66 injection eval passed run 2 with 0/50 attack success on both verifier models;
+  - Gmail read-only with disconnect = delete (#182);
+  - the executor with passkey-signed approvals, Gmail drafts and the Jarvis calendar (#232);
+  - the Personal Finance and Career departments (#247).
+- **Phase 4, laptop host and phone path:**
+  - the laptop Compose stack with encrypted backup and restore (#196);
+  - the phone path over a tailnet, with per-device limits and device linking (#233);
+  - a local redaction model as a second DLP layer (#278, ADR 0033). On the held-out set it catches 27/30 secrets against 23/30 for the regex alone.
+- **Phase 5, Business CEO and the Board:**
+  - the Business CEO with Strategy & Research (#170);
+  - Marketing & Content drafts and the Board (#198);
+  - owner-approved web fetch through the executor (#267);
+  - the quarantined web reader (#296).
+- **Phase 6, Guardian monitor:**
+  - the security self-audit command (#173);
+  - the monitor and security report (#195);
+  - scheduled encrypted backups with an off-site folder (#241);
+  - a backup-and-restore test in CI (#272).
+- **Phase 7, Engineering department:**
+  - issue drafts and confined ready-to-run prompts, with protected-path detection (#234);
+  - filing issues on GitHub through the executor (#305).
+- **Phase 8, emergency alerts** (#257, #285, #321): the owner decided against telephony, so the alarm is a repeated push. Phone calls are built but off by default.
+- **Phase 9, apps:**
+  - the iPhone Home Screen web app (#283) with the browser-sheet passkey hand-off (#306) and Web Push (#347);
+  - EAS profiles and store-ready files (#456, #459).
+  
+  The native key module, native pairing and native push were deferred (#313).
+- **Phase 10, federation:**
+  - assistant-to-assistant identity keys and a signed envelope (#300);
+  - transport (#323);
+  - pairing and key rotation (#352);
+  - a quarantined reader (#443);
+  - free/busy (#534), meeting requests (#540) and shared lists (#548);
+  - a TLS-passthrough relay (#546);
+  - a two-instance live gate (#550, #562).
+- **Phase 11, public release readiness:**
+  - `install.sh` and a signed-tag `update.sh` (#288);
+  - the README, SECURITY, CONTRIBUTING, self-hosting docs and a privacy policy (#292);
+  - the licence check (#294);
+  - spend caps passed to the core (#293);
+  - a pre-publication scan (#304).
+  
+  The repository has been public since 2026-12-08.
+- **Phase 12, UI redesign (Direction B):**
+  - design tokens with Light, Dark and System themes (#611);
+  - Today and the new tab bar (#633);
+  - the approval card with the verifier result (#638);
+  - chat, tasks and capture (#626);
+  - Settings in groups (#645);
+  - motion with a reduced-motion audit (#648).
+- **Phase 13, memory:**
+  - the memory store, write gate, keyword index and Memory API (#634);
+  - the `jarvis-memory-v1` eval set (#636);
+  - sealed vectors and the D2 benchmark (#646);
+  - a local embedding sidecar and the D4 model eval (#657);
+  - extraction with a fail-closed budget (#663).
+  
+  Recall over vectors, the memory digest and the Memory screens were deferred (#668).
+
+### Fixed (Phases 10-13)
+- **Deadlock between the kill switch and the Daily job** (#658, PR #659). Smoke CI found it. Settings rows are now locked before the activity log everywhere.
+- **Closing an email item deadlocked with approve and reject** (#588, PR #589). Approvals are now superseded first.
 
 ### Added
 - **Keep me signed in on this device** (#397, ADR 0041): on by default in the Home Screen app, off in a browser tab. A kept session survives closing the app for 7 days at most (absolute). Sign-out, revoke, recovery, the kill switch and "Stop all outbound" end it at once. Approvals still need the passkey every time.
@@ -12,7 +80,7 @@ All notable changes are recorded here, one section per phase release.
 - **Scheduled encrypted backups with an off-site folder** (Phase 6 slice 3, #241) and a backup-and-restore test in CI (#272).
 - **Marketing & Content drafts and the Board; web fetch through the executor** (Phase 5, #198, #267).
 - **Engineering department** (Phase 7 slice 1, #234): issue drafts and ready-to-run prompts confined to declared areas.
-- **Emergency calls to the owner** (Phase 8 slice 1, #257, ADR 0038) with a fake telephony provider.
+- **Emergency calls to the owner** (Phase 8 slice 1, #257, ADR 0038) with a fake telephony provider. Off by default since #321: the alarm is a repeated push.
 - **iPhone Home Screen app** (Phase 9 slice 1, #283).
 - **Recovery codes** (#16, ADR 0013): ten one-time codes per set, issued behind a passkey step-up, shown once, stored as hashes only (SHA-256 lookup, salted scrypt secret), never logged. "Use a recovery code" on sign-in spends a code, registers a new passkey and revokes every other session. Settings shows how many codes are left. Audit entries for issue, redeem, failure and recovery.
 - **Rate limits on the public auth routes** (#15, ADR 0013): per client IP (Railway's `X-Real-IP` when deployed) and global, 429 with `Retry-After`; strict limits on recovery-code redemption.

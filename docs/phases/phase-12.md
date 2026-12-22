@@ -1,6 +1,6 @@
 # Phase 12: UI redesign
 
-Status (2026-12-09): **Step A done: the owner chose Direction B (Depth).** D2-D12 are as recommended (Owner decisions (2026-12-09) below). No app code changes and no build yet. The build waits for the coordinator's end-to-end smoke test of Phases 0-11, and starts when the coordinator says so.
+Status (2026-12-22): **Built and closed.** Direction B (Depth) was chosen on 2026-12-09, and all six slices merged on 2026-12-15 and 16 (#611, #633, #638, #626, #645, #648). The project is frozen at v1.0 (#668); see Results.
 Milestone: `Phase 12 - UI Redesign`. Step A issue: #537.
 Base: `main` at `4698d27`.
 Release tag at completion: `v0.12.0` (proposed at the gate; the owner tags).
@@ -288,7 +288,25 @@ Every issue: the ten items of `BUILD_PROMPT.md` section 2a, reported pass / fail
 3. After each slice: review and merge its PR (slice 3 is a protected path), then check it on the iPhone.
 
 ## Results
-Not started. The owner chose B on 2026-12-09. The build waits for the coordinator's smoke test of Phases 0-11 and starts on the coordinator's word.
+The owner chose B on 2026-12-09. The build started after the coordinator's smoke test of Phases 0-11. All six slices are merged.
+
+| Slice | PR | What was built | Recorded results |
+|---|---|---|---|
+| 1 | #611 (closes #610, ADR 0045) | design tokens; Light, Dark and System themes; base components | 87 WCAG AA contrast checks (`themeContrast.test.ts`); jest 953; UI smoke 47/47 in light and dark; F10, F11 and F14 fixed |
+| 2 | #633 (#623, #624, #631) | Today; the tab bar (Today, Chat, Approvals, Tasks, More); More grouped with counts; Back | jest 1001; UI smoke 51/51; F1, F2, F3 fixed (the offline strip is kept on purpose) |
+| 3 | #638 (#637, protected path) | the approval card and sheet: risk, the verifier result (now in `ApprovalOut`) and the diff above the buttons; no Approve in the list; a confirm for high risk | `approval_card.json` covers all 16 card rules; security evals 1,182; core tests 1,795; jest 1,029; UI smoke 53/53 |
+| 4 | #626 (#625) | chat as the place to talk to the assistant, with a verification chip and a sources sheet; Tasks with Commitments as a segment; one capture field | jest 972; UI smoke 47/47 |
+| 5 | #645 (#627, #628, #642) | Settings in groups, Security & control first; the remaining screens restyled (sign-in, link, hand-off) | jest 1,055; UI smoke 56/56 |
+| 6 | #648 (#647) | the motion pass, the reduced-motion audit, the final screens | jest 1,085 (`motion.test.tsx`, 16 tests); UI smoke 58/58 |
+
+**Definition of done:**
+- 2 (contrast checked in CI), 4 (reduced motion), 5 (approval card rules, tested) and 8 (CI, evals, reviews): met, per the slice PRs above.
+- 3 (44 pt targets): covered by the base components in slice 1. No separate audit was recorded.
+- 1 (a lint check for inline style values): no such lint check was found in the repo. The tokens are used by convention and review, not enforced.
+- 6 (F1-F14 each fixed or filed): the slice PRs record F1-F3, F10, F11 and F14 as fixed. The others (F4-F9, F12, F13) were assigned to slices 3-5 by the plan and their screens were rebuilt, but no per-item tally was recorded.
+- 7 (frame rate and battery on the owner's iPhone): not done before the freeze.
+
+**Known gaps (recorded here at the v1.0 freeze; #668 lists the deferred feature work):** the DoD 7 iPhone check; no lint enforcing tokens (DoD 1); no F1-F14 tally (DoD 6). The proposed `v0.12.0` tag was not made; the project is tagged as a whole at v1.0.
 
 ### Final screens (slice 6)
 These come from the UI smoke's own run (`e2e/ui-smoke`) against a fresh core with the fake model. The names in them are test data.
