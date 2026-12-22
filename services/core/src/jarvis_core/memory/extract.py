@@ -21,13 +21,21 @@ that cap. The spend guard's day and month caps still apply to the call.
 
 **Checks in code (L0/L1, free)**, after :func:`memory_extractor.parse_answer`:
 
-- a ``valid_from`` after the newest message it cites is dropped;
-- a name (a capitalised word) found in no message, reply or memory shown is
+- a ``valid_from`` after the newest message it cites (that day in the
+  owner's time zone) is dropped;
+- a name, meaning any capitalised word except a common word opening a
+  sentence, found as a whole word in no message, reply or memory shown is
   dropped: an invented person is a hard fail;
-- text with no word in common with the owner's cited messages, or with two
-  or more words found only in the assistant's replies, is ``derived``: at
-  most a suggestion the owner accepts, never auto-saved;
+- text whose content words come mostly from somewhere other than the
+  owner's cited messages, or with a Devanagari or Telugu word those messages
+  don't have (those scripts have no capitals, so a name can't be told
+  apart), is ``derived``: at most a suggestion the owner accepts, never
+  auto-saved;
 - ``conflict`` ops are held, not written; the owner's question is 13.4.
+
+The Guardian policy gate (and so the kill switch) is asked before the model
+call and again before writing, and nothing is written when the owner
+forgot a memory while the model was reading.
 
 Nothing here logs or audits memory text; the store audits ids and codes.
 """
@@ -41,17 +49,22 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio.from_thread
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import memory_extractor as mx
-from jarvis_agents.gateway import BudgetExceededError, Gateway, ProviderError
+from jarvis_agents.gateway import BudgetExceededError, Gateway
 from jarvis_agents.output import AgentOutputError
 from jarvis_agents.roles import Role
+from jarvis_core import gate as policy_gate
 from jarvis_core import jobs
 from jarvis_core.db.models import (
+    AuditLogEntry,
+    Job,
     LlmUsage,
     MemoryCursor,
     MemorySettings,
@@ -64,6 +77,8 @@ from jarvis_core.memory import gate, store, terms, vectors
 from jarvis_core.orchestrator import assistant_name
 from jarvis_core.owner_time import owner_zone
 from jarvis_core.settings import Settings
+from jarvis_guardian.dlp import Ref
+from jarvis_guardian.policy import Decision
 
 logger = logging.getLogger(__name__)
 
@@ -80,10 +95,15 @@ KNOWN = 30
 BUSY = timedelta(minutes=15)
 SCHEDULE_LIMIT = 50
 
-# "Remember that ...", in English, Hindi and Telugu (both scripts, D4).
+# "Remember that ...", in English, Hindi and Telugu (both scripts, D4): the
+# English words count only as an instruction, opening the message or a
+# sentence or after "please", so "I don't remember" and "do you remember"
+# don't.
 REMEMBER = re.compile(
-    r"\b(remember|don'?t forget|do not forget|keep in mind|note that|make a note)\b"
-    r"|\byaad\s+rakh|याद\s*रख|\bgurtu\s*(pettuko|unchuko|pettukondi|unchukondi)"
+    r"(?:^|[.!?\n]\s*|\b(?:please|pls|plz)\s+)"
+    r"(?:remember(?!\s+when\b)|don'?t forget|do not forget|keep in mind|"
+    r"note that|make a note)\b"
+    r"|\byaad\s+rakh|याद\s*रख|\bgurtu\s*(?:pettuko|unchuko|pettukondi|unchukondi)"
     r"|గుర్తు\s*పెట్టుకో|గుర్తుంచుకో",
     re.IGNORECASE,
 )
@@ -93,7 +113,14 @@ _ACK_WORD = (
     r"no|nope|got it|done|fine|alright|hmm+|haan|ha|accha|theek hai|sari|avunu)"
 )
 _ACK = re.compile(rf"{_ACK_WORD}(?:[\s,.!?]+{_ACK_WORD})*[\s,.!?]*", re.IGNORECASE)
-_NAME = re.compile(r"(?<![\w'\u2019])([A-Z][a-z]+)")
+# Every capitalised Latin word; the check below skips only a common word
+# opening a sentence ("Prefers ...", "The ...").
+_NAME = re.compile(r"(?<![\w'\u2019])([A-Z]\w*)")
+_SENTENCE = re.compile(r"(?:^|[.!?:;]\s+)$")
+# Letter runs (so "4pm" holds "pm"); Latin names are checked with these.
+_WORD = re.compile(r"[^\W\d_]+")
+# Devanagari and Telugu word runs: no capitals, so every one is checked.
+_INDIC = re.compile(r"[\u0900-\u097F\u0C00-\u0C7F]+")
 _CALENDAR = frozenset(
     [
         "January",
@@ -115,10 +142,133 @@ _CALENDAR = frozenset(
         "Friday",
         "Saturday",
         "Sunday",
-        "Prefers",
-        "Likes",
-        "Wants",
-        "Owner",
+    ]
+)
+# Common words that may open the extractor's third-person sentences.
+_OPENERS = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "its",
+        "they",
+        "their",
+        "he",
+        "she",
+        "his",
+        "her",
+        "owner",
+        "owner's",
+        "prefers",
+        "prefer",
+        "likes",
+        "like",
+        "loves",
+        "dislikes",
+        "hates",
+        "avoids",
+        "wants",
+        "needs",
+        "has",
+        "had",
+        "is",
+        "was",
+        "are",
+        "were",
+        "works",
+        "worked",
+        "lives",
+        "lived",
+        "uses",
+        "used",
+        "plans",
+        "planned",
+        "calls",
+        "meets",
+        "goes",
+        "eats",
+        "drinks",
+        "reads",
+        "writes",
+        "takes",
+        "keeps",
+        "gets",
+        "starts",
+        "started",
+        "stopped",
+        "moved",
+        "usually",
+        "always",
+        "never",
+        "often",
+        "sometimes",
+        "every",
+        "each",
+        "on",
+        "in",
+        "at",
+        "by",
+        "for",
+        "from",
+        "to",
+        "with",
+        "after",
+        "before",
+        "since",
+        "until",
+        "during",
+        "no",
+        "not",
+        "does",
+        "doesn't",
+        "will",
+        "would",
+        "should",
+        "can",
+        "cannot",
+        "today",
+        "tomorrow",
+        "yesterday",
+        "next",
+        "last",
+        "when",
+        "if",
+        "and",
+        "or",
+        "but",
+        "also",
+        "only",
+        "chose",
+        "chooses",
+        "decided",
+        "went",
+        "made",
+        "said",
+        "told",
+        "asked",
+        "feels",
+        "felt",
+        "thinks",
+        "knows",
+        "visits",
+        "left",
+        "came",
+        "got",
+        "gave",
+        "joined",
+        "quit",
+        "switched",
+        "changed",
+        "enjoys",
+        "speaks",
+        "teaches",
+        "studies",
+        "studied",
     ]
 )
 
@@ -156,19 +306,40 @@ def _after(cursor_at: Any, cursor_id: Any) -> Any:
 # --- scheduling ----------------------------------------------------------------
 
 
+def job_key(thread: str, newest_id: uuid.UUID, day: str) -> str:
+    """A thread's job key: its newest waiting message and the UTC day, so
+    new messages make a new job, and a batch skipped for budget or a job
+    that failed for good is tried again the next day (at most 78 chars)."""
+    return f"{thread}:{newest_id.hex}:{day}"
+
+
 def schedule_due(db: Session, now: datetime, settings: Settings | None) -> int:
     """Queue an extraction job for every thread that is due. No model call;
-    cheap enough for every tick. Returns how many were queued."""
+    cheap enough for every tick. Returns how many were queued. Threads
+    whose job for today's key already exists are left out, and the longest
+    waiting come first, so threads held back can't starve new ones."""
     if settings is None or settings.memory_monthly_budget_usd is None:
         return 0
     thread = func.coalesce(Message.task_id.cast(MemoryCursor.thread.type), MAIN)
     newest = func.max(Message.created_at)
+    newest_id = func.array_agg(
+        aggregate_order_by(Message.id, Message.created_at.desc(), Message.id.desc())
+    )[1]
+    day = now.astimezone(UTC).strftime("%Y%m%d")
+    key_sql = func.concat(
+        thread,
+        literal(":"),
+        func.replace(newest_id.cast(MemoryCursor.thread.type), "-", ""),
+        literal(f":{day}"),
+    )
+    queued_today = exists().where(
+        Job.owner_id == Message.owner_id, Job.kind == KIND, Job.key == key_sql
+    )
     rows = db.execute(
         select(
             Message.owner_id,
             Message.task_id,
-            func.count(),
-            newest,
+            newest_id,
         )
         .join(
             MemorySettings,
@@ -187,25 +358,28 @@ def schedule_due(db: Session, now: datetime, settings: Settings | None) -> int:
             Message.created_at >= MemorySettings.enabled_at,
             func.coalesce(Task.off_the_record, False).is_(False),
             or_(
-                MemoryCursor.owner_id.is_(None),
+                MemoryCursor.last_message_id.is_(None),  # nothing read yet
                 _after(MemoryCursor.last_at, MemoryCursor.last_message_id),
             ),
         )
         .group_by(Message.owner_id, Message.task_id)
-        .having(or_(func.count() >= BURST, newest <= now - QUIET))
+        .having(or_(func.count() >= BURST, newest <= now - QUIET), ~queued_today)
+        .order_by(newest, Message.owner_id, Message.task_id)
         .limit(SCHEDULE_LIMIT)
     ).all()
     queued = 0
-    for owner_id, task_id, _count, last in rows:
-        # The key names the newest message, so new messages make a new job.
-        key = f"{thread_of(task_id)}:{last.isoformat()}"
+    for owner_id, task_id, last_id in rows:
+        key = job_key(thread_of(task_id), last_id, day)
         queued += jobs.enqueue(db, owner_id=owner_id, kind=KIND, key=key)
     return queued
 
 
-def on_owner_message(db: Session, message: Message) -> bool:
+def on_owner_message(db: Session, message: Message, settings: Settings | None) -> bool:
     """Called when the owner posts: "remember that ..." queues the thread at
-    once (memory on, not off the record). True if a job was queued."""
+    once (memory on, not off the record, a memory budget set). True if a
+    job was queued."""
+    if settings is None or settings.memory_monthly_budget_usd is None:
+        return False
     if message.role != "user" or not wants_remembered(message.body):
         return False
     if not gate.settings_for(db, message.owner_id).enabled:
@@ -230,10 +404,14 @@ class Outcome:
     superseded: int = 0
     held: int = 0
     dropped: list[str] = field(default_factory=list)
+    forgotten: bool = False  # the owner forgot a memory meanwhile: no writes
 
     def code(self) -> str:
         """``add1 sug0 sup0 held0 drop0`` for the job row (at most 32
-        characters: each count is at most 20, the extractor's op cap)."""
+        characters: each count is at most 20, the extractor's op cap), or
+        ``forgotten``."""
+        if self.forgotten:
+            return "forgotten"
         return (
             f"add{self.saved} sug{self.suggested} sup{self.superseded} "
             f"held{self.held} drop{len(self.dropped)}"
@@ -251,6 +429,8 @@ class Prepared:
     remember: frozenset[str]  # S refs that asked to be remembered
     last: tuple[datetime, uuid.UUID]  # where the cursor moves after this run
     name: str
+    zone: ZoneInfo
+    forgot: int  # the owner's newest "memory.forgotten" audit id when read
 
 
 def memory_spend(db: Session, owner_id: uuid.UUID, now: datetime) -> Decimal:
@@ -274,6 +454,30 @@ def memory_spend(db: Session, owner_id: uuid.UUID, now: datetime) -> Decimal:
 
 def _cursor(db: Session, owner_id: uuid.UUID, thread: str) -> MemoryCursor | None:
     return db.get(MemoryCursor, (owner_id, thread), with_for_update=True)
+
+
+def _last_forget(db: Session, owner_id: uuid.UUID) -> int:
+    """The id of the owner's newest forget (one memory or all), 0 if none."""
+    found = db.scalar(
+        select(func.max(AuditLogEntry.id)).where(
+            AuditLogEntry.owner_id == owner_id,
+            AuditLogEntry.action == "memory.forgotten",
+        )
+    )
+    return int(found or 0)
+
+
+def _allowed(db: Session, owner_id: uuid.UUID, thread: str) -> bool:
+    """The Guardian policy gate (kill switch included) on reading the
+    owner's thread for memory."""
+    verdict = policy_gate.check(
+        db,
+        owner_id=owner_id,
+        actor=ACTOR,
+        action="message.read",
+        target=Ref.of("thread", thread),
+    )
+    return verdict.decision is Decision.ALLOW
 
 
 def _move(
@@ -311,6 +515,7 @@ def _prepare(
             return "no_thread"
         if task.off_the_record:
             return "off_the_record"
+    vectors.lock_owner(db, owner_id)  # the owner's lock, then the cursor
     cursor = _cursor(db, owner_id, thread)
     if cursor is not None and cursor.busy_until and cursor.busy_until > now:
         raise BusyError(thread)
@@ -323,7 +528,7 @@ def _prepare(
         Message.role == "user",
         Message.created_at >= settings.enabled_at,
     )
-    if cursor is not None:
+    if cursor is not None and cursor.last_message_id is not None:
         query = query.where(_after(cursor.last_at, cursor.last_message_id))
     pending = list(
         db.scalars(query.order_by(Message.created_at, Message.id).limit(MAX_BATCH))
@@ -335,13 +540,15 @@ def _prepare(
     if not worth:
         _move(db, owner_id, thread, last)
         return "nothing"
-    # The assistant's turns from just before the first message to the last.
+    # The assistant's turns from just before the first message to the last,
+    # never one from before memory was switched on.
     before = db.scalar(
         select(Message.created_at)
         .where(
             in_thread,
             Message.role == "assistant",
             Message.created_at < pending[0].created_at,
+            Message.created_at >= settings.enabled_at,
         )
         .order_by(Message.created_at.desc())
         .limit(1)
@@ -408,37 +615,85 @@ def _prepare(
         messages=messages,
         known=known,
         context_text=" ".join(context + [item.text for item in found]),
-        remember=frozenset(r for r, m in messages.items() if wants_remembered(m.body)),
+        # Only the owner's own words ask to be remembered, not a pasted email.
+        remember=frozenset(
+            r
+            for r, m in messages.items()
+            if wants_remembered(m.body) and not (m.pasted or gate.looks_pasted(m.body))
+        ),
         last=last,
         name=assistant_name(db, owner_id),
+        zone=zone,
+        forgot=_last_forget(db, owner_id),
     )
 
 
 def _check(op: mx.Op, prep: Prepared) -> tuple[bool, str | None]:
     """L0/L1 checks on one op. Returns (derived, drop code or None)."""
     cited = [prep.messages[r] for r in op.sources]
-    newest = max(m.created_at for m in cited).date()
+    newest = max(m.created_at for m in cited).astimezone(prep.zone).date()
     if op.valid_from is not None and op.valid_from > newest:
         return False, "valid_from_future"
     said = " ".join(m.body for m in cited)
-    everything = f"{said} {prep.context_text}".casefold()
-    # A name in no message, reply or memory shown: invented (hard fail).
-    for name in _NAME.findall(op.text)[1:]:
-        if name not in _CALENDAR and name.casefold() not in everything:
-            return False, "unknown_name"
+    if _invented_name(op.text, f"{said} {prep.context_text} {prep.name}"):
+        return False, "unknown_name"
     words = set(terms.words(op.text))
-    from_owner = words & set(terms.words(said))
-    only_context = (words - from_owner) & set(terms.words(prep.context_text))
-    derived = not from_owner or len(only_context) >= 2
-    return derived, None
+    owner = set(terms.words(said))
+    from_owner = {w for w in words if w in owner or _stems(w) & owner}
+    # Most of the content words must be the owner's own; one shared word
+    # isn't enough (the assistant's replies can summarise an email).
+    mostly_owner = len(from_owner) * 2 > len(words)
+    owner_indic = set(_INDIC.findall(said))
+    indic_unseen = any(w not in owner_indic for w in _INDIC.findall(op.text))
+    return not mostly_owner or indic_unseen, None
+
+
+def _invented_name(text: str, shown: str) -> bool:
+    """True when a capitalised word in ``text`` is found, as a whole word,
+    nowhere in ``shown``. Skipped: month and day names, and a word opening a
+    sentence that is a common word or whose stem was shown ("Runs" when the
+    owner wrote "run"): the extractor writes third-person sentences. Any
+    other capitalised word, first in its sentence or not, must be found."""
+    seen = {w.casefold() for w in _WORD.findall(shown)}
+    for match in _NAME.finditer(text):
+        name = match.group(1)
+        if name in _CALENDAR or name.removesuffix("s") in _CALENDAR:
+            continue
+        if all(part.casefold() in seen for part in _WORD.findall(name)):
+            continue
+        word = name.casefold()
+        opens = _SENTENCE.search(text[: match.start()]) is not None
+        if opens and (word in _OPENERS or _stems(word) & seen):
+            continue
+        return True
+    return False
+
+
+def _stems(word: str) -> set[str]:
+    """The word without a common English ending (-s, -es, -ed, -ing)."""
+    return {
+        word.removesuffix(end)
+        for end in ("s", "es", "ed", "d", "ing")
+        if word.endswith(end) and len(word) - len(end) >= 3
+    }
 
 
 def _apply(
-    db: Session, owner_id: uuid.UUID, prep: Prepared, ops: tuple[mx.Op, ...]
+    db: Session,
+    owner_id: uuid.UUID,
+    thread: str,
+    prep: Prepared,
+    ops: tuple[mx.Op, ...],
 ) -> Outcome:
-    """Write what passes, through the gate and store (owner lock first)."""
+    """Write what passes, through the gate and store (owner lock first,
+    then the cursor). Writes nothing when the owner forgot a memory since
+    the batch was read: what they forgot must not come back."""
     vectors.lock_owner(db, owner_id)
+    _cursor(db, owner_id, thread)
     outcome = Outcome()
+    if _last_forget(db, owner_id) != prep.forgot:
+        outcome.forgotten = True
+        return outcome
     for op in ops:
         if op.op == "conflict":
             outcome.held += 1  # asked in the digest from 13.4
@@ -503,6 +758,9 @@ def run(
         if gateway is None or cap is None:
             jobs.mark_done(db, job, "no_budget" if cap is None else "no_model")
             return
+        if not _allowed(db, job.owner_id, thread):
+            jobs.mark_done(db, job, "denied")  # tried again the next day
+            return
         prep = _prepare(db, job.owner_id, thread, task_id, at)
         if isinstance(prep, str):
             jobs.mark_done(db, job, prep)
@@ -535,12 +793,17 @@ def run(
             jobs.mark_done(db, job, "refused")
         logger.warning("memory extraction refused", extra={"error": type(exc).__name__})
         return
-    except (ProviderError, Exception):
+    except Exception:
         with factory() as db, db.begin():
             _move(db, job.owner_id, thread, None)
         raise  # retried with backoff
     with factory() as db, db.begin():
-        outcome = _apply(db, job.owner_id, prep, result.ops)
+        if not _allowed(db, job.owner_id, thread):
+            # The kill switch went on during the call: write nothing.
+            _move(db, job.owner_id, thread, None)
+            jobs.mark_done(db, job, "denied")
+            return
+        outcome = _apply(db, job.owner_id, thread, prep, result.ops)
         outcome.dropped.extend(result.dropped)
         _move(db, job.owner_id, thread, prep.last)
         jobs.mark_done(db, job, outcome.code())

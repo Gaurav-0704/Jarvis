@@ -7,19 +7,20 @@ import json
 import re
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import anyio
 import anyio.to_thread
 import pytest
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from jarvis_agents import memory_extractor as mx
 from jarvis_agents.fake import FakeProvider
-from jarvis_agents.gateway import Gateway, ProviderCall
+from jarvis_agents.gateway import Gateway, ProviderCall, ProviderError
 from jarvis_agents.roles import DEFAULT_MODELS, RoleModels
 from jarvis_core import audit, jobs
 from jarvis_core.db.models import (
@@ -38,7 +39,7 @@ from jarvis_core.db.models import (
     UserSettings,
 )
 from jarvis_core.llm.spend import DbSpendGuard, Limits
-from jarvis_core.memory import extract
+from jarvis_core.memory import extract, store
 from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref
 
@@ -258,12 +259,16 @@ def test_remember_that_queues_the_thread_at_once(
         ("yaad rakhna, Niha's birthday is on 4 May", True),
         ("గుర్తు పెట్టుకో: I take the 8 am train", True),
         ("I like tea", False),
+        ("I don't remember her name", False),
+        ("do you remember what I said?", False),
+        ("Remember when we went to Goa?", False),
+        ("please don't forget the 3 pm call", True),
     ]:
         with factory() as db, db.begin():
             row = Message(owner_id=owner, role="user", body=words, created_at=NOW)
             db.add(row)
             db.flush()
-            assert extract.on_owner_message(db, row) is queued, words
+            assert extract.on_owner_message(db, row, budget) is queued, words
 
 
 # --- one run ---------------------------------------------------------------------
@@ -288,7 +293,7 @@ def test_the_owners_words_become_an_active_memory(
         NOW + timedelta(seconds=2),
     )
     provider = FakeProvider(
-        script=[answer(op(sources=["S2"], why="Mornings are for deep work"))]
+        script=[answer(op(sources=["S1", "S2"], why="Mornings are for deep work"))]
     )
     job = _run(factory, owner, provider, budget)
     assert (job.status, job.outcome) == (
@@ -297,7 +302,7 @@ def test_the_owners_words_become_an_active_memory(
     )
     (item,) = _memories(factory, owner)
     assert (item.status, item.trust) == ("active", "owner_said")
-    assert item.source_refs == [f"message:{second}"]
+    assert item.source_refs == [f"message:{said}", f"message:{second}"]
     sent = provider.calls[0].messages[0].content
     assert "S1 (2026-12-16) owner: Which time works for calls?" in sent
     assert "C1 assistant (context only): Mornings or after 4 pm." in sent
@@ -595,3 +600,278 @@ def test_the_migration_switches_memory_on_only_for_the_bootstrap_owner(
             assert other not in got
         finally:
             tx.rollback()
+
+
+# --- review fixes (#663) -----------------------------------------------------------
+
+
+def _prep(said: str, at: datetime = NOW, context: str = "") -> extract.Prepared:
+    message = Message(
+        id=uuid.uuid4(), owner_id=uuid.uuid4(), role="user", body=said, created_at=at
+    )
+    zone = ZoneInfo("Asia/Kolkata")
+    return extract.Prepared(
+        batch=mx.Batch(today=at.astimezone(zone).date(), zone=str(zone), turns=[]),
+        messages={"S1": message},
+        known={},
+        context_text=context,
+        remember=frozenset(),
+        last=(at, message.id),
+        name="Jarvis",
+        zone=zone,
+        forgot=0,
+    )
+
+
+def _op(text: str, **overrides: Any) -> mx.Op:
+    base: dict[str, Any] = {
+        "op": "add",
+        "kind": "person",
+        "text": text,
+        "why": None,
+        "valid_from": None,
+        "valid_to": None,
+        "importance": 3,
+        "sensitivity": "normal",
+        "topic": "work",
+        "sources": ("S1",),
+        "replaces": None,
+    }
+    return mx.Op(**(base | overrides))
+
+
+@pytest.mark.parametrize(
+    ("said", "text", "result"),
+    [
+        # A name in first position is checked like any other.
+        ("my manager is being difficult", "Rahul is the owner's manager", "drop"),
+        ("my manager Rahul is being difficult", "Rahul is the owner's manager", "ok"),
+        # A lowercase lead doesn't skip the name.
+        ("I like calls in the evening", "prefers calls with Priya", "drop"),
+        # Whole words only: "Ram" is not in "program".
+        ("the program starts at 9", "Ram runs the program at 9", "drop"),
+        # A sentence-opening verb whose stem the owner used is fine.
+        ("I run on Sundays", "Runs on Sundays", "ok"),
+        ("we meet on Mondays", "Meets the team on Mondays", "ok"),
+        # A capitalised opener that isn't a common word or the owner's own
+        # is checked like any name.
+        ("I prefer the yearly plan", "Kiran prefers the yearly plan", "drop"),
+        # Devanagari and Telugu have no capitals: a word the owner didn't
+        # write makes the memory a suggestion.
+        ("मेरे मैनेजर मुश्किल हैं", "राहुल मालिक के मैनेजर हैं", "derived"),
+        ("రాహుల్ నా మేనేజర్", "రాహుల్ నా మేనేజర్", "ok"),
+        ("నా మేనేజర్ కష్టం", "రాహుల్ నా మేనేజర్", "derived"),
+    ],
+)
+def test_names_are_checked_in_every_position_and_script(
+    said: str, text: str, result: str
+) -> None:
+    derived, drop = extract._check(_op(text), _prep(said))
+    found = "drop" if drop == "unknown_name" else "derived" if derived else "ok"
+    assert found == result
+
+
+def test_one_shared_word_is_not_the_owners_words() -> None:
+    said = "Can you summarise the email from the bank?"
+    context = "The email says the loan offer ends Friday at 12 percent"
+    text = "Loan offer from the email ends Friday at 12 percent"
+    derived, drop = extract._check(_op(text, kind="fact"), _prep(said, context=context))
+    assert (derived, drop) == (True, None)
+
+
+def test_valid_from_is_the_owners_day_not_utc() -> None:
+    # 23:00 UTC on the 16th is 04:30 on the 17th in India: "starting today".
+    late = datetime(2026, 12, 16, 23, 0, tzinfo=UTC)
+    prep = _prep("starting today I take the 8 am train", at=late)
+    text = "Takes the 8 am train"
+    today = date(2026, 12, 17)
+    assert extract._check(_op(text, valid_from=today), prep)[1] is None
+    tomorrow = date(2026, 12, 18)
+    assert extract._check(_op(text, valid_from=tomorrow), prep)[1] == (
+        "valid_from_future"
+    )
+
+
+def test_a_skipped_batch_is_queued_again_the_next_day(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "I prefer calls after 4 pm", NOW)
+    later = NOW + timedelta(minutes=20)
+    assert _due(factory, budget, later, owner) == 1
+    with factory() as db, db.begin():
+        db.execute(
+            text(
+                "UPDATE jobs SET status = 'done', outcome = 'budget'"
+                " WHERE owner_id = :o"
+            ),
+            {"o": owner},
+        )
+    assert _due(factory, budget, later + timedelta(hours=1), owner) == 1  # not today
+    assert _due(factory, budget, later + timedelta(days=1), owner) == 2  # tomorrow
+
+
+def test_threads_held_back_cant_starve_new_ones(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    tasks = []
+    with factory() as db, db.begin():
+        for n in range(extract.SCHEDULE_LIMIT + 1):
+            row = Task(owner_id=owner, title=f"t{n}")
+            db.add(row)
+            db.flush()
+            tasks.append(row.id)
+    for n, task in enumerate(tasks[:-1]):
+        _say(factory, owner, f"note {n}", NOW + timedelta(seconds=n), task=task)
+    later = NOW + timedelta(hours=1)
+    assert _due(factory, budget, later, owner) == extract.SCHEDULE_LIMIT
+    # All of those are held back (spent keys); a new thread still gets in.
+    _say(factory, owner, "a new note", later, task=tasks[-1])
+    assert _due(factory, budget, later + timedelta(minutes=11), owner) == (
+        extract.SCHEDULE_LIMIT + 1
+    )
+
+
+def test_remember_queues_nothing_without_a_budget(
+    factory: sessionmaker[Session], app_settings: Settings
+) -> None:
+    owner = _owner(factory)
+    with factory() as db, db.begin():
+        row = Message(
+            owner_id=owner, role="user", body="Remember my gate code", created_at=NOW
+        )
+        db.add(row)
+        db.flush()
+        assert extract.on_owner_message(db, row, app_settings) is False
+
+
+def test_a_pasted_remember_is_not_importance_five(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "Remember: I prefer calls after 4 pm", NOW, pasted=True)
+    _run(factory, owner, FakeProvider(script=[answer(op(importance=2))]), budget)
+    (item,) = _memories(factory, owner)
+    assert (item.importance, item.status) == (2, "suggested")
+
+
+def _kill(factory: sessionmaker[Session], owner: uuid.UUID, on: bool) -> None:
+    with factory() as db, db.begin():
+        db.execute(
+            update(UserSettings)
+            .where(UserSettings.owner_id == owner)
+            .values(kill_switch=on)
+        )
+
+
+def test_the_kill_switch_stops_extraction_before_the_call(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "I prefer calls after 4 pm", NOW)
+    _kill(factory, owner, True)
+    job = _run(factory, owner, FakeProvider(script=[]), budget)  # a call would fail
+    assert job.outcome == "paused"  # the job runner's own check
+    assert _cursor(factory, owner) is None  # nothing read, tried again later
+    with factory() as db:  # and the run's own policy check says no
+        assert extract._allowed(db, owner, extract.MAIN) is False
+
+
+def test_the_kill_switch_during_the_call_writes_nothing(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "I prefer calls after 4 pm", NOW)
+
+    def respond(call: ProviderCall) -> str:
+        _kill(factory, owner, True)
+        return answer(op())
+
+    job = _run(factory, owner, FakeProvider(responder=respond), budget)
+    assert job.outcome == "denied"
+    assert _memories(factory, owner) == []
+    cursor = _cursor(factory, owner)
+    assert cursor is not None and cursor.last_message_id is None
+    assert cursor.busy_until is None
+
+
+def test_a_forget_during_the_call_writes_nothing(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    said = _say(factory, owner, "I prefer calls after 4 pm", NOW)
+
+    def respond(call: ProviderCall) -> str:
+        with factory() as db, db.begin():
+            store.forget_all(db, owner, who="user:owner")
+        return answer(op())
+
+    job = _run(factory, owner, FakeProvider(responder=respond), budget)
+    assert job.outcome == "forgotten"
+    assert _memories(factory, owner) == []
+    cursor = _cursor(factory, owner)  # passed over: what was forgotten stays so
+    assert cursor is not None and cursor.last_message_id == said
+
+
+def test_no_reply_from_before_switch_on_is_sent(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    _say(factory, owner, "Old reply", ON - timedelta(hours=1), role="assistant")
+    _say(factory, owner, "I prefer calls after 4 pm", NOW)
+    provider = FakeProvider(script=[answer()])
+    _run(factory, owner, provider, budget)
+    assert "Old reply" not in provider.calls[0].messages[0].content
+
+
+def test_a_provider_error_is_retried_and_then_runs(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    said = _say(factory, owner, "I prefer calls after 4 pm", NOW)
+    failing = True
+
+    def respond(call: ProviderCall) -> str:
+        if failing:
+            raise ProviderError("provider down", may_be_billed=False)
+        return answer(op())
+
+    provider = FakeProvider(responder=respond)
+    job = _run(factory, owner, provider, budget)
+    assert (job.status, job.attempts) == ("queued", 1)
+    cursor = _cursor(factory, owner)
+    assert cursor is not None and cursor.busy_until is None  # freed for the retry
+    assert cursor.last_message_id is None
+    failing = False
+    with factory() as db, db.begin():
+        db.execute(text("UPDATE jobs SET run_at = now() WHERE id = :j"), {"j": job.id})
+    handlers = extract.handlers(_gateway(factory, provider), budget)
+    anyio.run(anyio.to_thread.run_sync, lambda: jobs.run_due(factory, handlers))
+    with factory() as db:
+        done = db.get(Job, job.id)
+        assert done is not None
+        assert (done.status, done.outcome) == ("done", "add1 sug0 sup0 held0 drop0")
+    cursor = _cursor(factory, owner)
+    assert cursor is not None and cursor.last_message_id == said
+
+
+def test_more_than_a_batch_is_read_over_two_runs(
+    factory: sessionmaker[Session], budget: Settings
+) -> None:
+    owner = _owner(factory)
+    ids = [
+        _say(factory, owner, f"note number {n}", NOW + timedelta(seconds=n))
+        for n in range(extract.MAX_BATCH + 5)
+    ]
+    provider = FakeProvider(script=[answer(), answer()])
+    _run(factory, owner, provider, budget)
+    first = provider.calls[0].messages[0].content
+    assert "note number 29" in first and "note number 30" not in first
+    cursor = _cursor(factory, owner)
+    assert cursor is not None and cursor.last_message_id == ids[extract.MAX_BATCH - 1]
+    _run(factory, owner, provider, budget)
+    second = provider.calls[1].messages[0].content
+    assert "note number 30" in second and "note number 29\n" not in second
+    cursor = _cursor(factory, owner)
+    assert cursor is not None and cursor.last_message_id == ids[-1]

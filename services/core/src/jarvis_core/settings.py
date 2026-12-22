@@ -169,11 +169,12 @@ class Settings(BaseSettings):
     # Days and months are counted in the owner's time zone (ADR 0010).
     llm_monthly_budget_usd: Decimal = Field(default=Decimal(20), ge=0, le=10_000)
     llm_daily_budget_usd: Decimal = Field(default=Decimal(5), ge=0, le=10_000)
-    # Memory extraction's own monthly cap (Phase 13.2, #662; owner decision
-    # D9). Unset means no extraction at all: it fails closed, so no model
-    # money is spent on memory until the owner sets a number. Extraction
-    # also stops when the memory role's spend this month reaches it; the
-    # two caps above still apply to every call.
+    # Memory extraction's own monthly cap, per owner, so N owners can spend
+    # N times it (Phase 13.2, #662; owner decision D9). Unset means no
+    # extraction at all: it fails closed, so no model money is spent on
+    # memory until the owner sets a number. Extraction also stops when the
+    # memory role's spend this month reaches it; the two caps above still
+    # apply to every call.
     memory_monthly_budget_usd: Decimal | None = Field(default=None, ge=0, le=10_000)
 
     # Fetched web pages' text and readings are dropped this many days after
