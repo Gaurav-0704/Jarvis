@@ -246,6 +246,8 @@ def test_the_core_gets_the_spend_caps_and_models() -> None:
         "JARVIS_MODEL_VERIFIER",
         "JARVIS_MODEL_VERIFIER_HIGH_STAKES",
         "JARVIS_MODEL_BOARD",
+        "JARVIS_MODEL_MEMORY",
+        "JARVIS_MEMORY_MONTHLY_BUDGET_USD",
     }
     assert wanted <= names, wanted - names
     for name in wanted:

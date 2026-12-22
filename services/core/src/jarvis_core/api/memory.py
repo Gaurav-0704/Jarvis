@@ -12,7 +12,7 @@ alone must not be able to erase or download everything Jarvis knows.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -426,6 +426,9 @@ def patch_settings(
         if getattr(row, name) != value:
             setattr(row, name, value)
             changed[name] = value
+            if name == "enabled" and value:
+                # Only what is said from now on is extracted (#662).
+                row.enabled_at = datetime.now(UTC)
     if changed:
         db.flush()
         audit.append(

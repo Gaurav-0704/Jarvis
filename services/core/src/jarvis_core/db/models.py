@@ -775,6 +775,7 @@ JOB_KINDS = (
     "peer_read",
     "freebusy_answer",
     "meeting_hold",
+    "memory_extract",
 )
 JOB_STATUSES = ("queued", "running", "done", "skipped", "dead")
 
@@ -2548,6 +2549,34 @@ class MemorySettings(Base):
     vector_token: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), nullable=True
     )
+    # When memory was last switched on: only messages from then on are
+    # extracted (Phase 13.2a, #662).
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class MemoryCursor(Base):
+    """How far the memory extractor has read one chat thread (Phase 13.2a,
+    #662): the last owner message read (time and id; ``thread`` is
+    ``main`` or the task id) and, while a run holds the thread,
+    ``busy_until``. Ids and times only."""
+
+    __tablename__ = "memory_cursors"
+
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    thread: Mapped[str] = mapped_column(String(40), primary_key=True)
+    last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    busy_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

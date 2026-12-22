@@ -23,9 +23,16 @@ from jarvis_agents.gateway import Gateway
 from jarvis_core import audit, orchestrator, personal
 from jarvis_core.api.common import Body, Cursor, Limit, Page, keyset_desc
 from jarvis_core.api.tasks import MessageOut, message_page, owned_task
-from jarvis_core.auth.deps import CurrentPrincipal, DbSession, require_principal
+from jarvis_core.auth.deps import (
+    CurrentPrincipal,
+    DbSession,
+    SettingsDep,
+    require_principal,
+)
 from jarvis_core.auth.service import Principal
 from jarvis_core.db.models import Message, Task
+from jarvis_core.memory import extract as memory_extract
+from jarvis_core.settings import Settings
 from jarvis_guardian.dlp import Ref
 
 router = APIRouter(tags=["chat"], dependencies=[Depends(require_principal)])
@@ -97,6 +104,7 @@ def _post(
     gateway: Gateway[Any] | None,
     background: BackgroundTasks,
     factory: sessionmaker[Session],
+    settings: Settings,
 ) -> Posted:
     # Explicit, strictly increasing timestamps: now() is the transaction start,
     # so both rows would tie and the reply could sort before the message.
@@ -110,6 +118,9 @@ def _post(
     )
     db.add(mine)
     db.flush()
+    # "Remember that ...": the memory extractor reads this thread at once
+    # (Phase 13.2a); otherwise it waits for the debounce (#662).
+    memory_extract.on_owner_message(db, mine, settings)
     audit.append(
         db,
         owner_id=principal.user_id,
@@ -169,9 +180,10 @@ def post_chat(
     gateway: Annotated[Gateway[Any] | None, Depends(get_gateway)],
     background: BackgroundTasks,
     factory: Factory,
+    settings: SettingsDep,
 ) -> Posted:
     """Post to the main thread."""
-    return _post(db, principal, body.body, None, gateway, background, factory)
+    return _post(db, principal, body.body, None, gateway, background, factory, settings)
 
 
 @router.post("/tasks/{task_id}/messages", status_code=status.HTTP_201_CREATED)
@@ -183,7 +195,10 @@ def post_task_message(
     gateway: Annotated[Gateway[Any] | None, Depends(get_gateway)],
     background: BackgroundTasks,
     factory: Factory,
+    settings: SettingsDep,
 ) -> Posted:
     """Post to a task's thread."""
     owned_task(db, principal, task_id)
-    return _post(db, principal, body.body, task_id, gateway, background, factory)
+    return _post(
+        db, principal, body.body, task_id, gateway, background, factory, settings
+    )

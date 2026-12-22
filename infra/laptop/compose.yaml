@@ -126,6 +126,10 @@ services:
       JARVIS_MODEL_VERIFIER: ${JARVIS_MODEL_VERIFIER:-}
       JARVIS_MODEL_VERIFIER_HIGH_STAKES: ${JARVIS_MODEL_VERIFIER_HIGH_STAKES:-}
       JARVIS_MODEL_BOARD: ${JARVIS_MODEL_BOARD:-}
+      JARVIS_MODEL_MEMORY: ${JARVIS_MODEL_MEMORY:-}
+      # Memory extraction's monthly cap (Phase 13.2, owner decision D9):
+      # empty means no extraction at all (fails closed).
+      JARVIS_MEMORY_MONTHLY_BUDGET_USD: ${JARVIS_MEMORY_MONTHLY_BUDGET_USD:-}
       # Emergency calls (Phase 8, ADR 0038): off unless the provider is set.
       # Names and steps: docs/emergency-calls.md.
       JARVIS_TELEPHONY_PROVIDER: ${JARVIS_TELEPHONY_PROVIDER:-}

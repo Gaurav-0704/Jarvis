@@ -734,7 +734,7 @@ def test_api_suggestions_accept_and_dismiss(
 def test_api_settings_default_off_and_change(
     client: TestClient, migrated_engine: Engine, app_settings: Settings
 ) -> None:
-    _, h = _api_owner(migrated_engine, app_settings)
+    owner, h = _api_owner(migrated_engine, app_settings)
     assert client.get("/memory/settings", headers=h).json() == {
         "enabled": False,
         "auto_save": True,
@@ -750,6 +750,15 @@ def test_api_settings_default_off_and_change(
         "finances",
         "health",
     ]
+    # Switching on records when: only messages from then on are extracted.
+    with Session(migrated_engine) as db:
+        row = db.get(MemorySettings, owner)
+        assert row is not None and row.enabled_at is not None
+        first = row.enabled_at
+    client.patch("/memory/settings", headers=h, json={"auto_save": False})
+    with Session(migrated_engine) as db:
+        row = db.get(MemorySettings, owner)
+        assert row is not None and row.enabled_at == first  # unchanged
     r = client.patch("/memory/settings", headers=h, json={"enabled": None})
     assert r.status_code == 422
     r = client.patch("/memory/settings", headers=h, json={"topics_off": ["moods"]})

@@ -1,6 +1,6 @@
 # ADR 0046: The memory store and its write gate (Phase 13)
 
-Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, #644, and for the embedding sidecar and model by 13.1b part 2, #656). The design and owner decisions D1-D15 are in `docs/phases/phase-13.md` (decided 2026-12-15). Later slices amend this ADR for vectors (13.1b), extraction (13.2) and recall (13.3).
+Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, #644, for the embedding sidecar and model by 13.1b part 2, #656, and for extraction by 13.2a, #662). The design and owner decisions D1-D15 are in `docs/phases/phase-13.md` (decided 2026-12-15). Later slices amend this ADR for vectors (13.1b), extraction (13.2) and recall (13.3).
 
 ## Context
 - Jarvis forgets everything outside a task thread. The owner asked it to remember what he says: facts, preferences, decisions and their reasons, people, projects and ideas.
@@ -65,9 +65,50 @@ Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, 
       - An unreachable sidecar pauses the run quietly. Any other failure skips that owner only. It never stops the heartbeat.
     - **Model: `intfloat/multilingual-e5-small`** (MIT, 384 dims, the int8 ONNX file), chosen by the D4 eval below over `paraphrase-multilingual-MiniLM-L12-v2` (Apache-2.0). The other candidate stays pinned so the eval can be run again. The sidecar's `EMBEDDER_MODEL` setting switches models; vectors are keyed by model id, so a switch re-embeds and never mixes vectors.
 
+12. **Extraction (13.2a, #662).** A memory is written only by code: a model reads the owner's messages and *proposes* typed ops, and every op goes through the write gate (decision 3) and the store.
+    - **The extractor** (`jarvis_agents.memory_extractor`, prompt `memory_extractor@1`) uses the new `memory` gateway role, Haiku 5.5 by default (D5).
+      - It has no tools. Its answer is strict JSON: `ops[]` of `add`, `supersede` or `conflict`, with closed kinds, sensitivity and topics, capped text, dates, and refs.
+      - A field outside the schema, a wrong type or a control character refuses the whole answer. A well-formed but unusable op is dropped alone, with a reason code.
+      - `link` and `trigger` ops wait for 13.4, with entities and triggers.
+    - **What it sees**, all as quoted data:
+      - the owner's new messages, under `S` refs with their dates;
+      - the assistant's turns between them, under `C` refs, as context only (to resolve "go with option 2");
+      - up to 30 existing memories found by keyword search, under `M` refs;
+      - today's date, the owner's time zone and the topics they switched off.
+    - **Code checks (L0/L1, free)**:
+      - only shown `S` refs may be sources; a `C` ref as a source drops the op; `replaces` must be a shown `M` ref;
+      - a `valid_from` after the day of the newest message cited, in the owner's time zone, is dropped;
+      - every capitalised word (a capital in any script: É, Ł, Ж) must be found, as a whole word with its apostrophes ("D'Souza" is not "I'd"), in a message, reply or memory shown, or the op is dropped (an invented person is a hard fail). The only exceptions: month and day names, and a word opening a sentence that is on a list of common words (not modal verbs) or whose stem the owner used in the cited messages ("Runs" for "run"). A memory opening with a verb the list lacks is lost; that is the safe direction;
+      - text whose content words do not come mostly from the owner's cited messages (stems count) is written as `derived`: at most a suggestion the owner accepts, never auto-saved. One shared word is not enough, since the assistant's replies can summarise an email;
+      - Devanagari and Telugu have no capitals, so a name can't be told apart from other words: any word in those scripts that the owner's cited messages lack makes the memory `derived`. Dropping instead would lose most Hindi and Telugu memories, because the third-person rewrite changes verb endings;
+      - Then the gate: memory on, topic not switched off, sources the owner's own words (pasted or quoted text is a suggestion), DLP.
+    - **Guardian.** The run asks the policy gate (`agent:memory`, `message.read` on the thread, so the kill switch too) before the model call and again before writing, after taking the owner's lock. A kill switch turned on during the call writes nothing. A rule for a `memory.write` action would be a change to the protected policy file, so it is left to the owner.
+    - **Forget wins.** Writing takes the owner's lock, then the thread's cursor. If, after the batch was read, the owner forgot any one memory or all of them (a newer `memory.forgotten` audit entry), or switched memory off (or off and on again), the run skips the whole batch: it writes none of its ops and passes the batch over, so what was forgotten does not come back. A single forget skips the batch even when its ops have nothing to do with the forgotten memory; telling them apart would mean trusting the model's text.
+    - **`conflict` is held**, not written: the owner's question about it comes with 13.4's conflict handling.
+    - **The scope guard exception (ADR 0011 decision 8).** Extraction is not a task; it runs on its own when the owner has memory on. It writes only its closed list of memory kinds, not a task's scope kinds, so the task scope guard does not cover it. Its own guard is the closed kind list, the owner-only source rule and the topics-off list, all in code.
+    - **When.** A job per chat thread (`memory_extract`), queued by the job tick:
+      - 10 minutes after the thread's last owner message, or at once when 15 are waiting.
+      - "Remember that ..." (English, Hindi and Telugu, both scripts; recognised by code) queues it at once and makes what it cites importance 5. In English it counts only as an instruction (opening a sentence, or after "please"), not in "I don't remember" or "do you remember". A pasted message never gets importance 5.
+      - A job's key is the thread, its newest waiting message and the UTC day. A batch skipped for budget, held by the kill switch, or whose job failed for good is queued again the next day. A thread whose key already has a job is left out of the tick, and the longest waiting go first, so held-back threads can't starve new ones (50 a tick).
+      - A per-thread cursor (`memory_cursors`, migration 0056, ids and times only) records what was read. Its `busy_until` keeps two runs off the same messages.
+      - Only messages and replies sent since memory was switched on are read (`memory_settings.enabled_at`), so switching on never sends the chat history to the model.
+      - Messages that are only an acknowledgement or emoji are passed over without a model call.
+      - A refused answer passes the batch over (the messages stay in the chat), so a bad answer costs once. A provider error retries the job.
+    - **Never runs**:
+      - for an owner with memory off;
+      - in an off-the-record task;
+      - without a memory budget. `JARVIS_MEMORY_MONTHLY_BUDGET_USD` is unset by default, which means no extraction at all: it fails closed, so memory spends nothing until the owner sets a number (D9 sets $40).
+      - when the memory role's spend this month, plus the call's worst case, would pass that cap. The cap is per owner, so N owners can spend N times it; the spend guard's global caps bound the total.
+
+      The spend guard's day and month caps (ADR 0010) still apply to every call.
+    - **Haiku 5.5's price** has a prompt-size tier: over 100K input tokens, the whole request costs 5×. `jarvis_agents.pricing` prices both the actual cost and the worst-case hold at the tier the prompt reaches.
+    - **D14.** Memory is on for the install's owner (the bootstrap account): set at bootstrap for a new install, and by migration 0056 for an existing one, unless the owner already has memory settings. Every other account keeps the code default, off.
+      - A new install's bootstrap entry in the activity log records it (`"memory": true`). Migration 0056's switch-on has no entry of its own, because the log is hash-chained by code (CLAUDE.md rule 5) and SQL in a migration can't extend the chain. The owner sees the switch in memory settings.
+    - Not in 13.2a: the evening digest with Undo, and the recorded-answer extraction gate (13.2b). Captures as a source come in a later slice; the gate already accepts them.
+
 ## Not decided here
 - The `jarvis-memory-v1` eval set and harness: slice 13.1c.
-- Extraction and its exception to the task scope guard (ADR 0011 decision 8): slice 13.2.
+- The evening digest with Undo, and the recorded-answer extraction gate: slice 13.2b.
 - Raw message chunks, episodes and recall, including how vectors, keywords, entities and recency are blended: slice 13.3. Their forget rules follow decision 6.
 - Triggers: slice 13.4.
 
@@ -89,7 +130,17 @@ Status: **proposed** (Phase 13 slice 13.1a, #632; amended for vectors by 13.1b, 
   - Neither model abstains; abstention is 13.3's job.
   - jarvis-memory-v1 has only eight non-English questions, too few to rank models. The cross-lingual probe fills that gap. It takes the set's ten remembered facts in all five forms the owner writes (`generate.py`'s `SAY`) and checks that each fact, said in one form, is found among the ten in every other form. The ten include near-duplicates: two meeting preferences, two contact channels, a sibling's home and their move.
   - Why e5 despite the English gap: D4 makes Hindi and Telugu, including romanised text, first-class. MiniLM misses the matching fact across forms a quarter of the time, and on Telugu up to 60% of the time, so a memory told in one language would often not be found from another. e5 is also twice as fast. The English gap is smaller than the gap both have to the 13.3 gate (0.85 on facts), which recall closes with keywords, entities, the graph and recency, not with the model alone.
-  - **Open question (owner step).** The e5 file is the build quantized for AVX-512 VNNI, and this CPU has no VNNI. Without it, int8 models quantized that way can lose accuracy to saturation, which may explain part of e5's English gap. Checking needs the fp32 file (470 MB, the same pinned commit) to compare, and possibly to quantize for AVX2 locally. That is a new download beyond the two files the owner approved, so it is not done here.
+  - **The VNNI question, answered (2026-12-21, #663).** The e5 file is the build quantized for AVX-512 VNNI, and this CPU has no VNNI, so int8 might lose accuracy to saturation. With the owner's OK, the fp32 file from the same pinned commit (`onnx/model.onnx`, 470,268,510 bytes, SHA-256 `ca456c06…6bc8665`, matching Hugging Face's) was compared on the same harness, 2 threads:
+
+    | | int8 VNNI (shipped) | fp32 |
+    |---|---|---|
+    | Facts recall@10 | 0.300 | 0.292 |
+    | Overall recall@10 | 0.303 | 0.296 |
+    | Cross-lingual probe | 0.945 | 0.955 |
+    | Texts embedded per second | 564 | 236 |
+    | Process memory (load / peak) | 537 / 573 MB | 1,205 / 1,240 MB |
+
+    The two files' vectors agree closely (mean cosine 0.997, lowest 0.989, query and passage, 50 sentences in all five forms). The differences are a few questions either way, inside noise for a set this size. Saturation does not explain the English gap. The int8 file stays the default: fp32 is 2.4 times slower and needs twice the memory. The fp32 file is not used; the owner decides whether to delete it.
   - A plain reciprocal rank fusion of vectors and keywords did worse than vectors alone for both models (facts 0.27 and 0.35). Blending is 13.3's work.
 - Vectors cost RAM: owners × workers × matrix (about 73 MB per 50,000 memories at 384 dims, double at 768). The D2 benchmark passes (2026-12-16, dev container on the laptop, 50,000 sealed vectors for one owner, 200 queries, a reload after a change, and 50 forgets or supersedes seen by two caches):
 

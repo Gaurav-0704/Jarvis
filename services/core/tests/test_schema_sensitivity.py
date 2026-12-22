@@ -204,6 +204,7 @@ NOT_SENSITIVE: dict[str, str] = {
     "memory_settings.digest": CODE,
     "memory_events.event": CODE,
     "memory_events.actor": CODE,
+    "memory_cursors.thread": "the literal main or a task id, set by code",
 }
 
 
