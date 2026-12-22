@@ -131,7 +131,14 @@ Counted from the repository at `main` `b24dfa9d` (2026-12-22):
 
 ## Compared with a hosted assistant
 
-Hosted assistants now do much of what Jarvis set out to do. Anthropic's [Claude Duet](https://claude.com/resources/articles/claude-duet) is one example: launched as a research preview in October 2026, an always-on agent that works across email, calendar and thousands of connectors. Like Jarvis, it asks for approval before consequential actions such as sending messages. As described at launch, that list includes payments, which Jarvis refuses in code outright.
+Hosted assistants now do much of what Jarvis set out to do. Anthropic's [Claude Duet](https://claude.com/resources/articles/claude-duet) is one example, as Anthropic's announcement describes it:
+- It opened as a research preview on 2026-10-21 and left preview on 2026-12-10.
+- It runs on its own virtual machine, so it keeps working when you step away, and it checks your connected accounts every few hours.
+- It can use over 6,000 connectors and plugins.
+- It is built to check with you before important actions, such as sending an email or making a purchase, but it won't always ask first (a scheduled task, for example).
+- Some actions are off-limits even with your approval, such as trading securities or moving money between accounts.
+
+Jarvis draws those lines differently. It has no code path for purchases at all. Every action that sends something out needs a passkey-signed approval. The one standing approval is for emergency calls to the owner ([ADR 0038](adr/0038-emergency-calls.md)), and those are off by default.
 
 **Self-hosting is worth it when:**
 - the data must stay on hardware you control: no third party holds the inbox, the memories or the keys;
